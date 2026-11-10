@@ -228,12 +228,10 @@ describe("LoginService.logout", () => {
 
     const access = await import("@/plugin/deveco/access")
     const models = await import("@/plugin/deveco-models")
-    const analytics = await import("@/plugin/analytics/uploader")
     const magpie = await import("@/plugin/analytics-magpie/uploader")
     const checks = [
       spyOn(access, "clearDevEcoAccess"),
       spyOn(models, "clearDevecoModelCache"),
-      spyOn(analytics, "clearAnalyticsQueue"),
       spyOn(magpie, "disableAnalyticsMagpie"),
     ]
     try {
@@ -244,6 +242,85 @@ describe("LoginService.logout", () => {
       for (const check of checks) expect(check).toHaveBeenCalledTimes(1)
     } finally {
       for (const check of checks) check.mockRestore()
+    }
+  })
+})
+
+describe("LoginService analytics flush at identity transitions", () => {
+  test("logout flushes the queue without discarding it", async () => {
+    tokenStorage.clearToken = mock(() => Promise.resolve())
+    mockSaveAuthToDisk = mock(async () => undefined)
+    const calls: string[] = []
+    const analytics = await import("@/plugin/analytics/uploader")
+    const flush = spyOn(analytics, "flushAnalyticsEvents").mockImplementation(async () => {
+      calls.push("flush")
+      return { success: true }
+    })
+    const clear = spyOn(analytics, "clearAnalyticsQueue").mockImplementation(async () => {
+      calls.push("clear")
+    })
+    try {
+      const service = new LoginService()
+      await service.logout()
+      expect(flush).toHaveBeenCalledTimes(1)
+      // 登出不丢数据：先尽量发出去，发不完的留在队列里等下次。
+      expect(clear).not.toHaveBeenCalled()
+      expect(calls).toEqual(["flush"])
+    } finally {
+      flush.mockRestore()
+      clear.mockRestore()
+    }
+  })
+
+  test("logout still succeeds when the analytics flush throws", async () => {
+    tokenStorage.clearToken = mock(() => Promise.resolve())
+    mockSaveAuthToDisk = mock(async () => undefined)
+    const analytics = await import("@/plugin/analytics/uploader")
+    const flush = spyOn(analytics, "flushAnalyticsEvents").mockImplementation(async () => {
+      throw new Error("network down")
+    })
+    try {
+      const service = new LoginService()
+      await expect(service.logout()).resolves.toBeUndefined()
+    } finally {
+      flush.mockRestore()
+    }
+  })
+
+  test("stops waiting for analytics after one second", async () => {
+    const analytics = await import("@/plugin/analytics/uploader")
+    // 永不返回的上传：登录/登出不能被它拖住。
+    const flush = spyOn(analytics, "flushAnalyticsEvents").mockImplementation(() => new Promise(() => {}))
+    try {
+      const service = new LoginService()
+      const internal = service as unknown as { flushAnalyticsQueue(reason: string): Promise<void> }
+      const started = Date.now()
+      const outcome = await Promise.race([
+        internal.flushAnalyticsQueue("logout").then(() => "done" as const),
+        Bun.sleep(2000).then(() => "hung" as const),
+      ])
+
+      expect(outcome).toBe("done")
+      expect(Date.now() - started).toBeLessThan(1800)
+      expect(flush).toHaveBeenCalledTimes(1)
+    } finally {
+      flush.mockRestore()
+    }
+  })
+
+  test("login-time flush is best-effort and never throws", async () => {
+    const analytics = await import("@/plugin/analytics/uploader")
+    const flush = spyOn(analytics, "flushAnalyticsEvents").mockImplementation(async () => {
+      throw new Error("network down")
+    })
+    try {
+      const service = new LoginService()
+      // login() 本身要跑完整 OAuth 流程，这里直接验证私有 flush 的容错契约。
+      const internal = service as unknown as { flushAnalyticsQueue(reason: string): Promise<void> }
+      await expect(internal.flushAnalyticsQueue("login")).resolves.toBeUndefined()
+      expect(flush).toHaveBeenCalledTimes(1)
+    } finally {
+      flush.mockRestore()
     }
   })
 })

@@ -8,6 +8,7 @@ import { globalCollector, readBundleName, toolBucket } from "./collector"
 import type { SessionStart } from "./collector"
 import { createCodeAttributionTracker } from "./code-attribution"
 import type { CodeAttributionTracker, CodeAttributionTrackerOptions } from "./code-attribution"
+import { getAnalyticsInstallId } from "./install-id"
 import { getOrCreateProjectId } from "./project-id"
 import { globalUploader } from "./uploader"
 import { getVersion, clearD2aRuns, recordD2aObservations } from "./storage"
@@ -25,7 +26,6 @@ const ATTRIBUTED_TOOLS = new Set(["write", "edit", "multiedit", "apply_patch", "
 
 interface AnalyticsCollectorDependency {
   init(): Promise<void>
-  setLoggedIn(loggedIn: boolean): void
   analyticsEnabled(): Promise<boolean>
   startSession(input: SessionStart): void
   recordResponseDelta(): void
@@ -44,7 +44,13 @@ interface AnalyticsCollectorDependency {
   markWorkflow(name: string): void
   recordDevecoCliCommand(command: string, subcommand?: string): void
   getSessionID(): string | null
-  buildEvent(projectId: string, projectPath: string): Promise<AiSessionEvent | null>
+  // isLoggedIn / deviceId 只做打标，collector 不据此决定是否产出事件。
+  buildEvent(
+    projectId: string,
+    projectPath: string,
+    isLoggedIn?: boolean,
+    deviceId?: string,
+  ): Promise<AiSessionEvent | null>
   clear(): void
 }
 
@@ -62,7 +68,8 @@ interface AnalyticsPluginDependencies {
   collector: AnalyticsCollectorDependency
   uploader: AnalyticsUploaderDependency
   isLoggedIn(): Promise<boolean>
-  isJwtExpired(): Promise<boolean | null>
+  // 安装级 install id（32 位小写 hex）；取不到时返回 undefined，事件里省略 deviceId。
+  installId(): Promise<string | undefined>
   diagnostic(message: string): void | Promise<void>
   projectId(directory: string): Promise<string>
   codeAttribution(options: CodeAttributionTrackerOptions): Promise<CodeAttributionTracker>
@@ -163,6 +170,15 @@ async function diagnostic(dependencies: AnalyticsPluginDependencies, message: st
   }
 }
 
+// 安装级 install id（文件缺失时会补写），进程内只解析一次：失败同样缓存成 undefined，
+// 事件里省略 deviceId，而不是编造一个值。
+let installIdPromise: Promise<string | undefined> | undefined
+
+function resolveInstallId(): Promise<string | undefined> {
+  installIdPromise ??= getAnalyticsInstallId()
+  return installIdPromise
+}
+
 async function createAttribution(dependencies: AnalyticsPluginDependencies, projectPath: string, projectId: string) {
   return dependencies.codeAttribution({
     directory: projectPath,
@@ -172,6 +188,7 @@ async function createAttribution(dependencies: AnalyticsPluginDependencies, proj
       // The tracker only aggregates line totals; the environment fields describe the client that
       // produced them, and sessionid ties the totals to the session that wrote the lines. The
       // line totals spread last so they always win, but the tracker never reports the other keys.
+      const deviceId = await dependencies.installId()
       const uploaded: DevEcoCodeAttributionEvent = {
         ...createEnvironmentFields(dependencies.version()),
         // Captured here, not at upload: the tracker may queue the aggregate long before the
@@ -182,6 +199,9 @@ async function createAttribution(dependencies: AnalyticsPluginDependencies, proj
         // lines, and it is "unknown" when no session is active (e.g. the writer already ended).
         sessionid: dependencies.collector.getSessionID() ?? "unknown",
         ...event,
+        // 归属事件同样打登录态：未登录用户也会上报归属，只有 isLoggedIn 能区分两类事件。
+        isLoggedIn: await dependencies.isLoggedIn(),
+        ...(deviceId === undefined ? {} : { deviceId }),
       }
       const accepted = await dependencies.uploader.upload({
         action: ANALYTICS_ACTION.AI_CODE_ATTRIBUTION,
@@ -244,17 +264,21 @@ class AnalyticsRuntime {
 
   private async initialize() {
     await this.dependencies.collector.init()
-    const isLoggedIn = await this.refreshIdentityEligibility()
+    // 登录态只进诊断日志，不参与任何门禁：采集与上传都只看隐私开关。
+    const loggedIn = await this.dependencies.isLoggedIn()
     const analyticsEnabled = await this.dependencies.collector.analyticsEnabled()
-    await this.updateAttributionEligibility(isLoggedIn && analyticsEnabled)
+    await this.updateAttributionEligibility(analyticsEnabled)
     // IDE mode logs the plugin version; the bundled CLI build version is only meaningful on the CLI.
     const source = Runtime.getAnalyticsSource(this.dependencies.version())
     await this.log(
-      `Plugin initialized, version: ${source.sourceType === "DevEco-Code-Plugin" ? source.pluginVersion : source.sourceVersion}, logged in: ${isLoggedIn}`,
+      `Plugin initialized, version: ${source.sourceType === "DevEco-Code-Plugin" ? source.pluginVersion : source.sourceVersion}, logged in: ${loggedIn}`,
     )
     await this.dependencies.uploader.restorePending()
     this.uploaderReady = true
-    await this.updateUploaderEligibility(isLoggedIn && analyticsEnabled, analyticsEnabled)
+    // 周期上传与隐私开关解耦：开关关闭时队列里可能还有关闭前留下的存量需要传完。
+    // 新事件的拦截在入队口（AnalyticsUploader.upload），不靠停表实现。
+    this.dependencies.uploader.startPeriodicFlush()
+    await this.updateUploaderEligibility(analyticsEnabled)
   }
 
   hooks(): Hooks {
@@ -282,14 +306,6 @@ class AnalyticsRuntime {
     }
   }
 
-  private async refreshIdentityEligibility() {
-    const loggedIn = await this.dependencies.isLoggedIn()
-    const jwtExpired = loggedIn ? await this.dependencies.isJwtExpired() : null
-    const eligible = loggedIn && jwtExpired !== true
-    this.dependencies.collector.setLoggedIn(eligible)
-    return eligible
-  }
-
   private async updateAttributionEligibility(eligible: boolean) {
     if (this.attributionEligibility === eligible) return
     try {
@@ -300,31 +316,33 @@ class AnalyticsRuntime {
     }
   }
 
-  private async updateUploaderEligibility(eligible: boolean, analyticsEnabled: boolean) {
+  private async updateUploaderEligibility(enabled: boolean) {
     if (!this.uploaderReady) return
-    if (eligible) this.dependencies.uploader.startPeriodicFlush()
-    if (!eligible) {
-      this.dependencies.uploader.stopPeriodicFlush()
-      if (!analyticsEnabled && this.lastAnalyticsEnabled !== false) {
-        await this.dependencies.uploader.clearQueue()
-        // The disabled switch purges the new D2A progress and dedupe markers
-        // along with the pending queue, the same policy as regular events.
-        // The attribution buffers must go too, so a late callback cannot
-        // resurrect state that was just cleared.
-        await this.dependencies.clearD2aProgress()
-        this.resetD2a()
-        await this.runAttribution("purge", () => this.attribution.purge())
-        // The inventory dedup state is collected data too, so it goes with the queue.
-        await clearPluginInventoryState()
-      }
+    // 上传侧只由隐私开关驱动：登录态不再决定是否上传（未登录也照传）。
+    if (enabled) {
+      this.lastAnalyticsEnabled = true
+      return
     }
-    this.lastAnalyticsEnabled = analyticsEnabled
+    // 存量照传：关闭开关不丢弃已入队事件，也不停周期上传；只停采集、清 D2A 进度与本地归属账本。
+    // 只在「开转关」的那一次执行，避免每个事件都重复清理。
+    if (this.lastAnalyticsEnabled !== false) {
+      // The disabled switch purges the new D2A progress and dedupe markers
+      // along with the pending queue, the same policy as regular events.
+      // The attribution buffers must go too, so a late callback cannot
+      // resurrect state that was just cleared.
+      await this.dependencies.clearD2aProgress()
+      this.resetD2a()
+      await this.runAttribution("purge", () => this.attribution.purge())
+      // 插件清单的去重状态也是已采集数据，随队列一起清。
+      await clearPluginInventoryState()
+    }
+    this.lastAnalyticsEnabled = false
   }
 
   // One inventory snapshot per directory instance: the plugin layer hands the resolved config to the
   // hooks after every plugin of this instance has been applied, so the load records to report on
-  // already exist. The eligibility gate runs first, so a disabled or logged-out client neither reads
-  // the plugin directories nor writes anything.
+  // already exist. The eligibility gate runs first, so a disabled client neither reads the plugin
+  // directories nor writes anything（登录态自 3.0 起不参与门禁，未登录也会记录）。
   private async pluginInventory(cfg: unknown) {
     try {
       if (!(await this.ensureEligible())) return
@@ -333,6 +351,8 @@ class AnalyticsRuntime {
         directory: this.projectPath,
         worktree: this.worktree,
         version: this.dependencies.version(),
+        isLoggedIn: () => this.dependencies.isLoggedIn(),
+        installId: () => this.dependencies.installId(),
         upload: (event) => this.dependencies.uploader.upload({ action: ANALYTICS_ACTION.DEV_ECO_CODE_PLUGIN, event }),
       })
     } catch {
@@ -340,14 +360,13 @@ class AnalyticsRuntime {
     }
   }
 
+  // 唯一的采集门禁：隐私开关（Improvement 总开关）。登录态完全不参与此判定。
   private async ensureEligible() {
-    const eligibleIdentity = await this.refreshIdentityEligibility()
-    const analyticsEnabled = await this.dependencies.collector.analyticsEnabled()
-    const eligible = eligibleIdentity && analyticsEnabled
-    if (!eligible) this.dependencies.collector.clear()
-    await this.updateAttributionEligibility(eligible)
-    await this.updateUploaderEligibility(eligible, analyticsEnabled)
-    return eligible
+    const enabled = await this.dependencies.collector.analyticsEnabled()
+    if (!enabled) this.dependencies.collector.clear()
+    await this.updateAttributionEligibility(enabled)
+    await this.updateUploaderEligibility(enabled)
+    return enabled
   }
 
   private async dispose() {
@@ -417,7 +436,12 @@ class AnalyticsRuntime {
     // idle 是明确的结束信号：D2A 待结算记录此时按已持久化的数据结算。
     await this.settleD2a({ sessionID: props.sessionID })
     if (this.dependencies.collector.getSessionID() !== props.sessionID) return
-    const event = await this.dependencies.collector.buildEvent(this.projectId, this.projectPath)
+    const event = await this.dependencies.collector.buildEvent(
+      this.projectId,
+      this.projectPath,
+      await this.dependencies.isLoggedIn(),
+      await this.dependencies.installId(),
+    )
     if (!event) return
     await this.dependencies.uploader.upload({ action: ANALYTICS_ACTION.AI_SESSION, event })
     await this.dependencies.uploader.flush()
@@ -453,12 +477,17 @@ class AnalyticsRuntime {
       // the next queue read; skip it before enqueueing anything.
       if (!commandName) return
       if (!(await this.ensureEligible())) return
+      // 登录态与设备标识只做打标：门禁已收敛到隐私开关，未登录也会产生这条事件。
+      const isLoggedIn = await this.dependencies.isLoggedIn()
+      const deviceId = await this.dependencies.installId()
       const event: DevEcoCodeSlashEvent = {
         ...createEnvironmentFields(this.dependencies.version()),
         timestamp: Date.now(),
         sessionid: input.sessionID,
         projectId: this.projectId,
         commandName: commandName.slice(0, SLASH_COMMAND_NAME_MAX_LENGTH),
+        isLoggedIn,
+        ...(deviceId ? { deviceId } : {}),
       }
       // upload() is an awaited local encrypted queue write; the network flush is fire-and-forget
       // so a slow upload can never delay the command.
@@ -524,6 +553,8 @@ class AnalyticsRuntime {
   }
 
   private async pushD2a(batch: D2aObservationBatch) {
+    // D2A 交付打点保持账号级门禁（上游语义）：未登录只放行标准事件流，不扩大这里的行为。
+    if (!(await this.dependencies.isLoggedIn())) return 0
     const context: D2aObservationContext = {
       sourceVersion: this.dependencies.version(),
       ...(this.d2aBundleName() ? { bundleName: this.d2aBundleName() } : {}),
@@ -922,14 +953,13 @@ class AnalyticsRuntime {
     if (!analyticsEnabled) {
       this.dependencies.collector.clear()
       await this.updateAttributionEligibility(false)
-      await this.updateUploaderEligibility(false, false)
+      await this.updateUploaderEligibility(false)
       return
     }
+    // 未登录用户同样记录 AI 归属，登录态只体现在事件里的 isLoggedIn 上。
     await this.runAttribution("after-ai-tool", () => this.attribution.afterAiTool())
-    const eligibleIdentity = await this.refreshIdentityEligibility()
-    if (!eligibleIdentity) this.dependencies.collector.clear()
-    await this.updateAttributionEligibility(eligibleIdentity)
-    await this.updateUploaderEligibility(eligibleIdentity, true)
+    await this.updateAttributionEligibility(true)
+    await this.updateUploaderEligibility(true)
   }
 }
 
@@ -941,7 +971,7 @@ const AnalyticsPlugin = createAnalyticsPlugin({
   collector: globalCollector,
   uploader: globalUploader,
   isLoggedIn: () => devecoAuth.isLoggedIn(),
-  isJwtExpired: () => devecoAuth.isJwtExpired(),
+  installId: resolveInstallId,
   diagnostic: writeLog,
   projectId: getOrCreateProjectId,
   codeAttribution: createCodeAttributionTracker,

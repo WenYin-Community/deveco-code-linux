@@ -1,10 +1,8 @@
 import crypto from "crypto"
 import fs from "fs"
 import path from "path"
-import { Flock } from "@opencode-ai/core/util/flock"
-import { Global } from "@opencode-ai/core/global"
-import { Filesystem } from "@/util/filesystem"
 import { createEnvironmentFields } from "./events"
+import { readAnalyticsEnabled } from "./enabled"
 import type { AiSessionEvent, BuildResults, Operations, SessionContext, ToolBucket } from "./types"
 import { isBuiltinTool, isSkillTool, resolveTaskType, UI_RECONSTRUCTION_SCORE_UNAVAILABLE } from "./types"
 
@@ -19,26 +17,6 @@ export type SessionStart = {
 
 interface SessionCollectorDependencies {
   analyticsEnabled(): Promise<boolean>
-}
-
-async function readAnalyticsEnabled(): Promise<boolean> {
-  const file = path.join(Global.Path.state, "kv.json")
-  try {
-    // Use a dedicated lock key to avoid contention with the TUI KVProvider
-    // which uses `tui-kv:` as its lock prefix.
-    const kv = await Flock.withLock(`analytics-kv:${file}`, () => Filesystem.readJson<Record<string, unknown>>(file))
-    return typeof kv.analytics_enabled === "boolean" ? kv.analytics_enabled : true
-  } catch (error) {
-    // A missing kv.json means no choice was ever recorded, so the product
-    // default (enabled, covered by the login agreement) applies. A file that
-    // exists but cannot be read/parsed fails closed: an explicit opt-out must
-    // never be silently reverted by a corrupt or locked state file.
-    return isFileNotFound(error) ? true : false
-  }
-}
-
-function isFileNotFound(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT"
 }
 
 const defaultDependencies: SessionCollectorDependencies = {
@@ -92,17 +70,11 @@ export function toolBucket(toolName: string, source?: "builtin" | "custom" | "mc
 
 export class SessionCollector {
   private context: SessionContext | null = null
-  private loggedIn = false
 
   constructor(private readonly dependencies: SessionCollectorDependencies = defaultDependencies) {}
 
   async init(): Promise<void> {
-    // Login state is set by the plugin boundary so collection has one eligibility path.
-  }
-
-  setLoggedIn(loggedIn: boolean): void {
-    this.loggedIn = loggedIn
-    if (!loggedIn) this.context = null
+    // Eligibility is decided at the plugin boundary; the collector itself only reads the privacy switch.
   }
 
   async analyticsEnabled(): Promise<boolean> {
@@ -110,11 +82,10 @@ export class SessionCollector {
   }
 
   async shouldCollect(): Promise<boolean> {
-    return this.loggedIn && (await this.analyticsEnabled())
+    return this.analyticsEnabled()
   }
 
   startSession(input: SessionStart): void {
-    if (!this.loggedIn) return
     this.context = {
       sessionID: input.sessionID,
       messageId: input.messageId,
@@ -253,7 +224,13 @@ export class SessionCollector {
     return this.context?.sessionID || null
   }
 
-  async buildEvent(projectId: string, projectPath: string): Promise<AiSessionEvent | null> {
+  // isLoggedIn / deviceId 由调用方在采集时刻观测；取不到就缺键，不用默认值伪造。
+  async buildEvent(
+    projectId: string,
+    projectPath: string,
+    isLoggedIn?: boolean,
+    deviceId?: string,
+  ): Promise<AiSessionEvent | null> {
     if (!this.context) return null
 
     let totalAdditions = 0
@@ -269,6 +246,9 @@ export class SessionCollector {
 
     return {
       ...createEnvironmentFields(this.context.sourceVersion),
+      // 登录态与设备标识紧跟环境字段：未登录是实测值 false，取不到才是缺键。
+      ...(deviceId === undefined ? {} : { deviceId }),
+      ...(isLoggedIn === undefined ? {} : { isLoggedIn }),
       providerId: this.context.providerId,
       modelId: this.context.modelId,
       sessionid: this.context.sessionID,

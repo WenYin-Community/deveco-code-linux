@@ -75,6 +75,7 @@
     "collect_no_files": "No log files found",
     "collect_success": "Logs uploaded successfully",
     "collect_failed": "Failed to upload logs",
+    "collect_login_required": "Log upload requires a DevEco account",
     "memory_deleted": "Memory deleted"
   },
   "command": {

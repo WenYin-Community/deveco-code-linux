@@ -647,4 +647,19 @@ describe("auth watcher", () => {
 
     expect(report).toHaveBeenCalledTimes(1)
   })
+
+  test("an expired credential write is observed without refreshing the token", async () => {
+    await using tmp = await tmpdir()
+    Global.Path.data = tmp.path
+    mockLoadToken(async () => "jwt-a")
+    const refresh = mockDevecoRefresh(async () => null)
+
+    // watcher 的职责只是观察 JWT 是否变化。access token 已过期时，
+    // 观察动作不能顺便访问刷新接口，否则第三方模型的启动路径也会被牵连。
+    startAuthWatcher()
+    await seedAuth({ type: "oauth", access: "expired", refresh: "r1", expires: 1 })
+    await Bun.sleep(600)
+
+    expect(refresh).not.toHaveBeenCalled()
+  })
 })

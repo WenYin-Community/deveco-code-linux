@@ -23,6 +23,8 @@ import { DEFAULT_CONFIG } from "./types"
 import { CHINA_ACCOUNT_ONLY_MESSAGE } from "./region-policy"
 
 const execAsync = promisify(exec)
+// 登录/登出最多等待打点上传的时间；超过后继续流程，上传留在后台跑。
+const ANALYTICS_FLUSH_WAIT_MS = 1000
 
 export class LoginService {
   private config: LoginConfig
@@ -80,6 +82,9 @@ export class LoginService {
       await this.persistCountryRegion(userInfo.countryCode)
 
       logInfo("login succeeded", { service: "deveco" })
+
+      // 登录成功后立刻尝试把积压队列发出去：否则要等下一个 30 秒周期或下一次 hook。
+      await this.flushAnalyticsQueue("login")
 
       return {
         success: true,
@@ -153,6 +158,8 @@ export class LoginService {
   }
 
   public async logout(): Promise<void> {
+    // 先尽量把队列发出去（此刻 token 仍有效），再走清理。顺序反了就等于白等一轮。
+    await this.flushAnalyticsQueue("logout")
     this.cancel()
     const { resetAgreementCheck } = await import("@/cli/deveco-agreement-sync")
     resetAgreementCheck()
@@ -170,10 +177,6 @@ export class LoginService {
         clearDevecoModelCache()
       })(),
       (async () => {
-        const { clearAnalyticsQueue } = await import("../analytics/uploader")
-        await clearAnalyticsQueue()
-      })(),
-      (async () => {
         const { disableAnalyticsMagpie } = await import("../analytics-magpie/uploader")
         await disableAnalyticsMagpie()
       })(),
@@ -181,6 +184,37 @@ export class LoginService {
     const failure = results.find((result) => result.status === "rejected")
     if (failure?.status === "rejected") throw failure.reason
     logInfo("logout succeeded", { service: "deveco" })
+  }
+
+  /**
+   * 登录态切换前后的一次性 flush：只做 best-effort。
+   *
+   * 失败（离线、限流、无 token）只写诊断日志——登录/登出本身绝不能因为打点失败而失败，
+   * 队列仍留在本地等周期重试。
+   */
+  private async flushAnalyticsQueue(reason: "login" | "logout"): Promise<void> {
+    try {
+      const { flushAnalyticsEvents } = await import("../analytics/uploader")
+      // 打点不能拖住登录/登出：最多等 1 秒，之后让上传在后台跑完。
+      // 队列只在服务端确认后才会删除，提前返回不会丢数据。
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const outcome = await Promise.race([
+        flushAnalyticsEvents(),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), ANALYTICS_FLUSH_WAIT_MS)
+          timer.unref?.()
+        }),
+      ])
+      if (timer) clearTimeout(timer)
+      if (!outcome) {
+        logInfo(`analytics flush still running at ${reason}; continuing`, { service: "deveco" })
+        return
+      }
+      if (!outcome.success)
+        logInfo(`analytics flush skipped at ${reason}`, { service: "deveco", error: outcome.error })
+    } catch (error) {
+      logInfo(`analytics flush failed at ${reason}`, { service: "deveco", error: String(error) })
+    }
   }
 
   // Generates a one-time CSRF nonce (OAuth `state`).

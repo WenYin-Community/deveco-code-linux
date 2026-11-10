@@ -5,6 +5,8 @@ import { LocalCrypto } from "@/security/local-crypto"
 import { ensureValidToken } from "../deveco/token-refresh"
 import { getCurrentImprovementConsent } from "../deveco/improvement-consent"
 import { dumpAnalyticsEvent } from "../analytics/event-dump"
+import { readTraceVerdict, retryDelayMs, sanitizeServerMessage } from "../analytics/trace-response"
+import type { TraceVerdict } from "../analytics/trace-response"
 import { redactAnalyticsEventPaths } from "./path-redaction"
 import {
   ackPendingEvents,
@@ -31,6 +33,8 @@ function analyticsLogFile(): string {
 export interface UploadResult {
   success: boolean
   error?: string
+  /** true = 本轮被冷却窗口跳过，事件既没上传也没失败。 */
+  deferred?: boolean
 }
 
 export interface AuthInfo {
@@ -203,6 +207,10 @@ export class MagpieAnalyticsUploader {
   private activeFlush: Promise<UploadResult> | null = null
   private enablePromise: Promise<void> | null = null
   private retryCount = 0
+  // 业务拒绝（配额超限等）后的冷却窗口：服务端按上传次数限流，两个流共用同一份配额，
+  // 30 秒周期 + 5 次 1s/2s/4s/8s/16s 的即时重试会把窗口自己焊死。
+  private failureStreak = 0
+  private nextAttemptAt = 0
   private queueLength = 0
   /** 本轮 flush 是否已经把请求交给 fetch（供外层 catch 的 dump 记录区分失败位置）。 */
   private flushSent = false
@@ -379,6 +387,27 @@ export class MagpieAnalyticsUploader {
     await this.writeLog(`Magpie collection disabled (${reason}); cleared ${cleared} pending event(s)`)
   }
 
+  /**
+   * 关闭采集但保留队列（登出路径）。
+   *
+   * 与 disableAndClear 的唯一区别是不动磁盘：事件属于上一个账号，登出后
+   * 既不上传也不丢弃，等下一次登录（enable）后按当时的同意状态继续处理。
+   */
+  async disable(reason = "collection paused"): Promise<void> {
+    this.disabled = true
+    this.restored = false
+    this.generation++
+    this.enablePromise = null
+    this.stopPeriodicFlush()
+    this.cancelRetry()
+    this.abortController?.abort()
+    this.abortController = null
+    this.retryCount = 0
+    this.consentPaused = false
+    this.queueLength = await this.countPendingEvents()
+    await this.writeLog(`Magpie collection paused (${reason}); ${this.queueLength} pending event(s) retained`)
+  }
+
   async upload(event: AnalyticsEvent): Promise<boolean> {
     const admission = await this.admitUpload()
     if ("reason" in admission) {
@@ -505,6 +534,10 @@ export class MagpieAnalyticsUploader {
     // 不是上传失败，不能触发 recordFailure / scheduleRetry（否则重试风暴）。
     if (!(await this.consentAllowsUpload())) return { success: true }
 
+    // 冷却窗口内不再打服务端：拒绝是持续性的（配额没恢复就一直拒），周期 flush 照打
+    // 只会把配额窗口继续耗掉。
+    if (Date.now() < this.nextAttemptAt) return { success: true, deferred: true }
+
     const generation = this.generation
     // 取批：先扫一遍队列算出让本 build 读不懂的 queueId，再让存储层排除它们。
     const unreadable = await this.collectUnreadable()
@@ -538,25 +571,61 @@ export class MagpieAnalyticsUploader {
     })
     if (this.abortController === controller) this.abortController = null
     if (this.disabled || generation !== this.generation) return { success: true }
-    if (!response.ok) {
-      // 失败日志带上服务端错误文本摘要（单行、截断 200 字符）：
-      // 只记状态码无法区分「服务端 5xx 抖动」和「载荷被拒」，排查时无从下手。
-      // 在 recordFailure() 递增 retryCount **之前**取快照：首次失败才带完整 payload。
-      const firstFailure = this.retryCount === 0
-      const body = await responseBodySnippet(response)
-      await this.recordFailure(
-        `Magpie upload failed: HTTP ${response.status}, ${uploadable.length} event(s) retained; body=${body}`,
-      )
-      this.dumpUploadResult(uploadable, response.status, false, payload, firstFailure)
-      return { success: false, error: `HTTP ${response.status}` }
-    }
+    if (!response.ok) return await this.failUpload(response, uploadable, payload)
+
+    // 与标准流一致：业务失败藏在 HTTP 200 的 body 里（配额超限 code=500 等），
+    // 不解析就会被当成成功 ack 掉；body 读坏同样按失败处理。
+    const verdict = await readTraceVerdict(response)
+    if (this.disabled || generation !== this.generation) return { success: true }
+    if (verdict.kind !== "accepted") return await this.rejectUpload(verdict, uploadable)
 
     this.queueLength = await this.dependencies.ackPendingEvents(uploadable)
     this.retryCount = 0
+    this.failureStreak = 0
+    this.nextAttemptAt = 0
     this.cancelRetry()
     await this.writeLog(`Magpie upload succeeded: HTTP ${response.status}, ${uploadable.length} event(s)`)
     this.dumpUploadResult(uploadable, response.status, true, payload, true)
     return { success: true }
+  }
+
+  /**
+   * HTTP 非 2xx：保留批次并进入退避重试。日志带上服务端错误文本摘要（单行、截断 200 字符）：
+   * 只记状态码无法区分「服务端 5xx 抖动」和「载荷被拒」，排查时无从下手。
+   */
+  private async failUpload(
+    response: Response,
+    uploadable: readonly PendingMagpieAnalyticsEvent[],
+    payload: ReturnType<typeof transformMagpieAnalyticsEvent>[],
+  ): Promise<UploadResult> {
+    // 在 recordFailure() 递增 retryCount **之前**取快照：首次失败才带完整 payload。
+    const firstFailure = this.retryCount === 0
+    const body = await responseBodySnippet(response)
+    await this.recordFailure(
+      `Magpie upload failed: HTTP ${response.status}, ${uploadable.length} event(s) retained; body=${body}`,
+    )
+    this.dumpUploadResult(uploadable, response.status, false, payload, firstFailure)
+    return { success: false, error: `HTTP ${response.status}` }
+  }
+
+  /**
+   * 业务拒绝（HTTP 200 但业务码非 200）或响应体读不出：保留批次、进入冷却窗口。
+   * 拒绝是持续性的（配额没恢复就一直拒），所以不排即时重试，交给冷却窗口结束后的周期 flush。
+   */
+  private async rejectUpload(verdict: TraceVerdict, uploadable: readonly PendingMagpieAnalyticsEvent[]): Promise<UploadResult> {
+    const detail =
+      verdict.kind === "rejected"
+        ? `code=${verdict.code}${verdict.message ? ` (${sanitizeServerMessage(verdict.message)})` : ""}`
+        : "response body unreadable"
+    this.failureStreak++
+    this.nextAttemptAt = Date.now() + retryDelayMs(this.config.retryDelay, this.failureStreak)
+    this.retryCount = 0
+    this.cancelRetry()
+    await this.writeLog(`Magpie upload rejected: ${detail}, ${uploadable.length} event(s) retained`)
+    return {
+      success: false,
+      error: verdict.kind === "rejected" ? `Rejected: code=${verdict.code}` : "Unreadable response",
+    }
   }
 
   /**
@@ -668,8 +737,7 @@ export async function enableAnalyticsMagpie(): Promise<void> {
 }
 
 export async function disableAnalyticsMagpie(): Promise<void> {
-  // 传具体原因：登出与「用户关掉开关」都会清空队列，日志必须能区分，否则事后
-  // 只看到「事件凭空消失」。这条路径是产品决定（登出后不留上一个账号的事件），
-  // 不是 bug；写进日志是为了让它在现场可识别。
-  return globalUploader.disableAndClear("logout")
+  // 登出不丢数据：只暂停采集与上传，队列留在磁盘上等下一次登录。
+  // 「用户关掉开关」仍走 disableAndClear（显式放弃），两条路径语义不同。
+  return globalUploader.disable("logout")
 }

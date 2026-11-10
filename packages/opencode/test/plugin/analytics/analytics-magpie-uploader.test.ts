@@ -140,6 +140,8 @@ interface UploadHarness {
 async function createUploader(input: {
   consent: () => Promise<Consent>
   respond?: () => Response
+  /** 覆盖退避基数（毫秒）。默认 1 让失败分支不排重试定时器；测冷却窗口时要放大。 */
+  retryDelay?: number
 }): Promise<UploadHarness> {
   const requests: string[] = []
   // Bun 的 typeof fetch 还带一个 preconnect 方法，所以桩函数用 Object.assign 补齐
@@ -159,7 +161,7 @@ async function createUploader(input: {
   }
   const uploader = new MagpieAnalyticsUploader(
     // maxRetries=0：失败分支不排重试定时器，测试也不必等退避延时。
-    { batchSize: 10, flushInterval: 3_600_000, maxQueueSize: 100, maxRetries: 0, retryDelay: 1 },
+    { batchSize: 10, flushInterval: 3_600_000, maxQueueSize: 100, maxRetries: 0, retryDelay: input.retryDelay ?? 1 },
     dependencies,
   )
   await uploader.enable()
@@ -219,6 +221,25 @@ describe("magpie uploader consent gate", () => {
     expect(requests).toHaveLength(0)
     expect(await getPendingEvents()).toHaveLength(0)
     expect(await readLog()).toContain("Magpie collection disabled (consent declined); cleared 2 pending event(s)")
+  })
+
+  test("logout-style disable keeps the queue on disk for the next session", async () => {
+    await using tmp = await tmpdir()
+    Global.Path.data = tmp.path
+    await enqueuePendingEvent(magpieEvent())
+    await enqueuePendingEvent(magpieEvent({ sessionid: "session-2" }))
+    await enqueuePendingEvent(magpieEvent({ sessionid: "session-3" }))
+
+    const { uploader, requests } = await createUploader({ consent: async () => "granted" })
+    await uploader.disable("logout")
+
+    // 登出不丢数据：事件留在磁盘上，等下一次登录后按当时的同意状态处理。
+    expect(await uploader.flush()).toEqual({ success: true })
+    expect(requests).toHaveLength(0)
+    expect(await getPendingEvents()).toHaveLength(3)
+    const log = await readLog()
+    expect(log).toContain("Magpie collection paused (logout); 3 pending event(s) retained")
+    expect(log).not.toContain("cleared")
   })
 
   test("uploads and acks the batch when consent is granted", async () => {
@@ -361,4 +382,66 @@ describe("magpie uploader unreadable payloads", () => {
     const log = await readLog()
     expect(log.split("Magpie skipped 1 unreadable pending event(s)").length - 1).toBe(1)
   })
+})
+
+/**
+ * 现网在业务失败时仍返回 HTTP 200，把错误码放在 body 里（配额超限 code=500、
+ * 鉴权 errorCode=5002）。只看 response.ok 会把整批事件当成功 ack 掉并删除，
+ * 数据静默丢失；这里钉住「200 + 业务失败 → 保留队列」的契约。
+ */
+describe("magpie uploader business rejection", () => {
+  test("keeps the queue when an HTTP 200 body reports a business failure", async () => {
+    await using tmp = await tmpdir()
+    Global.Path.data = tmp.path
+    await enqueuePendingEvent(magpieEvent())
+
+    const { uploader } = await createUploader({
+      consent: async () => "granted",
+      respond: () =>
+        new Response(JSON.stringify({ code: 500, message: "Upload count exceeds the limit!" }), { status: 200 }),
+    })
+    const result = await uploader.flush()
+
+    expect(result).toEqual({ success: false, error: "Rejected: code=500" })
+    expect(await getPendingEvents()).toHaveLength(1)
+    const log = await readLog()
+    expect(log).toContain("Magpie upload rejected: code=500 (Upload count exceeds the limit!), 1 event(s) retained")
+    expect(log).not.toContain("Magpie upload succeeded")
+  })
+
+  test("acks the queue when the body reports success", async () => {
+    await using tmp = await tmpdir()
+    Global.Path.data = tmp.path
+    await enqueuePendingEvent(magpieEvent())
+
+    const { uploader } = await createUploader({
+      consent: async () => "granted",
+      respond: () => new Response(JSON.stringify({ code: 200, message: "success" }), { status: 200 }),
+    })
+    const result = await uploader.flush()
+
+    expect(result).toEqual({ success: true })
+    expect(await getPendingEvents()).toHaveLength(0)
+    expect(await readLog()).toContain("Magpie upload succeeded: HTTP 200, 1 event(s)")
+  })
+})
+
+test("a business rejection starts a cooldown instead of an immediate retry storm", async () => {
+  await using tmp = await tmpdir()
+  Global.Path.data = tmp.path
+  await enqueuePendingEvent(magpieEvent())
+
+  const { uploader, requests } = await createUploader({
+    consent: async () => "granted",
+    // 冷却窗口按退避基数增长：这里放大到 60s，避免 1ms 基数让第二次 flush 恰好越过窗口。
+    retryDelay: 60_000,
+    respond: () => new Response(JSON.stringify({ code: 500, message: "Upload count exceeds the limit!" }), { status: 200 }),
+  })
+
+  expect((await uploader.flush()).success).toBe(false)
+  // 冷却窗口内的第二次 flush 必须直接跳过：服务端按上传次数限流，1s/2s/4s/8s/16s
+  // 的即时重试 + 30s 周期会把配额窗口整个耗掉。
+  expect(await uploader.flush()).toEqual({ success: true, deferred: true })
+  expect(requests).toHaveLength(1)
+  expect(await getPendingEvents()).toHaveLength(1)
 })

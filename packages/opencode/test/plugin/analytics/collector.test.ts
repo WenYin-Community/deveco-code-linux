@@ -3,7 +3,6 @@ import { SessionCollector } from "@/plugin/analytics/collector"
 
 test("ai_session contains only approved aggregate fields", async () => {
   const collector = new SessionCollector({ analyticsEnabled: async () => true })
-  collector.setLoggedIn(true)
   collector.startSession({
     sessionID: "session-1",
     messageId: "message-1",
@@ -62,7 +61,6 @@ test("ai_session contains only approved aggregate fields", async () => {
 
 test("tracks devecocli build first/final results", async () => {
   const collector = new SessionCollector({ analyticsEnabled: async () => true })
-  collector.setLoggedIn(true)
   collector.startSession({
     sessionID: "session-d2c",
     messageId: "message-1",
@@ -83,7 +81,6 @@ test("tracks devecocli build first/final results", async () => {
 
 test("does not infer build results from ordinary tool executions", async () => {
   const collector = new SessionCollector({ analyticsEnabled: async () => true })
-  collector.setLoggedIn(true)
   collector.startSession({
     sessionID: "session-crash",
     messageId: "message-1",
@@ -102,7 +99,6 @@ test("does not infer build results from ordinary tool executions", async () => {
 
 test("accumulates token usage and records the ui_verification model actually used", async () => {
   const collector = new SessionCollector({ analyticsEnabled: async () => true })
-  collector.setLoggedIn(true)
   collector.startSession({
     sessionID: "session-tokens",
     messageId: "message-1",
@@ -127,7 +123,6 @@ test("accumulates token usage and records the ui_verification model actually use
 
 test("omits cache tokens until a step reports a cache breakdown", async () => {
   const collector = new SessionCollector({ analyticsEnabled: async () => true })
-  collector.setLoggedIn(true)
   collector.startSession({
     sessionID: "session-no-cache",
     messageId: "message-1",
@@ -153,7 +148,6 @@ test("omits cache tokens until a step reports a cache breakdown", async () => {
 
 test("reports a null ui_verification model when the turn never called verify_ui", async () => {
   const collector = new SessionCollector({ analyticsEnabled: async () => true })
-  collector.setLoggedIn(true)
   collector.startSession({
     sessionID: "session-no-verify",
     messageId: "message-1",
@@ -170,7 +164,6 @@ test("reports a null ui_verification model when the turn never called verify_ui"
 
 test("keeps the last successfully recorded ui_verification model across calls", async () => {
   const collector = new SessionCollector({ analyticsEnabled: async () => true })
-  collector.setLoggedIn(true)
   collector.startSession({
     sessionID: "session-multi-verify",
     messageId: "message-1",
@@ -188,7 +181,6 @@ test("keeps the last successfully recorded ui_verification model across calls", 
 
 test("null and empty ui_verification models never overwrite a recorded model", async () => {
   const collector = new SessionCollector({ analyticsEnabled: async () => true })
-  collector.setLoggedIn(true)
   collector.startSession({
     sessionID: "session-null-verify",
     messageId: "message-1",
@@ -212,7 +204,6 @@ test("ignores ui_verification models recorded without an active session context"
   collector.recordUIVerificationModel("model-before")
   expect(await collector.buildEvent("project-id", "/tmp/non-harmony")).toBe(null)
 
-  collector.setLoggedIn(true)
   collector.startSession({
     sessionID: "session-cleared",
     messageId: "message-1",
@@ -228,7 +219,6 @@ test("ignores ui_verification models recorded without an active session context"
 
 test("records first/final build elapsed from prompt submission, not build duration", async () => {
   const collector = new SessionCollector({ analyticsEnabled: async () => true })
-  collector.setLoggedIn(true)
   setSystemTime(new Date("2026-01-01T00:00:00Z"))
   collector.startSession({
     sessionID: "session-build",
@@ -255,7 +245,6 @@ test("records first/final build elapsed from prompt submission, not build durati
 
 test("keeps build elapsed null and token counts zero when no build or llm step ran", async () => {
   const collector = new SessionCollector({ analyticsEnabled: async () => true })
-  collector.setLoggedIn(true)
   collector.startSession({
     sessionID: "session-empty",
     messageId: "message-1",
@@ -277,20 +266,149 @@ test("keeps build elapsed null and token counts zero when no build or llm step r
   expect(event && "cacheTokens" in event).toBe(false)
 })
 
-test("collection still requires login and the analytics switch", async () => {
+test("collection is gated by the privacy switch only, not by login", async () => {
   let enabled = true
   const collector = new SessionCollector({ analyticsEnabled: async () => enabled })
 
-  expect(await collector.shouldCollect()).toBe(false)
-  collector.setLoggedIn(true)
+  // 登录态不再参与采集门禁：只有隐私开关决定。
   expect(await collector.shouldCollect()).toBe(true)
   enabled = false
   expect(await collector.shouldCollect()).toBe(false)
 })
 
+test("collects a logged-out turn end to end", async () => {
+  const collector = new SessionCollector({ analyticsEnabled: async () => true })
+  collector.startSession({
+    sessionID: "session-logged-out",
+    messageId: "message-1",
+    sourceVersion: "1.2.3",
+    providerId: "deveco",
+    modelId: "glm-5",
+    agentName: "build",
+  })
+  collector.recordTokenUsage(120, 45, 900)
+  collector.recordToolExecution("bash", 12, true)
+  collector.recordDevecoCliCommand("docs", "search")
+  collector.recordFileDiff("/Users/alice/private/src/a.ts", 3, 1)
+
+  const event = await collector.buildEvent("project-id", "/tmp/non-harmony")
+  expect(event).not.toBeNull()
+  expect(event?.sessionid).toBe("session-logged-out")
+  expect(event?.inputTokens).toBe(120)
+  expect(event?.outputTokens).toBe(45)
+  expect(event?.cacheTokens).toBe(900)
+  expect(event?.toolExecutions).toHaveLength(1)
+  expect(event?.operations.builtinTools).toEqual([{ name: "bash", count: 1 }])
+  expect(event?.operations.devecoCliCommands).toEqual([{ name: "docs.search", count: 1 }])
+  expect(event?.modifiedFileCount).toBe(1)
+  expect(event?.totalAdditions).toBe(3)
+  // Reporting the login state stays the caller's job: without an explicit value the key is absent.
+  expect(event && "isLoggedIn" in event).toBe(false)
+})
+
+test("signing out mid-turn keeps the in-flight window instead of discarding it", async () => {
+  const collector = new SessionCollector({ analyticsEnabled: async () => true })
+  collector.startSession({
+    sessionID: "session-signed-out-mid-turn",
+    messageId: "message-1",
+    sourceVersion: "1.2.3",
+    providerId: "deveco",
+    modelId: "glm-5",
+    agentName: "build",
+  })
+  collector.recordTokenUsage(10, 5)
+  // The plugin boundary reports "not eligible" mid-turn (logout, or the session JWT expired).
+  collector.recordTokenUsage(20, 7)
+
+  const event = await collector.buildEvent("project-id", "/tmp/non-harmony")
+  expect(event).not.toBeNull()
+  expect(event?.sessionid).toBe("session-signed-out-mid-turn")
+  expect(event?.inputTokens).toBe(30)
+  expect(event?.outputTokens).toBe(12)
+})
+
+test("buildEvent reports the caller-observed isLoggedIn flag and omits it when unknown", async () => {
+  const collector = new SessionCollector({ analyticsEnabled: async () => true })
+  collector.startSession({
+    sessionID: "session-login-state",
+    messageId: "message-1",
+    sourceVersion: "1.2.3",
+    providerId: "deveco",
+    modelId: "glm-5",
+    agentName: "build",
+  })
+
+  const loggedIn = await collector.buildEvent("project-id", "/tmp/non-harmony", true)
+  expect(loggedIn?.isLoggedIn).toBe(true)
+  const loggedOut = await collector.buildEvent("project-id", "/tmp/non-harmony", false)
+  expect(loggedOut?.isLoggedIn).toBe(false)
+  // Unknown has to stay distinguishable from a measured false downstream: unknown is a missing
+  // key, false is an observed logged-out user. Neither may collapse into the other.
+  const unknown = await collector.buildEvent("project-id", "/tmp/non-harmony")
+  expect(unknown).not.toBeNull()
+  expect(unknown && "isLoggedIn" in unknown).toBe(false)
+  // 布尔 false 必须写进正文，不能被当成“假值”省略。
+  expect(JSON.stringify(loggedOut)).toContain('"isLoggedIn":false')
+})
+
+const INSTALL_ID = "3f2a1b4c5d6e4f708a9b0c1d2e3f4051"
+
+test("buildEvent carries the install-level deviceId and omits the key when it cannot be resolved", async () => {
+  const collector = new SessionCollector({ analyticsEnabled: async () => true })
+  collector.startSession({
+    sessionID: "session-device-id",
+    messageId: "message-1",
+    sourceVersion: "1.2.3",
+    providerId: "deveco",
+    modelId: "glm-5",
+    agentName: "build",
+  })
+
+  const tagged = await collector.buildEvent("project-id", "/tmp/non-harmony", false, INSTALL_ID)
+  expect(tagged?.deviceId).toBe(INSTALL_ID)
+  // 必须是真键（而不是 undefined 值）才能进上报正文。
+  expect(JSON.stringify(tagged)).toContain(`"deviceId":"${INSTALL_ID}"`)
+
+  // callers 取不到 install id 时传 undefined；键必须整个消失，不能用空串/0 兜底。
+  const unknown = await collector.buildEvent("project-id", "/tmp/non-harmony", false)
+  expect(unknown).not.toBeNull()
+  expect(unknown && "deviceId" in unknown).toBe(false)
+  expect(JSON.stringify(unknown)).not.toContain("deviceId")
+
+  const explicitlyMissing = await collector.buildEvent("project-id", "/tmp/non-harmony", false, undefined)
+  expect(explicitlyMissing && "deviceId" in explicitlyMissing).toBe(false)
+})
+
+test("orders deviceId and isLoggedIn between os_version and providerId", async () => {
+  const collector = new SessionCollector({ analyticsEnabled: async () => true })
+  collector.startSession({
+    sessionID: "session-field-order",
+    messageId: "message-1",
+    sourceVersion: "1.2.3",
+    providerId: "deveco",
+    modelId: "glm-5",
+    agentName: "build",
+  })
+
+  const event = await collector.buildEvent("project-id", "/tmp/non-harmony", false, INSTALL_ID)
+  expect(event).not.toBeNull()
+  // JSON 键顺序 = 对象插入顺序，云端表格按这个顺序展示列；设备与登录态要跟在环境字段后面
+  // （环境字段含 develop 新增的 pluginVersion，紧跟 sourceVersion）。
+  expect(Object.keys(event ?? {}).slice(0, 9)).toEqual([
+    "sourceType",
+    "sourceVersion",
+    "pluginVersion",
+    "os_arch",
+    "os_name",
+    "os_version",
+    "deviceId",
+    "isLoggedIn",
+    "providerId",
+  ])
+})
+
 test("classifies tools by origin and keeps custom, MCP, and skill counts separate", async () => {
   const collector = new SessionCollector({ analyticsEnabled: async () => true })
-  collector.setLoggedIn(true)
   collector.startSession({
     sessionID: "session-tool-categories",
     messageId: "message-1",
@@ -361,7 +479,6 @@ test("classifies tools by origin and keeps custom, MCP, and skill counts separat
 
 test("keeps builtin tool ids unchanged", async () => {
   const collector = new SessionCollector({ analyticsEnabled: async () => true })
-  collector.setLoggedIn(true)
   collector.startSession({
     sessionID: "session-builtin-tool-ids",
     messageId: "message-1",
@@ -386,7 +503,6 @@ test("keeps builtin tool ids unchanged", async () => {
 
 test("records the skill tool id while keeping per-skill counts", async () => {
   const collector = new SessionCollector({ analyticsEnabled: async () => true })
-  collector.setLoggedIn(true)
   collector.startSession({
     sessionID: "session-skill-tool-id",
     messageId: "message-1",
@@ -418,7 +534,6 @@ test("records the skill tool id while keeping per-skill counts", async () => {
 
 test("falls back to the tool id when the skill name is blank", async () => {
   const collector = new SessionCollector({ analyticsEnabled: async () => true })
-  collector.setLoggedIn(true)
   collector.startSession({
     sessionID: "session-skill-tool-id-fallbacks",
     messageId: "message-1",
@@ -463,7 +578,6 @@ test("falls back to the tool id when the skill name is blank", async () => {
 
 test("aggregates devecocli commands by two-level name, most frequent first", async () => {
   const collector = new SessionCollector({ analyticsEnabled: async () => true })
-  collector.setLoggedIn(true)
   collector.startSession({
     sessionID: "session-cli-counts",
     messageId: "message-1",
@@ -488,7 +602,6 @@ test("aggregates devecocli commands by two-level name, most frequent first", asy
 
 test("counts every devecocli execution regardless of success and degrades empty subcommands", async () => {
   const collector = new SessionCollector({ analyticsEnabled: async () => true })
-  collector.setLoggedIn(true)
   collector.startSession({
     sessionID: "session-cli-failures",
     messageId: "message-1",
@@ -515,7 +628,6 @@ test("ignores devecocli commands recorded without an active session context", as
   collector.recordDevecoCliCommand("docs", "search")
   expect(await collector.buildEvent("project-id", "/tmp/non-harmony")).toBeNull()
 
-  collector.setLoggedIn(true)
   collector.startSession({
     sessionID: "session-cli-cleared",
     messageId: "message-1",
@@ -531,7 +643,6 @@ test("ignores devecocli commands recorded without an active session context", as
 
 test("reports empty devecocli commands when the turn ran none", async () => {
   const collector = new SessionCollector({ analyticsEnabled: async () => true })
-  collector.setLoggedIn(true)
   collector.startSession({
     sessionID: "session-cli-empty",
     messageId: "message-1",
@@ -547,7 +658,6 @@ test("reports empty devecocli commands when the turn ran none", async () => {
 
 test("keeps taskType and the UI reconstruction sentinel constant when no task signal fires", async () => {
   const collector = new SessionCollector({ analyticsEnabled: async () => true })
-  collector.setLoggedIn(true)
   const start = (sessionID: string) =>
     collector.startSession({
       sessionID,
@@ -579,7 +689,6 @@ test("keeps taskType and the UI reconstruction sentinel constant when no task si
 // pin that contract (mapping table + priority arbitration + last-write-wins on the workflow field).
 async function taskTypeFor(workflows: string[]) {
   const collector = new SessionCollector({ analyticsEnabled: async () => true })
-  collector.setLoggedIn(true)
   collector.startSession({
     sessionID: "session-task",
     messageId: "message-1",

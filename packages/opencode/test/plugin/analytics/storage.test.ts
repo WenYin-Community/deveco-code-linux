@@ -145,20 +145,46 @@ const FULL_ATTRIBUTION_KEYS = [
 test("schema upgrades discard old pending events without migration", async () => {
   await using tmp = await tmpdir()
   Global.Path.data = tmp.path
+  // 信封（uid / userid / pendingEvents / lastFlush）与事件本身都合法，只有 schemaVersion 是旧值：
+  // 这样 loadStorage 才会真正命中版本检查，而不是因为信封形状不对才返回空队列。
+  await stageEncryptedStorage(tmp.path, [event()], ANALYTICS_ACTION.AI_SESSION, ANALYTICS_SCHEMA_VERSION - 1)
+
+  // 两条读路径（loadStorage / parseStorage）必须给出同一个结论：版本不一致时整个队列按空处理。
+  const storage = await loadStorage()
+  expect(storage.schemaVersion).toBe(ANALYTICS_SCHEMA_VERSION)
+  expect(storage.pendingEvents).toEqual([])
+  // 读完即落盘，不能等下一次写入：直接读文件，解密后已是当前版本的空队列。
+  const persisted = await readPersistedStorage(tmp.path)
+  expect(persisted.schemaVersion).toBe(ANALYTICS_SCHEMA_VERSION)
+  expect(persisted.pendingEvents).toEqual([])
+
+  expect(await getPendingEvents()).toEqual([])
+  expect(await preparePendingBatch(10)).toEqual([])
+})
+
+// 旧版本的明文队列文件同样在第一次读取时就被丢弃，并换成加密的空队列，不会以明文继续留在磁盘上。
+test("schema upgrades replace a legacy plaintext queue with an encrypted empty one on read", async () => {
+  await using tmp = await tmpdir()
+  Global.Path.data = tmp.path
   const file = path.join(tmp.path, "analytics", "analytics.json")
   await fs.mkdir(path.dirname(file), { recursive: true })
   await fs.writeFile(
     file,
     JSON.stringify({
+      uid: "storage-uid",
+      userid: "unknown",
       schemaVersion: ANALYTICS_SCHEMA_VERSION - 1,
-      pendingEvents: [{ query: "private prompt", answer: "private answer" }],
+      pendingEvents: [{ action: ANALYTICS_ACTION.AI_SESSION, event: event(), uid: "uid-0", queueId: "queue-0", sealed: false }],
       lastFlush: 1,
     }),
   )
 
-  const storage = await loadStorage()
-  expect(storage.schemaVersion).toBe(ANALYTICS_SCHEMA_VERSION)
-  expect(storage.pendingEvents).toEqual([])
+  expect((await loadStorage()).pendingEvents).toEqual([])
+  expect(LocalCrypto.isEncryptedBlob(JSON.parse(await fs.readFile(file, "utf8")))).toBe(true)
+  expect(await readPersistedStorage(tmp.path)).toMatchObject({
+    schemaVersion: ANALYTICS_SCHEMA_VERSION,
+    pendingEvents: [],
+  })
 })
 
 test("each queued ai_session receives a distinct local uid", async () => {
@@ -739,6 +765,8 @@ async function stageEncryptedStorage(
   root: string,
   events: unknown[],
   action: AnalyticsAction = ANALYTICS_ACTION.AI_SESSION,
+  // 默认写当前版本；传旧版本用来造「版本不一致」的队列文件。
+  schemaVersion: number = ANALYTICS_SCHEMA_VERSION,
 ) {
   const file = path.join(root, "analytics", "analytics.json")
   await fs.mkdir(path.dirname(file), { recursive: true })
@@ -747,7 +775,10 @@ async function stageEncryptedStorage(
     JSON.stringify(
       LocalCrypto.encryptForLocalStorage(
         JSON.stringify({
-          schemaVersion: ANALYTICS_SCHEMA_VERSION,
+          // uid/userid 与真实队列文件一致：getPendingEvents 走的读路径要求这个信封形状。
+          uid: "storage-uid",
+          userid: "unknown",
+          schemaVersion,
           pendingEvents: events.map((event, index) => ({
             action,
             event,
@@ -1024,7 +1055,8 @@ test("plugin inventory queue rejects forbidden fields, malformed entries and bad
       { ...valid, timestamp: 1762750800000 },
       { ...valid, projectId: "550e8400-e29b-41d4-a716-446655440000" },
       { ...valid, errorBrief: "boom" },
-      { ...valid, isLoggedIn: true },
+      // isLoggedIn / deviceId 不再是禁用字段：它们是可选的登录态标记，但类型必须严格。
+      { ...valid, isLoggedIn: "true" },
       { ...valid, deviceId: "device-1" },
       withoutPlugins,
       withoutNpmCount,
@@ -1298,4 +1330,305 @@ describe("analytics event dump (storage)", () => {
     const records = await readDumpRecords(tmp.path)
     expect(records.filter((record) => record.phase === "drop-on-read")).toEqual([])
   })
+})
+
+test("isLoggedIn is optional on ai_session events and validated when present", async () => {
+  await using tmp = await tmpdir()
+  Global.Path.data = tmp.path
+
+  // 旧版本事件没有这个键；未登录事件写的是布尔 false，两种形状都要能入队并通过载入校验。
+  await enqueuePendingEvent({ action: ANALYTICS_ACTION.AI_SESSION, event: event() })
+  await enqueuePendingEvent({ action: ANALYTICS_ACTION.AI_SESSION, event: { ...event(), isLoggedIn: true } })
+  // 非布尔一律判非法：字符串 "true"、数字 1、null 都不能冒充布尔（null 也不许当「未知」兜底）。
+  for (const isLoggedIn of ["true", 1, null]) {
+    await enqueuePendingEvent({
+      action: ANALYTICS_ACTION.AI_SESSION,
+      event: { ...event(), isLoggedIn } as unknown as AiSessionEvent,
+    })
+  }
+  // 再入队一条合法事件，触发写盘路径的过滤（解析 → 校验 → 回写）。
+  await enqueuePendingEvent({ action: ANALYTICS_ACTION.AI_SESSION, event: { ...event(), isLoggedIn: false } })
+
+  // 走上传器的真实读路径（逐条校验），而不是不校验的 getPendingEvents。
+  const pending = await preparePendingBatch(10)
+  expect(pending).toHaveLength(3)
+  expect(pending[0]?.event).not.toHaveProperty("isLoggedIn")
+  expect((pending[1]?.event as AiSessionEvent).isLoggedIn).toBe(true)
+  expect((pending[2]?.event as AiSessionEvent).isLoggedIn).toBe(false)
+})
+
+test("isLoggedIn is optional on attribution events and validated when present", async () => {
+  await using tmp = await tmpdir()
+  Global.Path.data = tmp.path
+
+  await enqueuePendingEvent({ action: ANALYTICS_ACTION.AI_CODE_ATTRIBUTION, event: attributionEvent() })
+  // 非布尔取值必须被判非法，在下一次写盘时被过滤掉。
+  for (const isLoggedIn of ["true", 1, null]) {
+    await enqueuePendingEvent({
+      action: ANALYTICS_ACTION.AI_CODE_ATTRIBUTION,
+      event: { ...attributionEvent(), isLoggedIn } as unknown as DevEcoCodeAttributionEvent,
+    })
+  }
+  await enqueuePendingEvent({
+    action: ANALYTICS_ACTION.AI_CODE_ATTRIBUTION,
+    event: { ...attributionEvent(), isLoggedIn: false },
+  })
+
+  // 走上传器的真实读路径（逐条校验），而不是不校验的 getPendingEvents。
+  const pending = await preparePendingBatch(10)
+  expect(pending).toHaveLength(2)
+  expect(pending[0]?.event).not.toHaveProperty("isLoggedIn")
+  expect((pending[1]?.event as DevEcoCodeAttributionEvent).isLoggedIn).toBe(false)
+})
+
+// 直接读盘，验证迁移后的形状真的落到了磁盘（而不是只在内存里改过）。
+async function readPersistedEvents(root: string) {
+  const persisted = JSON.parse(await fs.readFile(path.join(root, "analytics", "analytics.json"), "utf8"))
+  const plain = LocalCrypto.isEncryptedBlob(persisted)
+    ? JSON.parse(LocalCrypto.decryptForLocalStorage(persisted))
+    : persisted
+  return plain.pendingEvents as Array<{ event: Record<string, unknown> }>
+}
+
+// 直接读盘并解密，返回整个 storage（含信封与 schemaVersion）：用来断言读取路径落盘后的版本。
+async function readPersistedStorage(root: string) {
+  const persisted = JSON.parse(await fs.readFile(path.join(root, "analytics", "analytics.json"), "utf8"))
+  return LocalCrypto.isEncryptedBlob(persisted) ? JSON.parse(LocalCrypto.decryptForLocalStorage(persisted)) : persisted
+}
+
+test("unknown legacy loginState values stay unobserved instead of becoming false", async () => {
+  await using tmp = await tmpdir()
+  Global.Path.data = tmp.path
+  // 只有 "logged-in"/"logged-out" 是可等价迁移的取值。其余（"unknown"、布尔、大写）必须
+  // 删掉旧键后保持缺键：伪造成 isLoggedIn:false 等于把"未观测"写成"实测未登录"。
+  await stageEncryptedStorage(tmp.path, [
+    { ...event(), loginState: "unknown" },
+    { ...event(), loginState: true },
+    { ...event(), loginState: "LOGGED-IN" },
+  ])
+
+  const pending = await preparePendingBatch(10)
+  expect(pending).toHaveLength(3)
+  for (const item of pending) {
+    expect(item.event).not.toHaveProperty("loginState")
+    expect(item.event).not.toHaveProperty("isLoggedIn")
+  }
+})
+
+test("loading an old ai_session event migrates loginState to isLoggedIn", async () => {
+  await using tmp = await tmpdir()
+  Global.Path.data = tmp.path
+  // 旧队列事件的形状：字符串 loginState、没有 isLoggedIn。schema version 不变，所以既不能清队列，
+  // 也必须在读取时把字段迁成新口径（布尔），否则云端会收到两种格式。
+  await stageEncryptedStorage(tmp.path, [{ ...event(), loginState: "logged-in" }])
+
+  const pending = await preparePendingBatch(10)
+  expect(pending.map((item) => item.queueId)).toEqual(["queue-0"])
+  if (pending[0]?.action === ANALYTICS_ACTION.AI_SESSION) {
+    expect(pending[0].event).toMatchObject({ isLoggedIn: true })
+    expect(pending[0].event).not.toHaveProperty("loginState")
+  }
+  // 迁移结果要回写磁盘：再直接读文件时只剩布尔键，旧字符串键消失。
+  const [persisted] = await readPersistedEvents(tmp.path)
+  expect(persisted?.event.isLoggedIn).toBe(true)
+  expect(persisted?.event).not.toHaveProperty("loginState")
+})
+
+test("loading an old attribution event migrates loginState to isLoggedIn", async () => {
+  await using tmp = await tmpdir()
+  Global.Path.data = tmp.path
+  // getPendingEvents 走的是另一条读路径，也必须迁移：否则上传器计数/读取到的仍是旧形状。
+  await stageEncryptedStorage(
+    tmp.path,
+    [{ ...attributionEvent(), loginState: "logged-out" }],
+    ANALYTICS_ACTION.AI_CODE_ATTRIBUTION,
+  )
+
+  const pending = await getPendingEvents()
+  expect(pending.map((item) => item.queueId)).toEqual(["queue-0"])
+  expect((pending[0]?.event as DevEcoCodeAttributionEvent).isLoggedIn).toBe(false)
+  expect(pending[0]?.event).not.toHaveProperty("loginState")
+
+  const [persisted] = await readPersistedEvents(tmp.path)
+  expect(persisted?.event.isLoggedIn).toBe(false)
+  expect(persisted?.event).not.toHaveProperty("loginState")
+})
+
+test("loading an old slash event migrates loginState to isLoggedIn", async () => {
+  await using tmp = await tmpdir()
+  Global.Path.data = tmp.path
+  // 斜杠事件的精确键集只放行 isLoggedIn、不放行 loginState：迁移必须发生在校验之前，
+  // 否则旧事件会被判非法，整条从队列里消失。
+  await stageEncryptedStorage(
+    tmp.path,
+    [{ ...slashCommandEvent(), loginState: "logged-out" }],
+    ANALYTICS_ACTION.SLASH_COMMAND,
+  )
+
+  const pending = await preparePendingBatch(10)
+  expect(pending).toHaveLength(1)
+  expect(pending[0]?.event).toMatchObject({ isLoggedIn: false })
+  expect(pending[0]?.event).not.toHaveProperty("loginState")
+})
+
+// 钉的是「迁移不会被并发的读-改-写覆盖」：getPendingEvents 发现旧键后若直接保存刚读到的快照，
+// 就会用只含旧事件的副本覆盖 enqueuePendingEvent 同一时刻写入的新事件；它必须在锁内重新读取再迁移。
+test("loginState migration is not clobbered by a concurrent enqueue", async () => {
+  await using tmp = await tmpdir()
+  Global.Path.data = tmp.path
+  await stageEncryptedStorage(tmp.path, [{ ...event(), loginState: "logged-in" }])
+
+  await Promise.all([
+    getPendingEvents(),
+    enqueuePendingEvent({ action: ANALYTICS_ACTION.AI_SESSION, event: { ...event(), messageId: "message-enqueued" } }),
+  ])
+
+  // 直接读盘看落盘结果：两条都在（新事件靠 messageId 认出来），旧事件那条已迁移。
+  // 不能只看 preparePendingBatch 的返回值——它读取时自己也会迁移，证明不了迁移已经落盘。
+  const persisted = await readPersistedEvents(tmp.path)
+  expect(persisted.map((item) => item.event.messageId)).toEqual([event().messageId, "message-enqueued"])
+  expect(persisted[0]?.event.isLoggedIn).toBe(true)
+  expect(persisted[0]?.event).not.toHaveProperty("loginState")
+
+  // 上传器的真实读路径读出来与磁盘一致。
+  const pending = await preparePendingBatch(10)
+  expect(pending).toHaveLength(2)
+  expect(pending[0]?.event).toMatchObject({ messageId: event().messageId, isLoggedIn: true })
+  expect(pending[0]?.event).not.toHaveProperty("loginState")
+  expect(pending[1]?.event).toMatchObject({ messageId: "message-enqueued" })
+  expect(pending[1]?.event).not.toHaveProperty("loginState")
+})
+
+// install id 去连字符后的规范形态：32 位小写 hex。
+const DEVICE_ID = "3f2a1b4c5d6e4f708a9b0c1d2e3f4051"
+const OTHER_DEVICE_ID = "0123456789abcdef0123456789abcdef"
+
+test("deviceId is optional on ai_session events and validated when present", async () => {
+  await using tmp = await tmpdir()
+  Global.Path.data = tmp.path
+
+  // 旧版本事件没有这个键；采集不到 install id 的新事件同样缺键。
+  await enqueuePendingEvent({ action: ANALYTICS_ACTION.AI_SESSION, event: event() })
+  await enqueuePendingEvent({ action: ANALYTICS_ACTION.AI_SESSION, event: { ...event(), deviceId: DEVICE_ID } })
+  // 非规范形态一律判非法：大写 hex、长度不对、带连字符的 UUID、空串、非字符串。
+  for (const deviceId of [
+    DEVICE_ID.toUpperCase(),
+    DEVICE_ID.slice(0, 31),
+    `${DEVICE_ID}0`,
+    "3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4051",
+    "",
+    0,
+  ]) {
+    await enqueuePendingEvent({
+      action: ANALYTICS_ACTION.AI_SESSION,
+      event: { ...event(), deviceId } as unknown as AiSessionEvent,
+    })
+  }
+  // 再入队一条合法事件，触发写盘路径的过滤（解析 → 校验 → 回写）。
+  await enqueuePendingEvent({
+    action: ANALYTICS_ACTION.AI_SESSION,
+    event: { ...event(), deviceId: OTHER_DEVICE_ID },
+  })
+
+  // 走上传器的真实读路径（逐条校验），而不是不校验的 getPendingEvents。
+  const pending = await preparePendingBatch(10)
+  expect(pending).toHaveLength(3)
+  expect(pending[0]?.event).not.toHaveProperty("deviceId")
+  expect((pending[1]?.event as AiSessionEvent).deviceId).toBe(DEVICE_ID)
+  // round-trip：入队 → 加密落盘 → 读出，值原样保留。
+  expect((pending[2]?.event as AiSessionEvent).deviceId).toBe(OTHER_DEVICE_ID)
+})
+
+test("deviceId is optional on attribution events and validated when present", async () => {
+  await using tmp = await tmpdir()
+  Global.Path.data = tmp.path
+
+  await enqueuePendingEvent({ action: ANALYTICS_ACTION.AI_CODE_ATTRIBUTION, event: attributionEvent() })
+  // 非字符串与非法格式都要在下一次写盘时被过滤掉。
+  await enqueuePendingEvent({
+    action: ANALYTICS_ACTION.AI_CODE_ATTRIBUTION,
+    event: { ...attributionEvent(), deviceId: 42 } as unknown as DevEcoCodeAttributionEvent,
+  })
+  await enqueuePendingEvent({
+    action: ANALYTICS_ACTION.AI_CODE_ATTRIBUTION,
+    event: { ...attributionEvent(), deviceId: DEVICE_ID.toUpperCase() } as unknown as DevEcoCodeAttributionEvent,
+  })
+  await enqueuePendingEvent({
+    action: ANALYTICS_ACTION.AI_CODE_ATTRIBUTION,
+    event: { ...attributionEvent(), deviceId: DEVICE_ID },
+  })
+
+  // 走上传器的真实读路径（逐条校验），而不是不校验的 getPendingEvents。
+  const pending = await preparePendingBatch(10)
+  expect(pending).toHaveLength(2)
+  expect(pending[0]?.event).not.toHaveProperty("deviceId")
+  expect((pending[1]?.event as DevEcoCodeAttributionEvent).deviceId).toBe(DEVICE_ID)
+})
+
+// 未登录也采集之后，斜杠命令也要带登录态标记，否则云端无法分段；
+// 键集是精确校验，必须显式放行这两个可选键。
+test("slash events carry optional login markers", async () => {
+  await using tmp = await tmpdir()
+  Global.Path.data = tmp.path
+
+  await enqueuePendingEvent({
+    action: ANALYTICS_ACTION.SLASH_COMMAND,
+    event: { ...slashCommandEvent(), isLoggedIn: false, deviceId: DEVICE_ID },
+  })
+  await enqueuePendingEvent({
+    action: ANALYTICS_ACTION.SLASH_COMMAND,
+    event: { ...slashCommandEvent(), isLoggedIn: true },
+  })
+  // 旧事件没有这两个键，必须继续合法。
+  await enqueuePendingEvent({ action: ANALYTICS_ACTION.SLASH_COMMAND, event: slashCommandEvent() })
+
+  const pending = await preparePendingBatch(10)
+  expect(pending).toHaveLength(3)
+  expect(pending[0]?.event).toMatchObject({ isLoggedIn: false, deviceId: DEVICE_ID })
+  expect(pending[1]?.event).toMatchObject({ isLoggedIn: true })
+  expect(pending[1]?.event).not.toHaveProperty("deviceId")
+  expect(pending[2]?.event).not.toHaveProperty("isLoggedIn")
+})
+
+test("slash events reject malformed login markers", async () => {
+  await using tmp = await tmpdir()
+  Global.Path.data = tmp.path
+
+  await enqueuePendingEvent({
+    action: ANALYTICS_ACTION.SLASH_COMMAND,
+    event: { ...slashCommandEvent(), deviceId: DEVICE_ID.toUpperCase() } as DevEcoCodeSlashEvent,
+  })
+  await enqueuePendingEvent({
+    action: ANALYTICS_ACTION.SLASH_COMMAND,
+    event: { ...slashCommandEvent(), isLoggedIn: "false" } as unknown as DevEcoCodeSlashEvent,
+  })
+  // 触发一次写盘过滤。
+  await enqueuePendingEvent({ action: ANALYTICS_ACTION.SLASH_COMMAND, event: slashCommandEvent() })
+
+  const pending = await preparePendingBatch(10)
+  expect(pending).toHaveLength(1)
+  expect(pending[0]?.event).not.toHaveProperty("deviceId")
+})
+
+// 插件清单事件是 develop 后加的采集点，门禁放开后未登录也会上报：登录态标记必须能进队列，
+// 且队列里已有的旧事件（没有这两个键）继续合法。
+test("plugin inventory events carry optional login markers", async () => {
+  await using tmp = await tmpdir()
+  Global.Path.data = tmp.path
+  const base = pluginEvent()
+
+  await enqueuePendingEvent({ action: ANALYTICS_ACTION.DEV_ECO_CODE_PLUGIN, event: base })
+  await enqueuePendingEvent({
+    action: ANALYTICS_ACTION.DEV_ECO_CODE_PLUGIN,
+    event: { ...base, isLoggedIn: false, deviceId: DEVICE_ID },
+  })
+  await enqueuePendingEvent({
+    action: ANALYTICS_ACTION.DEV_ECO_CODE_PLUGIN,
+    event: { ...base, isLoggedIn: "false" } as unknown as DevEcoCodePluginEvent,
+  })
+
+  const pending = await preparePendingBatch(10)
+  expect(pending).toHaveLength(2)
+  expect(pending[0]?.event).not.toHaveProperty("isLoggedIn")
+  expect(pending[1]?.event).toMatchObject({ isLoggedIn: false, deviceId: DEVICE_ID })
 })

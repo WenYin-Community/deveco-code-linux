@@ -225,7 +225,9 @@ export function DialogCollect(props: { triggerType?: string }) {
       toast.show({ message: t('toast.collect_success'), variant: 'success' });
     } catch (e) {
       logError('manual log upload failed', { error: String(e) });
-      setErrorMsg(t('toast.collect_failed'));
+      // 未登录与其它失败分开提示：断网/5xx/包过大时提示"需要登录"会把用户引向重复登录。
+      const needsLogin = e instanceof Error && /no auth token/i.test(e.message);
+      setErrorMsg(t(needsLogin ? 'toast.collect_login_required' : 'toast.collect_failed'));
     } finally {
       setUploading(false);
     }

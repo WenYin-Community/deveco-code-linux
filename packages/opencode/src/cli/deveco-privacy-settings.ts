@@ -2,6 +2,9 @@ import path from "path"
 import { Flock } from "@opencode-ai/core/util/flock"
 import { Global } from "@opencode-ai/core/global"
 import { Filesystem } from "@/util/filesystem"
+// 同一个 analytics_enabled 开关只保留一份读取实现（fail-closed）。采集门禁、上传入队门禁
+// 和这里的导出都必须走它，否则"kv.json 损坏时算开还是算关"会在两个调用点给出相反答案。
+import { readAnalyticsEnabled as readAnalyticsEnabledFromAnalytics } from "@/plugin/analytics/enabled"
 
 export const ANALYTICS_ENABLED_KEY = "analytics_enabled"
 export const TOOL_IMPROVEMENT_ENABLED_KEY = "deveco_tool_improvement_enabled"
@@ -57,7 +60,7 @@ export async function readToolImprovementSetting(state = Global.Path.state): Pro
   }
 }
 
-export const readAnalyticsEnabled = () => readPrivacyBoolean(ANALYTICS_ENABLED_KEY, true)
+export const readAnalyticsEnabled = readAnalyticsEnabledFromAnalytics
 
 /**
  * @deprecated No production caller left — the account-scoped decision lives in

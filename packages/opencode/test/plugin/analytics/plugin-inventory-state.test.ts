@@ -119,6 +119,8 @@ describe("reportPluginInventory", () => {
         directory: ctx.directory,
         worktree: ctx.directory,
         version: "1.2.3",
+        isLoggedIn: async () => false,
+        installId: async () => "3f2a1b4c5d6e4f708a9b0c1d2e3f4051",
         origins: [{ spec: ctx.spec, source: path.join(ctx.directory, "deveco.json"), scope: "local" as const }],
         upload: async (event: DevEcoCodePluginEvent) => {
           uploads.push(event)
@@ -133,12 +135,14 @@ describe("reportPluginInventory", () => {
         [
           "failedCount",
           "installedCount",
+          "isLoggedIn",
           "loadedCount",
           "npmCount",
           "os_arch",
           "os_name",
           "os_version",
           "localCount",
+          "deviceId",
           "pluginCount",
           "pluginVersion",
           "plugins",
@@ -193,6 +197,8 @@ describe("reportPluginInventory", () => {
         directory: ctx.directory,
         worktree: ctx.directory,
         version: "1.2.3",
+        isLoggedIn: async () => false,
+        installId: async () => "3f2a1b4c5d6e4f708a9b0c1d2e3f4051",
         origins: [
           {
             spec: "file://acme-host/plugins/broken.ts",
@@ -229,6 +235,8 @@ describe("reportPluginInventory", () => {
         directory: ctx.directory,
         worktree: ctx.directory,
         version: "1.2.3",
+        isLoggedIn: async () => false,
+        installId: async () => "3f2a1b4c5d6e4f708a9b0c1d2e3f4051",
         origins: [{ spec: ctx.spec, source: path.join(ctx.directory, "deveco.json"), scope: "local" as const }],
         upload: async () => {
           count += 1
@@ -272,6 +280,8 @@ describe("reportPluginInventory", () => {
           directory: ctx.directory,
           worktree: ctx.directory,
           version: "1.2.3",
+        isLoggedIn: async () => false,
+        installId: async () => "3f2a1b4c5d6e4f708a9b0c1d2e3f4051",
           origins: [{ spec, source: path.join(ctx.directory, "deveco.json"), scope: "local" }],
           upload: async () => true,
           now: now + index,
@@ -299,6 +309,8 @@ describe("reportPluginInventory", () => {
         directory: ctx.directory,
         worktree: ctx.directory,
         version: "1.2.3",
+        isLoggedIn: async () => false,
+        installId: async () => "3f2a1b4c5d6e4f708a9b0c1d2e3f4051",
         origins: [{ spec: ctx.spec, source: path.join(ctx.directory, "deveco.json"), scope: "local" }],
         upload: async () => {
           count += 1

@@ -75,6 +75,7 @@
     "collect_no_files": "未找到日志文件",
     "collect_success": "日志上传成功",
     "collect_failed": "日志上传失败",
+    "collect_login_required": "上传日志需要登录华为账号",
     "memory_deleted": "记忆已删除"
   },
   "command": {

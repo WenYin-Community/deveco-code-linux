@@ -10,6 +10,7 @@ import type { AnalyticsSubmission, DevEcoCodeSlashEvent } from "@/plugin/analyti
 import { tmpdir } from "../../fixture/fixture"
 
 const PROJECT_ID = "550e8400-e29b-41d4-a716-446655440000"
+const INSTALL_ID = "3f2a1b4c5d6e4f708a9b0c1d2e3f4051"
 
 const EVENT_KEYS = [
   "sourceType",
@@ -22,6 +23,8 @@ const EVENT_KEYS = [
   "sessionid",
   "projectId",
   "commandName",
+  "isLoggedIn",
+  "deviceId",
 ]
 
 const originalDataDir = Global.Path.data
@@ -34,17 +37,16 @@ afterEach(() => {
 // instead of booting auth, the kv store or the encrypted queue.
 function createHarness() {
   const state = {
-    loggedIn: true,
-    jwtExpired: false as boolean | null,
     analyticsEnabled: true,
+    loggedIn: false,
   }
   const upload = mock(async (_submission: AnalyticsSubmission) => true)
   const flush = mock(async () => ({ success: true as const }))
   const projectId = mock(async (_directory: string) => PROJECT_ID)
   const dependencies: ClientCommandDependencies = {
-    isLoggedIn: async () => state.loggedIn,
-    isJwtExpired: async () => state.jwtExpired,
     analyticsEnabled: async () => state.analyticsEnabled,
+    isLoggedIn: async () => state.loggedIn,
+    installId: async () => INSTALL_ID,
     projectId,
     uploader: { upload, flush },
     version: () => "1.2.3",
@@ -83,6 +85,8 @@ test("client slash command emits exactly one DevEcoCodeSlash upload", async () =
     sessionid: "session-1",
     projectId: PROJECT_ID,
     commandName: "sessions",
+    isLoggedIn: false,
+    deviceId: INSTALL_ID,
   })
   expect(uploadedSlashEvent(harness).timestamp).toBeGreaterThanOrEqual(before)
   expect(uploadedSlashEvent(harness).timestamp).toBeLessThanOrEqual(Date.now())
@@ -151,29 +155,21 @@ test("only an existing absolute directory identifies the project", async () => {
   expect(fallbacks).toEqual([process.cwd(), process.cwd(), process.cwd()])
 })
 
-test("logged-out, jwt-expired and analytics-disabled installations emit nothing", async () => {
+// 登录态不再阻断采集：客户端上报与服务端 hook 共用同一条规则（只看隐私开关），
+// 否则同一条斜杠命令会因为入口不同（TUI 本地执行 vs SessionPrompt 分发）丢一半。
+test("logged-out installations still report the command name", async () => {
   const harness = createHarness()
-  harness.state.loggedIn = false
   await report(harness, { name: "sessions" })
 
-  harness.state.loggedIn = true
-  harness.state.jwtExpired = true
-  await report(harness, { name: "sessions" })
+  expect(harness.upload).toHaveBeenCalledTimes(1)
+})
 
-  // null means "no JWT at all"; it is not an expiry signal.
-  harness.state.jwtExpired = null
+test("analytics disabled emits nothing", async () => {
+  const harness = createHarness()
   harness.state.analyticsEnabled = false
   await report(harness, { name: "sessions" })
 
   expect(harness.upload).toHaveBeenCalledTimes(0)
-})
-
-test("null jwt expiry does not block an otherwise eligible report", async () => {
-  const harness = createHarness()
-  harness.state.jwtExpired = null
-  await report(harness, { name: "sessions" })
-
-  expect(harness.upload).toHaveBeenCalledTimes(1)
 })
 
 test("uploader failures never throw back into the calling command", async () => {

@@ -15,6 +15,9 @@ import { Global } from "@opencode-ai/core/global"
  *
  * 文件布局：`<data>/analytics/dump/events-YYYY-MM-DD.jsonl`，与 `<data>/analytics/log` 平级。
  * 首行 `_meta` 描述格式版本；之后每行一条 JSON。
+ *
+ * 保留策略：单文件超过 50MiB 当天停写；文件名日期早于「今天 − 7 天」的文件会被删除
+ * （每个进程每天在首次写入前扫描一次，见 sweepExpiredDumpFiles）。
  */
 
 const DUMP_DIR_NAME = "dump"
@@ -22,6 +25,10 @@ const DUMP_FILE_PREFIX = "events-"
 const DUMP_FILE_SUFFIX = ".jsonl"
 /** 单文件上限：超过即停写，避免长时间开着开关把磁盘写满。 */
 const DUMP_MAX_BYTES = 50 * 1024 * 1024
+/** 保留天数（硬过期）：文件名日期早于「今天 − N 天」的 dump 文件在下次写入前被删除。 */
+const DUMP_RETENTION_DAYS = 7
+/** 只清理本模块自己写出的文件：events-YYYY-MM-DD.jsonl，其它文件名一律不碰。 */
+const DUMP_FILE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/
 const DUMP_VERSION = 1
 
 /**
@@ -51,9 +58,10 @@ export function dropOnReadRecord(dropped: unknown, at = Date.now()): AnalyticsDu
   return record
 }
 
-/** 进程级一次性 flag：WARN 只打一次，避免 flush 周期把终端刷爆。 */
-let warnedEnabled = false
+/** 进程级一次性 flag：超限 WARN 只打一次，避免 flush 周期把终端刷爆。 */
 let warnedOverflow = false
+/** 上次执行过期扫描的本地日期（YYYY-MM-DD）。每个进程每天最多扫一次，避免每条事件都 readdir。 */
+let lastSweepDateKey: string | undefined
 
 /** 每次调用时读环境变量（不缓存），方便测试和运行中切换。 */
 export function isAnalyticsDumpEnabled(): boolean {
@@ -147,20 +155,69 @@ function isOverLimit(fileSize: number | undefined): boolean {
 }
 
 /**
+ * 文件名是否属于本模块的 dump 文件、且日期早于 cutoffKey（YYYY-MM-DD）。
+ * 日期字符串是定宽的，字典序等于时间序，可以直接比较。
+ */
+function isExpiredDumpFile(name: string, cutoffKey: string): boolean {
+  if (!name.startsWith(DUMP_FILE_PREFIX) || !name.endsWith(DUMP_FILE_SUFFIX)) return false
+  const date = name.slice(DUMP_FILE_PREFIX.length, -DUMP_FILE_SUFFIX.length)
+  return DUMP_FILE_PATTERN.test(date) && date < cutoffKey
+}
+
+/**
+ * 删除过期 dump 文件。硬过期：文件名日期早于「今天 − DUMP_RETENTION_DAYS」即删。
+ *
+ * - 每个进程每个本地日期最多执行一次（开关打开才会走到这里，所以关着开关时不会清理）；
+ * - 只按文件名里的日期判断，不看 mtime：文件是追加写的，mtime 永远是「最后一次写入」，
+ *   用它会删不掉很早创建但最近还在追加的文件；
+ * - 文件名不匹配本模块格式的一律不碰；单个文件删除失败只跳过它。
+ *
+ * 返回删除的文件名，便于测试断言；任何异常都吞掉——清理失败不能影响写入主流程。
+ */
+export async function sweepExpiredDumpFiles(now = new Date()): Promise<string[]> {
+  const cutoff = new Date(now.getFullYear(), now.getMonth(), now.getDate() - DUMP_RETENTION_DAYS)
+  const cutoffKey = localDateKey(cutoff)
+  try {
+    const removed: string[] = []
+    const dir = dumpDirectory()
+    const expired = (await fs.readdir(dir)).filter((name) => isExpiredDumpFile(name, cutoffKey))
+    for (const name of expired) {
+      try {
+        await fs.unlink(path.join(dir, name))
+        removed.push(name)
+      } catch {
+        // 单个文件删不掉（权限、被占用）就跳过：下次扫描会再试。
+      }
+    }
+    return removed
+  } catch {
+    // 目录不存在或读不出来：没有可清理的东西。
+    return []
+  }
+}
+
+async function thisDaySweep(now: Date): Promise<void> {
+  const todayKey = localDateKey(now)
+  if (lastSweepDateKey === todayKey) return
+  lastSweepDateKey = todayKey
+  await sweepExpiredDumpFiles(now)
+}
+
+/**
  * 把一条记录追加到当天的 JSONL 文件。内部吞掉一切异常。
  *
  * @param record 已构造好的记录；本函数只负责序列化与落盘
  */
 export async function dumpAnalyticsEvent(record: AnalyticsDumpRecord): Promise<void> {
   if (!isAnalyticsDumpEnabled()) return
-  if (!warnedEnabled) {
-    warnedEnabled = true
-    console.error("[analytics-dump] enabled — do not use in production")
-  }
+  // 开关打开时**不**打印横幅：它会混进 TUI / 子进程输出，看日志的人容易误以为打点出了故障。
+  // 真要确认是否开启，看 <data>/analytics/dump/ 下当天的 jsonl 即可。
   try {
     const file = dumpFilePath(new Date(record.at))
     const fileSize = await currentFileSize(file)
     if (isOverLimit(fileSize)) return
+    // 写入前做过期扫描，每个进程每天最多一次：过期文件积累一周也只多一次 readdir。
+    await thisDaySweep(new Date(record.at))
     const line = JSON.stringify(record) + "\n"
     await fs.mkdir(dumpDirectory(), { recursive: true, mode: 0o700 })
     await appendRecord(file, line, record.at, fileSize)

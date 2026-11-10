@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { Global } from "@opencode-ai/core/global"
-import { dumpAnalyticsEvent, isAnalyticsDumpEnabled } from "@/plugin/analytics/event-dump"
+import { dumpAnalyticsEvent, isAnalyticsDumpEnabled, sweepExpiredDumpFiles } from "@/plugin/analytics/event-dump"
 import { tmpdir } from "../../fixture/fixture"
 
 const originalDataDir = Global.Path.data
@@ -77,7 +77,7 @@ describe("dumpAnalyticsEvent", () => {
     await expect(fs.stat(dumpDir(tmp.path))).rejects.toMatchObject({ code: "ENOENT" })
   })
 
-  test("开关开：首行 _meta、第二行 record、文件 0600、目录 0700，并 WARN 一次", async () => {
+  test("开关开：首行 _meta、第二行 record、文件 0600、目录 0700，且不打印任何提示", async () => {
     await using tmp = await tmpdir()
     Global.Path.data = tmp.path
     process.env.DEVECO_ANALYTICS_DUMP = "1"
@@ -96,9 +96,8 @@ describe("dumpAnalyticsEvent", () => {
       const dirMode = (await fs.stat(dumpDir(tmp.path))).mode & 0o777
       expect(fileMode).toBe(0o600)
       expect(dirMode).toBe(0o700)
-      // 开关首次写入 WARN 恰好一次
-      expect(errorSpy).toHaveBeenCalledTimes(1)
-      expect(String(errorSpy.mock.calls[0]?.[0])).toContain("[analytics-dump] enabled")
+      // 开关打开不应有任何输出：横幅会混进 TUI / 子进程日志，容易被误读成打点故障。
+      expect(errorSpy).not.toHaveBeenCalled()
     } finally {
       errorSpy.mockRestore()
     }
@@ -193,5 +192,81 @@ describe("dumpAnalyticsEvent", () => {
     await dumpAnalyticsEvent(record)
     // oxlint-disable-next-line typescript-eslint(await-thenable) -- bun 的 expect().rejects/.resolves 返回 thenable，await 是正确用法
     await expect(fs.stat(dumpDir(tmp.path))).rejects.toMatchObject({ code: "ENOENT" })
+  })
+})
+
+// 过期清理：直接调 sweepExpiredDumpFiles 并固定「今天」，不依赖进程级「每天只扫一次」的状态。
+describe("event dump 过期清理（7 天硬过期）", () => {
+  /** 造一个指定日期的 dump 文件。 */
+  async function stageDumpFile(root: string, name: string): Promise<string> {
+    const file = path.join(dumpDir(root), name)
+    await fs.mkdir(dumpDir(root), { recursive: true })
+    await fs.writeFile(file, "{}\n")
+    return file
+  }
+
+  test("删除早于「今天 − 7 天」的文件，7 天内（含第 7 天）的保留", async () => {
+    await using tmp = await tmpdir()
+    Global.Path.data = tmp.path
+    const today = new Date(2026, 11, 15)
+    const expired = await stageDumpFile(tmp.path, "events-2026-12-07.jsonl")
+    const boundary = await stageDumpFile(tmp.path, "events-2026-12-08.jsonl")
+    const recent = await stageDumpFile(tmp.path, "events-2026-12-15.jsonl")
+
+    const removed = await sweepExpiredDumpFiles(today)
+
+    // 12-07 早于 12-08（今天 − 7 天），删除；12-08 是边界本身，保留。
+    expect(removed).toEqual(["events-2026-12-07.jsonl"])
+    // oxlint-disable-next-line typescript-eslint(await-thenable) -- bun 的 expect().rejects/.resolves 返回 thenable，await 是正确用法
+    await expect(fs.stat(expired)).rejects.toMatchObject({ code: "ENOENT" })
+    // oxlint-disable-next-line typescript-eslint(await-thenable) -- 同上
+    await expect(fs.stat(boundary)).resolves.toBeDefined()
+    // oxlint-disable-next-line typescript-eslint(await-thenable) -- 同上
+    await expect(fs.stat(recent)).resolves.toBeDefined()
+  })
+
+  test("不碰非本模块命名格式的文件", async () => {
+    await using tmp = await tmpdir()
+    Global.Path.data = tmp.path
+    const today = new Date(2026, 11, 15)
+    const notes = await stageDumpFile(tmp.path, "notes-2020-01-01.txt")
+    const noDate = await stageDumpFile(tmp.path, "events-manual.jsonl")
+    const future = await stageDumpFile(tmp.path, "events-2099-01-01.jsonl")
+
+    expect(await sweepExpiredDumpFiles(today)).toEqual([])
+
+    // oxlint-disable-next-line typescript-eslint(await-thenable) -- 同上
+    await expect(fs.stat(notes)).resolves.toBeDefined()
+    // oxlint-disable-next-line typescript-eslint(await-thenable) -- 同上
+    await expect(fs.stat(noDate)).resolves.toBeDefined()
+    // oxlint-disable-next-line typescript-eslint(await-thenable) -- 同上
+    await expect(fs.stat(future)).resolves.toBeDefined()
+  })
+
+  test("目录不存在时直接返回空，不抛", async () => {
+    await using tmp = await tmpdir()
+    Global.Path.data = tmp.path
+    expect(await sweepExpiredDumpFiles(new Date(2026, 11, 15))).toEqual([])
+  })
+
+  test("写入前自动扫描：每个进程每天最多一次", async () => {
+    await using tmp = await tmpdir()
+    Global.Path.data = tmp.path
+    process.env.DEVECO_ANALYTICS_DUMP = "1"
+    // 同一进程里更早的用例已经触发过「今天」的扫描（模块级 lastSweepDateKey 已是今天），
+    // 所以这里用一个「明天」的事件时间来触发新一天的扫描，验证的仍是写入前的自动清理。
+    const tomorrow = new Date()
+    tomorrow.setDate(tomorrow.getDate() + 1)
+    const stale = await stageDumpFile(tmp.path, "events-2000-01-01.jsonl")
+
+    await dumpAnalyticsEvent({ at: tomorrow.getTime(), phase: "enqueue", queueId: "q-1" })
+    // oxlint-disable-next-line typescript-eslint(await-thenable) -- 同上
+    await expect(fs.stat(stale)).rejects.toMatchObject({ code: "ENOENT" })
+
+    // 同一天（上面那个「明天」）再放一个过期文件：该日期已经扫过，不会再删，等下一天或下一次进程启动。
+    const staleAgain = await stageDumpFile(tmp.path, "events-2000-01-02.jsonl")
+    await dumpAnalyticsEvent({ at: tomorrow.getTime(), phase: "enqueue", queueId: "q-2" })
+    // oxlint-disable-next-line typescript-eslint(await-thenable) -- 同上
+    await expect(fs.stat(staleAgain)).resolves.toBeDefined()
   })
 })

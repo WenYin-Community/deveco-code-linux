@@ -427,7 +427,8 @@ function classicUploader(overrides: Partial<ConstructorParameters<typeof Analyti
     endpoint: "http://127.0.0.1:9/deveco-api/trace-upload",
     batchSize: 100,
     flushInterval: 3_600_000,
-    maxRetries: 0,
+    // 本分支把 maxRetries 换成了 retryDelay + 连续失败退避；0 表示失败后不等待，等价于原「不排重试」。
+    retryDelay: 0,
     ...overrides,
   })
 }

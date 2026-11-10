@@ -431,6 +431,9 @@ export interface PluginInventoryReportInput {
   directory: string
   worktree?: string
   version: string
+  // 登录态与安装级标识只做打标：未登录也会上报，由这两个键区分。
+  isLoggedIn(): Promise<boolean>
+  installId(): Promise<string | undefined>
   upload: (event: DevEcoCodePluginEvent) => Promise<boolean>
   now?: number
   ttl?: number
@@ -541,10 +544,13 @@ export async function reportPluginInventory(input: PluginInventoryReportInput): 
   const fingerprint = pluginInventoryFingerprint(entries)
   const state = await readPluginInventoryState(file)
   if (!isReportDue(fingerprint, state, now, input.ttl ?? PLUGIN_INVENTORY_TTL_MS)) return false
+  const deviceId = await input.installId()
   const accepted = await input.upload({
     ...createEnvironmentFields(input.version),
     ...derivePluginSummary(entries),
     plugins: entries,
+    isLoggedIn: await input.isLoggedIn(),
+    ...(deviceId ? { deviceId } : {}),
   })
   // Only an accepted enqueue buys a record, so a gated or failing queue retries on the next load.
   if (accepted) await recordPluginInventoryReport(fingerprint, file, now)

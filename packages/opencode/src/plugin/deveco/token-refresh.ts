@@ -61,7 +61,9 @@ function isAuthWriteEvent(filename: fs.PathLike | null): boolean {
 function scheduleAuthCheck(): void {
   clearTimeout(authWatchDebounce)
   authWatchDebounce = setTimeout(() => {
-    void ensureValidToken()
+    // watcher 只负责观察 JWT 变化；ensureValidToken() 还会在 access token 过期时刷新，
+    // 会让一次单纯的登录观察意外访问鉴权服务。刷新交给真正使用 token 的业务路径。
+    void reportObservedLogin()
   }, WATCH_DEBOUNCE_MS)
   authWatchDebounce.unref?.()
 }

@@ -103,6 +103,10 @@ export interface BuildResults {
   finalBuildElapsed: number | null
 }
 
+// 旧版事件里的登录态字符串。新事件一律用布尔 isLoggedIn 上报，
+// 这个类型只留给 storage 读取队列里的历史数据（读取时迁移成 isLoggedIn 再写回）。
+export type LoginState = "logged-in" | "logged-out"
+
 export interface AiSessionEvent extends AnalyticsEnvironmentFields {
   providerId: string
   modelId: string
@@ -150,6 +154,12 @@ export interface AiSessionEvent extends AnalyticsEnvironmentFields {
   // context size is inputTokens + cacheTokens (= the provider's prompt_tokens). Absent when the
   // provider reported no cache breakdown at all: unknown has to stay distinguishable from a measured 0.
   cacheTokens?: number
+  // 采集时刻是否已登录（未登录也会上报）。缺键 = 老事件 / 采集时无法判定，
+  // 不用 null 兜底：false 是「观测到未登录」，与「没观测到」必须可区分。
+  isLoggedIn?: boolean
+  // 安装级标识（installId：安装器写下的 UUID 去连字符后的 32 位小写 hex）。
+  // 缺键表示采集时取不到 install id：不得用 0/空串兜底，编造会让同一台机器出现多个设备标识。
+  deviceId?: string
   // Prompt submission to first/final executed build_project completion, in ms; null when no build ran
   firstBuildElapsed: number | null
   finalBuildElapsed: number | null
@@ -160,6 +170,10 @@ export interface AiSessionEvent extends AnalyticsEnvironmentFields {
 // builds uploaded on its own, so queued events carrying it must stay readable.
 export interface CodeAttributionTotals {
   projectId: string
+  // 与 AiSessionEvent.isLoggedIn 同义：归属事件同样在未登录时上报。
+  isLoggedIn?: boolean
+  // 与 AiSessionEvent.deviceId 同源（安装级 install id）；缺键表示当时取不到。
+  deviceId?: string
   aiGeneratedLines: number
   humanGeneratedLines: number
   unknownGeneratedLines: number
@@ -227,6 +241,9 @@ export interface DevEcoCodeSlashEvent extends AnalyticsEnvironmentFields {
   projectId: string
   // Command name without the leading slash, truncated to SLASH_COMMAND_NAME_MAX_LENGTH.
   commandName: string
+  // 登录态与安装级标识只做打标，不参与采集/上传判定。
+  isLoggedIn?: boolean
+  deviceId?: string
 }
 
 export const PLUGIN_ENTRY_SOURCES = ["npm", "local"] as const
@@ -286,6 +303,10 @@ export interface PluginInventorySummary {
 // plugin layer finishes loading.
 export interface DevEcoCodePluginEvent extends AnalyticsEnvironmentFields, PluginInventorySummary {
   plugins: PluginEntryInfo[]
+  // 与 Session / Attribution / Slash / Verify 同一套标记：登录态只做打标，不控制是否采集。
+  isLoggedIn?: boolean
+  // 安装级 install id（32 位小写 hex）；取不到时缺键，不得用 MAC 派生值兜底。
+  deviceId?: string
 }
 
 // Summary counts are always derived from the entries, so an event can never contradict its own
@@ -391,9 +412,11 @@ export interface AnalyticsConfig {
   endpoint: string
   batchSize: number
   flushInterval: number
-  maxRetries: number
   retryDelay: number
   maxQueueSize: number
+  // 单次上传（连接 + 发送 + 收到响应头）的硬超时。网络半挂时 fetch 可能挂到系统超时，
+  // 会把登录/登出/退出一起拖住。
+  requestTimeoutMs: number
 }
 
 export const DEFAULT_CONFIG: AnalyticsConfig = {
@@ -401,9 +424,9 @@ export const DEFAULT_CONFIG: AnalyticsConfig = {
   endpoint: HuaweiEndpoints.devecoApiTraceUpload,
   batchSize: 10,
   flushInterval: 30000,
-  maxRetries: 5,
   retryDelay: 1000,
   maxQueueSize: 1000,
+  requestTimeoutMs: 15_000,
 }
 
 export interface HuaweiTracePayload {

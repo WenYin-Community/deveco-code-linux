@@ -65,7 +65,7 @@ function setup(input: { analyticsEnabled?: boolean } = {}): Harness {
           clearQueue += 1
         }),
         isLoggedIn: async () => loggedIn,
-        isJwtExpired: async () => false,
+        installId: async () => "3f2a1b4c5d6e4f708a9b0c1d2e3f4051",
         diagnostic: async () => undefined,
         projectId: async () => "550e8400-e29b-41d4-a716-446655440000",
         codeAttribution: async () => attributionMock(),
@@ -100,7 +100,6 @@ function makeWorkspace() {
 function collectorMock(isEnabled: () => boolean) {
   return {
     init: async () => undefined,
-    setLoggedIn: () => undefined,
     analyticsEnabled: async () => isEnabled(),
     startSession: () => undefined,
     recordResponseDelta: () => undefined,
@@ -169,6 +168,8 @@ test("reports the plugin inventory when the instance config is delivered", async
     [
       "failedCount",
       "installedCount",
+      "isLoggedIn",
+      "deviceId",
       "loadedCount",
       "npmCount",
       "os_arch",
@@ -185,6 +186,8 @@ test("reports the plugin inventory when the instance config is delivered", async
 
   const reported = event(harness.uploads[0]!)
   expect(reported.sourceVersion).toBe("1.2.3")
+  // 登录态只做打标：这条用例的 harness 默认已登录。
+  expect(reported).toMatchObject({ isLoggedIn: true, deviceId: "3f2a1b4c5d6e4f708a9b0c1d2e3f4051" })
   expect(reported.pluginCount).toBe(1)
   expect(reported.localCount).toBe(1)
   expect(reported.failedCount).toBe(1)
@@ -225,13 +228,14 @@ test("reports an inventory once and stays quiet while it is unchanged", async ()
   expect(event(harness.uploads[1]!).pluginCount).toBe(2)
 })
 
-test("does not report, remember or write state while the platform is not eligible", async () => {
+test("logged-out clients still report the inventory; only the privacy switch blocks it", async () => {
   const offline = setup()
   offline.setLoggedIn(false)
   const loggedOut = await offline.hooks()
   await loggedOut.config!({ plugin_origins: offline.origins } as never)
-  expect(offline.uploads.length).toBe(0)
-  expect(fs.existsSync(offline.stateFile)).toBe(false)
+  // 登录态自 3.0 起不参与采集门禁：未登录也会记录快照。
+  expect(offline.uploads.length).toBe(1)
+  expect(fs.existsSync(offline.stateFile)).toBe(true)
 
   const disabled = setup({ analyticsEnabled: false })
   const gated = await disabled.hooks()
@@ -253,7 +257,7 @@ test("a refused enqueue leaves nothing remembered", async () => {
   expect(fs.existsSync(harness.stateFile)).toBe(true)
 })
 
-test("turning analytics off clears the remembered inventory with the queue", async () => {
+test("turning analytics off clears the remembered inventory but keeps the queue", async () => {
   const harness = setup()
   const hooks = await harness.hooks()
   await hooks.config!({ plugin_origins: harness.origins } as never)
@@ -262,7 +266,8 @@ test("turning analytics off clears the remembered inventory with the queue", asy
   harness.setAnalyticsEnabled(false)
   await hooks.config!({ plugin_origins: harness.origins } as never)
 
-  expect(harness.clearQueueCalls()).toBe(1)
+  // 关闭开关只停采集并清本地派生状态；已入队事件照传，不在这里删队列。
+  expect(harness.clearQueueCalls()).toBe(0)
   expect(fs.existsSync(harness.stateFile)).toBe(false)
   expect(harness.uploads.length).toBe(1)
 })
