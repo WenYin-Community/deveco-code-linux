@@ -34,13 +34,12 @@ import com.intellij.openapi.project.Project
 import com.intellij.ui.JBColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.deveco.code.DevEcoIcons
+import org.deveco.code.DevEcoIcon
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.AcpClientService
 import org.deveco.code.util.devecoStorageRoot
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.bridge.toComposeColor
-import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 
 /**
@@ -221,9 +220,8 @@ fun MigrationPromptBar(project: Project) {
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Top,
         ) {
-            Icon(
-                key = DevEcoIcons.iconKey("migration-info"),
-                contentDescription = null,
+            DevEcoIcon(
+                name = "migration-info",
                 modifier = Modifier.size(MarkerSize),
                 // Unspecified preserves the asset's own fills exactly as
                 // authored. There is no per-theme variant to choose here: the
