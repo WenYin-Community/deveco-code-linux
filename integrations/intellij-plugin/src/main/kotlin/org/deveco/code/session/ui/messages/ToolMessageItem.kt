@@ -145,8 +145,21 @@ internal fun toolParsedFilePaths(item: ChatItem): List<String> =
         ToolKind.EDIT, ToolKind.DELETE, ToolKind.EXECUTE,
         ToolKind.THINK, ToolKind.MOVE -> emptyList()
         ToolKind.READ -> emptyList()
-        else -> FileTreeParser.parseFilePaths(toolProcessedText(item))
+        else -> {
+            val text = toolProcessedText(item)
+            if (isSkillEnvelope(text)) emptyList() else FileTreeParser.parseFilePaths(text)
+        }
     }
+
+/**
+ * Skill tool output wraps its payload in `<skill_content>`/`<skill_files>` XML tags
+ * (packages/opencode/src/tool/skill.ts). The closing tag lines carry a "/" and slip
+ * through [FileTreeParser.isFilePath], surfacing as dead folder rows that neither
+ * expand nor open. The TUI renders the same output as a plain collapsed block, so
+ * skip path parsing for this envelope and let the row fall back to its text body.
+ */
+internal fun isSkillEnvelope(text: String): Boolean =
+    text.contains("<skill_content") || text.contains("<skill_files>")
 
 /** Per-file diff stats for EDIT/DELETE tools; empty for every other kind. */
 internal fun toolDiffStats(item: ChatItem): List<Triple<String, Int, Int>> =
