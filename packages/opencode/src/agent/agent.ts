@@ -86,6 +86,15 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Ag
 
 export const use = serviceUse(Service)
 
+// goal arrives via the Harness plugin config hook and appends after the
+// native declarations, so the visible workflow order needs an explicit pin.
+const workflowRank = new Map([
+  ["build", 0],
+  ["goal", 1],
+  ["plan", 2],
+  ["ask", 3],
+])
+
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -422,6 +431,7 @@ export const layer = Layer.effect(
                   cfg.default_agent ? x.name === cfg.default_agent : x.name === AgentPromptProfile.current.defaultAgent,
                 "desc",
               ],
+              [(x) => workflowRank.get(x.name) ?? workflowRank.size, "asc"],
             ),
           )
         })

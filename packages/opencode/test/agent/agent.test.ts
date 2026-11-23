@@ -661,26 +661,28 @@ it.instance(
 )
 
 it.instance(
-  "Agent.list keeps the default agent first and the rest in declaration order",
+  "Agent.list keeps the default agent first, then the workflow agents, then declaration order",
   () =>
     Effect.gen(function* () {
       const names = (yield* load((svc) => svc.list())).map((a) => a.name)
       expect(names[0]).toBe("plan")
-      // The rest keeps declaration order: native agents first, then config
-      // agents in their config key order — no alphabetical re-sort.
+      // Workflow agents pin their order (build, goal, plan, ask) whether they
+      // are native or Harness-injected; the rest keeps declaration order:
+      // native agents first, then config agents in their config key order —
+      // no alphabetical re-sort.
       expect(names.slice(1)).toEqual([
         "build",
+        "goal",
+        "ask",
         "debug",
         "general",
         "explore",
         "compaction",
         "title",
         "summary",
-        "ask",
         "zebra",
         "alpha",
         "dfx",
-        "goal",
         "spec-implementation",
         "spec-verify",
       ])
@@ -700,6 +702,15 @@ it.instance(
       },
     },
   },
+)
+
+it.instance("Agent.list orders the visible primary workflow agents build, goal, plan, ask", () =>
+  Effect.gen(function* () {
+    const names = (yield* load((svc) => svc.list()))
+      .filter((a) => a.mode === "primary" && a.hidden !== true)
+      .map((a) => a.name)
+    expect(names.slice(0, 4)).toEqual(["build", "goal", "plan", "ask"])
+  }),
 )
 
 it.instance("Agent.get returns undefined for non-existent agent", () =>
