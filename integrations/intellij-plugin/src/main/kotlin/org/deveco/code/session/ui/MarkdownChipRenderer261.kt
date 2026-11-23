@@ -7,7 +7,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -155,9 +154,9 @@ private fun chipKind(inline: InlineMarkdown) = when (inline) {
     else -> null
 }
 
-// Draws a rounded chip behind every tagged span: an outlined one for inline code,
+// Draws a rounded chip behind every tagged span: a filled one for inline code,
 // a filled one for links. SpanStyle backgrounds wrap per line but can only paint
-// square fills, so the border/radius come from drawing each wrapped line fragment's
+// square fills, so the radius/padding come from drawing each wrapped line fragment's
 // bounding box, inflated by the chip padding, behind the paragraph text.
 internal fun Modifier.drawInlineChips(paragraphLayout: State<TextLayoutResult?>): Modifier = drawBehind {
     val layout = paragraphLayout.value ?: return@drawBehind
@@ -165,10 +164,9 @@ internal fun Modifier.drawInlineChips(paragraphLayout: State<TextLayoutResult?>)
     val chips = text.getStringAnnotations(CHIP_ANNOTATION_TAG, 0, text.length)
     if (chips.isEmpty()) return@drawBehind
     val horizontalPadding = 4.dp.toPx()
-    val verticalPadding = 1.dp.toPx()
+    val verticalPadding = 2.dp.toPx()
     val minOuterGap = 0.5.dp.toPx()
     val cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-    val borderWidth = 1.dp.toPx()
     for (chip in chips) {
         val start = chip.start.coerceIn(0, text.length)
         val end = chip.end.coerceIn(0, text.length)
@@ -197,11 +195,10 @@ internal fun Modifier.drawInlineChips(paragraphLayout: State<TextLayoutResult?>)
             val size = Size(chipRect.width, chipRect.height)
             if (chip.item == CHIP_KIND_CODE) {
                 drawRoundRect(
-                    color = DevEcoTheme.inlineCodeBorder,
+                    color = DevEcoTheme.inlineCodeChipBg,
                     topLeft = topLeft,
                     size = size,
                     cornerRadius = cornerRadius,
-                    style = Stroke(width = borderWidth),
                 )
             } else {
                 drawRoundRect(
