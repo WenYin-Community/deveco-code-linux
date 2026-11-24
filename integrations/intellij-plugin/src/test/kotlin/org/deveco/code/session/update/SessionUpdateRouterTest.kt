@@ -158,22 +158,10 @@ internal class SessionUpdateRouterTest {
         assertEquals(1, fixture.warnings.size)
     }
 
-    @Test
-    fun `compaction counts as an active turn for ordering`() {
-        val fixture = Fixture(compacting = true)
-        fixture.accept(toolCall("tool-1"))
-
-        fixture.drain()
-
-        assertTrue(fixture.warnings.isEmpty())
-        assertEquals(listOf("live", "finish-thought", "tool:tool-1"), fixture.events)
-    }
-
     private class Fixture(
         var loading: Boolean = false,
         var prompting: Boolean = false,
         var stopped: Boolean = false,
-        var compacting: Boolean = false,
     ) {
         val events = mutableListOf<String>()
         val routes = events
@@ -191,7 +179,6 @@ internal class SessionUpdateRouterTest {
             isSessionLoading = { loading },
             isPrompting = { prompting },
             isStopped = { stopped },
-            isCompacting = { compacting },
             finishThought = { events.add("finish-thought") },
             onAgentMessage = {
                 events.add("agent:${(it.content as ContentBlock.Text).text}")

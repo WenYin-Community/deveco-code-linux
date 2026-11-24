@@ -315,14 +315,11 @@ internal class SessionController(
     // live in a companion. Putting them at file-level would pollute the package namespace.
     // ------------------------------------------------------------------------------------
     companion object {
-        private const val MAX_COMPACTIONS = 3
-
         // Matches queue position in backend messages: "position N of the queue"
         private val QUEUE_POSITION_REGEX = Regex("position\\s+(\\d+)\\s+of\\s+the\\s+queue", RegexOption.IGNORE_CASE)
 
         private const val MAX_PROMPT_HISTORY = 50
         private const val MAX_TITLE_LEN = 50
-        private const val COMPACTION_RATIO_THRESHOLD = 0.70
 
         // Builtin commands whose turn persists a user message replay emits no chunk
         // for (subtask part only); fallback for the subtask flag until the HTTP
@@ -457,14 +454,6 @@ internal class SessionController(
     var memoryLimitReached by mutableStateOf(false)
         private set
 
-    @Volatile
-    private var compactionCount = 0
-    @Volatile
-    private var compacting = false
-    // Set when the compaction threshold trips while a turn is still running
-    // (per-step usage updates now arrive mid-turn); consumed at turn end.
-    @Volatile
-    private var pendingAutoCompact = false
     private var promptStartMs by mutableStateOf(0L)
 
     var status by mutableStateOf(MyMessageBundle.message("session.status.loading"))
@@ -1429,15 +1418,6 @@ internal class SessionController(
                     // (ready=false at the time); re-apply it now that the
                     // session is idle again.
                     applyGlobalModelPreference()
-                    // A compaction threshold that tripped on a mid-turn usage
-                    // update waits for the turn to end; run it now. An
-                    // interrupted turn is skipped: before per-step pushes it
-                    // never delivered an end-of-turn usage update either, so
-                    // Stop must not kick off a fresh /compact turn.
-                    if (pendingAutoCompact) {
-                        pendingAutoCompact = false
-                        if (err == null && !cancelled) startAutoCompact()
-                    }
                     val turnInterrupted = err == null && (
                         streamFailure != null ||
                             (todoDockItems.any { it.status == TodoDockStatus.IN_PROGRESS } && !lastAgentHasVisibleText())
@@ -1744,15 +1724,6 @@ internal class SessionController(
                 // (ready=false at the time); re-apply it now that the
                 // session is idle again.
                 applyGlobalModelPreference()
-                // A compaction threshold that tripped on a mid-turn usage
-                // update waits for the turn to end; run it now. An interrupted
-                // turn is skipped: before per-step pushes it never delivered
-                // an end-of-turn usage update either, so Stop must not kick
-                // off a fresh /compact turn.
-                if (pendingAutoCompact) {
-                    pendingAutoCompact = false
-                    if (err == null && !cancelled) startAutoCompact()
-                }
                 val turnInterrupted = err == null && (
                     streamFailure != null ||
                         (todoDockItems.any { it.status == TodoDockStatus.IN_PROGRESS } && !lastAgentHasVisibleText())
@@ -2202,9 +2173,6 @@ internal class SessionController(
         customTokenLimit = 0L
         memoryLimitReached = false
         tokenUsageStore.clearUsage(sessionId)
-        compactionCount = 0
-        compacting = false
-        pendingAutoCompact = false
         replayComplete = false
     }
 
@@ -2872,7 +2840,6 @@ internal class SessionController(
         isSessionLoading = { sessionLoading },
         isPrompting = { prompting },
         isStopped = { stopped },
-        isCompacting = { compacting },
         finishThought = ::finishThought,
         onAgentMessage = ::handleAgentMessage,
         onUserMessage = ::handleUserMessage,
@@ -3065,46 +3032,14 @@ internal class SessionController(
         if (effectiveTotal <= 0 || used <= 0) return
         val ratio = used.toDouble() / effectiveTotal.toDouble()
 
-        if (ratio >= COMPACTION_RATIO_THRESHOLD && !compacting && !memoryLimitReached && compactionCount < MAX_COMPACTIONS) {
-            // Per-step usage updates now arrive mid-turn; sending /compact into
-            // a running turn would inject a command mid-activity, so defer to
-            // turn end — when this check has always effectively run.
-            if (prompting) pendingAutoCompact = true
-            else startAutoCompact()
-        }
-
         if (ratio >= 1.0) {
             if (!memoryLimitReached) {
                 memoryLimitReached = true
-                log.info("Memory limit reached: used=$used, effectiveTotal=$effectiveTotal, ratio=$ratio, compactions=$compactionCount")
+                log.info("Memory limit reached: used=$used, effectiveTotal=$effectiveTotal, ratio=$ratio")
             }
         } else if (memoryLimitReached) {
             memoryLimitReached = false
             log.info("Memory limit cleared: used=$used, effectiveTotal=$effectiveTotal, ratio=$ratio")
-        }
-    }
-
-    private fun startAutoCompact() {
-        // Re-validate the trigger guards: the deferred turn-end callers consume
-        // a flag set earlier, so state may have moved on (a compaction already
-        // running, or the budget spent). Without this a stale pending flag
-        // could start a second /compact or exceed MAX_COMPACTIONS.
-        if (compacting || compactionCount >= MAX_COMPACTIONS) return
-        compacting = true
-        compactionCount++
-        val effectiveTotal = effectiveTotalTokens
-        val pct = if (effectiveTotal > 0) (usedTokens.toDouble() / effectiveTotal * 100).toInt() else 0
-        log.info("Token usage at $pct%, auto-compacting (attempt $compactionCount/$MAX_COMPACTIONS)")
-        // The compact turn owns no replay index — its compaction-part-only user
-        // message replays as no chunk — so the counter stays put; the divider row
-        // marks the turn live and is rebuilt from the persisted part on reopen.
-        appendCompactionDividerNow()
-        service.prompt(sessionId, "/compact") { err ->
-            if (err != null && err !is CancellationException) {
-                log.warn("Auto-compaction failed", err)
-            }
-            compacting = false
-            refreshSessionTimeline("compaction-complete")
         }
     }
 
@@ -3152,13 +3087,12 @@ internal class SessionController(
             }
             // Drop late chunks that arrive after the turn finished normally - prevents
             // new AGENT messages from appearing after the action bar of the previous turn.
-            // Compaction calls service.prompt directly without setting prompting=true.
             // The sessionLoading exemption keeps the backend replay intact: every chunk
             // in the load window is history, and a failed turn's error chunk creates a
             // complete error placeholder that would otherwise make this guard drop the
             // text of every successful turn that follows it.
             val lastAgent = messages.lastOrNull { it.role == ChatRole.AGENT }
-            if (lastAgent != null && lastAgent.isComplete && !prompting && !compacting && !sessionLoading) {
+            if (lastAgent != null && lastAgent.isComplete && !prompting && !sessionLoading) {
                 log.info("appendAgent: dropping late chunk for new message id=$id, sessionId=$sessionId (turn already complete)")
                 return
             }

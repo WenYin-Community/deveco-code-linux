@@ -12,7 +12,6 @@ internal class SessionUpdateRouter(
     private val isSessionLoading: () -> Boolean,
     private val isPrompting: () -> Boolean,
     private val isStopped: () -> Boolean,
-    private val isCompacting: () -> Boolean,
     private val finishThought: () -> Unit,
     private val onAgentMessage: (SessionUpdate.AgentMessageChunk) -> Unit,
     private val onUserMessage: (SessionUpdate.UserMessageChunk) -> Unit,
@@ -70,10 +69,9 @@ internal class SessionUpdateRouter(
 
                 else -> return
             }
-        } else if (!isPrompting() && !isStopped() && !isCompacting()) {
+        } else if (!isPrompting() && !isStopped()) {
             // Message events outside replay/turn violate the load ordering
-            // contract. Compaction runs without prompting=true, while stopped
-            // turns drop their tail events below.
+            // contract, while stopped turns drop their tail events below.
             when (update) {
                 is SessionUpdate.AgentMessageChunk,
                 is SessionUpdate.UserMessageChunk,
