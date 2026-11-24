@@ -20,7 +20,7 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import org.deveco.code.DevEcoIcons
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
-import org.deveco.code.session.model.ChatItem
+import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.PermissionChoice
 import org.jetbrains.jewel.markdown.Markdown
 import org.jetbrains.jewel.markdown.extensions.LocalMarkdownBlockRenderer
@@ -46,7 +46,7 @@ internal enum class PermissionCardState {
 
 @Composable
 internal fun SystemItem(
-    item: ChatItem,
+    item: ConversationItem.System,
     card: Color,
     muted: Color,
     choices: List<PermissionChoice>?,

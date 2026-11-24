@@ -151,7 +151,7 @@ private fun ToolItem.mergeConversationToolNative(update: SessionUpdate.ToolCallU
     )
 }
 
-private fun ToolItem.updateNative(value: SessionUpdate.ToolCall) {
+internal fun ToolItem.updateNative(value: SessionUpdate.ToolCall) {
     native = value
     if (this is ConversationItem.Assistant.ToolItem.Subagent) {
         description = conversationTaskDescription(value)

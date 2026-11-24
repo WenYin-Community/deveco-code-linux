@@ -41,9 +41,15 @@ import org.deveco.code.SmallSpinner
 import org.deveco.code.acp.AcpToolInputParser
 import org.deveco.code.util.hoverable
 import org.deveco.code.MyMessageBundle
-import org.deveco.code.session.model.ChatItem
-import org.deveco.code.session.model.ChatRole
 import org.deveco.code.session.model.PermissionChoice
+import org.deveco.code.session.model.ToolFileLocation
+import org.deveco.code.session.model.conversation.ConversationItem
+import org.deveco.code.session.model.conversation.ToolItem
+import org.deveco.code.session.model.conversation.kind
+import org.deveco.code.session.model.conversation.locations
+import org.deveco.code.session.model.conversation.rawInput
+import org.deveco.code.session.model.conversation.rawOutput
+import org.deveco.code.session.model.conversation.status
 import com.intellij.ui.JBColor
 import org.jetbrains.jewel.bridge.theme.retrieveEditorTextStyle
 import org.jetbrains.jewel.bridge.toComposeColor
@@ -67,23 +73,53 @@ private fun looksLikeFilePath(path: String): Boolean {
     return false
 }
 
+private fun ToolItem.displayPath(): String? =
+    AcpToolInputParser.readOutputPath(rawOutput())
+        ?: locations().firstOrNull()?.path?.takeIf { it.isNotBlank() }
+        ?: AcpToolInputParser.readPath(rawInput())
+
+private fun ToolItem.displayLine(): Int? = locations().firstOrNull()?.line?.toInt()
+
+private fun ToolItem.displayRange(): Pair<Int?, Int?> {
+    val range = AcpToolInputParser.readRange(rawInput())
+    return range?.offset to range?.limit
+}
+
+private fun ToolItem.displayHeaderTitle(): String =
+    native.title.takeIf { it.isNotBlank() }
+        ?: kind()?.name?.lowercase()?.replace('_', ' ')
+        ?: MyMessageBundle.message("session.tool.call")
+
+private fun ToolItem.displayFileEdits() =
+    (this as? ConversationItem.Assistant.ToolItem.FileMutation)?.fileEdits.orEmpty()
+
+private fun toolFileLocation(
+    item: ToolItem,
+    path: String = item.displayPath().orEmpty(),
+    line: Int? = item.displayLine(),
+): ToolFileLocation = ToolFileLocation(
+    path = path,
+    line = line,
+    offset = item.displayRange().first,
+    limit = item.displayRange().second,
+)
+
 /**
  * Children of a tool group that actually render as file rows: TOOL items whose
  * path looks like a file. Folders without descendants are dropped — they would
  * render as an expand stub with nothing under it.
  */
-internal fun toolRenderableChildren(children: List<ChatItem>): List<ChatItem> =
+internal fun toolRenderableChildren(children: List<ToolItem>): List<ToolItem> =
     children
         .filter { child ->
-            child.role == ChatRole.TOOL &&
-                !child.toolPath.isNullOrBlank() &&
-                looksLikeFilePath(child.toolPath)
+            val path = child.displayPath() ?: return@filter false
+            path.isNotBlank() && looksLikeFilePath(path)
         }
-        .distinctBy { it.toolPath }
+        .distinctBy { it.displayPath() }
         .let { items ->
-            val allPaths = items.mapNotNull { it.toolPath }.toSet()
+            val allPaths = items.mapNotNull { it.displayPath() }.toSet()
             items.filter { child ->
-                val path = child.toolPath!!
+                val path = child.displayPath()!!
                 val ext = FileTreeParser.getFileExtension(path)
                 if (ext.isNotEmpty()) {
                     true // File: always keep
@@ -103,20 +139,21 @@ internal fun toolRenderableChildren(children: List<ChatItem>): List<ChatItem> =
  * Applies to any merged kind (edit, read, ide_create_new_file, ...); the
  * parent only joins when the group actually renders child file rows.
  */
-internal fun toolRenderableRows(item: ChatItem, children: List<ChatItem>): List<ChatItem> {
+internal fun toolRenderableRows(item: ToolItem, children: List<ToolItem>): List<ToolItem> {
     val childRows = toolRenderableChildren(children)
+    val itemPath = item.displayPath()
     val groupParentRow = item.takeIf {
         childRows.isNotEmpty() &&
-            !it.toolPath.isNullOrBlank() &&
-            !FileTreeParser.isDirectoryPath(it.toolPath) &&
-            looksLikeFilePath(it.toolPath)
+            !itemPath.isNullOrBlank() &&
+            !FileTreeParser.isDirectoryPath(itemPath) &&
+            looksLikeFilePath(itemPath)
     }
-    return (listOfNotNull(groupParentRow) + childRows).distinctBy { it.toolPath }
+    return (listOfNotNull(groupParentRow) + childRows).distinctBy { it.displayPath() }
 }
 
 /** Output text of [item] with JSON-wrapped tree/text payloads unwrapped for display. */
-internal fun toolProcessedText(item: ChatItem): String {
-    if (item.toolKind in setOf(ToolKind.EDIT, ToolKind.DELETE, ToolKind.EXECUTE, ToolKind.THINK, ToolKind.MOVE)) {
+internal fun toolProcessedText(item: ToolItem): String {
+    if (item.kind() in setOf(ToolKind.EDIT, ToolKind.DELETE, ToolKind.EXECUTE, ToolKind.THINK, ToolKind.MOVE)) {
         return item.text
     }
     if (item.text.trimStart().startsWith("{")) {
@@ -140,8 +177,8 @@ internal fun toolProcessedText(item: ChatItem): String {
  * File paths parsed from the output text of [item]. READ outputs are file
  * content, not path lists, so they never parse paths from text.
  */
-internal fun toolParsedFilePaths(item: ChatItem): List<String> =
-    when (item.toolKind) {
+internal fun toolParsedFilePaths(item: ToolItem): List<String> =
+    when (item.kind()) {
         ToolKind.EDIT, ToolKind.DELETE, ToolKind.EXECUTE,
         ToolKind.THINK, ToolKind.MOVE -> emptyList()
         ToolKind.READ -> emptyList()
@@ -162,16 +199,16 @@ internal fun isSkillEnvelope(text: String): Boolean =
     text.contains("<skill_content") || text.contains("<skill_files>")
 
 /** Per-file diff stats for EDIT/DELETE tools; empty for every other kind. */
-internal fun toolDiffStats(item: ChatItem): List<Triple<String, Int, Int>> =
-    if (item.toolKind == ToolKind.EDIT || item.toolKind == ToolKind.DELETE) {
+internal fun toolDiffStats(item: ToolItem): List<Triple<String, Int, Int>> =
+    if (item.kind() == ToolKind.EDIT || item.kind() == ToolKind.DELETE) {
         parseDiffStats(item.text)
     } else {
         emptyList()
     }
 
 /** EDIT/DELETE tools with non-diff text: file paths extracted as fallback. */
-internal fun toolFallbackEditFilePaths(item: ChatItem): List<String> =
-    if ((item.toolKind == ToolKind.EDIT || item.toolKind == ToolKind.DELETE) &&
+internal fun toolFallbackEditFilePaths(item: ToolItem): List<String> =
+    if ((item.kind() == ToolKind.EDIT || item.kind() == ToolKind.DELETE) &&
         toolDiffStats(item).isEmpty() &&
         toolParsedFilePaths(item).isEmpty()
     ) {
@@ -185,12 +222,12 @@ internal fun toolFallbackEditFilePaths(item: ChatItem): List<String> =
  * renders as a titled "read (1)" group whose expanded body is this single file
  * row, instead of a bare title-less path row.
  */
-internal fun toolLeafReadPath(item: ChatItem, children: List<ChatItem>): String? =
-    if (item.toolKind == ToolKind.READ &&
-        !item.toolPath.isNullOrBlank() &&
+internal fun toolLeafReadPath(item: ToolItem, children: List<ToolItem>): String? =
+    if (item.kind() == ToolKind.READ &&
+        !item.displayPath().isNullOrBlank() &&
         toolRenderableChildren(children).isEmpty()
     ) {
-        item.toolPath
+        item.displayPath()
     } else {
         null
     }
@@ -199,11 +236,13 @@ internal fun toolLeafReadPath(item: ChatItem, children: List<ChatItem>): String?
  * Number of content rows [ToolItem] renders for [item]; follows the same
  * priority order as the rendering branches inside [ToolItem].
  */
-internal fun toolFileCount(item: ChatItem, children: List<ChatItem>): Int {
+internal fun toolFileCount(item: ToolItem, children: List<ToolItem>): Int {
     val renderableChildren = toolRenderableRows(item, children)
     val filePaths = toolParsedFilePaths(item)
     val diffStats = toolDiffStats(item)
     val fallbackEditFilePaths = toolFallbackEditFilePaths(item)
+    val kind = item.kind()
+    val path = item.displayPath()
     return when {
         // Primary source: the group parent's own file plus merged child TOOL items with valid paths
         renderableChildren.isNotEmpty() -> renderableChildren.size
@@ -214,15 +253,15 @@ internal fun toolFileCount(item: ChatItem, children: List<ChatItem>): Int {
         // EDIT/DELETE tools: file paths extracted from non-diff text
         fallbackEditFilePaths.isNotEmpty() -> fallbackEditFilePaths.size
         // EDIT/DELETE tools: single file path from metadata (e.g. write tool with no diff)
-        (item.toolKind == ToolKind.EDIT || item.toolKind == ToolKind.DELETE) &&
-            !item.toolPath.isNullOrBlank() &&
-            looksLikeFilePath(item.toolPath) -> 1
+        (kind == ToolKind.EDIT || kind == ToolKind.DELETE) &&
+            !path.isNullOrBlank() &&
+            looksLikeFilePath(path) -> 1
         // Standalone READ call: its single path row
         toolLeafReadPath(item, children) != null -> 1
         // Tools with text output (EXECUTE, FETCH, etc.) — exclude EDIT/DELETE which should only show file info
-        item.toolKind != ToolKind.READ &&
-            item.toolKind != ToolKind.EDIT &&
-            item.toolKind != ToolKind.DELETE &&
+        kind != ToolKind.READ &&
+            kind != ToolKind.EDIT &&
+            kind != ToolKind.DELETE &&
             item.text.isNotBlank() -> 1
         else -> 0
     }
@@ -235,30 +274,32 @@ internal fun toolFileCount(item: ChatItem, children: List<ChatItem>): Int {
  * parent. A running THINK (task/subagent) card stays visible even before
  * content arrives — it is the only on-screen indicator that a subagent runs.
  */
-internal fun toolItemRendersNothing(item: ChatItem, children: List<ChatItem>): Boolean {
-    val running = item.toolStatus == ToolCallStatus.PENDING ||
-        item.toolStatus == ToolCallStatus.IN_PROGRESS
-    if (running && item.toolKind == ToolKind.THINK) return false
+internal fun toolItemRendersNothing(item: ToolItem, children: List<ToolItem>): Boolean {
+    val running = item.status() == ToolCallStatus.PENDING ||
+        item.status() == ToolCallStatus.IN_PROGRESS
+    if (running && item.kind() == ToolKind.THINK) return false
     return toolFileCount(item, children) == 0
 }
 
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
 internal fun ToolItem(
-    item: ChatItem,
+    item: ToolItem,
     card: Color,
     muted: Color,
     expandedTools: MutableMap<String, Boolean>,
     preserveScroll: ((() -> Unit) -> Unit),
-    onOpenFile: (ChatItem) -> Unit,
-    children: List<ChatItem> = emptyList(),
+    onOpenFile: (ToolFileLocation) -> Unit,
+    children: List<ToolItem> = emptyList(),
     isChild: Boolean = false,
     permissionChoices: List<PermissionChoice>? = null,
 ) {
     val expanded = expandedTools[item.id] ?: false
-    val running = item.toolStatus == ToolCallStatus.PENDING ||
-        item.toolStatus == ToolCallStatus.IN_PROGRESS
-    val failed = item.toolStatus == ToolCallStatus.FAILED
+    val toolKind = item.kind()
+    val toolPath = item.displayPath()
+    val running = item.status() == ToolCallStatus.PENDING ||
+        item.status() == ToolCallStatus.IN_PROGRESS
+    val failed = item.status() == ToolCallStatus.FAILED
     // For READ-type operations with children, file list is only visible when expanded
     val childrenAlwaysVisible = false
     var hovered by remember { mutableStateOf(false) }
@@ -272,44 +313,45 @@ internal fun ToolItem(
     // Use tool kind name as primary title; for generic types (OTHER), prefer item.title.
     // THINK is the task/subagent tool: its title is the task description, which
     // says far more than the kind name.
+    val title = item.displayHeaderTitle()
     val effectiveTitle = when {
-        item.toolKind == ToolKind.THINK && item.title.isNotBlank() -> item.title
-        item.toolKind != null && item.toolKind != ToolKind.OTHER -> item.toolKind.name.lowercase()
-        item.title.isNotBlank() -> item.title
+        toolKind == ToolKind.THINK && title.isNotBlank() -> title
+        toolKind != null && toolKind != ToolKind.OTHER -> toolKind.name.lowercase()
+        title.isNotBlank() -> title
         else -> "tool"
     }
 
     // When this is a child item with a single file path (no multi-file list),
     // only show file icon + path (skip title row)
     // But only if toolPath looks like a valid file path (not a directory or code)
-    val isFilePath = !item.toolPath.isNullOrBlank() &&
-        !FileTreeParser.isDirectoryPath(item.toolPath) &&
-        !item.toolPath.trim().startsWith("//") &&
-        !item.toolPath.trim().startsWith("import ") &&
-        !item.toolPath.trim().startsWith("if ") &&
-        !item.toolPath.trim().startsWith("function ") &&
-        !item.toolPath.trim().startsWith("const ") &&
-        !item.toolPath.trim().startsWith("let ") &&
-        !item.toolPath.trim().startsWith("var ") &&
-        !item.toolPath.trim().startsWith("return ") &&
-        !item.toolPath.trim().startsWith("class ") &&
-        !item.toolPath.contains("(") &&
-        !item.toolPath.contains("{") &&
-        !item.toolPath.contains("}") &&
-        !item.toolPath.contains("'") &&
-        !item.toolPath.contains("\"") &&
-        !item.toolPath.contains("=") &&
-        !Regex("\\b\\w+\\s+in\\s+\\w+").containsMatchIn(item.toolPath)
+    val isFilePath = !toolPath.isNullOrBlank() &&
+        !FileTreeParser.isDirectoryPath(toolPath) &&
+        !toolPath.trim().startsWith("//") &&
+        !toolPath.trim().startsWith("import ") &&
+        !toolPath.trim().startsWith("if ") &&
+        !toolPath.trim().startsWith("function ") &&
+        !toolPath.trim().startsWith("const ") &&
+        !toolPath.trim().startsWith("let ") &&
+        !toolPath.trim().startsWith("var ") &&
+        !toolPath.trim().startsWith("return ") &&
+        !toolPath.trim().startsWith("class ") &&
+        !toolPath.contains("(") &&
+        !toolPath.contains("{") &&
+        !toolPath.contains("}") &&
+        !toolPath.contains("'") &&
+        !toolPath.contains("\"") &&
+        !toolPath.contains("=") &&
+        !Regex("\\b\\w+\\s+in\\s+\\w+").containsMatchIn(toolPath)
 
     if (isChild && isFilePath && filePaths.isEmpty()) {
-        val childLineDiff = remember(item.id, item.toolRawInput) {
-            AcpToolInputParser.computeLineDiff(item.toolRawInput)
+        val childLineDiff = remember(item.id, item.rawInput()) {
+            AcpToolInputParser.computeLineDiff(item.rawInput())
         }
         var isHovered by remember { mutableStateOf(false) }
         Row(
             Modifier
                 .fillMaxWidth()
-                .clickable { onOpenFile(item) }
+                .clickable { onOpenFile(toolFileLocation(item)) }
                 .hoverable { isHovered = it }
                 .background(
                     if (isHovered) muted.copy(alpha = 0.08f) else Color.Transparent
@@ -317,10 +359,10 @@ internal fun ToolItem(
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            FileIcon(filePath = item.toolPath)
+            FileIcon(filePath = toolPath)
             Spacer(Modifier.width(8.dp))
             Text(
-                text = FileTreeParser.normalizePath(item.toolPath),
+                text = FileTreeParser.normalizePath(toolPath),
                 color = muted,
                 fontSize = 12.sp,
                 fontFamily = FontFamily.Monospace,
@@ -355,10 +397,10 @@ internal fun ToolItem(
     // READ tools should only show file paths, not raw text content. Command
     // (EXECUTE) items always keep their body: toolPath is only their working
     // directory, so rendering it instead of the output would hide the command.
-    if (isChild && !isFilePath && !item.toolPath.isNullOrBlank() &&
-        item.toolKind != ToolKind.READ && item.toolKind != ToolKind.EXECUTE) {
+    if (isChild && !isFilePath && !toolPath.isNullOrBlank() &&
+        toolKind != ToolKind.READ && toolKind != ToolKind.EXECUTE) {
         Text(
-            text = item.toolPath,
+            text = toolPath,
             color = DevEcoTheme.foreground,
             fontFamily = FontFamily.Monospace,
             fontSize = 12.sp,
@@ -386,12 +428,12 @@ internal fun ToolItem(
         // THINK (task/subagent) card must stay visible even before content
         // arrives — it is the only on-screen indicator that a subagent is
         // executing.
-        if (fileCount == 0 && !(running && item.toolKind == ToolKind.THINK)) return
+        if (fileCount == 0 && !(running && toolKind == ToolKind.THINK)) return
 
         // Title format: always show "tool_name (N)" for READ/EDIT/DELETE, regardless of count or expanded state
-        val displayTitle = if (item.toolKind == ToolKind.READ ||
-            item.toolKind == ToolKind.EDIT ||
-            item.toolKind == ToolKind.DELETE
+        val displayTitle = if (toolKind == ToolKind.READ ||
+            toolKind == ToolKind.EDIT ||
+            toolKind == ToolKind.DELETE
         ) {
             "$effectiveTitle ($fileCount)"
         } else if (fileCount > 1) {
@@ -404,7 +446,7 @@ internal fun ToolItem(
             filePaths.isNotEmpty() ||
             diffStats.isNotEmpty() ||
             leafReadPath != null ||
-            (item.toolKind != ToolKind.READ && item.text.isNotBlank())
+            (toolKind != ToolKind.READ && item.text.isNotBlank())
 
         // Tool content: title + tool info + file list (no outer card container)
         Column(
@@ -454,7 +496,7 @@ internal fun ToolItem(
                 val hasVisibleBody = renderableChildren.isNotEmpty() ||
                     filePaths.isNotEmpty() ||
                     leafReadPath != null ||
-                    !(item.toolKind == ToolKind.THINK && thinkCardBody == null)
+                    !(toolKind == ToolKind.THINK && thinkCardBody == null)
                 if (shouldShowChildren && hasVisibleBody) {
                     Column(
                         Modifier.fillMaxWidth()
@@ -473,14 +515,13 @@ internal fun ToolItem(
 
                         if (renderableChildren.isNotEmpty()) {
                         // For READ tools, use FileTreeList for simple path display
-                        if (item.toolKind == ToolKind.READ) {
-                            val childPaths = renderableChildren.mapNotNull { it.toolPath }
+                        if (toolKind == ToolKind.READ) {
+                            val childPaths = renderableChildren.mapNotNull { it.displayPath() }
                             Box(Modifier.padding(start = 16.dp)) {
                                 FileTreeList(
                                     filePaths = childPaths,
                                     onFileClick = { path ->
-                                        val syntheticItem = item.copy(toolPath = path)
-                                        onOpenFile(syntheticItem)
+                                        onOpenFile(toolFileLocation(item, path))
                                     },
                                 )
                             }
@@ -551,14 +592,13 @@ internal fun ToolItem(
                                 val sections = remember(item.id, item.text) {
                                     FileTreeParser.parseSearchSections(processedText)
                                 }
-                                if (item.toolKind == ToolKind.SEARCH && sections.sections.isNotEmpty()) {
+                                if (toolKind == ToolKind.SEARCH && sections.sections.isNotEmpty()) {
                                     SearchSectionsList(sections, item, onOpenFile)
                                 } else {
                                     FileTreeList(
                                         filePaths = filePaths,
                                         onFileClick = { path ->
-                                            val syntheticItem = item.copy(toolPath = path)
-                                            onOpenFile(syntheticItem)
+                                            onOpenFile(toolFileLocation(item, path))
                                         },
                                     )
                                 }
@@ -575,13 +615,12 @@ internal fun ToolItem(
                                 FileTreeList(
                                     filePaths = listOf(leafReadPath),
                                     onFileClick = { path ->
-                                        val syntheticItem = item.copy(toolPath = path)
-                                        onOpenFile(syntheticItem)
+                                        onOpenFile(toolFileLocation(item, path))
                                     },
                                 )
                             }
                         }
-                    } else if (item.toolKind != ToolKind.READ) {
+                    } else if (toolKind != ToolKind.READ) {
                         // READ tools should only show file paths, not raw text output
                         ToolOutput(item, expandedTools, preserveScroll, processedText, onOpenFile)
                     }
@@ -638,14 +677,14 @@ private fun PermissionChoicesRow(choices: List<PermissionChoice>) {
  */
 @Composable
 private fun RenderChildrenContent(
-    renderableChildren: List<ChatItem>,
+    renderableChildren: List<ToolItem>,
     expandedFolders: MutableMap<String, Boolean>,
-    onOpenFile: (ChatItem) -> Unit,
+    onOpenFile: (ToolFileLocation) -> Unit,
     muted: Color,
 ) {
     val previewedFilePath = LocalPreviewedFilePath.current
     renderableChildren.forEachIndexed { index, child ->
-        val childPath = child.toolPath!!
+        val childPath = child.displayPath()!!
         val extension = FileTreeParser.getFileExtension(childPath)
         val isFolder = extension.isEmpty()
         val isActualFilePath = FileTreeParser.isFilePath(childPath) ||
@@ -677,9 +716,9 @@ private fun RenderChildrenContent(
             val isExpanded = expandedFolders[childPath] ?: false
             // Find children of this folder (paths that start with this folder path)
             val folderChildren = renderableChildren.filter { other ->
-                other.toolPath != null &&
-                    other.toolPath != childPath &&
-                    other.toolPath!!.startsWith(childPath.trimEnd('/') + "/")
+                other.displayPath() != null &&
+                    other.displayPath() != childPath &&
+                    other.displayPath()!!.startsWith(childPath.trimEnd('/') + "/")
             }
             Row(
                 Modifier.fillMaxWidth()
@@ -730,7 +769,7 @@ private fun RenderChildrenContent(
                     Modifier.padding(start = 12.dp),
                 ) {
                     folderChildren.forEach { folderChild ->
-                        val folderChildPath = folderChild.toolPath!!
+                        val folderChildPath = folderChild.displayPath()!!
                         val folderChildExt = FileTreeParser.getFileExtension(folderChildPath)
                         var folderChildHovered by remember { mutableStateOf(false) }
                         val folderChildRowBg = when {
@@ -742,7 +781,7 @@ private fun RenderChildrenContent(
                                 .padding(start = 16.dp)
                                 .then(
                                     if (folderChildExt.isNotEmpty()) {
-                                        Modifier.clickable { onOpenFile(folderChild) }
+                                        Modifier.clickable { onOpenFile(toolFileLocation(folderChild)) }
                                     } else {
                                         Modifier
                                     }
@@ -775,13 +814,13 @@ private fun RenderChildrenContent(
                 }
             }
         } else {
-            val childLineDiff = remember(child.id, child.toolRawInput) {
-                AcpToolInputParser.computeLineDiff(child.toolRawInput)
+            val childLineDiff = remember(child.id, child.rawInput()) {
+                AcpToolInputParser.computeLineDiff(child.rawInput())
             }
             Row(
                 Modifier.fillMaxWidth()
                     .padding(start = 16.dp)
-                    .clickable { onOpenFile(child) }
+                    .clickable { onOpenFile(toolFileLocation(child)) }
                     .hoverable { isHovered = it }
                     .clip(RoundedCornerShape(4.dp))
                     .background(rowBg)
@@ -824,18 +863,18 @@ private fun RenderChildrenContent(
 }
 
 /**
- * Dispatches to type-specific output renderers based on [ChatItem.toolKind].
+ * Dispatches to type-specific output renderers based on [ToolItem.kind].
  */
 @Composable
 private fun ToolOutput(
-    item: ChatItem,
+    item: ToolItem,
     expandedTools: MutableMap<String, Boolean>,
     preserveScroll: ((() -> Unit) -> Unit),
     displayText: String,
-    onOpenFile: (ChatItem) -> Unit,
+    onOpenFile: (ToolFileLocation) -> Unit,
 ) {
     val plainKey = "${item.id}_plain"
-    when (item.toolKind) {
+    when (item.kind()) {
         ToolKind.EDIT, ToolKind.DELETE -> DiffToolOutput(item, expandedTools, preserveScroll, onOpenFile)
         ToolKind.EXECUTE -> TerminalToolOutput(item)
         ToolKind.SEARCH -> SearchToolOutput(item)
@@ -888,17 +927,19 @@ private fun parseDiffStats(text: String): List<Triple<String, Int, Int>> {
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
 private fun DiffToolOutput(
-    item: ChatItem,
+    item: ToolItem,
     expandedTools: MutableMap<String, Boolean>,
     preserveScroll: ((() -> Unit) -> Unit),
-    onOpenFile: (ChatItem) -> Unit,
+    onOpenFile: (ToolFileLocation) -> Unit,
 ) {
+    val itemPath = item.displayPath()
     // Prefer the snapshot-based line-count engine when it produced per-file
     // edits; it is more accurate than parsing unified-diff text or rawInput
     // heuristics, and covers write/move operations the text parser misses.
-    val diffStats = remember(item.id, item.text, item.toolFileEdits) {
-        if (item.toolFileEdits.isNotEmpty()) {
-            item.toolFileEdits.map { Triple(it.path, it.additions, it.deletions) }
+    val fileEdits = item.displayFileEdits()
+    val diffStats = remember(item.id, item.text, fileEdits) {
+        if (fileEdits.isNotEmpty()) {
+            fileEdits.map { Triple(it.path, it.additions, it.deletions) }
         } else {
             parseDiffStats(item.text)
         }
@@ -923,8 +964,8 @@ private fun DiffToolOutput(
             val fallbackFilePaths = remember(item.id, item.text) {
                 FileTreeParser.parseFilePaths(item.text)
             }
-            val lineDiff = remember(item.id, item.toolRawInput) {
-                AcpToolInputParser.computeLineDiff(item.toolRawInput)
+            val lineDiff = remember(item.id, item.rawInput()) {
+                AcpToolInputParser.computeLineDiff(item.rawInput())
             }
             if (fallbackFilePaths.isNotEmpty()) {
                 fallbackFilePaths.forEachIndexed { index, filePath ->
@@ -941,7 +982,7 @@ private fun DiffToolOutput(
                             .clip(RoundedCornerShape(4.dp))
                             .background(rowBg)
                             .clickable {
-                                onOpenFile(item.copy(toolPath = filePath))
+                                onOpenFile(toolFileLocation(item, filePath))
                             }
                             .hoverable { hoveredIndex = if (it) index else -1 }
                             .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -985,30 +1026,30 @@ private fun DiffToolOutput(
                         Spacer(Modifier.height(2.dp))
                     }
                 }
-            } else if (!item.toolPath.isNullOrBlank() && looksLikeFilePath(item.toolPath)) {
+            } else if (!itemPath.isNullOrBlank() && looksLikeFilePath(itemPath)) {
                 // Fallback: show single file path from metadata (e.g. write tool with no diff)
-                val lineDiff = remember(item.id, item.toolRawInput) {
-                    AcpToolInputParser.computeLineDiff(item.toolRawInput)
+                val lineDiff = remember(item.id, item.rawInput()) {
+                    AcpToolInputParser.computeLineDiff(item.rawInput())
                 }
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(4.dp))
-                        .clickable { onOpenFile(item) }
+                        .clickable { onOpenFile(toolFileLocation(item)) }
                         .hoverable { hoveredIndex = if (it) 0 else -1 }
                         .background(when {
-                            previewedFilePath == item.toolPath -> DevEcoTheme.previewedFileBg
+                            previewedFilePath == itemPath -> DevEcoTheme.previewedFileBg
                             hoveredIndex == 0 -> Color(0x33FFFFFF)
                             else -> Color.Transparent
                         })
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    FileIcon(filePath = item.toolPath)
+                    FileIcon(filePath = itemPath)
                     Spacer(Modifier.width(8.dp))
-                    val isSinglePreviewed = previewedFilePath == item.toolPath
+                    val isSinglePreviewed = previewedFilePath == itemPath
                     Text(
-                        text = FileTreeParser.normalizePath(item.toolPath),
+                        text = FileTreeParser.normalizePath(itemPath),
                         color = if (isSinglePreviewed) DevEcoTheme.previewedFileFg else DevEcoTheme.muted,
                         fontSize = 13.sp,
                         fontFamily = FontFamily.Monospace,
@@ -1098,7 +1139,7 @@ private fun DiffToolOutput(
                             .clip(RoundedCornerShape(4.dp))
                             .background(rowBg)
                             .clickable {
-                                onOpenFile(item.copy(toolPath = fileName))
+                                onOpenFile(toolFileLocation(item, fileName))
                             }
                             .hoverable { hoveredIndex = if (it) index else -1 }
                             .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -1174,7 +1215,7 @@ private fun sanitizeToolOutput(text: String): String {
 }
 
 @Composable
-private fun TerminalToolOutput(item: ChatItem) {
+private fun TerminalToolOutput(item: ToolItem) {
     val cleanText = remember(item.id, item.text) { sanitizeToolOutput(stripAnsiCodes(item.text)) }
     // Match the IDE editor font family/size/line-height so execute output matches the editor.
     val editorStyle = retrieveEditorTextStyle()
@@ -1206,7 +1247,7 @@ private fun TerminalToolOutput(item: ChatItem) {
 
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
-private fun SearchToolOutput(item: ChatItem) {
+private fun SearchToolOutput(item: ToolItem) {
     val filePaths = remember(item.id, item.text) {
         FileTreeParser.parseFilePaths(item.text)
     }
@@ -1275,8 +1316,8 @@ private fun SearchToolOutput(item: ChatItem) {
 @Composable
 private fun SearchSectionsList(
     sections: SearchSections,
-    item: ChatItem,
-    onOpenFile: (ChatItem) -> Unit,
+    item: ToolItem,
+    onOpenFile: (ToolFileLocation) -> Unit,
 ) {
     val expanded = remember { mutableStateMapOf<String, Boolean>() }
     val previewedFilePath = LocalPreviewedFilePath.current
@@ -1290,7 +1331,7 @@ private fun SearchSectionsList(
                 onToggle = { expanded[section.path] = !isExpanded },
                 onOpen = {
                     val firstLine = section.matches.firstOrNull()?.line
-                    onOpenFile(item.copy(toolPath = section.path, toolLine = firstLine))
+                    onOpenFile(toolFileLocation(item, section.path, line = firstLine))
                 },
             )
             if (isExpanded) {
@@ -1298,7 +1339,7 @@ private fun SearchSectionsList(
                     SearchMatchRow(
                         match = match,
                         onClick = {
-                            onOpenFile(item.copy(toolPath = section.path, toolLine = match.line))
+                            onOpenFile(toolFileLocation(item, section.path, line = match.line))
                         },
                     )
                 }
@@ -1396,7 +1437,7 @@ private fun SearchMatchRow(match: SearchMatch, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ThinkToolOutput(item: ChatItem) {
+private fun ThinkToolOutput(item: ToolItem) {
     // Running subagent with no forwarded progress yet: the spinner row above
     // already signals activity — an empty "no output" box would be noise.
     // Memoized: thinkBody runs a full-text regex per item.
@@ -1432,9 +1473,9 @@ private fun ThinkToolOutput(item: ChatItem) {
 }
 
 /** THINK card body text, or null while the body must stay hidden. */
-private fun thinkBody(item: ChatItem): String? {
-    val running = item.toolStatus == ToolCallStatus.PENDING ||
-        item.toolStatus == ToolCallStatus.IN_PROGRESS
+private fun thinkBody(item: ToolItem): String? {
+    val running = item.status() == ToolCallStatus.PENDING ||
+        item.status() == ToolCallStatus.IN_PROGRESS
     val wrapper = AcpToolInputParser.parseTaskWrapper(item.text)
     // The dispatch receipt ("started" wrapper) is model-facing instruction text.
     if (wrapper?.state == "running") return null
@@ -1445,7 +1486,7 @@ private fun thinkBody(item: ChatItem): String? {
 // ─ MOVE — accent-bordered compact card ────────────────────────────────────
 
 @Composable
-private fun MoveToolOutput(item: ChatItem) {
+private fun MoveToolOutput(item: ToolItem) {
     Box(
         Modifier
             .fillMaxWidth()
@@ -1471,7 +1512,7 @@ private fun MoveToolOutput(item: ChatItem) {
 // ── FETCH / PUBLICATION / SWITCH_MODE — info card ──────────────────────────
 
 @Composable
-private fun InfoToolOutput(item: ChatItem) {
+private fun InfoToolOutput(item: ToolItem) {
     Box(
         Modifier
             .fillMaxWidth()

@@ -336,6 +336,7 @@ internal class ConversationThread(
         replayComplete: Boolean,
         isPrompting: Boolean,
         isLoading: Boolean,
+        isCompacting: Boolean = false,
     ): Boolean = inTransaction {
         val existing = message(id)
         if (existing == null) {
@@ -350,7 +351,11 @@ internal class ConversationThread(
                         ConversationItem.agent(
                             id = id,
                             text = chunk,
-                            state = AssistantContentState.Completed,
+                            state = if (last.interrupted) {
+                                AssistantContentState.Interrupted()
+                            } else {
+                                AssistantContentState.Completed
+                            },
                             createdAt = last.createdAt,
                             completedAt = last.completedAt,
                         ),
@@ -362,7 +367,7 @@ internal class ConversationThread(
             }
             val lastAgent = items()
                 .lastOrNull { it is ConversationItem.Assistant.Text } as? ConversationItem.Assistant.Text
-            if (lastAgent?.isComplete == true && !isPrompting && !isLoading) {
+            if (lastAgent?.isComplete == true && !isPrompting && !isCompacting && !isLoading) {
                 return@inTransaction false
             }
             appendInternal(ConversationItem.agent(id = id, text = chunk, state = AssistantContentState.Streaming))

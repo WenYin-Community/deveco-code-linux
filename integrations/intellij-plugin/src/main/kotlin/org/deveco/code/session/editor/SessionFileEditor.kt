@@ -25,8 +25,6 @@ import org.deveco.code.session.SessionViewStateStore
 import org.deveco.code.session.TokenUsageStore
 import org.deveco.code.session.editor.SessionEditorPreview
 import org.deveco.code.session.editor.SessionVirtualFile
-import org.deveco.code.session.model.ChatItem
-import org.deveco.code.session.model.ChatRole
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.session.model.SessionViewState
 import org.deveco.code.session.model.SessionViewportState
@@ -392,26 +390,16 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         val state = restoredViewState ?: return
         val path = state.previewFilePath ?: return
         openFilePreview(
-            ChatItem(
-                id = "restored-preview",
-                role = ChatRole.TOOL,
-                title = path,
-                text = "",
-                toolPath = path,
-                toolLine = state.previewLine,
-                toolOffset = state.previewOffset,
-                toolLimit = state.previewLimit,
+            ToolFileLocation(
+                path = path,
+                line = state.previewLine,
+                offset = state.previewOffset,
+                limit = state.previewLimit,
             ),
         )
     }
 
-    private fun openFilePreview(item: ChatItem) {
-        val location = ToolFileLocation(
-            item.toolPath.orEmpty(),
-            item.toolLine,
-            item.toolOffset,
-            item.toolLimit,
-        )
+    private fun openFilePreview(location: ToolFileLocation) {
         splitAnimation?.stop()
         animatingSplit = false
         try {

@@ -6,7 +6,17 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import org.deveco.code.acp.DevEcoHttpApi
+import org.deveco.code.session.model.conversation.AssistantContentState
+import org.deveco.code.session.model.conversation.ConversationItem
+import org.deveco.code.session.model.conversation.ToolItem
+import org.deveco.code.session.model.conversation.kind
+import org.deveco.code.session.model.conversation.locations
+import org.deveco.code.session.model.conversation.name
+import org.deveco.code.session.model.conversation.rawInput
+import org.deveco.code.session.model.conversation.rawOutput
+import org.deveco.code.session.model.conversation.status
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -28,7 +38,7 @@ internal class SessionSnapshotTest {
             ),
         )
 
-        val agent = rendered.single { it.role == ChatRole.AGENT }
+        val agent = rendered.filterIsInstance<ConversationItem.Assistant.Text>().single()
         assertEquals("a1", agent.id)
         assertTrue(agent.interrupted)
         assertEquals(null, agent.errorText)
@@ -50,9 +60,51 @@ internal class SessionSnapshotTest {
             ),
         )
 
-        val agent = rendered.single { it.role == ChatRole.AGENT }
+        val agent = rendered.filterIsInstance<ConversationItem.Assistant.Text>().single()
         assertEquals("APIError", agent.errorText)
         assertTrue(agent.isComplete)
+    }
+
+    @Test
+    fun `incomplete assistant with parts stays streaming`() {
+        val rendered = renderSessionSnapshot(
+            listOf(
+                user("u1", 10),
+                assistant(
+                    "a1",
+                    "u1",
+                    20,
+                    null,
+                    parts = listOf(text("text-1", "a1", "partial answer")),
+                ),
+            ),
+        )
+
+        val agent = rendered.filterIsInstance<ConversationItem.Assistant.Text>().single()
+        assertFalse(agent.isComplete)
+        assertTrue(agent.state is AssistantContentState.Streaming)
+        assertEquals(0L, agent.completedAt)
+    }
+
+    @Test
+    fun `aborted assistant with parts keeps the server completion time`() {
+        val rendered = renderSessionSnapshot(
+            listOf(
+                user("u1", 10),
+                assistant(
+                    "a1",
+                    "u1",
+                    20,
+                    30,
+                    errorName = "MessageAbortedError",
+                    parts = listOf(text("text-1", "a1", "partial answer")),
+                ),
+            ),
+        )
+
+        val agent = rendered.filterIsInstance<ConversationItem.Assistant.Text>().single()
+        assertTrue(agent.interrupted)
+        assertEquals(30L, agent.completedAt)
     }
 
     @Test
@@ -90,14 +142,13 @@ internal class SessionSnapshotTest {
         )
 
         assertEquals(
-            listOf(
-                ChatRole.THOUGHT to "thought-a1",
-                ChatRole.AGENT to "a1",
-                ChatRole.THOUGHT to "thought-a1-reason-2",
-                ChatRole.AGENT to "agent-a1-text-2",
-            ),
-            rendered.drop(1).map { it.role to it.id },
+            listOf("thought-a1", "a1", "thought-a1-reason-2", "agent-a1-text-2"),
+            rendered.drop(1).map { it.id },
         )
+        assertTrue(rendered[1] is ConversationItem.Assistant.Thought)
+        assertTrue(rendered[2] is ConversationItem.Assistant.Text)
+        assertTrue(rendered[3] is ConversationItem.Assistant.Thought)
+        assertTrue(rendered[4] is ConversationItem.Assistant.Text)
     }
 
     @Test
@@ -119,22 +170,17 @@ internal class SessionSnapshotTest {
             attachments = mapOf(0 to listOf(attachment)),
         )
 
-        val visibleUsers = rendered.filter { it.role == ChatRole.USER && !it.internalOnly }
+        val visibleUsers = rendered.filterIsInstance<ConversationItem.User>().filterNot { it.internalOnly }
         assertEquals(listOf("original first", "original second"), visibleUsers.map { it.text })
         assertEquals(listOf(attachment), visibleUsers.first().attachments)
-        val internal = rendered.single { it.id == "USER-internal" }
+        val internal = rendered.filterIsInstance<ConversationItem.User>().single { it.id == "USER-internal" }
         assertTrue(internal.internalOnly)
         assertEquals("background notification", internal.text)
     }
 
     @Test
     fun `snapshot reuses live ids for user and first reasoning segment`() {
-        val localUser = ChatItem(
-            id = "USER-live",
-            role = ChatRole.USER,
-            title = "You",
-            text = "prompt",
-        )
+        val localUser = ConversationItem.user("USER-live", "prompt")
         val rendered = renderSessionSnapshot(
             snapshot = listOf(
                 user("u1", 10),
@@ -158,13 +204,13 @@ internal class SessionSnapshotTest {
     @Test
     fun `local system rows are reinserted at their previous timeline position`() {
         val previous = listOf(
-            ChatItem("USER-1", ChatRole.USER, "You", "prompt"),
-            ChatItem("LOCAL-ERROR", ChatRole.SYSTEM, "System", "send failed"),
-            ChatItem("a1", ChatRole.AGENT, "Agent", "answer"),
+            ConversationItem.user("USER-1", "prompt"),
+            ConversationItem.system("LOCAL-ERROR", "System", "send failed"),
+            ConversationItem.agent("a1", "answer"),
         )
         val rendered = listOf(
-            previous[0].copy(text = "authoritative prompt"),
-            previous[2].copy(text = "authoritative answer"),
+            ConversationItem.user("USER-1", "authoritative prompt"),
+            ConversationItem.agent("a1", "authoritative answer"),
         )
 
         val merged = mergeSnapshotItems(rendered, previous, listOf(previous[1]))
@@ -209,12 +255,50 @@ internal class SessionSnapshotTest {
             ),
         )
 
-        val tool = rendered.single { it.role == ChatRole.TOOL }
+        val tool = rendered.filterIsInstance<ToolItem>().single()
         assertEquals("tool-call-1", tool.id)
-        assertEquals(ToolCallStatus.FAILED, tool.toolStatus)
-        assertEquals(ToolKind.EDIT, tool.toolKind)
+        assertEquals(ToolCallStatus.FAILED, tool.status())
+        assertEquals(ToolKind.EDIT, tool.kind())
         assertEquals("compile failed", tool.text)
-        assertEquals("/workspace/Main.ets", tool.toolPath)
+        assertEquals("/workspace/Main.ets", tool.locations().single().path)
+    }
+
+    @Test
+    fun `tool snapshot preserves the tool metadata`() {
+        val state = buildJsonObject {
+            put("status", "completed")
+            put("output", "file content")
+            putJsonObject("time") {
+                put("start", 12)
+                put("end", 34)
+            }
+        }
+        val rendered = renderSessionSnapshot(
+            listOf(
+                user("u1", 10),
+                assistant(
+                    "a1",
+                    "u1",
+                    20,
+                    40,
+                    parts = listOf(
+                        DevEcoHttpApi.SessionPart(
+                            "p1",
+                            "a1",
+                            "tool",
+                            buildJsonObject {
+                                put("callID", "call-1")
+                                put("tool", "read")
+                                put("state", state)
+                            },
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        val tool = rendered.filterIsInstance<ToolItem>().single()
+        assertEquals("read", tool.name())
     }
 
     @Test
@@ -228,7 +312,7 @@ internal class SessionSnapshotTest {
             fileReferences = mapOf(0 to listOf(reference)),
         )
 
-        val message = rendered.single()
+        val message = rendered.filterIsInstance<ConversationItem.User>().single()
         assertEquals("original prompt", message.text)
         assertEquals(listOf(attachment), message.attachments)
         assertEquals(listOf(reference), message.fileReferences)
@@ -241,7 +325,7 @@ internal class SessionSnapshotTest {
         )
 
         val message = rendered.single()
-        assertEquals(ChatRole.USER, message.role)
+        assertTrue(message is ConversationItem.User)
         assertEquals("stopped before the model answered", message.text)
     }
 
@@ -254,9 +338,8 @@ internal class SessionSnapshotTest {
             ),
         )
 
-        val divider = rendered.first()
+        val divider = rendered.first() as ConversationItem.System
         assertEquals("TURN-u1", divider.id)
-        assertEquals(ChatRole.SYSTEM, divider.role)
         assertTrue(divider.turnBoundary)
         assertTrue(divider.compactionDivider)
         // The summary answer belongs to the NEW turn after the divider.
@@ -274,11 +357,23 @@ internal class SessionSnapshotTest {
             ),
         )
 
-        val boundary = rendered.single { it.turnBoundary }
+        val boundary = rendered.filterIsInstance<ConversationItem.System>().single()
         assertEquals("TURN-u2", boundary.id)
         assertTrue(boundary.internalOnly)
-        assertEquals("second answer", collectTurnAgentText(rendered, rendered.single { it.id == "a2" }))
-        assertEquals("first answer", collectTurnAgentText(rendered, rendered.single { it.id == "a1" }))
+        assertEquals(
+            "second answer",
+            org.deveco.code.session.model.conversation.collectTurnAgentText(
+                rendered,
+                rendered.single { it.id == "a2" },
+            ),
+        )
+        assertEquals(
+            "first answer",
+            org.deveco.code.session.model.conversation.collectTurnAgentText(
+                rendered,
+                rendered.single { it.id == "a1" },
+            ),
+        )
     }
 
     @Test
@@ -287,7 +382,7 @@ internal class SessionSnapshotTest {
             listOf(user("u1", 10, parts = listOf(debugState("debug-1", "u1")))),
         )
 
-        val boundary = rendered.single()
+        val boundary = rendered.single() as ConversationItem.System
         assertEquals("TURN-u1", boundary.id)
         assertTrue(boundary.turnBoundary)
         assertTrue(boundary.internalOnly)
@@ -309,25 +404,24 @@ internal class SessionSnapshotTest {
         )
 
         assertEquals(listOf("TURN-u1", "USER-u1"), rendered.map { it.id })
-        assertTrue(rendered.last().internalOnly)
+        assertTrue((rendered.last() as ConversationItem.User).internalOnly)
     }
 
     @Test
     fun `local turn markers are dropped in favor of snapshot projections`() {
         val messages = listOf(
-            ChatItem(
+            ConversationItem.system(
                 id = "TURN-COMPACT-1",
-                role = ChatRole.SYSTEM,
                 title = "",
                 text = "",
                 turnBoundary = true,
                 compactionDivider = true,
             ),
-            newTurnBoundary("TURN-2"),
-            ChatItem("LOCAL-ERROR", ChatRole.SYSTEM, "System", "send failed"),
-            ChatItem("${SNAPSHOT_SYSTEM_ID_PREFIX}retry-1", ChatRole.SYSTEM, "System", "retry"),
-            ChatItem("${PROVISIONAL_ERROR_ID_PREFIX}1", ChatRole.SYSTEM, "System", "provisional"),
-            ChatItem("AGENT-1", ChatRole.AGENT, "Agent", "text"),
+            org.deveco.code.session.model.conversation.newTurnBoundary("TURN-2"),
+            ConversationItem.system("LOCAL-ERROR", "System", "send failed"),
+            ConversationItem.system("${SNAPSHOT_SYSTEM_ID_PREFIX}retry-1", "System", "retry"),
+            ConversationItem.system("${PROVISIONAL_ERROR_ID_PREFIX}1", "System", "provisional"),
+            ConversationItem.agent("AGENT-1", "text"),
         )
 
         assertEquals(listOf("LOCAL-ERROR"), snapshotLocalSystemRows(messages).map { it.id })
@@ -350,7 +444,7 @@ internal class SessionSnapshotTest {
         id: String,
         parentID: String,
         created: Long,
-        completed: Long,
+        completed: Long?,
         errorName: String? = null,
         errorMessage: String? = null,
         parts: List<DevEcoHttpApi.SessionPart> = emptyList(),

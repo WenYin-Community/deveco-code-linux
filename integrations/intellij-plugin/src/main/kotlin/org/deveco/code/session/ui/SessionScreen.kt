@@ -55,17 +55,21 @@ import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.SessionController
 import org.deveco.code.session.parseTodoDockItems
-import org.deveco.code.session.model.ChatItem
-import org.deveco.code.session.model.ChatRole
-import org.deveco.code.session.model.MessageGroup
-import org.deveco.code.session.model.TurnFooterAnchors
+import org.deveco.code.session.model.conversation.ConversationItem
+import org.deveco.code.session.model.conversation.MessageGroup
+import org.deveco.code.session.model.conversation.ToolItem
+import org.deveco.code.session.model.conversation.TurnFooterAnchors
+import org.deveco.code.session.model.conversation.groupMessages
+import org.deveco.code.session.model.conversation.isToolChildEmpty
+import org.deveco.code.session.model.conversation.isToolItemEmpty
+import org.deveco.code.session.model.conversation.isTodoTool
+import org.deveco.code.session.model.conversation.kind
+import org.deveco.code.session.model.conversation.rawInput
+import org.deveco.code.session.model.conversation.status
+import org.deveco.code.session.model.conversation.turnFooterAnchors
 import org.deveco.code.util.hoverable
 import org.deveco.code.session.model.PermissionChoice
-import org.deveco.code.session.model.groupMessages
-import org.deveco.code.session.model.isTodoTool
-import org.deveco.code.session.model.isToolItemEmpty
-import org.deveco.code.session.model.isToolChildEmpty
-import org.deveco.code.session.model.turnFooterAnchors
+import org.deveco.code.session.model.ToolFileLocation
 import org.deveco.code.session.ui.composer.SessionComposer
 import org.deveco.code.session.ui.composer.TodoDock
 import org.deveco.code.session.ui.messages.ElicitationDialog
@@ -80,13 +84,18 @@ import org.jetbrains.jewel.ui.icons.AllIconsKeys
 
 private val WIDE_WIDTH_THRESHOLD = 924.dp
 
+private fun ConversationItem.rendersNoToolContent(children: List<ConversationItem>): Boolean {
+    val tool = this as? ToolItem ?: return false
+    return toolItemRendersNothing(tool, children.mapNotNull { it as? ToolItem })
+}
+
 @Composable
 internal fun SessionScreen(
     project: Project,
     controller: SessionController,
     restoredStateProvider: () -> SessionViewState?,
     currentDraft: String,
-    onOpenFile: (ChatItem) -> Unit,
+    onOpenFile: (ToolFileLocation) -> Unit,
     onViewportChanged: (SessionViewportState) -> Unit,
     onDraftChanged: (String) -> Unit,
 ) {
@@ -106,7 +115,7 @@ private fun SessionContent(
     controller: SessionController,
     restoredState: SessionViewState?,
     currentDraft: String,
-    onOpenFile: (ChatItem) -> Unit,
+    onOpenFile: (ToolFileLocation) -> Unit,
     onViewportChanged: (SessionViewportState) -> Unit,
     onDraftChanged: (String) -> Unit,
 ) {
@@ -122,37 +131,47 @@ private fun SessionContent(
     // increment/decrement around their scroll; readers test for zero.
     val autoScrolling = remember { mutableIntStateOf(0) }
     var contentLayoutVersion by remember { mutableIntStateOf(0) }
+    // `controller.messages` returns a plain list snapshot, so it must be read inside the
+    // derived block: capturing the list above would freeze the transcript at the first
+    // composition and never observe appended/removed messages.
     val anchorGroups by remember {
         derivedStateOf {
-            groupMessages(messages.toList())
+            groupMessages(controller.messages)
                 // Server-injected model-facing messages (background task notifications)
                 // must not occupy a row at all, else their padding shows as a blank band.
                 .filter { group ->
-                    group.parent.turnBoundary || !group.parent.internalOnly
+                    when (val parent = group.parent) {
+                        is ConversationItem.User -> !parent.internalOnly
+                        is ConversationItem.System -> parent.turnBoundary || !parent.internalOnly
+                        is ConversationItem.Assistant -> true
+                    }
                 }
                 // Keep abnormal blank AGENT placeholders in the anchor stream so the
                 // turn-level terminal state can be derived; they are removed from the
                 // rendered group list below.
                 .filter { group ->
-                    group.parent.role != ChatRole.AGENT ||
-                        group.parent.text.isNotBlank() ||
-                        group.parent.interrupted ||
-                        group.parent.errorText != null
+                    val parent = group.parent
+                    parent !is ConversationItem.Assistant.Text ||
+                        parent.text.isNotBlank() ||
+                        parent.interrupted ||
+                        parent.errorText != null
                 }
                 // Filter out TOOL parent items that have no meaningful content
                 .filter { group ->
-                    group.parent.role != ChatRole.TOOL || !isToolItemEmpty(group.parent)
+                    val parent = group.parent
+                    parent !is ToolItem || !isToolItemEmpty(parent)
                 }
                 // Todo calls live in the dock; drop the whole group so no empty slot remains.
                 .filter { group ->
-                    group.parent.role != ChatRole.TOOL || !isTodoDockSource(group.parent)
+                    val parent = group.parent
+                    parent !is ToolItem || !isTodoDockSource(parent)
                 }
                 // Filter children to remove empty TOOL items within each group
                 .map { group ->
                     if (group.children.isEmpty()) group
                     else group.copy(
                         children = group.children.filter { child ->
-                            child.role != ChatRole.TOOL || !isToolChildEmpty(child)
+                            child !is ToolItem || !isToolChildEmpty(child)
                         }
                     )
                 }
@@ -169,10 +188,11 @@ private fun SessionContent(
     }
     // Blank AGENT placeholders only contribute terminal status and never render a row.
     val groups = anchorGroups.filterNot {
-        (it.parent.turnBoundary && !it.parent.compactionDivider) ||
-            (it.parent.role == ChatRole.AGENT &&
-                it.parent.text.isBlank() &&
-                it.parent.id !in terminalAnchorIds)
+        val parent = it.parent
+        (parent is ConversationItem.System && parent.turnBoundary && !parent.compactionDivider) ||
+            (parent is ConversationItem.Assistant.Text &&
+                parent.text.isBlank() &&
+                parent.id !in terminalAnchorIds)
     }
     // Item keys in LazyColumn content order, feeding the scrollbar's persistent height cache.
     // Rebuilt on every composition: a remember/derivedStateOf cache here goes stale —
@@ -226,7 +246,7 @@ private fun SessionContent(
         if (controller.sendTick == 0 || controller.sendTick == seenSendTick || messages.isEmpty()) return@LaunchedEffect
         seenSendTick = controller.sendTick
         followTail = true
-        // Wait two frames so the newly added ChatItem completes layout before we scroll.
+        // Wait two frames so the newly added conversation item completes layout before we scroll.
         withFrameNanos { }
         withFrameNanos { }
         autoScrolling.value += 1
@@ -503,7 +523,7 @@ private fun SessionCanScrollForwardEffect(
 @Composable
 private fun SessionTailAutoScrollEffect(
     listState: LazyListState,
-    messages: List<ChatItem>,
+    messages: List<ConversationItem>,
     followTail: Boolean,
     restoringPosition: Boolean,
     contentLayoutVersion: Int,
@@ -549,7 +569,7 @@ private fun SessionTailAutoScrollEffect(
 @Composable
 private fun SessionRestorePositionEffect(
     listState: LazyListState,
-    messages: List<ChatItem>,
+    messages: List<ConversationItem>,
     groups: List<MessageGroup>,
     controllerReady: Boolean,
     loadInProgress: Boolean,
@@ -599,14 +619,14 @@ private fun SessionRestorePositionEffect(
 private fun MessageList(
     groups: List<MessageGroup>,
     anchors: TurnFooterAnchors,
-    anchorItemsById: Map<String, ChatItem>,
+    anchorItemsById: Map<String, ConversationItem>,
     listState: LazyListState,
     card: Color,
     muted: Color,
     accent: Color,
     conversationBackground: Color,
     controller: SessionController,
-    onOpenFile: (ChatItem) -> Unit,
+    onOpenFile: (ToolFileLocation) -> Unit,
     onContentLayoutChanged: () -> Unit,
     onFollowTailChanged: (Boolean) -> Unit,
     autoScrolling: MutableState<Int>,
@@ -650,31 +670,38 @@ private fun MessageList(
                 anchorItemsById[agentId]
             }
             val terminalStatus = anchors.terminalStatusByAnchorId[group.parent.id]
-            val showTurnFooter = terminalStatus != null || footerAgent?.isComplete == true
+            val showTurnFooter = terminalStatus != null ||
+                (footerAgent as? ConversationItem.Assistant.Text)?.isComplete == true
             // Only in-turn nodes use the tight rhythm. USER bubbles and SYSTEM cards
             // take messageSpacingTop above and contribute no bottom inset, so the gap
             // below them is just the next node's own top inset.
-            val isNode = group.parent.role == ChatRole.THOUGHT ||
-                group.parent.role == ChatRole.TOOL ||
-                group.parent.role == ChatRole.AGENT
+            val isNode = group.parent is ConversationItem.Assistant.Thought ||
+                group.parent is ToolItem ||
+                group.parent is ConversationItem.Assistant.Text
             // Children that are merged into parent (same toolKind TOOLs) should not render separately
-            val mergedChildren = if (group.parent.role == ChatRole.TOOL) {
+            val parentTool = group.parent as? ToolItem
+            val mergedChildren = if (parentTool != null) {
                 group.children.filter { child ->
-                    child.role == ChatRole.TOOL && child.toolKind != null &&
-                        (group.parent.toolKind == null || child.toolKind == group.parent.toolKind)
+                    val childTool = child as? ToolItem
+                    childTool?.kind() != null &&
+                        (parentTool.kind() == null || childTool.kind() == parentTool.kind())
                 }
             } else {
                 emptyList()
             }
-            val separateChildren = group.children.filter { it !in mergedChildren }
+            val separateChildren = if (group.parent is ConversationItem.Assistant.Thought) {
+                emptyList()
+            } else {
+                group.children.filter { it !in mergedChildren }
+            }
             // A parent can end up with nothing to render (e.g. a read whose path never
             // arrived, or a blank AGENT segment): its group slot must not reserve
             // vertical spacing (a blank band), and its children must render on their
             // own instead of being swallowed behind an invisible parent.
             val parentRendersNothing = remember(group, anchors) {
-                when (group.parent.role) {
-                    ChatRole.TOOL -> toolItemRendersNothing(group.parent, mergedChildren)
-                    ChatRole.AGENT -> group.parent.text.isBlank()
+                when (val parent = group.parent) {
+                    is ToolItem -> parent.rendersNoToolContent(mergedChildren)
+                    is ConversationItem.Assistant.Text -> parent.text.isBlank()
                     else -> false
                 }
             }
@@ -683,7 +710,7 @@ private fun MessageList(
             val promotedChildren = if (parentRendersNothing) {
                 remember(group) {
                     group.children.filter {
-                        it.role != ChatRole.TOOL || !toolItemRendersNothing(it, emptyList())
+                        it !is ToolItem || !it.rendersNoToolContent(emptyList())
                     }
                 }
             } else {
@@ -692,9 +719,9 @@ private fun MessageList(
             val groupRendersNothing = parentRendersNothing && promotedChildren.isEmpty()
 
             // Check if parent is expanded (for showing children and tree lines)
-            val isParentExpanded = when (group.parent.role) {
-                ChatRole.THOUGHT -> controller.expandedThoughts[group.parent.id] ?: false
-                ChatRole.TOOL -> controller.expandedTools[group.parent.id] ?: false
+            val isParentExpanded = when (group.parent) {
+                is ConversationItem.Assistant.Thought -> controller.expandedThoughts[group.parent.id] ?: false
+                is ToolItem -> controller.expandedTools[group.parent.id] ?: false
                 else -> true
             }
 
@@ -746,8 +773,8 @@ private fun MessageList(
                             }
                         } else if (hasChildren) {
                             // Draw vertical line for TOOL/THOUGHT parents to show scope
-                            val hasTreeLine = group.parent.role == ChatRole.TOOL ||
-                                group.parent.role == ChatRole.THOUGHT
+                            val hasTreeLine = group.parent is ToolItem ||
+                                group.parent is ConversationItem.Assistant.Thought
                             Column(
                                 Modifier.fillMaxWidth(),
                             ) {
@@ -768,6 +795,7 @@ private fun MessageList(
                                         preserveScroll,
                                         controller = controller,
                                         children = mergedChildren,
+                                        textOverride = group.displayText,
                                         onOverlayLift = { lifted -> liftedOverlayIds[group.parent.id] = lifted },
                                     )
                                 }
@@ -797,7 +825,7 @@ private fun MessageList(
                                             if (childIndex > 0) Spacer(Modifier.height(DevEcoTheme.nodeGap.dp))
                                             GroupedChildItem(
                                                 item = child,
-                                                parentRole = group.parent.role,
+                                                parentIsTool = group.parent is ToolItem,
                                                 card = card,
                                                 muted = muted,
                                                 accent = accent,
@@ -832,6 +860,7 @@ private fun MessageList(
                                 preserveScroll,
                                 controller = controller,
                                 children = mergedChildren,
+                                textOverride = group.displayText,
                                 onOverlayLift = { lifted -> liftedOverlayIds[group.parent.id] = lifted },
                             )
                         }
@@ -888,8 +917,8 @@ private fun MessageList(
 
 private val TREE_INDENT_DP = 20
 
-private fun isTodoDockSource(item: ChatItem): Boolean =
-    isTodoTool(item) && parseTodoDockItems(item.toolRawInput, item.id).isNotEmpty()
+private fun isTodoDockSource(item: ConversationItem): Boolean =
+    isTodoTool(item) && parseTodoDockItems(item.toolCall()?.rawInput(), item.id).isNotEmpty()
 
 @Composable
 private fun QueueNoticeBar(notice: String?) {
@@ -925,8 +954,8 @@ private fun QueueNoticeBar(notice: String?) {
 
 @Composable
 private fun GroupedChildItem(
-    item: ChatItem,
-    parentRole: ChatRole,
+    item: ConversationItem,
+    parentIsTool: Boolean,
     card: Color,
     muted: Color,
     accent: Color,
@@ -936,13 +965,13 @@ private fun GroupedChildItem(
     permissionChoices: Map<String, List<PermissionChoice>>,
     permissionResults: Map<String, String> = emptyMap(),
     permissionDeniedIds: Set<String> = emptySet(),
-    onOpenFile: (ChatItem) -> Unit,
+    onOpenFile: (ToolFileLocation) -> Unit,
     preserveScroll: ((() -> Unit) -> Unit),
     controller: SessionController? = null,
 ) {
-    val isThought = item.role == ChatRole.THOUGHT
+    val isThought = item is ConversationItem.Assistant.Thought
     // Only indent TOOL children when parent is TOOL (not THOUGHT)
-    val shouldIndent = !isThought && parentRole == ChatRole.TOOL
+    val shouldIndent = !isThought && parentIsTool
 
     if (isThought) {
         // No tree indent for THOUGHT — align with parent
@@ -1037,7 +1066,7 @@ private fun BottomGradientOverlay(modifier: Modifier, background: Color) {
 private fun ScrollToBottomButton(
     modifier: Modifier,
     listState: LazyListState,
-    messages: List<ChatItem>,
+    messages: List<ConversationItem>,
     card: Color,
     muted: Color,
     onFollowTailChanged: (Boolean) -> Unit,

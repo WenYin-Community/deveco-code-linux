@@ -10,26 +10,32 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.AcpToolInputParser
 import org.deveco.code.acp.DevEcoHttpApi
+import org.deveco.code.session.model.conversation.ConversationItem
+import org.deveco.code.session.model.conversation.ToolItem
+import org.deveco.code.session.model.conversation.locations
+import org.deveco.code.session.model.conversation.rawInput
+import org.deveco.code.session.model.conversation.rawOutput
 
 internal const val SNAPSHOT_SYSTEM_ID_PREFIX = "SNAPSHOT-SYSTEM-"
 internal const val PROVISIONAL_ERROR_ID_PREFIX = "PROVISIONAL-ERROR-"
 
 /**
- * Projects the backend's durable message snapshot into the same [ChatItem] model used by the
+ * Projects the backend's durable message snapshot into the same [ConversationItem] model used by the
  * ACP live stream. The snapshot owns final text, tool status, errors and completion times;
  * loaders may provide already-restored user-attachment metadata by ordinal.
  */
 internal fun renderSessionSnapshot(
     snapshot: List<DevEcoHttpApi.SessionMessageTime>,
-    localUsers: List<ChatItem> = emptyList(),
+    localUsers: List<ConversationItem> = emptyList(),
     originalTexts: Map<Int, String> = emptyMap(),
     fileReferences: Map<Int, List<FileReference>> = emptyMap(),
     attachments: Map<Int, List<AttachmentItem>> = emptyMap(),
-    previousItems: List<ChatItem> = emptyList(),
-): List<ChatItem> {
+    previousItems: List<ConversationItem> = emptyList(),
+): List<ConversationItem> {
     val ordered = orderSnapshotMessages(snapshot)
     val serverVisibleUserCount = ordered.count { it.hasVisibleUserParts() }
     val alignedLocalUsers = localUsers
+        .mapNotNull { it as? ConversationItem.User }
         .filterNot { it.internalOnly }
         .take(serverVisibleUserCount)
     val previousById = previousItems.associateBy { it.id }
@@ -46,7 +52,9 @@ internal fun renderSessionSnapshot(
                 // TURN-<server user id> (insertSubtaskTurnBoundaries), so ids dedupe
                 // across the live→snapshot handover.
                 val marker = if (message.isTurnMarkerUser()) {
-                    listOf(newTurnBoundary("TURN-${message.id}"))
+                    listOf<ConversationItem>(
+                        org.deveco.code.session.model.conversation.newTurnBoundary("TURN-${message.id}"),
+                    )
                 } else {
                     emptyList()
                 }
@@ -111,11 +119,11 @@ private fun orderSnapshotMessages(
 private fun renderUserSnapshot(
     message: DevEcoHttpApi.SessionMessageTime,
     ordinal: Int?,
-    localUser: ChatItem?,
+    localUser: ConversationItem.User?,
     originalTexts: Map<Int, String>,
     fileReferences: Map<Int, List<FileReference>>,
     attachments: Map<Int, List<AttachmentItem>>,
-): List<ChatItem> {
+): List<ConversationItem> {
     val visibleText = message.parts
         .filter { it.type == "text" && !it.data.bool("ignored") && !it.data.bool("synthetic") }
         .mapNotNull { it.data.str("text") }
@@ -137,18 +145,31 @@ private fun renderUserSnapshot(
     val userFileReferences = ordinal?.let { fileReferences[it] } ?: localUser?.fileReferences.orEmpty()
     val user = if (displayText.isNotBlank() || userAttachments.isNotEmpty() || userFileReferences.isNotEmpty()) {
         listOf(
-            ChatItem(
+            ConversationItem.user(
                 id = if (ordinal != null && localUser != null) localUser.id else "USER-${message.id}",
-                role = ChatRole.USER,
-                title = MyMessageBundle.message("session.message.you"),
                 text = displayText,
+                internalOnly = ordinal == null,
                 attachments = userAttachments,
                 fileReferences = userFileReferences,
-                internalOnly = ordinal == null,
                 createdAt = message.createdAt,
-                completedAt = message.completedAt ?: 0L,
                 sourceMessageId = message.id,
-            ),
+            ).let { user ->
+                if (userFileReferences.isEmpty()) {
+                    user
+                } else {
+                    val draft = org.deveco.code.session.model.prompt.PromptDraft().apply {
+                        text = displayText
+                        userFileReferences.forEach { addFileReference(it) }
+                    }
+                    user.copy(
+                        input = org.deveco.code.session.model.conversation.ConversationInput.fromPrompt(
+                            id = user.id,
+                            prompt = draft.snapshot(),
+                            createdAt = message.createdAt,
+                        ),
+                    )
+                }
+            },
         )
     } else {
         emptyList()
@@ -158,8 +179,8 @@ private fun renderUserSnapshot(
 
 private fun renderAssistantSnapshot(
     message: DevEcoHttpApi.SessionMessageTime,
-    previousById: Map<String, ChatItem>,
-): List<ChatItem> {
+    previousById: Map<String, ConversationItem>,
+): List<ConversationItem> {
     val aborted = message.errorName == "MessageAbortedError"
     val errorText = when {
         aborted -> null
@@ -180,16 +201,18 @@ private fun renderAssistantSnapshot(
                 ?.takeIf { it.isNotBlank() && !part.data.bool("ignored") }
                 ?.let { text ->
                     listOf(
-                        ChatItem(
+                        ConversationItem.agent(
                             id = if (part.id == primaryTextPartId) {
                                 message.id
                             } else {
                                 "agent-${message.id}-${part.id}"
                             },
-                            role = ChatRole.AGENT,
-                            title = MyMessageBundle.message("session.message.agent"),
                             text = text,
-                            isComplete = message.completedAt != null,
+                            state = if (message.completedAt != null) {
+                                org.deveco.code.session.model.conversation.AssistantContentState.Completed
+                            } else {
+                                org.deveco.code.session.model.conversation.AssistantContentState.Streaming
+                            },
                             createdAt = message.createdAt,
                             completedAt = message.completedAt ?: 0L,
                             sourceMessageId = message.id,
@@ -202,15 +225,14 @@ private fun renderAssistantSnapshot(
                 ?.takeIf { it.isNotBlank() }
                 ?.let { text ->
                     listOf(
-                        ChatItem(
+                        ConversationItem.thought(
                             id = if (part.id == primaryReasoningPartId) {
                                 "thought-${message.id}"
                             } else {
                                 "thought-${message.id}-${part.id}"
                             },
-                            role = ChatRole.THOUGHT,
-                            title = "Thought",
                             text = text,
+                            state = org.deveco.code.session.model.conversation.AssistantContentState.Completed,
                             createdAt = message.createdAt,
                             completedAt = message.completedAt ?: 0L,
                             sourceMessageId = message.id,
@@ -224,31 +246,44 @@ private fun renderAssistantSnapshot(
             else -> renderSystemParts(listOf(part), message.id, message.createdAt)
         }
     }
-    val lastAgentIndex = items.indexOfLast { it.role == ChatRole.AGENT }
+    val lastAgentIndex = items.indexOfLast { it is ConversationItem.Assistant.Text }
     val terminalItems = if (lastAgentIndex < 0) {
         items
     } else {
         items.mapIndexed { index, item ->
             if (index != lastAgentIndex) return@mapIndexed item
-            item.copy(
-                interrupted = aborted,
-                errorText = errorText,
-                duration = duration,
-            )
+            (item as? ConversationItem.Assistant.Text)?.let { agent ->
+                agent.setState(
+                    when {
+                        aborted -> org.deveco.code.session.model.conversation.AssistantContentState.Interrupted()
+
+                        errorText != null -> org.deveco.code.session.model.conversation.AssistantContentState.Failed(
+                            errorText,
+                        )
+
+                        message.completedAt == null ->
+                            org.deveco.code.session.model.conversation.AssistantContentState.Streaming
+
+                        else -> org.deveco.code.session.model.conversation.AssistantContentState.Completed
+                    },
+                )
+                agent.updateCompletedAt(message.completedAt ?: 0L)
+                agent
+            } ?: item
         }
     }
     if (lastAgentIndex >= 0 || (!aborted && errorText == null)) {
         return terminalItems
     }
-    return terminalItems + ChatItem(
+    return terminalItems + ConversationItem.agent(
         id = message.id,
-        role = ChatRole.AGENT,
-        title = MyMessageBundle.message("session.message.agent"),
         text = "",
-        isComplete = message.completedAt != null,
-        interrupted = aborted,
-        errorText = errorText,
-        duration = duration,
+        state = when {
+            aborted -> org.deveco.code.session.model.conversation.AssistantContentState.Interrupted()
+            errorText != null -> org.deveco.code.session.model.conversation.AssistantContentState.Failed(errorText)
+            message.completedAt == null -> org.deveco.code.session.model.conversation.AssistantContentState.Streaming
+            else -> org.deveco.code.session.model.conversation.AssistantContentState.Completed
+        },
         createdAt = message.createdAt,
         completedAt = message.completedAt ?: 0L,
         sourceMessageId = message.id,
@@ -266,10 +301,10 @@ internal fun DevEcoHttpApi.SessionMessageTime.hasVisibleUserParts(): Boolean = r
  * the server-backed portion of the timeline.
  */
 internal fun mergeSnapshotItems(
-    rendered: List<ChatItem>,
-    previousItems: List<ChatItem>,
-    localItems: List<ChatItem>,
-): List<ChatItem> {
+    rendered: List<ConversationItem>,
+    previousItems: List<ConversationItem>,
+    localItems: List<ConversationItem>,
+): List<ConversationItem> {
     if (localItems.isEmpty()) return rendered
     val originalIndexById = previousItems.mapIndexed { index, item -> item.id to index }.toMap()
     val merged = rendered.toMutableList()
@@ -300,9 +335,9 @@ internal fun mergeSnapshotItems(
 
 private fun renderToolPart(
     part: DevEcoHttpApi.SessionPart,
-    previousById: Map<String, ChatItem>,
+    previousById: Map<String, ConversationItem>,
     sourceMessageId: String,
-): ChatItem? {
+): ConversationItem? {
     val callID = part.data.str("callID") ?: return null
     val toolName = part.data.str("tool").orEmpty()
     val state = part.data.obj("state") ?: return null
@@ -330,26 +365,52 @@ private fun renderToolPart(
     val kind = toolKind(toolName)
     val path = AcpToolInputParser.readOutputPath(state)
         ?: AcpToolInputParser.readPath(input)
-        ?: previous?.toolPath
-    return ChatItem(
-        id = id,
-        role = ChatRole.TOOL,
+        ?: previous?.toolCall()?.let(::previousToolPath)
+    val native = com.agentclientprotocol.model.SessionUpdate.ToolCall(
+        toolCallId = com.agentclientprotocol.model.ToolCallId(callID),
         title = title,
-        text = output,
-        toolKind = kind,
-        toolPath = path,
-        toolStatus = status,
-        toolRawInput = input,
-        toolRawOutput = state,
-        toolFileEdits = previous?.toolFileEdits.orEmpty(),
-        backgroundMerged = previous?.backgroundMerged == true,
-        createdAt = state.long("time", "start") ?: 0L,
-        completedAt = state.long("time", "end") ?: 0L,
-        sourceMessageId = sourceMessageId,
+        kind = kind,
+        status = status,
+        content = listOf(
+            com.agentclientprotocol.model.ToolCallContent.Content(
+                com.agentclientprotocol.model.ContentBlock.Text(output),
+            ),
+        ),
+        locations = listOfNotNull(path?.let { com.agentclientprotocol.model.ToolCallLocation(path = it) }),
+        rawInput = input,
+        rawOutput = state,
+        _meta = toolName.takeIf { it.isNotBlank() }?.let {
+            JsonObject(mapOf("tool_name" to JsonPrimitive(it)))
+        },
     )
+    return when (kind) {
+        ToolKind.EDIT, ToolKind.DELETE -> ConversationItem.Assistant.ToolItem.FileMutation(
+            native = native,
+            createdAt = state.long("time", "start") ?: 0L,
+            completedAt = state.long("time", "end") ?: 0L,
+            backgroundMerged = (previous as? ConversationItem.Assistant.ToolItem)?.backgroundMerged == true,
+            sourceMessageId = sourceMessageId,
+        ).apply {
+            setFileEdits(
+                (previous as? ConversationItem.Assistant.ToolItem.FileMutation)?.fileEdits.orEmpty(),
+            )
+        }
+
+        else -> ConversationItem.Assistant.ToolItem.Generic(
+            native = native,
+            createdAt = state.long("time", "start") ?: 0L,
+            completedAt = state.long("time", "end") ?: 0L,
+            backgroundMerged = (previous as? ConversationItem.Assistant.ToolItem)?.backgroundMerged == true,
+            sourceMessageId = sourceMessageId,
+        )
+    }
 }
 
-private fun renderSystemSnapshot(message: DevEcoHttpApi.SessionMessageTime): List<ChatItem> {
+private fun previousToolPath(tool: ToolItem): String? = AcpToolInputParser.readOutputPath(tool.rawOutput())
+    ?: tool.locations().firstOrNull()?.path?.takeIf { it.isNotBlank() }
+    ?: AcpToolInputParser.readPath(tool.rawInput())
+
+private fun renderSystemSnapshot(message: DevEcoHttpApi.SessionMessageTime): List<ConversationItem> {
     val text = message.parts
         .filter { it.type == "text" }
         .mapNotNull { it.data.str("text") }
@@ -360,9 +421,8 @@ private fun renderSystemSnapshot(message: DevEcoHttpApi.SessionMessageTime): Lis
         emptyList()
     } else {
         listOf(
-            ChatItem(
+            ConversationItem.system(
                 id = "$SNAPSHOT_SYSTEM_ID_PREFIX${message.id}",
-                role = ChatRole.SYSTEM,
                 title = MyMessageBundle.message("session.message.system"),
                 text = text,
                 createdAt = message.createdAt,
@@ -377,7 +437,7 @@ private fun renderSystemParts(
     parts: List<DevEcoHttpApi.SessionPart>,
     sourceMessageId: String?,
     messageCreatedAt: Long,
-): List<ChatItem> = parts.mapNotNull { part ->
+): List<ConversationItem> = parts.mapNotNull { part ->
     when (part.type) {
         // TUI parity: a /compact turn renders as the "Compaction" divider that
         // doubles as the turn boundary — the same row live (appendCompactionDividerNow)
@@ -385,9 +445,8 @@ private fun renderSystemParts(
         // the ids dedupe across the live→snapshot handover. A plain SYSTEM card
         // here would neither divide turns nor match the live marker, and keeping
         // both projections would show the compaction twice after a snapshot apply.
-        "compaction" -> ChatItem(
+        "compaction" -> ConversationItem.system(
             id = sourceMessageId?.let { "TURN-$it" } ?: "$SNAPSHOT_SYSTEM_ID_PREFIX${part.id}",
-            role = ChatRole.SYSTEM,
             title = "",
             text = "",
             turnBoundary = true,
@@ -399,9 +458,8 @@ private fun renderSystemParts(
 
         "retry" -> {
             val message = part.data.obj("error")?.str("message") ?: return@mapNotNull null
-            ChatItem(
+            ConversationItem.system(
                 id = "$SNAPSHOT_SYSTEM_ID_PREFIX${part.id}",
-                role = ChatRole.SYSTEM,
                 title = MyMessageBundle.message("session.retry.title"),
                 text = message,
                 createdAt = part.data.long("time", "created") ?: 0L,
@@ -420,8 +478,8 @@ private fun renderSystemParts(
  * subtask/compaction/debug-state user messages, so keeping the live copies would
  * double every marker after a live→snapshot handover.
  */
-internal fun snapshotLocalSystemRows(messages: List<ChatItem>): List<ChatItem> = messages.filter {
-    it.role == ChatRole.SYSTEM &&
+internal fun snapshotLocalSystemRows(messages: List<ConversationItem>): List<ConversationItem> = messages.filter {
+    it is ConversationItem.System &&
         !it.turnBoundary &&
         !it.compactionDivider &&
         !it.id.startsWith(SNAPSHOT_SYSTEM_ID_PREFIX) &&

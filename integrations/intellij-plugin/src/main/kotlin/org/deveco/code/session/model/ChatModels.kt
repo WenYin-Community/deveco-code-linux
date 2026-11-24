@@ -2,56 +2,7 @@ package org.deveco.code.session.model
 
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.snapshots.SnapshotStateMap
-import com.agentclientprotocol.model.ToolCallLocation
-import com.agentclientprotocol.model.ToolCallStatus
-import com.agentclientprotocol.model.ToolKind
 import org.deveco.code.MyMessageBundle
-import org.deveco.code.session.ToolEditTracker
-
-internal enum class ChatRole { USER, AGENT, THOUGHT, SYSTEM, TOOL }
-
-internal data class ChatItem(
-    val id: String,
-    val role: ChatRole,
-    val title: String,
-    val text: String,
-    val toolKind: ToolKind? = null,
-    val toolPath: String? = null,
-    val toolLine: Int? = null,
-    val toolOffset: Int? = null,
-    val toolLimit: Int? = null,
-    val toolStatus: ToolCallStatus? = null,
-    val toolRawInput: Any? = null,
-    val toolRawOutput: Any? = null,
-    val toolLocations: List<ToolCallLocation>? = null,
-    val toolFileEdits: List<ToolEditTracker.FileEdit> = emptyList(),
-    val isComplete: Boolean = true,
-    val interrupted: Boolean = false,
-    val internalOnly: Boolean = false,
-    // Invisible logical turn boundary for turns that intentionally have no USER
-    // bubble (subtask commands). Unlike a hidden USER item, it does not change
-    // USER ordinals used by replay reconciliation.
-    val turnBoundary: Boolean = false,
-    // Visible "Compaction" rule standing in for a /compact turn's missing USER
-    // bubble (TUI parity): the backend persists a compaction-part-only user
-    // message ACP replay emits no chunk for, so live draws this row and replay
-    // rebuilds it from the persisted part. It doubles as the turn boundary, and
-    // its id carries the server turn key ("TURN-<id>") like subtask boundaries.
-    val compactionDivider: Boolean = false,
-    val backgroundMerged: Boolean = false,
-    val errorText: String? = null,
-    val attachments: List<AttachmentItem> = emptyList(),
-    val fileReferences: List<FileReference> = emptyList(),
-    val duration: Long = 0,
-    val createdAt: Long = System.currentTimeMillis(),
-    // Wall-clock time the turn reached its terminal state (stop/error); 0 when not
-    // recorded. The status-prefixed footer timestamp formats this instead of
-    // createdAt, which is only when the footer text segment started streaming.
-    val completedAt: Long = 0,
-    // Assistant message that owns this part. ACP text/reasoning events carry it directly;
-    // tools inherit the active assistant message until the backend snapshot replaces them.
-    val sourceMessageId: String? = null,
-)
 
 internal data class ModelChoice(
     override val id: String,
@@ -105,7 +56,7 @@ internal data class AttachmentItem(
     // attachment-prep window — during which an immediate stop was swallowed — to
     // milliseconds. Derived cache, not identity: excluded from equals/hashCode and
     // stripped before persistence (prompt history / view state) and before message
-    // rendering (ChatItems keep render-only copies — see appendUserAndTitle).
+    // rendering (conversation items keep render-only copies).
     val optimizedBytes: ByteArray? = null,
     // Mime of the cached payload, decided at add time against the add-time
     // original ("image/jpeg" when re-encoded, source mime when kept as-is).

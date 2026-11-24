@@ -36,11 +36,22 @@ import org.deveco.code.session.SessionStorage
 import org.deveco.code.skill.SkillStore
 import org.deveco.code.session.SESSION_REFRESH_TOPIC
 import org.deveco.code.session.SessionRefreshListener
-import org.deveco.code.session.model.ChatItem
-import org.deveco.code.session.model.ChatRole
-import org.deveco.code.session.model.collectTurnAgentText
-import org.deveco.code.session.model.insertSubtaskTurnBoundaries
-import org.deveco.code.session.model.isTodoTool
+import org.deveco.code.session.model.conversation.ConversationItem
+import org.deveco.code.session.model.conversation.ConversationThread
+import org.deveco.code.session.model.conversation.ToolItem
+import org.deveco.code.session.model.conversation.AssistantContentState
+import org.deveco.code.session.model.conversation.collectTurnAgentText
+import org.deveco.code.session.model.conversation.content
+import org.deveco.code.session.model.conversation.insertSubtaskTurnBoundaries
+import org.deveco.code.session.model.conversation.isTodoTool
+import org.deveco.code.session.model.conversation.kind
+import org.deveco.code.session.model.conversation.locations
+import org.deveco.code.session.model.conversation.newTurnBoundary
+import org.deveco.code.session.model.conversation.rawInput
+import org.deveco.code.session.model.conversation.rawOutput
+import org.deveco.code.session.model.conversation.status
+import org.deveco.code.session.model.conversation.toolItemFrom
+import org.deveco.code.session.model.prompt.PromptDraft
 import org.deveco.code.session.model.isSubtaskCommand
 import org.deveco.code.session.model.expandCommandTemplate
 import org.deveco.code.session.model.hasShellSubstitution
@@ -59,7 +70,6 @@ import org.deveco.code.session.model.ElicitationOptionItem
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.session.model.ModeChoice
 import org.deveco.code.session.model.ModelChoice
-import org.deveco.code.session.model.newTurnBoundary
 import org.deveco.code.session.model.PermissionChoice
 import org.deveco.code.session.model.PermissionMode
 import org.deveco.code.session.model.ModelPreferenceResolver
@@ -92,6 +102,7 @@ private data class ToolUpdate(
     val rawInput: Any?,
     val rawOutput: Any?,
     val locations: List<ToolCallLocation>?,
+    val meta: JsonObject?,
 )
 
 // The only tool titles whose output the plugin is allowed to parse as a JSON
@@ -343,7 +354,46 @@ internal class SessionController(
 
     }
 
-    val messages = mutableStateListOf<ChatItem>()
+    private val conversationThread = ConversationThread(sessionId)
+    val messages: List<ConversationItem> get() = conversationThread.items()
+
+    private fun appendMessage(item: ConversationItem): ConversationItem =
+        conversationThread.append(item)
+
+    private fun replaceMessage(item: ConversationItem): ConversationItem =
+        conversationThread.replaceMessage(item)
+
+    private fun replaceMessageAt(id: String, item: ConversationItem): ConversationItem? =
+        conversationThread.replaceMessageAt(id, item)
+
+    private fun replaceAllMessages(items: List<ConversationItem>) {
+        conversationThread.restore(items)
+    }
+
+    private fun removeMessage(id: String): ConversationItem? =
+        conversationThread.removeMessage(id)
+
+    private fun insertMessage(index: Int, item: ConversationItem) {
+        val updated = messages.toMutableList().apply { add(index.coerceIn(0, size), item) }
+        replaceAllMessages(updated)
+    }
+
+    private fun conversationInput(
+        id: String,
+        text: String,
+        fileRefs: List<FileReference>,
+        createdAt: Long = System.currentTimeMillis(),
+    ): org.deveco.code.session.model.conversation.ConversationInput {
+        val draft = PromptDraft().apply {
+            this.text = text
+            fileRefs.forEach(::addFileReference)
+        }
+        return org.deveco.code.session.model.conversation.ConversationInput.fromPrompt(
+            id = id,
+            prompt = draft.snapshot(),
+            createdAt = createdAt,
+        )
+    }
     val expandedThoughts = mutableStateMapOf<String, Boolean>()
     val expandedTools = mutableStateMapOf<String, Boolean>()
     val permissionChoices = mutableStateMapOf<String, List<PermissionChoice>>()
@@ -714,7 +764,7 @@ internal class SessionController(
     private var replayUserMsgCount = 0
     // Tracks which messageId has been assigned which replay index, so that
     // multiple UserMessageChunk events for the same message (e.g. text + file parts)
-    // are merged into a single ChatItem instead of creating duplicates.
+    // are merged into a single conversation item instead of creating duplicates.
     private val replayMessageIdToIndex = mutableMapOf<String, Int>()
     // Tracks the last messageId that triggered a message creation from a non-text
     // content chunk (image/resource). Prevents duplicate messages when multiple
@@ -1254,9 +1304,30 @@ internal class SessionController(
         if (skillExpansionIndex === SkillExpansionIndex.EMPTY) return
         for (i in messages.indices) {
             val item = messages[i]
-            if (item.role != ChatRole.USER || item.internalOnly) continue
+            if (item !is ConversationItem.User || item.internalOnly) continue
+            val hasUserText = item.input.prompt.parts.any {
+                it is org.deveco.code.session.model.prompt.PromptPart.Text &&
+                    it.audience == org.deveco.code.session.model.prompt.PromptAudience.USER
+            }
+            if (!hasUserText) continue
             val restored = restoreSkillExpansion(item.text) ?: continue
-            messages[i] = item.copy(text = restored)
+            replaceMessage(
+                item.copy(
+                    input = item.input.copy(
+                        prompt = org.deveco.code.session.model.prompt.Prompt(
+                            buildList {
+                                add(org.deveco.code.session.model.prompt.PromptPart.Text(restored))
+                                addAll(
+                                    item.input.prompt.parts.filterNot { part ->
+                                        part is org.deveco.code.session.model.prompt.PromptPart.Text &&
+                                            part.audience == org.deveco.code.session.model.prompt.PromptAudience.USER
+                                    },
+                                )
+                            },
+                        ),
+                    ),
+                ),
+            )
         }
     }
 
@@ -1283,7 +1354,7 @@ internal class SessionController(
             if (text.isNotBlank()) parts.add(text)
             val promptText = parts.joinToString("\n\n")
             val displayText = if (text.isNotBlank()) "$pending\n\n$text" else pending
-            val isFirstUserMessage = messages.none { it.role == ChatRole.USER && !it.internalOnly } &&
+            val isFirstUserMessage = messages.none { it is ConversationItem.User && !it.internalOnly } &&
                 SessionStorage.customTitle(project, sessionId).isNullOrBlank()
             val userMsgCountBefore = messages.size
             // This path never advances the backend user-message counter, so it
@@ -1406,8 +1477,9 @@ internal class SessionController(
                     // turns' items don't count). Timestamp/content-based so list
                     // mutations from an earlier retract cannot skew it.
                     val turnHadOutput = turnStartMs > 0 && messages.any {
-                        it.createdAt >= turnStartMs && it.role != ChatRole.USER &&
-                            (it.role != ChatRole.AGENT || it.text.isNotBlank())
+                        it.createdAt >= turnStartMs &&
+                            it !is ConversationItem.User &&
+                            (it !is ConversationItem.Assistant.Text || it.text.isNotBlank())
                     }
                     val retracting = cancelled && promptDispatched.get() && !turnHadOutput
                     // Hold `ready` until the retract settles so no new prompt can
@@ -1423,14 +1495,9 @@ internal class SessionController(
                             (todoDockItems.any { it.status == TodoDockStatus.IN_PROGRESS } && !lastAgentHasVisibleText())
                         )
                     val anyAgentOrTool = messages.size > userMsgCountBefore + 1 ||
-                        messages.any { m -> m.role == ChatRole.AGENT || m.role == ChatRole.TOOL }
-                    if (promptDispatched.get() && duration > 0) {
-                        val lastAgentIdx = messages.indexOfLast { it.role == ChatRole.AGENT }
-                        if (lastAgentIdx >= 0) {
-                            val updated = messages[lastAgentIdx].copy(duration = duration)
-                            messages[lastAgentIdx] = updated
+                        messages.any {
+                            it is ConversationItem.Assistant.Text || it is ToolItem
                         }
-                    }
                     if (cancelled) {
                         cancelled = false
                         when {
@@ -1464,8 +1531,8 @@ internal class SessionController(
                                 // Use the real error message (e.g. "Too many requests...")
                                 // from the IOException; fall back to generic text.
                                 markLastAgentWithError(err?.message?.takeIf { it.isNotBlank() } ?: MyMessageBundle.message("session.error.failed"))
-                            } else if (!completed && messages.any { it.role == ChatRole.THOUGHT }) {
-                                ensureCompletedAgentPlaceholder(duration)
+                            } else if (!completed && messages.any { it is ConversationItem.Assistant.Thought }) {
+                                ensureCompletedAgentPlaceholder()
                             }
                             if (!anyAgentOrTool && !promptError) {
                                 appendErrorMessageNow(
@@ -1527,7 +1594,7 @@ internal class SessionController(
             sendTick++
             return true
         }
-        val isFirstUserMessage = messages.none { it.role == ChatRole.USER && !it.internalOnly } &&
+        val isFirstUserMessage = messages.none { it is ConversationItem.User && !it.internalOnly } &&
             SessionStorage.customTitle(project, sessionId).isNullOrBlank()
         // Use a persistent backend-only counter as the save key so it matches
         // the replay index (which only counts backend-replayed messages, not
@@ -1714,8 +1781,9 @@ internal class SessionController(
                 stopping = false
                 // Same visible-output check and retract gate as the pending path.
                 val turnHadOutput = turnStartMs > 0 && messages.any {
-                    it.createdAt >= turnStartMs && it.role != ChatRole.USER &&
-                        (it.role != ChatRole.AGENT || it.text.isNotBlank())
+                    it.createdAt >= turnStartMs &&
+                        it !is ConversationItem.User &&
+                        (it !is ConversationItem.Assistant.Text || it.text.isNotBlank())
                 }
                 val retracting = cancelled && promptDispatched.get() && !turnHadOutput
                 ready = !retracting
@@ -1729,15 +1797,9 @@ internal class SessionController(
                         (todoDockItems.any { it.status == TodoDockStatus.IN_PROGRESS } && !lastAgentHasVisibleText())
                     )
                 val anyAgentOrTool = messages.size > userMsgCountBefore + 1 ||
-                    messages.any { m -> m.role == ChatRole.AGENT || m.role == ChatRole.TOOL }
-                // Update the last AGENT message with the duration
-                if (promptDispatched.get() && duration > 0) {
-                    val lastAgentIdx = messages.indexOfLast { it.role == ChatRole.AGENT }
-                    if (lastAgentIdx >= 0) {
-                        val updated = messages[lastAgentIdx].copy(duration = duration)
-                        messages[lastAgentIdx] = updated
+                    messages.any {
+                        it is ConversationItem.Assistant.Text || it is ToolItem
                     }
-                }
                 if (cancelled) {
                     cancelled = false
                     // Same split as the pending path, plus one difference: this path
@@ -1768,8 +1830,8 @@ internal class SessionController(
                         val completed = completeLastAgentMessageNow()
                         if (!completed && promptError) {
                             markLastAgentWithError(err?.message?.takeIf { it.isNotBlank() } ?: MyMessageBundle.message("session.error.failed"))
-                        } else if (!completed && messages.any { it.role == ChatRole.THOUGHT }) {
-                            ensureCompletedAgentPlaceholder(duration)
+                        } else if (!completed && messages.any { it is ConversationItem.Assistant.Thought }) {
+                            ensureCompletedAgentPlaceholder()
                         }
                         if (!anyAgentOrTool && !promptError) {
                             val modelInfo = selectedModel?.let { " (model: ${it.id})" } ?: " (no model selected)"
@@ -1862,8 +1924,8 @@ internal class SessionController(
     // injection flips the gate and the turn silently keeps its bubble, blank
     // band and "Stopped" footer), and the recall sweep removes it so it cannot
     // survive as an orphan footer.
-    private fun isAbortedAgentShell(item: ChatItem, turnStartMs: Long): Boolean =
-        turnStartMs > 0 && item.role == ChatRole.AGENT && item.interrupted &&
+    private fun isAbortedAgentShell(item: ConversationItem, turnStartMs: Long): Boolean =
+        turnStartMs > 0 && item is ConversationItem.Assistant.Text && item.interrupted &&
             item.text.isBlank() && item.createdAt >= turnStartMs
 
     // prompt as its chip, attachment/file-ref chips as before the send. Mirrors
@@ -1879,7 +1941,9 @@ internal class SessionController(
         fileRefs: List<FileReference>,
         turnStartMs: Long,
     ) {
-        messages.removeAll { it.id == userItemId || isAbortedAgentShell(it, turnStartMs) }
+        messages
+            .filter { it.id == userItemId || isAbortedAgentShell(it, turnStartMs) }
+            .forEach { removeMessage(it.id) }
         if (pendingRestore != null && pendingPrompt == null) pendingPrompt = pendingRestore
         if (!draft.isNullOrBlank() && restoreDraft == null) restoreDraft = draft
         attachmentList.forEach { att ->
@@ -2004,7 +2068,7 @@ internal class SessionController(
         // nothing (only attached a file) we show attachment names instead of a blank string;
         // the blank string used to render a 0px card which the user interpreted as "no
         // bubble appeared".
-        val isFirst = messages.none { it.role == ChatRole.USER && !it.internalOnly } &&
+        val isFirst = messages.none { it is ConversationItem.User && !it.internalOnly } &&
             SessionStorage.customTitle(project, sessionId).isNullOrBlank()
         appendUserAndTitle(value, attachmentList, isFirst)
         appendErrorMessageNow(advice)
@@ -2029,9 +2093,9 @@ internal class SessionController(
         echo: Boolean = true,
         compactionDivider: Boolean = false,
         bubbleText: String = value,
-    ): ChatItem {
+    ): ConversationItem {
         // Messages keep render-only copies: optimizedBytes/optimizedMime are the
-        // send-time cache, and pinning them to ChatItems would keep whole-image
+        // send-time cache, and pinning them to conversation items would keep whole-image
         // bytes alive for the controller's entire life (the headless cache holds
         // several sessions; optimize returns the ORIGINAL bytes unchanged for
         // ≤1MB / undecodable / non-shrinking images, i.e. a full second copy).
@@ -2058,9 +2122,9 @@ internal class SessionController(
 
     // A subtask has no visible USER bubble, but downstream UI aggregation still
     // needs an explicit logical boundary for copy and footer/status rendering.
-    private fun appendTurnBoundaryNow(): ChatItem {
+    private fun appendTurnBoundaryNow(): ConversationItem {
         val boundary = newTurnBoundary("TURN-${System.nanoTime()}")
-        messages += boundary
+        appendMessage(boundary)
         return boundary
     }
 
@@ -2069,16 +2133,15 @@ internal class SessionController(
     // and reopen draw this divider instead of a USER bubble — the same rule the
     // TUI applies. The id prefix matches subtask boundaries so the safety net's
     // parentID fallback resolves the turn's summary assistant message.
-    private fun appendCompactionDividerNow(id: String = "TURN-COMPACT-${System.nanoTime()}"): ChatItem {
-        val divider = ChatItem(
+    private fun appendCompactionDividerNow(id: String = "TURN-COMPACT-${System.nanoTime()}"): ConversationItem {
+        val divider = ConversationItem.system(
             id = id,
-            role = ChatRole.SYSTEM,
             title = "",
             text = "",
             turnBoundary = true,
             compactionDivider = true,
         )
-        messages += divider
+        appendMessage(divider)
         return divider
     }
 
@@ -2158,7 +2221,7 @@ internal class SessionController(
         // copy-on-write snapshot isolation), so we can clear these synchronously instead of
         // deferring to updateUi{} —which might no-op if disposed gets set during a teardown
         // race, leaving stale UI state in place for the remainder of the render frame.
-        messages.clear()
+        replaceAllMessages(emptyList())
         expandedThoughts.clear()
         expandedTools.clear()
         permissionChoices.clear()
@@ -2345,7 +2408,7 @@ internal class SessionController(
                     existing?.copy(selectedModelId = previousModel?.id)
                 }
                 modelStore.unmarkManuallySelected(sessionId)
-                addMessage(ChatRole.SYSTEM, MyMessageBundle.message("session.message.system"), error("session.model.error", e))
+                addSystemMessage(MyMessageBundle.message("session.message.system"), error("session.model.error", e))
             } finally {
                 // A mid-turn switch must not clobber the responding status — the
                 // turn is still running and owns the footer until it finishes.
@@ -2402,7 +2465,7 @@ internal class SessionController(
                 // on a real change, so without this the UI would show the
                 // rejected mode until the session reloads.
                 setSelected(selected)
-                addMessage(ChatRole.SYSTEM, MyMessageBundle.message("session.message.system"), error(errorKey, e))
+                addSystemMessage(MyMessageBundle.message("session.message.system"), error(errorKey, e))
             } finally {
                 // Simple MutableState<String> —any-thread write propagates via snapshot MVCC.
                 // A mid-turn switch must not clobber the responding status.
@@ -2487,7 +2550,7 @@ internal class SessionController(
                 val isNew = service.isNewSession(sessionId)
                 // A retry after a partial failure (or a config-stale re-load) makes the backend
                 // replay the full history again; start from an empty list so nothing duplicates.
-                messages.clear()
+                replaceAllMessages(emptyList())
                 activeAssistantMessageId = null
                 lastAppliedSnapshotSignature = null
                 replaySnapshotFetch = null
@@ -2579,9 +2642,10 @@ internal class SessionController(
                 enqueueSessionUiUpdate {
                     var safetyNetCompleteCount = 0
                     for (i in messages.indices) {
-                        if (messages[i].role == ChatRole.AGENT && !messages[i].isComplete) {
+                        val agent = messages[i] as? ConversationItem.Assistant.Text
+                        if (agent != null && !agent.isComplete) {
                             safetyNetCompleteCount++
-                            messages[i] = messages[i].copy(isComplete = true)
+                            agent.setState(org.deveco.code.session.model.conversation.AssistantContentState.Completed)
                         }
                     }
                     if (safetyNetCompleteCount > 0) {
@@ -2593,12 +2657,16 @@ internal class SessionController(
                     if (replayInterruptedIndices.isNotEmpty()) {
                         var userIdx = -1
                         for (i in messages.indices) {
-                            when (messages[i].role) {
-                                ChatRole.USER -> userIdx++
-                                ChatRole.AGENT -> {
-                                    if (userIdx in replayInterruptedIndices && !messages[i].interrupted) {
-                                        log.debug("Safety net: marking AGENT message ${messages[i].id} as interrupted (userIdx=$userIdx)")
-                                        messages[i] = messages[i].copy(interrupted = true)
+                            when (val message = messages[i]) {
+                                is ConversationItem.User -> userIdx++
+                                is ConversationItem.Assistant.Text -> {
+                                    if (userIdx in replayInterruptedIndices && !message.interrupted) {
+                                        log.debug("Safety net: marking AGENT message ${message.id} as interrupted (userIdx=$userIdx)")
+                                        message.setState(
+                                            org.deveco.code.session.model.conversation.AssistantContentState.Interrupted(
+                                                message.errorText,
+                                            ),
+                                        )
                                     }
                                 }
                                 else -> {}
@@ -2608,17 +2676,20 @@ internal class SessionController(
                     // Create a placeholder AGENT if the last message is USER or THOUGHT
                     // (no AGENT response was replayed by backend, e.g., interrupted turn).
                     val lastMsg = messages.lastOrNull()
-                    if (lastMsg != null && (lastMsg.role == ChatRole.USER || lastMsg.role == ChatRole.THOUGHT)) {
+                    if (lastMsg is ConversationItem.User || lastMsg is ConversationItem.Assistant.Thought) {
                         val lastUserIdx = replayUserMsgCount - 1
                         val wasInterrupted = lastUserIdx in replayInterruptedIndices
-                        log.debug("Safety net: last message is ${lastMsg.role}, creating placeholder AGENT for sessionId=$sessionId (interrupted=$wasInterrupted)")
-                        messages += ChatItem(
-                            "AGENT-${System.nanoTime()}",
-                            ChatRole.AGENT,
-                            MyMessageBundle.message("session.message.agent"),
-                            "",
-                            isComplete = true,
-                            interrupted = wasInterrupted,
+                        log.debug("Safety net: last message is ${lastMsg::class.simpleName}, creating placeholder AGENT for sessionId=$sessionId (interrupted=$wasInterrupted)")
+                        appendMessage(
+                            ConversationItem.agent(
+                                id = "AGENT-${System.nanoTime()}",
+                                text = "",
+                                state = if (wasInterrupted) {
+                                    org.deveco.code.session.model.conversation.AssistantContentState.Interrupted()
+                                } else {
+                                    org.deveco.code.session.model.conversation.AssistantContentState.Completed
+                                },
+                            ),
                         )
                     }
                     // Restore error info from server messages (HTTP authority data).
@@ -2651,7 +2722,7 @@ internal class SessionController(
                         var lastServerUserId = ""
                         for (i in messages.indices) {
                             val msg = messages[i]
-                            if (msg.role == ChatRole.USER) {
+                            if (msg is ConversationItem.User) {
                                 if (msg.internalOnly) continue
                                 if (userOrdinal < serverUserMsgs.size) {
                                     lastServerUserId = serverUserMsgs[userOrdinal].id
@@ -2659,14 +2730,14 @@ internal class SessionController(
                                 userOrdinal++
                                 continue
                             }
-                            if (msg.turnBoundary) {
+                            if (msg is ConversationItem.System && msg.turnBoundary) {
                                 // Replay boundaries are keyed as TURN-<server USER id>,
                                 // letting the subtask placeholder recover its own error
                                 // instead of inheriting the preceding visible turn's.
                                 lastServerUserId = msg.id.removePrefix("TURN-")
                                 continue
                             }
-                            if (msg.role != ChatRole.AGENT) continue
+                            val agent = msg as? ConversationItem.Assistant.Text ?: continue
                             // Try matching by message ID first (for replayed AGENT messages
                             // that carry the backend ID); fall back to parentID matching using
                             // the preceding USER's server ID (for placeholder AGENTs whose
@@ -2679,11 +2750,29 @@ internal class SessionController(
                                 // "Generation cancelled" banner); intentionally don't set
                                 // errorText so the interrupted flag drives the UI.
                                 // Other errors → errorText = backend's error message.
-                                messages[i] = msg.copy(
-                                    interrupted = msg.interrupted || isAborted,
-                                    errorText = if (isAborted) msg.errorText else (serverError.errorMessage ?: msg.errorText),
-                                    completedAt = serverError.completedAt ?: msg.completedAt,
-                                )
+                                if (isAborted) {
+                                    agent.setState(
+                                        org.deveco.code.session.model.conversation.AssistantContentState.Interrupted(
+                                            msg.errorText,
+                                        ),
+                                    )
+                                } else {
+                                    val text = serverError.errorMessage ?: msg.errorText
+                                    if (text != null) {
+                                        agent.setState(
+                                            if (agent.interrupted) {
+                                                org.deveco.code.session.model.conversation.AssistantContentState.Interrupted(
+                                                    text,
+                                                )
+                                            } else {
+                                                org.deveco.code.session.model.conversation.AssistantContentState.Failed(
+                                                    text,
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+                                agent.updateCompletedAt(serverError.completedAt ?: msg.completedAt)
                             }
                         }
                         serverMessageCache = emptyList()
@@ -2695,20 +2784,25 @@ internal class SessionController(
                     // Replay doesn't do this, so we replicate the ordering here for the last
                     // AGENT only. Moving ALL complete AGENTs causes "content sinking" where
                     // all text sections get pushed to the end of the session.
-                    val lastCompleteAgentIndex = messages.indexOfLast { it.role == ChatRole.AGENT && it.isComplete }
+                    val lastCompleteAgentIndex = messages.indexOfLast {
+                        it is ConversationItem.Assistant.Text && it.isComplete
+                    }
                     if (lastCompleteAgentIndex >= 0) {
                         val msg = messages[lastCompleteAgentIndex]
                         var lastIdx = lastCompleteAgentIndex
                         for (j in (lastCompleteAgentIndex + 1) until messages.size) {
-                            if (messages[j].role == ChatRole.TOOL || messages[j].role == ChatRole.THOUGHT) {
+                            if (messages[j] is ToolItem || messages[j] is ConversationItem.Assistant.Thought) {
                                 lastIdx = j
                             } else {
                                 break
                             }
                         }
                         if (lastIdx > lastCompleteAgentIndex) {
-                            messages.removeAt(lastCompleteAgentIndex)
-                            messages.add(lastIdx, msg)
+                            val reordered = messages.toMutableList().apply {
+                                removeAt(lastCompleteAgentIndex)
+                                add(lastIdx, msg)
+                            }
+                            replaceAllMessages(reordered)
                         }
                     }
                 }
@@ -2760,7 +2854,7 @@ internal class SessionController(
         // History now lives only in the backend; surface the failure in the
         // conversation so the user knows it is hidden, not lost.
         lastError?.let {
-            addMessage(ChatRole.SYSTEM, MyMessageBundle.message("session.message.system"), error("session.error.load", it))
+            addSystemMessage(MyMessageBundle.message("session.message.system"), error("session.error.load", it))
         }
         log.warn("Backend load failed after $maxAttempts attempts for session $sessionId", lastError)
     }
@@ -2820,11 +2914,14 @@ internal class SessionController(
         val byPath = diffs.associateBy { it.path }
         enqueueSessionUiUpdate {
             for (i in messages.indices) {
-                val m = messages[i]
-                if (m.role != ChatRole.TOOL || m.toolFileEdits.isNotEmpty()) continue
-                val path = m.toolPath ?: continue
+                val m = messages[i] as? ToolItem ?: continue
+                val fileMutation = m as? ConversationItem.Assistant.ToolItem.FileMutation ?: continue
+                if (fileMutation.fileEdits.isNotEmpty()) continue
+                val path = toolPath(m) ?: continue
                 val d = byPath[path] ?: continue
-                messages[i] = m.copy(toolFileEdits = listOf(ToolEditTracker.FileEdit(d.path, d.additions, d.deletions)))
+                fileMutation.setFileEdits(
+                    listOf(org.deveco.code.session.tool.ToolEditTracker.FileEdit(d.path, d.additions, d.deletions)),
+                )
             }
         }
     }
@@ -2942,9 +3039,7 @@ internal class SessionController(
                 ?: textContent.text
             val fileRefs = replayFileRefs[userMsgIdx] ?: emptyList()
             val attachments = replayAttachments[userMsgIdx] ?: emptyList()
-            appendMessageNow(
-                ChatRole.USER,
-                MyMessageBundle.message("session.message.you"),
+            appendUserMessageNow(
                 displayText,
                 attachments,
                 fileRefs,
@@ -2969,9 +3064,7 @@ internal class SessionController(
         val displayText = replayOrigTexts[userMsgIdx] ?: ""
         val fileRefs = replayFileRefs[userMsgIdx] ?: emptyList()
         val attachments = replayAttachments[userMsgIdx] ?: emptyList()
-        appendMessageNow(
-            ChatRole.USER,
-            MyMessageBundle.message("session.message.you"),
+        appendUserMessageNow(
             displayText,
             attachments,
             fileRefs,
@@ -2998,6 +3091,7 @@ internal class SessionController(
                     update.rawInput,
                     update.rawOutput,
                     update.locations,
+                    update._meta as? JsonObject,
                 ),
             )
 
@@ -3011,6 +3105,7 @@ internal class SessionController(
                     update.rawInput,
                     update.rawOutput,
                     update.locations,
+                    update._meta as? JsonObject,
                 ),
             )
 
@@ -3045,148 +3140,91 @@ internal class SessionController(
 
     private fun appendAgent(id: String, chunk: String) {
         activeAssistantMessageId = id
-        val index = messages.indexOfFirst { it.id == id }
-        if (index < 0) {
-            // A replayed chunk that arrives after the load response flipped
-            // replayComplete: create the AGENT message immediately as complete. This
-            // MUST be checked BEFORE the "drop late chunk" logic below, because the
-            // safety net may have marked the previous turn's AGENT as complete, which
-            // would trigger the drop and prevent the interrupted turn's AGENT message
-            // from ever being created.
-            if (replayComplete && !prompting) {
-                // Check if this AGENT message should be marked as interrupted
-                // by counting preceding USER messages to determine the index
-                val userCount = messages.count { it.role == ChatRole.USER && !it.internalOnly }
-                val interrupted = (userCount - 1) in replayInterruptedIndices && userCount > 0
-                // If the safety net already created an empty placeholder AGENT for
-                // this turn (because the AGENT chunk hadn't arrived yet), replace it
-                // instead of appending a second one. An error card is never a
-                // placeholder: replacing it would silently drop the failure text.
-                val lastMsg = messages.lastOrNull()
-                if (lastMsg != null && lastMsg.role == ChatRole.AGENT && lastMsg.text.isEmpty() && lastMsg.errorText == null) {
-                    messages[messages.lastIndex] = lastMsg.copy(
-                        id = id,
-                        text = chunk,
-                        isComplete = true,
-                        interrupted = interrupted || lastMsg.interrupted,
-                        sourceMessageId = id,
-                    )
-                    return
+        val userCount = messages.count { it is ConversationItem.User && !it.internalOnly }
+        val interrupted = replayComplete && !prompting &&
+            (userCount - 1) in replayInterruptedIndices &&
+            userCount > 0
+        val appended = conversationThread.appendAgentChunk(
+            id = id,
+            chunk = chunk,
+            replayComplete = replayComplete,
+            isPrompting = prompting,
+            isLoading = sessionLoading,
+        )
+        (conversationThread.message(id) as? ConversationItem.Assistant.Text)?.let { agent ->
+            if (appended) {
+                agent.sourceMessageId = id
+                if (interrupted) {
+                    agent.setState(org.deveco.code.session.model.conversation.AssistantContentState.Interrupted())
                 }
-                val message = ChatItem(
-                    id,
-                    ChatRole.AGENT,
-                    MyMessageBundle.message("session.message.agent"),
-                    chunk,
-                    isComplete = true,
-                    interrupted = interrupted,
-                    sourceMessageId = id,
-                )
-                messages += message
-                return
             }
-            // Drop late chunks that arrive after the turn finished normally - prevents
-            // new AGENT messages from appearing after the action bar of the previous turn.
-            // The sessionLoading exemption keeps the backend replay intact: every chunk
-            // in the load window is history, and a failed turn's error chunk creates a
-            // complete error placeholder that would otherwise make this guard drop the
-            // text of every successful turn that follows it.
-            val lastAgent = messages.lastOrNull { it.role == ChatRole.AGENT }
-            if (lastAgent != null && lastAgent.isComplete && !prompting && !sessionLoading) {
-                log.info("appendAgent: dropping late chunk for new message id=$id, sessionId=$sessionId (turn already complete)")
-                return
-            }
-            val message = ChatItem(
-                id,
-                ChatRole.AGENT,
-                MyMessageBundle.message("session.message.agent"),
-                chunk,
-                isComplete = false,
-                sourceMessageId = id,
-            )
-            messages += message
-        } else {
-            // During replay, allow appending text to a complete AGENT message
-            // (late-arriving chunks after the safety net marked it complete).
-            // sessionLoading exempts the load window for the same reason as above.
-            if (messages[index].isComplete && !replayComplete && !sessionLoading) {
-                log.info("appendAgent: dropping late chunk for already-complete message id=$id, sessionId=$sessionId")
-                return
-            }
-            val updated = messages[index].copy(text = messages[index].text + chunk)
-            messages[index] = updated
         }
     }
 
     // One answer is split into several AGENT items whenever a tool call separates the
     // streamed text (each text block carries its own messageId). Copy needs the turn's
     // answer re-joined across those segments without crossing the next logical turn.
-    fun turnAgentText(item: ChatItem): String = collectTurnAgentText(messages, item)
+    fun turnAgentText(item: ConversationItem): String = collectTurnAgentText(messages, item)
 
     private fun appendThought(messageId: String?, chunk: String) {
         // Merge by backend message id (namespaced: the AGENT item reuses the raw id), so
         // EDT queueing delays and controller rebuilds cannot split one reasoning stream.
-        val id = messageId?.let { "thought-$it" } ?: activeThoughtId ?: "thought-${System.nanoTime()}"
         val sourceMessageId = messageId ?: activeAssistantMessageId
-        val index = messages.indexOfFirst { it.id == id }
-        if (index >= 0) {
-            val updated = messages[index].copy(
-                text = messages[index].text + chunk,
-                sourceMessageId = messages[index].sourceMessageId ?: sourceMessageId,
-            )
-            messages[index] = updated
-        } else {
-            val message = ChatItem(
-                id,
-                ChatRole.THOUGHT,
-                "Thought",
-                chunk,
-                sourceMessageId = sourceMessageId,
-            )
-            messages += message
-            expandedThoughts[id] = true
+        val (thought, created) = conversationThread.appendThoughtChunk(messageId, chunk)
+        thought.sourceMessageId = thought.sourceMessageId ?: sourceMessageId
+        if (created) {
+            expandedThoughts[thought.id] = true
         }
-        activeThoughtId = id
+        activeThoughtId = thought.id
     }
 
     // Runs inside the same EDT drain as appendThought, so the reset stays ordered.
     private fun finishThought() {
-        activeThoughtId?.let { expandedThoughts[it] = false }
+        conversationThread.finishThought()?.let { thought ->
+            thought.setExpanded(false)
+            expandedThoughts[thought.id] = false
+        }
         activeThoughtId = null
     }
 
+    private fun toolPath(tool: ToolItem): String? =
+        AcpToolInputParser.readOutputPath(tool.rawOutput())
+            ?: tool.locations().firstOrNull()?.path?.takeIf { it.isNotBlank() }
+            ?: AcpToolInputParser.readPath(tool.rawInput())
+
     private fun updateTool(update: ToolUpdate) {
-        val (id, title, kind, status, content, rawInput, rawOutput, locations) = update
+        val (id, title, kind, status, content, rawInput, rawOutput, locations, meta) = update
         val itemId = "tool-$id"
         val previous = messages.firstOrNull { it.id == itemId }
-        val effectiveRawOutput = rawOutput ?: previous?.toolRawOutput
+        val previousTool = previous as? ToolItem
+        val effectiveRawOutput = rawOutput ?: previousTool?.rawOutput()
         // The status stream identifies children only; the dispatch update is
         // where the child→parent edge becomes known. Later updates may carry a
         // rawOutput without the dispatch metadata, so fall back to the previous.
         val backgroundChild = AcpToolInputParser.backgroundJobId(rawOutput)
-            ?: AcpToolInputParser.backgroundJobId(previous?.toolRawOutput)
+            ?: AcpToolInputParser.backgroundJobId(previousTool?.rawOutput())
         if (backgroundChild != null) {
             (AcpToolInputParser.backgroundParentId(rawOutput)
-                ?: AcpToolInputParser.backgroundParentId(previous?.toolRawOutput))
+                ?: AcpToolInputParser.backgroundParentId(previousTool?.rawOutput()))
                 ?.let { service.noteSubagentDispatch(it, backgroundChild) }
         }
-        val outputText = toolOutput(content, rawOutput, kind ?: previous?.toolKind, title) ?: previous?.text.orEmpty()
+        val outputText = toolOutput(content, rawOutput, kind ?: previousTool?.kind(), title) ?: previous?.text.orEmpty()
         // A completion notification is the terminal truth for a background card:
         // later updates still carry the dispatch-time "running" receipt (or a
         // forwarded child progress line with a literal in_progress) and would
         // otherwise spin the card back up and clobber the merged body.
-        val merged = previous?.backgroundMerged == true
+        val merged = previousTool?.backgroundMerged == true
         // Background task calls complete at dispatch with a "running" receipt; keep
         // them running until the completion notification merges the terminal state.
         val toolStatus = when {
-            merged -> previous?.toolStatus ?: status
+            merged -> previousTool?.status() ?: status
             status == ToolCallStatus.COMPLETED &&
                 kind == ToolKind.THINK &&
                 backgroundChild != null &&
                 AcpToolInputParser.parseTaskWrapper(outputText)?.state == "running" -> ToolCallStatus.IN_PROGRESS
             else -> status
         }
-        if (merged && status != null && status != previous?.toolStatus) {
+        if (merged && status != null && status != previousTool?.status()) {
             log.debug("updateTool: ignoring late $status update for merged background card id=$id")
         }
         val displayText = if (merged) previous?.text.orEmpty() else outputText
@@ -3194,7 +3232,7 @@ internal class SessionController(
         val path = AcpToolInputParser.readOutputPath(rawOutput)
             ?: locations?.firstOrNull()?.path
             ?: AcpToolInputParser.readPath(rawInput)
-            ?: previous?.toolPath
+            ?: previousTool?.let(::toolPath)
         val running = toolStatus == null ||
             toolStatus == ToolCallStatus.PENDING ||
             toolStatus == ToolCallStatus.IN_PROGRESS
@@ -3213,7 +3251,12 @@ internal class SessionController(
             running && kind == ToolKind.EDIT && parsedEdits.isNotEmpty() ->
                 editTracker.capture(id, parsedEdits)
         }
-        if (parsedEdits.isEmpty()) parsedEdits = previous?.toolFileEdits ?: emptyList()
+        if (parsedEdits.isEmpty()) {
+            val previousEdits = (previous as? ConversationItem.Assistant.ToolItem.FileMutation)?.fileEdits.orEmpty()
+            parsedEdits = previousEdits.map {
+                ToolEditTracker.FileEdit(it.path, it.additions, it.deletions)
+            }
+        }
 
         // The agent process wrote these files outside the IDE; nudge the VFS so the
         // project view and file icons catch up without waiting for the file watcher.
@@ -3229,48 +3272,55 @@ internal class SessionController(
         // platform save-and-sync refresh so the project tree and analysis converge
         // without waiting for frame activation or a manual Synchronize.
         if (!sessionLoading && toolStatus == ToolCallStatus.COMPLETED &&
-            previous?.toolStatus != ToolCallStatus.COMPLETED &&
-            (kind ?: previous?.toolKind) == ToolKind.EXECUTE
+            previousTool?.status() != ToolCallStatus.COMPLETED &&
+            (kind ?: previousTool?.kind()) == ToolKind.EXECUTE
         ) {
             SaveAndSyncHandler.getInstance().scheduleRefresh()
         }
 
-        val item = ChatItem(
-            itemId,
-            ChatRole.TOOL,
-            title?.takeIf { it.isNotBlank() }
+        val native = SessionUpdate.ToolCall(
+            toolCallId = ToolCallId(id),
+            title = title?.takeIf { it.isNotBlank() }
                 ?: kind?.name?.lowercase()?.replace('_', ' ')
-                ?: previous?.title
+                ?: previousTool?.native?.title
                 ?: MyMessageBundle.message("session.tool.call"),
-            displayText,
-            kind ?: previous?.toolKind,
-            path,
-            locations?.firstOrNull()?.line?.toInt() ?: previous?.toolLine,
-            readRange?.offset ?: previous?.toolOffset,
-            readRange?.limit ?: previous?.toolLimit,
-            toolStatus,
-            rawInput,
-            effectiveRawOutput,
-            locations,
-            parsedEdits,
-            backgroundMerged = merged,
-            sourceMessageId = previous?.sourceMessageId ?: activeAssistantMessageId,
+            kind = kind ?: previousTool?.kind(),
+            status = toolStatus,
+            content = if (merged && displayText.isNotBlank()) {
+                listOf(ToolCallContent.Content(ContentBlock.Text(displayText)))
+            } else {
+                content?.takeIf { it.isNotEmpty() } ?: previousTool?.content().orEmpty()
+            },
+            locations = locations?.takeIf { it.isNotEmpty() } ?: previousTool?.locations().orEmpty(),
+            rawInput = rawInput as? JsonElement ?: previousTool?.rawInput(),
+            rawOutput = effectiveRawOutput as? JsonElement ?: previousTool?.rawOutput(),
+            _meta = meta ?: previousTool?.native?._meta,
         )
-        val index = messages.indexOfFirst { it.id == item.id }
+        val item = toolItemFrom(native).apply {
+            sourceMessageId = previous?.sourceMessageId ?: activeAssistantMessageId
+            if (this is ConversationItem.Assistant.ToolItem.FileMutation) {
+                setFileEdits(
+                    parsedEdits.map {
+                        org.deveco.code.session.tool.ToolEditTracker.FileEdit(it.path, it.additions, it.deletions)
+                    },
+                )
+            }
+        }
+        val existed = previous != null
         val transitionedToFailure = toolStatus == ToolCallStatus.FAILED &&
-            previous?.toolStatus != ToolCallStatus.FAILED
-        if (index < 0) {
-            messages += item
+            previousTool?.status() != ToolCallStatus.FAILED
+        if (!existed) {
+            appendMessage(item)
             // Tools default to collapsed; the user can expand manually to inspect output.
             expandedTools[item.id] = toolStatus == ToolCallStatus.FAILED
         } else {
-            messages[index] = item
+            replaceMessage(item)
             if (transitionedToFailure) expandedTools[item.id] = true
             // Preserve the user's current expand/collapse state on updates — including
             // late background merges — so streaming parts never auto-flip a tool card.
         }
         if (isTodoTool(item)) {
-            val parsed = normalizeTodoStatuses(parseTodoDockItems(item.toolRawInput, item.id))
+            val parsed = normalizeTodoStatuses(parseTodoDockItems(item.rawInput(), item.id))
             if (parsed.isNotEmpty()) {
                 // Explicit todowrite is the highest priority; every inference
                 // overlay resets (sections 10/13).
@@ -3282,7 +3332,7 @@ internal class SessionController(
         } else if (todoInferBaseline.isNotEmpty()) {
             if (toolStatus == ToolCallStatus.COMPLETED) {
                 val matchedIdx = tryInferTodoCompletion(
-                    kind, path, item.title, item.text,
+                    kind, path, item.native.title, item.text,
                     todoInferBaseline, todoInferredCompleted,
                 )
                 if (matchedIdx != null) {
@@ -3643,13 +3693,12 @@ internal class SessionController(
         }
 
         updateUi {
-            val message = ChatItem(
-                messageId,
-                ChatRole.SYSTEM,
-                requestTitle,
-                detail,
+            val message = ConversationItem.system(
+                id = messageId,
+                title = requestTitle,
+                text = detail,
             )
-            messages += message
+            appendMessage(message)
             permissionChoices[messageId] = buildPermissionChoices(
                 request,
                 toolTitle,
@@ -3698,10 +3747,9 @@ internal class SessionController(
                         MyMessageBundle.message("session.permission.denied.title", toolTitle)
                     }
                     updateUi {
-                        val index = messages.indexOfFirst { it.id == messageId }
-                        if (index >= 0) {
-                            val updatedMessage = messages[index].copy(title = deniedTitle)
-                            messages[index] = updatedMessage
+                        val updatedMessage = messages.firstOrNull { it.id == messageId } as? ConversationItem.System
+                        if (updatedMessage != null) {
+                            replaceMessage(updatedMessage.copy(title = deniedTitle))
                         }
                     }
                     log.debug("User rejected: $toolTitle (${permissionMode.label})")
@@ -3719,13 +3767,12 @@ internal class SessionController(
                     // later ask for another target does not read as the same ask repeating.
                     val scope = alwaysScope.takeIf { option.name == "Always allow" }
                     updateUi {
-                        val index = messages.indexOfFirst { it.id == messageId }
-                        if (index >= 0) {
-                            val updatedMessage = messages[index].copy(
+                        val updatedMessage = messages.firstOrNull { it.id == messageId } as? ConversationItem.System
+                        if (updatedMessage != null) {
+                            replaceMessage(updatedMessage.copy(
                                 title = successTitle,
-                                text = scope ?: messages[index].text,
-                            )
-                            messages[index] = updatedMessage
+                                text = scope ?: updatedMessage.text,
+                            ))
                         }
                     }
                     log.debug("User approved: $toolTitle -> ${option.name} (${permissionMode.label})")
@@ -3857,7 +3904,7 @@ internal class SessionController(
             else -> fallbackText ?: return
         }
         val title = command.ifEmpty { MyMessageBundle.message("session.debug.state.title") }
-        appendMessageNow(ChatRole.SYSTEM, title, text)
+        appendSystemMessageNow(title, text)
     }
 
     // Fold a background completion notification into its task card: the wrapper's
@@ -3883,13 +3930,13 @@ internal class SessionController(
     // cards actually finished; busy ones keep spinning until the stream settles.
     private fun reconcileBackgroundCards() {
         val stale = messages
+            .filterIsInstance<ToolItem>()
             .filter {
-                it.role == ChatRole.TOOL &&
-                    it.toolKind == ToolKind.THINK &&
+                it.kind() == ToolKind.THINK &&
                     !it.backgroundMerged &&
-                    (it.toolStatus == ToolCallStatus.PENDING || it.toolStatus == ToolCallStatus.IN_PROGRESS)
+                    (it.status() == ToolCallStatus.PENDING || it.status() == ToolCallStatus.IN_PROGRESS)
             }
-            .mapNotNull { AcpToolInputParser.backgroundJobId(it.toolRawOutput) }
+            .mapNotNull { AcpToolInputParser.backgroundJobId(it.rawOutput()) }
             .toSet()
         if (stale.isNotEmpty()) service.reconcileBackgroundCards(stale)
     }
@@ -3899,23 +3946,26 @@ internal class SessionController(
             // Resumed tasks reuse the same jobId, so prefer a still-running card
             // over an earlier terminal card carrying the same id.
             val matches = messages.indices.filter {
-                val item = messages[it]
-                item.role == ChatRole.TOOL &&
-                    item.toolKind == ToolKind.THINK &&
-                    AcpToolInputParser.backgroundJobId(item.toolRawOutput) == id
+                val item = messages[it] as? ToolItem
+                item?.kind() == ToolKind.THINK &&
+                    AcpToolInputParser.backgroundJobId(item.rawOutput()) == id
             }
             val index = matches.firstOrNull {
-                messages[it].toolStatus == ToolCallStatus.PENDING ||
-                    messages[it].toolStatus == ToolCallStatus.IN_PROGRESS
+                val item = messages[it] as? ToolItem
+                item?.status() == ToolCallStatus.PENDING ||
+                    item?.status() == ToolCallStatus.IN_PROGRESS
             } ?: matches.lastOrNull() ?: return@updateUi
             val terminal = if (state == "completed") ToolCallStatus.COMPLETED else ToolCallStatus.FAILED
-            messages[index] = messages[index].copy(
-                // A blank body (e.g. an aborted child with no result text) must
-                // not wipe the dispatch receipt the card already shows.
-                text = body?.takeIf { it.isNotBlank() } ?: messages[index].text,
-                toolStatus = terminal,
-                backgroundMerged = true,
-            )
+            (messages[index] as? ToolItem)?.apply {
+                native = native.copy(
+                    status = terminal,
+                    content = body
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { listOf(ToolCallContent.Content(ContentBlock.Text(it))) }
+                        ?: native.content,
+                )
+                setEnvelope(backgroundMerged = true)
+            }
             log.info(
                 "mergeBackgroundCard: id=$id state=$state matches=${matches.size} " +
                     "index=$index card=${messages[index].id}",
@@ -3929,39 +3979,31 @@ internal class SessionController(
         }
     }
 
-    private fun addMessage(
-        role: ChatRole,
-        title: String,
-        text: String,
-        attachments: List<AttachmentItem> = emptyList(),
-        fileRefs: List<FileReference> = emptyList(),
-        internalOnly: Boolean = false,
-    ) = updateUi {
-        appendMessageNow(role, title, text, attachments, fileRefs, internalOnly)
+    private fun addSystemMessage(title: String, text: String) = updateUi {
+        appendSystemMessageNow(title, text)
     }
 
     private fun completeLastAgentMessage() {
         completeLastAgentMessageNow()
     }
 
-    private fun ensureCompletedAgentPlaceholder(duration: Long) {
-        val placeholder = ChatItem(
-            "AGENT-" + System.nanoTime(),
-            ChatRole.AGENT,
-            MyMessageBundle.message("session.message.agent"),
-            "",
-            isComplete = true,
-            duration = duration,
+    private fun ensureCompletedAgentPlaceholder() {
+        val placeholder = ConversationItem.agent(
+            id = "AGENT-${System.nanoTime()}",
+            text = "",
+            state = org.deveco.code.session.model.conversation.AssistantContentState.Completed,
         )
-        messages += placeholder
+        appendMessage(placeholder)
     }
 
     private fun completeLastAgentMessageNow(): Boolean {
-        val lastAgentIndex = messages.indexOfLast { it.role == ChatRole.AGENT && !it.isComplete }
+        val lastAgentIndex = messages.indexOfLast {
+            it is ConversationItem.Assistant.Text && !it.isComplete
+        }
         if (lastAgentIndex >= 0) {
-            val updated = messages[lastAgentIndex].copy(isComplete = true)
-            messages.removeAt(lastAgentIndex)
-            messages.add(updated)
+            val updated = messages[lastAgentIndex] as? ConversationItem.Assistant.Text ?: return false
+            updated.setState(org.deveco.code.session.model.conversation.AssistantContentState.Completed)
+            conversationThread.moveMessageToEnd(updated.id)
             return true
         }
         return false
@@ -4052,10 +4094,12 @@ internal class SessionController(
     /** Pure snapshot projection + local-row merge; runs on a pooled thread. */
     private fun planSessionSnapshot(
         snapshot: List<DevEcoHttpApi.SessionMessageTime>,
-        previousItems: List<ChatItem>,
-    ): Pair<List<ChatItem>, List<ChatItem>> {
-        val currentVisibleUsers = previousItems.filter { it.role == ChatRole.USER && !it.internalOnly }
-        val currentInternalUsers = previousItems.filter { it.role == ChatRole.USER && it.internalOnly }
+        previousItems: List<ConversationItem>,
+    ): Pair<List<ConversationItem>, List<ConversationItem>> {
+        val currentVisibleUsers = previousItems.filterIsInstance<ConversationItem.User>()
+            .filterNot { it.internalOnly }
+        val currentInternalUsers = previousItems.filterIsInstance<ConversationItem.User>()
+            .filter { it.internalOnly }
         val serverVisibleUserCount = snapshot.count { it.hasVisibleUserParts() }
         val serverInternalUserCount = snapshot.count {
             it.role == "user" && !it.hasVisibleUserParts()
@@ -4083,27 +4127,26 @@ internal class SessionController(
         reason: String,
         signature: Triple<String, Int, Int>,
         snapshotSize: Int,
-        canonical: List<ChatItem>,
-        merged: List<ChatItem>,
+        canonical: List<ConversationItem>,
+        merged: List<ConversationItem>,
     ) {
         lastAppliedSnapshotSignature = signature
 
-        messages.clear()
-        messages.addAll(merged)
+        replaceAllMessages(merged)
         activeThoughtId = null
         activeAssistantMessageId = null
 
         canonical.filter {
-            it.role == ChatRole.TOOL && it.toolStatus == ToolCallStatus.FAILED
+            (it as? ToolItem)?.status() == ToolCallStatus.FAILED
         }.forEach {
             if (it.id !in expandedTools) expandedTools[it.id] = true
         }
 
         val todo = canonical.asReversed().firstOrNull {
-            isTodoTool(it) && parseTodoDockItems(it.toolRawInput, it.id).isNotEmpty()
+            isTodoTool(it) && parseTodoDockItems(it.toolCall()?.rawInput(), it.id).isNotEmpty()
         }
         if (todo != null) {
-            val parsed = normalizeTodoStatuses(parseTodoDockItems(todo.toolRawInput, todo.id))
+            val parsed = normalizeTodoStatuses(parseTodoDockItems(todo.toolCall()?.rawInput(), todo.id))
             todoDockItems = parsed
             todoInferBaseline = parsed
             todoInferredCompleted = mutableSetOf()
@@ -4124,8 +4167,10 @@ internal class SessionController(
         enqueueSessionUiUpdate replayTimes@{
             if (serverMessages.isEmpty()) {
                 for (i in messages.indices) {
-                    if (messages[i].role == ChatRole.AGENT && !messages[i].isComplete) {
-                        messages[i] = messages[i].copy(isComplete = true)
+                    val agent = messages[i] as? ConversationItem.Assistant.Text
+                    if (agent != null && !agent.isComplete) {
+                        agent.setState(org.deveco.code.session.model.conversation.AssistantContentState.Completed)
+                        agent.updateCompletedAt(System.currentTimeMillis())
                     }
                 }
                 return@replayTimes
@@ -4144,8 +4189,7 @@ internal class SessionController(
                     }
                 }
                 val withBoundaries = insertSubtaskTurnBoundaries(messages, parentByLocalItemId, subtaskUserIds)
-                messages.clear()
-                messages.addAll(withBoundaries)
+                replaceAllMessages(withBoundaries)
             }
             val byId = serverMessages.associateBy { it.id }
             // Subtask commands persist a user message containing only a subtask part.
@@ -4159,35 +4203,39 @@ internal class SessionController(
                     !it.replayInvisibleUser() &&
                     it.hasVisibleUserParts()
             }
-            val localUserCount = messages.count { it.role == ChatRole.USER && !it.internalOnly }
+            val localUserCount = messages.count { it is ConversationItem.User && !it.internalOnly }
             if (localUserCount != userTimes.size) {
                 log.warn("restoreReplayedMessageTimes: local USER count ($localUserCount) != server USER count (${userTimes.size}) for session $sessionId; timestamps may be misaligned")
             }
             var userMatchIdx = 0
             for (i in messages.indices) {
                 val msg = messages[i]
-                when (msg.role) {
-                    ChatRole.AGENT -> {
+                when (msg) {
+                    is ConversationItem.Assistant.Text -> {
                         val server = byId[msg.id]
                         if (server != null) {
-                            val duration = server.completedAt?.let { it - server.createdAt } ?: 0L
-                            messages[i] = msg.copy(
-                                isComplete = true,
-                                createdAt = server.createdAt,
-                                duration = duration,
-                                completedAt = server.completedAt ?: 0L,
-                            )
+                            msg.updateCreatedAt(server.createdAt)
+                            if (msg.state == AssistantContentState.Streaming) {
+                                msg.setState(
+                                    org.deveco.code.session.model.conversation.AssistantContentState.Completed,
+                                )
+                            }
+                            msg.updateCompletedAt(server.completedAt ?: 0L)
                         } else {
                             // Fallback: server message not found (e.g., interrupted message not stored
                             // by backend, ID mismatch, or persistence delay). Still mark as complete
                             // since replay finished.
                             log.warn("restoreReplayedMessageTimes: AGENT message ${msg.id} not found in server messages, marking as complete")
-                            messages[i] = msg.copy(isComplete = true)
+                            if (msg.state == AssistantContentState.Streaming) {
+                                msg.setState(
+                                    org.deveco.code.session.model.conversation.AssistantContentState.Completed,
+                                )
+                            }
                         }
                     }
-                    ChatRole.USER -> {
+                    is ConversationItem.User -> {
                         if (!msg.internalOnly && userMatchIdx < userTimes.size) {
-                            messages[i] = msg.copy(createdAt = userTimes[userMatchIdx].createdAt)
+                            replaceMessage(msg.withCreatedAt(userTimes[userMatchIdx].createdAt))
                             userMatchIdx++
                         }
                     }
@@ -4196,8 +4244,7 @@ internal class SessionController(
             }
             val withDividers = withCompactionDividers(messages.toList(), serverMessages)
             if (withDividers.size != messages.size) {
-                messages.clear()
-                messages.addAll(withDividers)
+                replaceAllMessages(withDividers)
             }
         }
     }
@@ -4209,7 +4256,10 @@ internal class SessionController(
     // produced no row at all (failed compaction), close the preceding turn instead:
     // the next user bubble, or the transcript end — anchoring on the next AGENT row
     // would drop the divider INSIDE the following turn.
-    private fun withCompactionDividers(rows: List<ChatItem>, serverMessages: List<DevEcoHttpApi.SessionMessageTime>): List<ChatItem> {
+    private fun withCompactionDividers(
+        rows: List<ConversationItem>,
+        serverMessages: List<DevEcoHttpApi.SessionMessageTime>,
+    ): List<ConversationItem> {
         val compactionUsers = serverMessages.filter { it.role == "user" && it.hasCompactionPart }
         if (compactionUsers.isEmpty()) return rows
         val summaryIdByParentID = serverMessages
@@ -4222,12 +4272,13 @@ internal class SessionController(
                 summaryId?.let { id -> rows.indexOfFirst { row -> row.id == "thought-$id" }.takeIf { it >= 0 } },
             )
             val anchor = summaryAnchors.minOrNull()
-                ?: rows.indexOfFirst { row -> row.role == ChatRole.USER && row.createdAt > user.createdAt }
+                ?: rows.indexOfFirst { row ->
+                    row is ConversationItem.User && row.createdAt > user.createdAt
+                }
                     .takeIf { it >= 0 }
                 ?: rows.size
-            anchor to ChatItem(
+            anchor to ConversationItem.system(
                 id = "TURN-${user.id}",
-                role = ChatRole.SYSTEM,
                 title = "",
                 text = "",
                 turnBoundary = true,
@@ -4250,42 +4301,36 @@ internal class SessionController(
     private fun markLastAgentInterrupted(notBeforeMs: Long = 0) {
         if (terminalErrorHandled) return
         val idx = messages.indexOfLast {
-            it.role == ChatRole.AGENT && !it.isComplete &&
+            it is ConversationItem.Assistant.Text && !it.isComplete &&
                 (notBeforeMs <= 0 || it.createdAt >= notBeforeMs)
         }
         if (idx >= 0) {
-            val updated = messages[idx].copy(
-                interrupted = true,
-                isComplete = true,
-                completedAt = System.currentTimeMillis(),
-            )
-            // Update in place: the footer anchor resolves per turn group, so moving
-            // the shell to the list end would carry its marker past a later prompt's
-            // boundary and stack it at the bottom of the conversation.
-            messages[idx] = updated
+            (messages[idx] as? ConversationItem.Assistant.Text)?.apply {
+                setState(org.deveco.code.session.model.conversation.AssistantContentState.Interrupted())
+                updateCompletedAt(System.currentTimeMillis())
+            }
         } else if (notBeforeMs <= 0 || messages.none {
                 // A projected shell that the backend stamped complete already carries
                 // this turn's marker; a second placeholder would stack two footers.
-                it.role == ChatRole.AGENT && it.interrupted && it.createdAt >= notBeforeMs
+                it is ConversationItem.Assistant.Text && it.interrupted && it.createdAt >= notBeforeMs
             }) {
-            val placeholder = ChatItem(
-                "AGENT-${System.nanoTime()}",
-                ChatRole.AGENT,
-                MyMessageBundle.message("session.message.agent"),
-                "",
-                isComplete = true,
-                interrupted = true,
+            val placeholder = ConversationItem.agent(
+                id = "AGENT-${System.nanoTime()}",
+                text = "",
+                state = org.deveco.code.session.model.conversation.AssistantContentState.Interrupted(),
             )
             // A bounded call inserts the marker inside its own turn (right after that
             // turn's prompt) instead of at the list end, so a later prompt's rows keep
             // their own turn grouping and footer anchor.
             val anchor = if (notBeforeMs > 0) {
-                messages.indexOfLast { it.role == ChatRole.USER && it.createdAt >= notBeforeMs } + 1
+                messages.indexOfLast {
+                    it is ConversationItem.User && it.createdAt >= notBeforeMs
+                } + 1
             } else {
                 messages.size
             }
             val at = if (anchor in 1..messages.size) anchor else messages.size
-            messages.add(at, placeholder)
+            insertMessage(at, placeholder)
         }
         // 持久化中断标志：记录本轮 USER 消息在回放顺序中的索引；subtask 回合没有
         // 该索引（-1），不能借用上一条消息的索引，否则重开后会误标为中断。
@@ -4301,25 +4346,30 @@ internal class SessionController(
 
     private fun markLastAgentWithError(errorText: String) {
         terminalErrorHandled = true
-        val idx = messages.indexOfLast { it.role == ChatRole.AGENT && !it.isComplete }
+        val idx = messages.indexOfLast {
+            it is ConversationItem.Assistant.Text && !it.isComplete
+        }
         if (idx >= 0) {
-            val updated = messages[idx].copy(
-                errorText = errorText,
-                isComplete = true,
-                completedAt = System.currentTimeMillis(),
-            )
-            messages.removeAt(idx)
-            messages.add(updated)
+            val updated = messages[idx] as? ConversationItem.Assistant.Text
+            updated?.apply {
+                setState(
+                    if (interrupted) {
+                        org.deveco.code.session.model.conversation.AssistantContentState.Interrupted(errorText)
+                    } else {
+                        org.deveco.code.session.model.conversation.AssistantContentState.Failed(errorText)
+                    },
+                )
+                updateCompletedAt(System.currentTimeMillis())
+            }
+            updated?.let { conversationThread.moveMessageToEnd(it.id) }
         } else {
-            val placeholder = ChatItem(
-                "AGENT-" + System.nanoTime(),
-                ChatRole.AGENT,
-                MyMessageBundle.message("session.message.agent"),
-                "",
-                isComplete = true,
-                errorText = errorText,
+            appendMessage(
+                ConversationItem.agent(
+                    id = "AGENT-${System.nanoTime()}",
+                    text = "",
+                    state = org.deveco.code.session.model.conversation.AssistantContentState.Failed(errorText),
+                ),
             )
-            messages += placeholder
         }
     }
 
@@ -4331,22 +4381,26 @@ internal class SessionController(
     // timestamps instead of warning about a synthetic placeholder id.
     private fun markAgentError(id: String, errorText: String) {
         terminalErrorHandled = true
-        val idx = messages.indexOfFirst { it.id == id && it.role == ChatRole.AGENT }
+        val idx = messages.indexOfFirst { it.id == id && it is ConversationItem.Assistant.Text }
         if (idx >= 0) {
-            messages[idx] = messages[idx].copy(
-                errorText = errorText,
-                isComplete = true,
-                completedAt = System.currentTimeMillis(),
-            )
+            (messages[idx] as? ConversationItem.Assistant.Text)?.apply {
+                setState(
+                    if (interrupted) {
+                        org.deveco.code.session.model.conversation.AssistantContentState.Interrupted(errorText)
+                    } else {
+                        org.deveco.code.session.model.conversation.AssistantContentState.Failed(errorText)
+                    },
+                )
+                updateCompletedAt(System.currentTimeMillis())
+            }
             return
         }
-        messages += ChatItem(
-            id,
-            ChatRole.AGENT,
-            MyMessageBundle.message("session.message.agent"),
-            "",
-            isComplete = true,
-            errorText = errorText,
+        appendMessage(
+            ConversationItem.agent(
+                id = id,
+                text = "",
+                state = org.deveco.code.session.model.conversation.AssistantContentState.Failed(errorText),
+            ),
         )
     }
 
@@ -4354,7 +4408,7 @@ internal class SessionController(
     // while IN_PROGRESS todos remain — its own message is then the
     // explanation, and no interruption card should fire.
     private fun lastAgentHasVisibleText(): Boolean {
-        val last = messages.lastOrNull { it.role == ChatRole.AGENT } ?: return false
+        val last = messages.lastOrNull { it is ConversationItem.Assistant.Text } ?: return false
         return last.text.isNotBlank()
     }
 
@@ -4511,11 +4565,15 @@ internal class SessionController(
     // invokeLater coalescing kicks in during heavy EDT activity —leaving the user with exactly
     // zero visible UI feedback for their failed request, which is the bug reported in this session.
     // Persistent storage is best-effort via updateUi; the user seeing the error is more important.
-    private fun appendErrorMessageNow(text: String, idPrefix: String? = null): ChatItem {
+    private fun appendErrorMessageNow(text: String, idPrefix: String? = null): ConversationItem {
         // SYSTEM cards always represent a user-visible failure (unsupported attachment, 0-token
         // agent reply, send exception, —. Log at WARN so the severity is obvious in traces.
         log.debug("Showing SYSTEM error card: ${text.take(200)}")
-        return appendMessageNow(ChatRole.SYSTEM, MyMessageBundle.message("session.message.system"), text, idPrefix = idPrefix)
+        return appendSystemMessageNow(
+            MyMessageBundle.message("session.message.system"),
+            text,
+            idPrefix = idPrefix,
+        )
     }
 
     // Same thread-safety reasoning as appendErrorMessageNow: for USER (and any other role) that
@@ -4526,34 +4584,44 @@ internal class SessionController(
         text: String,
         attachmentsForDisplay: List<AttachmentItem>,
         fileRefs: List<FileReference> = emptyList(),
-    ): ChatItem {
-        val displayText = text.ifBlank { "" }
-        return appendMessageNow(ChatRole.USER, MyMessageBundle.message("session.message.you"), displayText, attachmentsForDisplay, fileRefs)
-    }
-
-    private fun appendMessageNow(
-        role: ChatRole,
-        title: String,
-        text: String,
-        attachments: List<AttachmentItem> = emptyList(),
-        fileRefs: List<FileReference> = emptyList(),
         internalOnly: Boolean = false,
         idPrefix: String? = null,
         sourceMessageId: String? = null,
-    ): ChatItem {
-        val id = "${idPrefix ?: "${role.name}-"}${System.nanoTime()}"
-        val item = ChatItem(
-            id,
-            role,
-            title,
-            text,
-            attachments = attachments,
+    ): ConversationItem.User {
+        val displayText = text.ifBlank { "" }
+        val id = "${idPrefix ?: "USER-"}${System.nanoTime()}"
+        val item = ConversationItem.user(
+            input = conversationInput(id, displayText, fileRefs),
+            internalOnly = internalOnly,
+            attachments = attachmentsForDisplay,
             fileReferences = fileRefs,
+            sourceMessageId = sourceMessageId,
+        )
+        appendMessage(item)
+        log.info(
+            "appendUserMessageNow id=$id textLen=${displayText.length} " +
+                "attachments=${attachmentsForDisplay.size} fileRefs=${fileRefs.size}",
+        )
+        return item
+    }
+
+    private fun appendSystemMessageNow(
+        title: String,
+        text: String,
+        internalOnly: Boolean = false,
+        idPrefix: String? = null,
+        sourceMessageId: String? = null,
+    ): ConversationItem.System {
+        val id = "${idPrefix ?: "SYSTEM-"}${System.nanoTime()}"
+        val item = ConversationItem.system(
+            id = id,
+            title = title,
+            text = text,
             internalOnly = internalOnly,
             sourceMessageId = sourceMessageId,
         )
-        messages.add(item)
-        log.info("appendMessageNow id=$id role=$role textLen=${text.length} attachments=${attachments.size} fileRefs=${fileRefs.size}")
+        appendMessage(item)
+        log.info("appendSystemMessageNow id=$id textLen=${text.length}")
         return item
     }
 

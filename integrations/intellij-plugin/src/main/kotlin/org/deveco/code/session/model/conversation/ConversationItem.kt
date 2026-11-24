@@ -26,6 +26,7 @@ internal sealed interface ConversationItem {
     val text: String
     val createdAt: Long
     val completedAt: Long
+    val sourceMessageId: String? get() = null
 
     fun toolCall(): Assistant.ToolItem? = this as? Assistant.ToolItem
 
@@ -35,10 +36,17 @@ internal sealed interface ConversationItem {
         return reduceConversationToolItem(tool, update)
     }
 
-    data class User(val input: ConversationInput, val internalOnly: Boolean = false) : ConversationItem {
+    data class User(
+        val input: ConversationInput,
+        val internalOnly: Boolean = false,
+        val attachments: List<org.deveco.code.session.model.AttachmentItem> = emptyList(),
+        val storedFileReferences: List<FileReference> = emptyList(),
+        override val sourceMessageId: String? = null,
+    ) : ConversationItem {
         override val id: String get() = input.id
         override val text: String get() = input.prompt.text
-        val fileReferences: List<FileReference> get() = input.prompt.toFileReferences()
+        val fileReferences: List<FileReference>
+            get() = storedFileReferences.ifEmpty { input.prompt.toFileReferences() }
         override val createdAt: Long get() = input.createdAt
         override val completedAt: Long get() = 0
 
@@ -66,6 +74,7 @@ internal sealed interface ConversationItem {
             state: AssistantContentState = AssistantContentState.Completed,
             createdAt: Long = java.lang.System.currentTimeMillis(),
             completedAt: Long = 0,
+            override var sourceMessageId: String? = null,
         ) : Content {
             override var text: String by mutableStateOf(text)
                 private set
@@ -108,6 +117,7 @@ internal sealed interface ConversationItem {
             createdAt: Long = java.lang.System.currentTimeMillis(),
             completedAt: Long = 0,
             expanded: Boolean = false,
+            override var sourceMessageId: String? = null,
         ) : Content {
             override var text: String by mutableStateOf(text)
                 private set
@@ -160,6 +170,7 @@ internal sealed interface ConversationItem {
             completedAt: Long = 0,
             backgroundMerged: Boolean = false,
             expanded: Boolean = false,
+            override var sourceMessageId: String? = null,
         ) : Assistant {
             var native: SessionUpdate.ToolCall by mutableStateOf(native)
                 internal set
@@ -205,7 +216,8 @@ internal sealed interface ConversationItem {
                 createdAt: Long = java.lang.System.currentTimeMillis(),
                 completedAt: Long = 0,
                 backgroundMerged: Boolean = false,
-            ) : ToolItem(native, createdAt, completedAt, backgroundMerged)
+                sourceMessageId: String? = null,
+            ) : ToolItem(native, createdAt, completedAt, backgroundMerged, sourceMessageId = sourceMessageId)
 
             @Stable
             class Read(
@@ -213,7 +225,8 @@ internal sealed interface ConversationItem {
                 createdAt: Long = java.lang.System.currentTimeMillis(),
                 completedAt: Long = 0,
                 backgroundMerged: Boolean = false,
-            ) : ToolItem(native, createdAt, completedAt, backgroundMerged),
+                sourceMessageId: String? = null,
+            ) : ToolItem(native, createdAt, completedAt, backgroundMerged, sourceMessageId = sourceMessageId),
                 PrimaryFileLocation {
                 private val primaryLocation: ToolCallLocation?
                     get() = locations().firstOrNull { !it.path.isNullOrBlank() }
@@ -231,7 +244,8 @@ internal sealed interface ConversationItem {
                 createdAt: Long = java.lang.System.currentTimeMillis(),
                 completedAt: Long = 0,
                 backgroundMerged: Boolean = false,
-            ) : ToolItem(native, createdAt, completedAt, backgroundMerged),
+                sourceMessageId: String? = null,
+            ) : ToolItem(native, createdAt, completedAt, backgroundMerged, sourceMessageId = sourceMessageId),
                 PrimaryFileLocation {
                 var fileEdits: List<ToolEditTracker.FileEdit> by mutableStateOf(emptyList())
                     private set
@@ -257,7 +271,8 @@ internal sealed interface ConversationItem {
                 createdAt: Long = java.lang.System.currentTimeMillis(),
                 completedAt: Long = 0,
                 backgroundMerged: Boolean = false,
-            ) : ToolItem(native, createdAt, completedAt, backgroundMerged) {
+                sourceMessageId: String? = null,
+            ) : ToolItem(native, createdAt, completedAt, backgroundMerged, sourceMessageId = sourceMessageId) {
                 var description: String? by mutableStateOf(description)
                     internal set
 
@@ -276,8 +291,10 @@ internal sealed interface ConversationItem {
         override val text: String,
         val internalOnly: Boolean = false,
         val turnBoundary: Boolean = false,
+        val compactionDivider: Boolean = false,
         override val createdAt: Long = java.lang.System.currentTimeMillis(),
         override val completedAt: Long = 0,
+        override val sourceMessageId: String? = null,
     ) : ConversationItem
 
     companion object {
@@ -287,14 +304,29 @@ internal sealed interface ConversationItem {
             internalOnly: Boolean = false,
             createdAt: Long = java.lang.System.currentTimeMillis(),
             completedAt: Long = 0,
-        ): User = user(
+            attachments: List<org.deveco.code.session.model.AttachmentItem> = emptyList(),
+            fileReferences: List<FileReference> = emptyList(),
+            sourceMessageId: String? = null,
+        ): User = User(
             input = ConversationInput.text(id = id, text = text, createdAt = createdAt),
             internalOnly = internalOnly,
+            attachments = attachments,
+            storedFileReferences = fileReferences,
+            sourceMessageId = sourceMessageId,
         )
 
-        fun user(input: ConversationInput, internalOnly: Boolean = false): User = User(
+        fun user(
+            input: ConversationInput,
+            internalOnly: Boolean = false,
+            attachments: List<org.deveco.code.session.model.AttachmentItem> = emptyList(),
+            fileReferences: List<FileReference> = emptyList(),
+            sourceMessageId: String? = null,
+        ): User = User(
             input = input,
             internalOnly = internalOnly,
+            attachments = attachments,
+            storedFileReferences = fileReferences,
+            sourceMessageId = sourceMessageId,
         )
 
         fun agent(
@@ -303,7 +335,8 @@ internal sealed interface ConversationItem {
             state: AssistantContentState = AssistantContentState.Completed,
             createdAt: Long = java.lang.System.currentTimeMillis(),
             completedAt: Long = 0,
-        ): Assistant.Text = Assistant.Text(id, text, state, createdAt, completedAt)
+            sourceMessageId: String? = null,
+        ): Assistant.Text = Assistant.Text(id, text, state, createdAt, completedAt, sourceMessageId)
 
         fun thought(
             id: String,
@@ -311,7 +344,9 @@ internal sealed interface ConversationItem {
             state: AssistantContentState = AssistantContentState.Streaming,
             createdAt: Long = java.lang.System.currentTimeMillis(),
             completedAt: Long = 0,
-        ): Assistant.Thought = Assistant.Thought(id, text, state, createdAt, completedAt)
+            sourceMessageId: String? = null,
+        ): Assistant.Thought =
+            Assistant.Thought(id, text, state, createdAt, completedAt, sourceMessageId = sourceMessageId)
 
         fun tool(tool: Assistant.ToolItem): Assistant.ToolItem = tool
 
@@ -320,15 +355,21 @@ internal sealed interface ConversationItem {
             title: String,
             text: String,
             createdAt: Long = java.lang.System.currentTimeMillis(),
+            completedAt: Long = 0,
             internalOnly: Boolean = false,
             turnBoundary: Boolean = false,
+            compactionDivider: Boolean = false,
+            sourceMessageId: String? = null,
         ): System = System(
             id = id,
             title = title,
             text = text,
             createdAt = createdAt,
+            completedAt = completedAt,
             internalOnly = internalOnly,
             turnBoundary = turnBoundary,
+            compactionDivider = compactionDivider,
+            sourceMessageId = sourceMessageId,
         )
     }
 }

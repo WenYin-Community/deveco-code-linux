@@ -15,7 +15,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
-import org.deveco.code.session.model.ChatItem
+import org.deveco.code.session.model.conversation.ConversationItem
 import org.jetbrains.jewel.foundation.code.highlighting.NoOpCodeHighlighter
 import org.jetbrains.jewel.intui.markdown.bridge.ProvideMarkdownStyling
 import org.jetbrains.jewel.intui.markdown.bridge.styling.create as createStyling
@@ -35,12 +35,13 @@ internal val StopIconKey = PathIconKey("/icons/stop.svg", DevEcoTheme::class.jav
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
 internal fun ThoughtItem(
-    item: ChatItem,
+    item: ConversationItem.Assistant.Thought,
     muted: Color,
     expandedThoughts: MutableMap<String, Boolean>,
     preserveScroll: ((() -> Unit) -> Unit),
     showHeader: Boolean = true,
     showTreeLine: Boolean = true,
+    textOverride: String? = null,
 ) {
     val expanded = expandedThoughts[item.id] ?: false
     Column(Modifier.fillMaxWidth()) {
@@ -114,7 +115,7 @@ internal fun ThoughtItem(
                         markdownStyling = thoughtMarkdownStyling,
                     ) {
                         MarkdownWithCodeBlocks(
-                            text = item.text,
+                            text = textOverride ?: item.text,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }

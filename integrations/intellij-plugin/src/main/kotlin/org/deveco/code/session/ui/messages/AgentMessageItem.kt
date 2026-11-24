@@ -28,8 +28,8 @@ import org.deveco.code.DevEcoIcons
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.SessionController
-import org.deveco.code.session.model.ChatItem
-import org.deveco.code.session.model.TurnTerminalStatus
+import org.deveco.code.session.model.conversation.ConversationItem
+import org.deveco.code.session.model.conversation.TurnTerminalStatus
 import org.jetbrains.jewel.markdown.Markdown
 import org.jetbrains.jewel.markdown.extensions.LocalMarkdownBlockRenderer
 import org.jetbrains.jewel.ui.component.Icon
@@ -42,7 +42,7 @@ internal const val COPIED_INDICATOR_MS = 1500L
 
 @Composable
 internal fun AgentMessage(
-    item: ChatItem,
+    item: ConversationItem.Assistant.Text,
 ) {
     Column(
         Modifier.fillMaxWidth(),
@@ -58,7 +58,7 @@ internal fun AgentMessage(
 
 @Composable
 internal fun TurnFooter(
-    item: ChatItem?,
+    item: ConversationItem?,
     controller: SessionController?,
     status: TurnTerminalStatus?,
     muted: Color,
@@ -84,7 +84,7 @@ internal fun TurnFooter(
 
 @Composable
 internal fun AiMessageActions(
-    item: ChatItem?,
+    item: ConversationItem?,
     controller: SessionController?,
     status: TurnTerminalStatus?,
     muted: Color,
@@ -250,7 +250,7 @@ private fun CopyActionButtons(
 
 @Composable
 private fun FeedbackActionButtons(
-    item: ChatItem,
+    item: ConversationItem,
     controller: SessionController,
     muted: Color,
     enabled: Boolean,
