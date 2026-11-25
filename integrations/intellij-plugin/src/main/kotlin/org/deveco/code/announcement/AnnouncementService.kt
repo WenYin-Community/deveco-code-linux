@@ -37,9 +37,7 @@ class AnnouncementService internal constructor(
     private val agreementFile: Path,
     private val store: AnnouncementStore,
     private val http: AnnouncementHttp,
-    private val agreementStatus: (
-        Project,
-    ) -> AnnouncementAgreement = StudioAnnouncementAgreement(agreementFile)::status,
+    private val agreementStatus: () -> AnnouncementAgreement = StudioAnnouncementAgreement(agreementFile)::status,
 ) : Disposable {
     constructor() : this(
         devecoStorageRoot.resolve("state/product-agreement.json"),
@@ -89,7 +87,7 @@ class AnnouncementService internal constructor(
         if (!started) {
             started = true
             worker.execute { startWatching() }
-            // Studio can require a new signature without rewriting the local marker.
+            // Recheck local consent if a file-system notification was missed.
             worker.scheduleWithFixedDelay({ checkAgreement() }, 5L, 5L, TimeUnit.MINUTES)
         }
         worker.execute { checkAgreement(project) }
@@ -139,7 +137,7 @@ class AnnouncementService internal constructor(
         if (disposed) return
         val project = openedProject?.takeUnless { it.isDisposed }
             ?: ProjectManager.getInstance().openProjects.firstOrNull { !it.isDisposed }
-        val next = project?.let(agreementStatus) ?: AnnouncementAgreement.NOT_SIGNED
+        val next = if (project != null) agreementStatus() else AnnouncementAgreement.NOT_SIGNED
         if (disposed || agreement == next) return
         log.info("Announcement agreement: ${agreement ?: "UNCHECKED"} -> $next")
         agreement = next

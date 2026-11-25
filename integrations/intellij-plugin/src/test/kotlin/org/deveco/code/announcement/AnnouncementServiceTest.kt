@@ -11,15 +11,14 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 
 class AnnouncementServiceTest : LightPlatformTestCase() {
-    fun testSigningAndReviewGateQueriesAndDiscardAnInFlightResponse() {
+    fun testLocalConsentGatesQueriesAndDiscardsAnInFlightResponse() {
         val directory = Files.createTempDirectory("announcement-service")
         val marker = directory.resolve("product-agreement.json")
         val store = AnnouncementStore(directory.resolve("cache"))
         val checks = LinkedBlockingQueue<AnnouncementAgreement>()
-        val revision = AtomicReference(AnnouncementAgreement.ACCEPTED)
+        val agreement = StudioAnnouncementAgreement(marker)
         val requests = LinkedBlockingQueue<Int>()
         val requestCount = AtomicInteger()
         val releaseFirst = CountDownLatch(1)
@@ -40,21 +39,12 @@ class AnnouncementServiceTest : LightPlatformTestCase() {
         server.start()
         val http = AnnouncementHttp({ URI.create("http://127.0.0.1:${server.address.port}/announcement") }, { "test" })
         val service = AnnouncementService(marker, store, http) {
-            val status = if (hasAcceptedProductAgreement(
-                    marker,
-                    "2",
-                )
-            ) {
-                revision.get()
-            } else {
-                AnnouncementAgreement.NOT_SIGNED
-            }
-            status.also { checks.add(it) }
+            agreement.status().also { checks.add(it) }
         }
         try {
-            fun markSigned() {
+            fun markSigned(version: String = PRODUCT_AGREEMENT_VERSION) {
                 val temporary = Files.createTempFile(directory, "acceptance-", ".tmp")
-                Files.writeString(temporary, """{"version":"2"}""")
+                Files.writeString(temporary, """{"version":"$version"}""")
                 Files.move(temporary, marker, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             }
 
@@ -74,14 +64,12 @@ class AnnouncementServiceTest : LightPlatformTestCase() {
             markSigned()
             awaitCheck(AnnouncementAgreement.ACCEPTED)
             assertEquals(1, requests.poll(10, TimeUnit.SECONDS))
-            revision.set(AnnouncementAgreement.REVIEW_REQUIRED)
-            markSigned()
-            awaitCheck(AnnouncementAgreement.REVIEW_REQUIRED)
+            markSigned("outdated")
+            awaitCheck(AnnouncementAgreement.NOT_SIGNED)
             releaseFirst.countDown()
             assertNull(requests.poll(200, TimeUnit.MILLISECONDS))
             assertTrue(store.load().items.isEmpty())
 
-            revision.set(AnnouncementAgreement.ACCEPTED)
             markSigned()
             awaitCheck(AnnouncementAgreement.ACCEPTED)
             assertEquals(2, requests.poll(10, TimeUnit.SECONDS))
