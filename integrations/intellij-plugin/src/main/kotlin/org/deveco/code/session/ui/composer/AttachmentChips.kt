@@ -4,6 +4,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -29,6 +30,7 @@ import org.deveco.code.session.model.AttachmentItem
 import org.deveco.code.session.ui.messages.FileIcon
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
+import org.jetbrains.jewel.ui.component.Tooltip
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
 
 private const val THUMB_MAX_PX = 256
@@ -185,6 +187,7 @@ internal fun AddAttachmentButton(
     muted: Color,
     onSelectFile: () -> Unit,
     onSelectImage: () -> Unit,
+    imageEnabled: Boolean = true,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
@@ -230,6 +233,8 @@ internal fun AddAttachmentButton(
                     AttachmentTypeItem(
                         iconKey = DevEcoIcons.iconKey("picture"),
                         text = MyMessageBundle.message("composer.attachment.image"),
+                        enabled = imageEnabled,
+                        disabledTooltip = MyMessageBundle.message("composer.attachment.image.unsupported"),
                         onClick = {
                             expanded = false
                             onSelectImage()
@@ -241,35 +246,53 @@ internal fun AddAttachmentButton(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AttachmentTypeItem(
     iconKey: org.jetbrains.jewel.ui.icon.IconKey,
     text: String,
     onClick: () -> Unit,
+    enabled: Boolean = true,
+    disabledTooltip: String? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
-    Row(
-        Modifier.fillMaxWidth()
-            .padding(horizontal = 4.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .hoverable(interactionSource)
-            .background(if (isHovered) DevEcoTheme.pressedAccentSoft else Color.Transparent)
-            .clickable(interactionSource = interactionSource, indication = null) { onClick() }
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            key = iconKey,
-            contentDescription = null,
-            modifier = Modifier.size(16.dp),
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text,
-            color = DevEcoTheme.mutedGray,
-            fontSize = 12.sp,
-        )
+    val foreground = if (enabled) DevEcoTheme.mutedGray else DevEcoTheme.muted.copy(alpha = 0.55f)
+    val content: @Composable () -> Unit = {
+        Row(
+            Modifier.fillMaxWidth()
+                .padding(horizontal = 4.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .then(if (enabled) Modifier.hoverable(interactionSource) else Modifier)
+                .background(if (enabled && isHovered) DevEcoTheme.pressedAccentSoft else Color.Transparent)
+                .then(
+                    if (enabled) {
+                        Modifier.clickable(interactionSource = interactionSource, indication = null) { onClick() }
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                key = iconKey,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = if (enabled) Color.Unspecified else foreground,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text,
+                color = foreground,
+                fontSize = 12.sp,
+            )
+        }
+    }
+    if (enabled || disabledTooltip == null) {
+        content()
+    } else {
+        Tooltip(tooltip = { Text(disabledTooltip, fontSize = 11.sp) }) { content() }
     }
 }
 
