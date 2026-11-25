@@ -1,0 +1,139 @@
+name: Publish Harness
+
+# 拉取 deveco_harness 源码，构建后发布为 @<scope>/deveco-harness。
+# Harness 仓暂无可用流水线，借用本仓的 Runner 和 NPM_TOKEN 完成发布。
+# 步骤与 publish.yml 保持一致，差异只在源码来源和构建命令。
+# 发布后需另提 PR 更新 packages/opencode/package.json 的 builtinPlugins 版本。
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "发布版本号 (e.g. 0.2.0-test.15)"
+        required: true
+        type: string
+      channel:
+        description: "npm dist-tag (latest, td, beta)"
+        required: false
+        default: "td"
+        type: string
+      scope:
+        description: "npm scope (deveco, deveco-test)"
+        required: false
+        default: "deveco-test"
+        type: string
+      ref:
+        description: "Harness 的 commit / tag / 分支 (e.g. master, 068e3ec)"
+        required: false
+        default: "master"
+        type: string
+
+permissions:
+  repository: read
+
+jobs:
+  release:
+    name: harness-build-and-publish
+    runs-on: ubuntu-latest
+    env:
+      DEVECO_SCOPE: ${{ inputs.scope }}
+      DEVECO_CHANNEL: ${{ inputs.channel }}
+      GITCODE_OWNER: openharmony-sig
+      GITCODE_REPO: deveco_harness
+      HARNESS_REF: ${{ inputs.ref }}
+    steps:
+      - name: 检出 Harness 代码
+        # 本仓代码用不到，直接克隆 Harness；该仓可匿名读取
+        run: |
+          rm -rf harness-src
+          git clone "https://gitcode.com/$GITCODE_OWNER/$GITCODE_REPO.git" harness-src
+          cd harness-src
+          # 依次按远端分支、tag / commit 解析，统一落到一个确定的 commit
+          SHA=$(git rev-parse --verify --quiet "origin/${HARNESS_REF}^{commit}" \
+            || git rev-parse --verify --quiet "${HARNESS_REF}^{commit}" \
+            || true)
+          if [ -z "$SHA" ]; then
+            echo "ERROR: cannot resolve Harness ref: $HARNESS_REF"
+            exit 1
+          fi
+          git checkout --detach "$SHA"
+
+      - name: 设置 Node.js
+        uses: setup-node
+        with:
+          node-version: 22
+
+      - name: 安装 Bun
+        run: NPM_CONFIG_REGISTRY=https://registry.npmjs.org/ npm install -g bun@1.4.2
+
+      - name: 配置 npm 认证
+        run: |
+          echo "@${DEVECO_SCOPE}:registry=https://registry.npmjs.org/" >> ~/.npmrc
+          echo "//registry.npmjs.org/:_authToken=${{ secrets.NPM_TOKEN }}" >> ~/.npmrc
+
+      - name: 设置版本
+        run: |
+          VERSION="${{ inputs.version }}"
+          VERSION="${VERSION#v}"
+          PACKAGE="@${DEVECO_SCOPE}/deveco-harness"
+          # npm 不允许覆盖已发布的版本，在构建前就失败
+          if npm view "${PACKAGE}@${VERSION}" version --registry https://registry.npmjs.org >/dev/null 2>&1; then
+            echo "ERROR: ${PACKAGE}@${VERSION} is already published"
+            exit 1
+          fi
+          echo "DEVECO_VERSION=${VERSION}" >> "$ATOMGIT_ENV"
+          echo "HARNESS_PACKAGE=${PACKAGE}" >> "$ATOMGIT_ENV"
+
+          COMMIT_SHA=$(git -C harness-src rev-parse HEAD)
+
+          echo "## 版本信息" >> "$ATOMGIT_STEP_SUMMARY"
+          echo "" >> "$ATOMGIT_STEP_SUMMARY"
+          echo "| 项目 | 值 |" >> "$ATOMGIT_STEP_SUMMARY"
+          echo "|------|------|" >> "$ATOMGIT_STEP_SUMMARY"
+          echo "| 包名 | \`$PACKAGE\` |" >> "$ATOMGIT_STEP_SUMMARY"
+          echo "| 版本 | \`$VERSION\` |" >> "$ATOMGIT_STEP_SUMMARY"
+          echo "| Harness ref | \`$HARNESS_REF\` |" >> "$ATOMGIT_STEP_SUMMARY"
+          echo "| Commit | [\`${COMMIT_SHA:0:7}\`](https://atomgit.com/$GITCODE_OWNER/$GITCODE_REPO/commit/$COMMIT_SHA) |" >> "$ATOMGIT_STEP_SUMMARY"
+          echo "| Channel | \`$DEVECO_CHANNEL\` |" >> "$ATOMGIT_STEP_SUMMARY"
+          echo "| Scope | \`@$DEVECO_SCOPE\` |" >> "$ATOMGIT_STEP_SUMMARY"
+
+      - name: 准备构建环境
+        run: cd harness-src && NPM_CONFIG_REGISTRY=https://registry.npmjs.org/ bun install
+
+      - name: 修复 bin 可执行权限
+        # 与 build.yml 相同：缓存的 bin 缺 +x 时，bun 会把它当成 missing script
+        run: cd harness-src && find . -path '*/node_modules/.bin/*' -type l -exec chmod +x {} +
+
+      - name: 构建 Harness
+        # vendor 脚本读取 NPM_REGISTRY 来安装内置的 CLI / MCP / HomeGraph
+        env:
+          NPM_REGISTRY: https://registry.npmjs.org/
+          NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+        run: |
+          cd harness-src && bun run build
+          echo "## 构建" >> "$ATOMGIT_STEP_SUMMARY"
+          echo "" >> "$ATOMGIT_STEP_SUMMARY"
+          echo "✅ Harness 构建完成" >> "$ATOMGIT_STEP_SUMMARY"
+
+      - name: 组装并发布到 npm
+        run: |
+          cd harness-src
+          # 源码仓的包名与发布包名不同；在安装和构建之后再改，避免影响 lockfile 校验
+          npm pkg set name="$HARNESS_PACKAGE" version="$DEVECO_VERSION"
+          # 与 packages/opencode/script/publish.ts 相同：统一权限后发布，token 显式传入。
+          # 上一步已构建，跳过 prepublishOnly 的重复构建
+          chmod -R 755 .
+          npm publish --access public --ignore-scripts --registry https://registry.npmjs.org --tag "$DEVECO_CHANNEL" "--//registry.npmjs.org/:_authToken=${NPM_TOKEN}"
+          echo "## npm 发布" >> "$ATOMGIT_STEP_SUMMARY"
+          echo "" >> "$ATOMGIT_STEP_SUMMARY"
+          echo "| 包名 | 链接 |" >> "$ATOMGIT_STEP_SUMMARY"
+          echo "|------|------|" >> "$ATOMGIT_STEP_SUMMARY"
+          echo "| \`$HARNESS_PACKAGE\` | [npm](https://www.npmjs.com/package/$HARNESS_PACKAGE) |" >> "$ATOMGIT_STEP_SUMMARY"
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: 同步 npmmirror
+        # 与 publish-tag.yml 相同
+        run: |
+          npm install -g cnpm --registry=https://registry.npmjs.org
+          cnpm sync "$HARNESS_PACKAGE"
+        continue-on-error: true
