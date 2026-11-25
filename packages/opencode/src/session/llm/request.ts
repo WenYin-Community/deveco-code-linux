@@ -134,7 +134,7 @@ function ensureCopilotNoopTool(input: PrepareInput, tools: Record<string, Tool>)
 }
 
 export function devecoAffinityHeaders(
-  input: { sessionID: string; parentSessionID?: string; messageID: string },
+  input: { sessionID: string; parentSessionID?: string; messageID: string; agentName: string },
   projectID: string | undefined,
 ): Record<string, string> {
   // Debug bypass for the dev cloud only; release channels must never emit it.
@@ -146,6 +146,10 @@ export function devecoAffinityHeaders(
     "x-deveco-session": input.sessionID,
     ...(input.parentSessionID ? { "x-deveco-parent-session": input.parentSessionID } : {}),
     "x-deveco-task": input.messageID,
+    // Custom agent names come from config keys / markdown filenames and may be
+    // non-ASCII, which Headers rejects as an invalid value. Matches the
+    // x-deveco-directory encoding convention so the server can decode it back.
+    "x-deveco-agent": encodeURIComponent(input.agentName),
     "x-deveco-client":
       source.sourceType === "DevEco-Code-Plugin"
         ? `deveco-code-plugin@${pluginVersion}`
@@ -167,7 +171,12 @@ function affinityHeaders(input: PrepareInput, projectID: string | undefined): Re
   }
   if (input.model.providerID.startsWith("deveco")) {
     return devecoAffinityHeaders(
-      { sessionID: input.sessionID, parentSessionID: input.parentSessionID, messageID: input.user.id },
+      {
+        sessionID: input.sessionID,
+        parentSessionID: input.parentSessionID,
+        messageID: input.user.id,
+        agentName: input.agent.name,
+      },
       projectID,
     )
   }
