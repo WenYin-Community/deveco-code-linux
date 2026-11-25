@@ -90,7 +90,7 @@ export type Theme = {
   _hasSelectedListItemText: boolean
 }
 type ThemeColor = Exclude<keyof Theme, "thinkingOpacity" | "_hasSelectedListItemText">
-export type SyntaxStyleOverrides = Record<string, { italic?: boolean }>
+export type SyntaxStyleOverrides = Record<string, { foreground?: RGBA; italic?: boolean }>
 
 export function selectedForeground(theme: Theme, bg?: RGBA): RGBA {
   // If theme explicitly defines selectedListItemText, use it
@@ -554,8 +554,15 @@ function generateMutedTextColor(bg: RGBA, isDark: boolean): RGBA {
   return RGBA.fromInts(grayValue, grayValue, grayValue)
 }
 
-export function generateSyntax(theme: Theme) {
-  return SyntaxStyle.fromTheme(getSyntaxRules(theme))
+export function generateSyntax(theme: Theme, overrides?: SyntaxStyleOverrides) {
+  const rules = getSyntaxRules(theme)
+  if (!overrides) return SyntaxStyle.fromTheme(rules)
+  return SyntaxStyle.fromTheme(
+    rules.map((rule) => {
+      const override = rule.scope.reduce((acc, scope) => ({ ...acc, ...overrides?.[scope] }), {})
+      return Object.keys(override).length ? { ...rule, style: { ...rule.style, ...override } } : rule
+    }),
+  )
 }
 
 export function generateSubtleSyntax(theme: Theme, overrides?: SyntaxStyleOverrides) {

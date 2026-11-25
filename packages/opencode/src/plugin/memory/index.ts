@@ -152,7 +152,12 @@ function formatExpirySection(index: number, name: string, memory: Memory | null)
     // attribute, so nothing is struck through). The trailing two spaces are markdown hard breaks
     // so every row stays on its own line.
     const meta = filled.map(([key, value]) => `~~${key}~~${' '.repeat(width - key.length)}${value}  `).join('\n');
-    return [`## ${index}. Memory: ${memory.name}`, '', meta, '', memory.content.trim(), '', `~~${memory.filepath}~~`].join('\n');
+    // The file path is machine data, not prose: inside a strikethrough scope the markdown
+    // renderer can pair the directory's leading "_" (e.g. memory/_Users...) with the "_"
+    // before a digit (hello_1.md) as emphasis delimiters and swallow both, so the shown
+    // path no longer matches the file on disk. An inline code span is a literal context —
+    // underscores survive verbatim; the keys above keep the muted-gray strikethrough look.
+    return [`## ${index}. Memory: ${memory.name}`, '', meta, '', memory.content.trim(), '', `\`${memory.filepath}\``].join('\n');
 }
 
 interface ExpiryQuestion {
