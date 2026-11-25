@@ -1263,8 +1263,8 @@ export const MemoryPlugin: Plugin = async (input: PluginInput, options: PluginOp
             'memory-write': {
                 description: 'Write or update a project memory. (Auto-Memory feature)',
                 args: {
-                    name: z.string().describe('Memory name'),
-                    description: z.string().describe('One-line summary'),
+                    name: z.string().min(1).describe('Memory name'),
+                    description: z.string().min(1).describe('One-line summary'),
                     type: z.enum(['user', 'feedback', 'project', 'reference']),
                     content: z.string().describe('Memory content'),
                     pin: z.boolean().optional().describe('Pin memory to prevent expiry (default: false)'),

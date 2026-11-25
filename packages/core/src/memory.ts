@@ -74,12 +74,63 @@ export function getEntrypointPath(memoryPath: string): string {
   return path.join(memoryPath, ENTRYPOINT_NAME)
 }
 
+/**
+ * Filename allowlist: letters, digits, and combining marks from any script.
+ * Path separators, dots (so ".."), colons, controls, punctuation, and emoji
+ * all fall outside these Unicode categories and collapse to "_", which keeps
+ * the output free of filesystem metacharacters by construction.
+ */
+const MEMORY_FILENAME_UNSAFE = /[^\p{L}\p{N}\p{M}]+/gu
+/**
+ * UTF-8 byte budget for the sanitized name: APFS/ext4 cap filenames at 255
+ * bytes and CJK runs 3 bytes per char, so budget-length names still fit
+ * ".md" and deep memory directories on path-length-limited platforms.
+ */
+const MEMORY_FILENAME_MAX_BYTES = 200
+const WINDOWS_RESERVED_BASENAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9]|clock\$)$/i
+const utf8 = new TextEncoder()
+
 export function memoryNameToFilename(name: string): string {
+  // Every symbol — brackets included — folds to "_" exactly like the
+  // pre-allowlist ASCII derivation, so legacy files written by it ("a]b" ->
+  // a_b.md, "plan[v2]" -> plan_v2.md) stay addressable by name. Letters,
+  // digits, and combining marks from any script survive, keeping CJK and
+  // accented names readable and distinct. Read-after-write holds because
+  // write() stores names raw: the same spelling derives the same file.
   const sanitized = name
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_|_$/g, "")
-  return sanitized + ".md"
+    .normalize("NFC")
+    .replace(MEMORY_FILENAME_UNSAFE, "_")
+    .replace(/^_+|_+$/g, "")
+  if (
+    sanitized &&
+    !WINDOWS_RESERVED_BASENAME.test(sanitized) &&
+    utf8.encode(sanitized).length <= MEMORY_FILENAME_MAX_BYTES
+  ) {
+    return sanitized + ".md"
+  }
+  // Pure-symbol/emoji names, Windows-reserved slugs, and names over the UTF-8
+  // byte budget fall back to a short hash of the original name so distinct
+  // names never share a file (and never land on the hidden ".md" path that
+  // isMemoryFile excludes).
+  return Hash.sha256(name).slice(0, 16) + ".md"
+}
+
+/** Names longer than this would push filenames toward filesystem limits. */
+export const MEMORY_NAME_MAX_CHARS = 100
+export const MEMORY_DESCRIPTION_MAX_CHARS = 200
+
+/**
+ * Collapse a description onto a single line within the length budget.
+ * Multi-line descriptions break the one-entry-per-line index format, and an
+ * empty one makes the entry unparseable by the index reader.
+ */
+export function normalizeMemoryDescription(description: string): string {
+  const singleLine = description.replace(/\s+/g, " ").trim()
+  if (singleLine.length > MEMORY_DESCRIPTION_MAX_CHARS) {
+    return singleLine.slice(0, MEMORY_DESCRIPTION_MAX_CHARS - 3) + "..."
+  }
+  return singleLine
 }
 
 function parseFrontmatterLine(line: string): { key: string; value: string | number | boolean } | null {
@@ -156,6 +207,12 @@ export function createMemoryContent(frontmatter: MemoryFrontmatter, body: string
   return serializeFrontmatter(frontmatter) + "\n\n" + body.trim() + "\n";
 }
 
+/**
+ * Read a memory file's header. The name is returned exactly as stored —
+ * write() keeps the caller's spelling, so read mirrors it without
+ * normalizing (legacy or hand-edited files return their raw names too,
+ * and the file itself is never rewritten).
+ */
 export async function readFrontmatter(
   filepath: string,
   maxLines: number = FRONTMATTER_MAX_LINES,
@@ -188,7 +245,20 @@ export async function readFrontmatter(
 }
 
 export function formatMemoryIndexEntry(header: MemoryHeader): string {
-  return "- [" + header.name + "](" + path.basename(header.filepath || "") + ") " + header.description;
+  // The display name is the stored name verbatim — no normalization for
+  // now, so names keep the caller's exact spelling. A name containing "]"
+  // or a line break therefore emits an index line the parser cannot read
+  // back (skipped or mis-parsed depending on shape; the entry stays
+  // readable by name until the index format escapes those characters).
+  // The basename fallback covers empty names. Descriptions are still
+  // single-lined and placeholder-backed so the "- [name](file)
+  // description" one-entry-per-line format holds.
+  const displayName =
+    header.name ||
+    path.basename(header.filepath || "", ".md") ||
+    "(unnamed)"
+  const description = normalizeMemoryDescription(header.description) || "(no description)"
+  return "- [" + displayName + "](" + path.basename(header.filepath || "") + ") " + description;
 }
 
 export function formatMemoryManifest(headers: MemoryHeader[]): string {
