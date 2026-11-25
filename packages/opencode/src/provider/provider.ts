@@ -1073,30 +1073,25 @@ export type ConfigProvidersResult = Types.DeepMutable<Schema.Schema.Type<typeof 
 // Fields that may carry secrets. Stripped to a masked form by toPublicInfo so
 // provider API keys / OAuth tokens are never exposed through the HTTP API
 // (`/experimental/providers`, `/config/providers`) even when the server runs
-// without a password. Keys are matched in normalized form (lowercase, `-`/`_`/
-// spaces stripped) so that `api-key`, `api_key`, and `apiKey` all collapse to
-// `apikey`.
-const SENSITIVE_KEYS = new Set([
+// without a password. Keys are normalized (lowercase, `-`/`_`/spaces stripped)
+// and matched by substring, so any variant containing a credential keyword is
+// masked: `api-key`, `x-api-key`, `sessionToken`, `aws_secret_access_key`,
+// `proxy-authorization`, etc. Substring matching over-masks benign names like
+// `monkey` or `keyboard` — acceptable, since leaking a secret is worse than
+// hiding a non-secret.
+const SENSITIVE_KEY_SUBSTRINGS = [
   'key',
-  'apikey',
   'secret',
   'token',
   'password',
+  'passwd',
+  'credential',
   'authorization',
-  'accesstoken',
-  'refreshtoken',
-  'idtoken',
-  'clientsecret',
-  'secretkey',
-  'privatekey',
-  'accesskeyid',
-  'secretaccesskey',
-  'bearertoken',
-])
+]
 
 export function isSensitiveKey(key: string): boolean {
   const normalized = key.toLowerCase().replace(/[-_\s]/g, '');
-  return SENSITIVE_KEYS.has(normalized);
+  return SENSITIVE_KEY_SUBSTRINGS.some((substring) => normalized.includes(substring));
 }
 
 export function maskSecret(value: string): string | undefined {

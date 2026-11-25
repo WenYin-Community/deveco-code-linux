@@ -51,6 +51,21 @@ describe('isSensitiveKey', () => {
     expect(isSensitiveKey('TOKEN')).toBe(true);
   });
 
+  test('matches header-style variants', () => {
+    expect(isSensitiveKey('x-api-key')).toBe(true);
+    expect(isSensitiveKey('X-Auth-Token')).toBe(true);
+    expect(isSensitiveKey('proxy-authorization')).toBe(true);
+  });
+
+  test('matches prefixed/suffixed credential variants', () => {
+    expect(isSensitiveKey('sessiontoken')).toBe(true);
+    expect(isSensitiveKey('aws_secret_access_key')).toBe(true);
+    expect(isSensitiveKey('credentials')).toBe(true);
+    expect(isSensitiveKey('accessKey')).toBe(true);
+    expect(isSensitiveKey('apiSecret')).toBe(true);
+    expect(isSensitiveKey('db_password')).toBe(true);
+  });
+
   test('rejects non-sensitive names', () => {
     expect(isSensitiveKey('name')).toBe(false);
     expect(isSensitiveKey('url')).toBe(false);
