@@ -120,7 +120,6 @@ export const layer = Layer.effect(
           Truncate.GLOB,
           path.join(Global.Path.config, "*"),
           path.join(Global.Path.tmp, "*"),
-          path.join(Global.Path.data, "specs", "*"),
           ...skillDirs.map((dir) => path.join(dir, "*")),
           ...referenceDirs.map((dir) => path.join(dir, "*")),
         ]
@@ -167,10 +166,9 @@ export const layer = Layer.effect(
                 question: "allow",
                 plan_enter: "ask",
                 plan_write: "deny",
-                spec_write: "allow",
-                verify_ui: "allow",
-                save_ui_screenshot: "allow",
-                get_ui_verification_log: "allow",
+                verify_ui: "ask",
+                save_ui_screenshot: "ask",
+                get_ui_verification_log: "ask",
               }),
               user,
             ),
@@ -328,7 +326,7 @@ export const layer = Layer.effect(
                   explore: "allow",
                   ask: "deny",
                   build: "deny",
-                  dfx: "allow",
+                  goal: "deny",
                 },
                 external_directory: readonlyExternalDirectory,
                 bash: {
@@ -344,7 +342,7 @@ export const layer = Layer.effect(
             native: true,
             color: "#A89FF9",
             // ArkTS codegen rules arrive via the RULES_AGENTS injection of
-            // rules/common.txt — single source of truth shared with build.
+            // rules/common.txt — single source of truth shared with build/goal.
             prompt: PROMPT_ASK,
           },
         }

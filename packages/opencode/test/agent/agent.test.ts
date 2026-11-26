@@ -81,11 +81,15 @@ it.instance("build agent has correct default properties", () =>
   }),
 )
 
-it.instance("agents deny the UI verification tools unless explicitly enabled", () =>
+it.instance("build asks and spec-verify allows UI verification tools by default", () =>
   Effect.gen(function* () {
     const uiTools = ["verify_ui", "save_ui_screenshot", "get_ui_verification_log"] as const
     const agents = yield* load((svc) =>
       Effect.all([
+        svc.get("build"),
+        svc.get("spec-verify"),
+        svc.get("spec-implementation"),
+        svc.get("goal"),
         svc.get("plan"),
         svc.get("general"),
         svc.get("explore"),
@@ -95,7 +99,17 @@ it.instance("agents deny the UI verification tools unless explicitly enabled", (
       ]),
     )
 
-    for (const agent of agents) {
+    const [build, specVerify, specImplementation, goal, plan, general, explore, compaction, title, summary] = agents
+    expect(specVerify?.prompt).toMatch(/max (?:\*\*)?2(?:\*\*)? total verification attempts per story/)
+    expect(goal?.prompt).toContain("spec-verify subagent is invoked **exactly once**")
+    expect(goal?.prompt).toContain("its returned report is the final, authoritative result")
+
+    for (const tool of uiTools) {
+      expect(evalPerm(build, tool)).toBe("ask")
+      expect(evalPerm(specVerify, tool)).toBe("allow")
+    }
+
+    for (const agent of [specImplementation, goal, plan, general, explore, compaction, title, summary]) {
       for (const tool of uiTools) {
         expect(evalPerm(agent, tool)).toBe("deny")
       }
@@ -103,17 +117,19 @@ it.instance("agents deny the UI verification tools unless explicitly enabled", (
   }),
 )
 
-// /goal runs the four-phase SDD workflow inside the build agent, so the native
-// build agent needs the UI verification tools. Assert against the native
-// definition (Harness disabled) because the built-in Harness plugin overrides
-// agent permissions from its own config.
-withoutPlugins.instance("build allows UI verification tools by default", () =>
+it.instance("Harness supplies spec-implementation with the configured subagent permissions", () =>
   Effect.gen(function* () {
-    const build = yield* load((svc) => svc.get("build"))
-    const uiTools = ["verify_ui", "save_ui_screenshot", "get_ui_verification_log"] as const
-    for (const tool of uiTools) {
-      expect(evalPerm(build, tool)).toBe("allow")
-    }
+    const impl = yield* load((svc) => svc.get("spec-implementation"))
+    expect(impl).toBeDefined()
+    expect(impl?.mode).toBe("subagent")
+    expect(impl?.native).toBe(false)
+    expect(impl?.hidden).toBe(true)
+    expect(evalPerm(impl, "edit")).toBe("allow")
+    expect(evalPerm(impl, "write")).toBe("allow")
+    expect(evalPerm(impl, "read")).toBe("allow")
+    expect(evalPerm(impl, "bash")).toBe("allow")
+    expect(evalPerm(impl, "question")).toBe("allow")
+    expect(evalPerm(impl, "verify_ui")).toBe("deny")
   }),
 )
 
@@ -650,14 +666,13 @@ it.instance(
     Effect.gen(function* () {
       const names = (yield* load((svc) => svc.list())).map((a) => a.name)
       expect(names[0]).toBe("plan")
-      // Workflow agents pin their order (build, plan, ask) whether they are
-      // native or Harness-injected; the rest keeps declaration order:
+      // Workflow agents pin their order (build, goal, plan, ask) whether they
+      // are native or Harness-injected; the rest keeps declaration order:
       // native agents first, then config agents in their config key order —
-      // no alphabetical re-sort. The single-session design binds /goal to
-      // the build agent, so neither the goal agent nor the SDD-subagent
-      // agents (spec-implementation, spec-verify) appear.
+      // no alphabetical re-sort.
       expect(names.slice(1)).toEqual([
         "build",
+        "goal",
         "ask",
         "debug",
         "general",
@@ -668,6 +683,8 @@ it.instance(
         "zebra",
         "alpha",
         "dfx",
+        "spec-implementation",
+        "spec-verify",
       ])
     }),
   {
@@ -687,12 +704,12 @@ it.instance(
   },
 )
 
-it.instance("Agent.list orders the visible primary workflow agents build, plan, ask", () =>
+it.instance("Agent.list orders the visible primary workflow agents build, goal, plan, ask", () =>
   Effect.gen(function* () {
     const names = (yield* load((svc) => svc.list()))
       .filter((a) => a.mode === "primary" && a.hidden !== true)
       .map((a) => a.name)
-    expect(names.slice(0, 3)).toEqual(["build", "plan", "ask"])
+    expect(names.slice(0, 4)).toEqual(["build", "goal", "plan", "ask"])
   }),
 )
 

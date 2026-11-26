@@ -253,10 +253,6 @@ exports[`tool parameters JSON Schema (wire shape) question 1`] = `
             "description": "Complete question",
             "type": "string",
           },
-          "timeout_minutes": {
-            "description": "Deprecated: pass timeout_minutes at the top level of the tool arguments, not inside a question.",
-            "type": "number",
-          },
         },
         "required": [
           "question",
@@ -266,10 +262,6 @@ exports[`tool parameters JSON Schema (wire shape) question 1`] = `
         "type": "object",
       },
       "type": "array",
-    },
-    "timeout_minutes": {
-      "description": "Minutes to wait for an answer before auto-continuing (omit to wait indefinitely). On timeout the tool reports that no answer was received — continue with the default course of action described in your instructions instead of asking again.",
-      "type": "number",
     },
   },
   "required": [

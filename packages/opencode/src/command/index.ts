@@ -3,7 +3,6 @@ import { InstanceState } from "@/effect/instance-state"
 import { EffectBridge } from "@/effect/bridge"
 import type { InstanceContext } from "@/project/instance-context"
 import { SessionID, MessageID } from "@/session/schema"
-import { SessionGoal } from "@/session/goal"
 import { Effect, Layer, Context, Schema } from "effect"
 import { Config } from "@/config/config"
 import { MCP } from "../mcp"
@@ -123,9 +122,9 @@ export const layer = Layer.effect(
       }
       commands[Default.GOAL] = {
         name: Default.GOAL,
-        description: "spec-driven development workflow: specify, plan, tasks, implement & verify",
+        description: "start or control a long-running goal (build agent only)",
         source: "command",
-        agent: SessionGoal.AGENT,
+        agent: "build",
         template: "$ARGUMENTS",
         hints: ["$ARGUMENTS"],
       }

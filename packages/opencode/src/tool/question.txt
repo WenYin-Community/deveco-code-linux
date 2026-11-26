@@ -11,4 +11,3 @@ Usage notes:
 - When `custom` is enabled (default), a "Type your own answer" option is added automatically; don't include "Other" or catch-all options
 - Answers are returned as arrays of labels; set `multiple: true` to allow selecting more than one
 - If you recommend a specific option, make that the first option in the list and add "(Recommended)" at the end of the label
-- Set `timeout_minutes` when the workflow should keep going even if the user is away: after that many minutes without an answer, the tool reports that no answer was received and you continue with the default course of action described in your instructions. Omit it to wait indefinitely.
