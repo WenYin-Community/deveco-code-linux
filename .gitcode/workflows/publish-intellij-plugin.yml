@@ -18,6 +18,11 @@ on:
         required: false
         default: "stable"
         type: string
+      harness_version:
+        description: "内置 Harness 版本 (e.g. 0.2.0-test.15)，留空则使用仓库中的版本"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   repository: read
@@ -30,6 +35,7 @@ jobs:
       DEVECO_CHANNEL: ${{ inputs.channel }}
       NODEJS_ORG_MIRROR: https://npmmirror.com/mirrors/node
       PLATFORM: ${{ inputs.platform }}
+      HARNESS_VERSION: ${{ inputs.harness_version }}
     steps:
       - name: 检出代码
         uses: checkout
@@ -82,11 +88,39 @@ jobs:
           echo "| 渠道 | \`$DEVECO_CHANNEL\` |" >> "$ATOMGIT_STEP_SUMMARY"
           echo "| 分支 | \`$ATOMGIT_REF_NAME\` |" >> "$ATOMGIT_STEP_SUMMARY"
 
+      - name: 设置 Harness 版本
+        # 必须在 bun install 之前：build.ts 从 package.json 的 builtinPlugins 读取版本并写进插件内置的运行时。
+        # 版本只在本次构建中生效，不会回写仓库
+        run: |
+          cd packages/opencode
+          PACKAGE=$(jq -r '.builtinPlugins | keys[0]' package.json)
+          if [ -n "$HARNESS_VERSION" ]; then
+            HARNESS_VERSION="${HARNESS_VERSION#v}"
+            if ! npm view "${PACKAGE}@${HARNESS_VERSION}" version --registry https://registry.npmjs.org >/dev/null 2>&1; then
+              echo "ERROR: ${PACKAGE}@${HARNESS_VERSION} is not published"
+              exit 1
+            fi
+            # builtinPlugins 和 dependencies 两处必须一致
+            jq --arg p "$PACKAGE" --arg v "$HARNESS_VERSION" \
+              '.builtinPlugins[$p] = $v | .dependencies[$p] = $v' package.json > package.json.tmp
+            mv package.json.tmp package.json
+            # 刚发布的版本镜像站可能还没同步，Harness 所在 scope 固定走 npm 官方源
+            echo "${PACKAGE%%/*}:registry=https://registry.npmjs.org/" >> ~/.npmrc
+          fi
+          echo "| Harness | \`${PACKAGE}@$(jq -r --arg p "$PACKAGE" '.builtinPlugins[$p]' package.json)\` |" >> "$ATOMGIT_STEP_SUMMARY"
+
       - name: 准备构建环境
         run: |
-          NODEJS_ORG_MIRROR=https://npmmirror.com/mirrors/node \
-            NPM_CONFIG_REGISTRY=https://registry.npmmirror.com \
-            bun install --frozen-lockfile
+          # 指定了 Harness 版本时 package.json 已与 bun.lock 不一致，不能再锁定 lockfile
+          if [ -n "$HARNESS_VERSION" ]; then
+            NODEJS_ORG_MIRROR=https://npmmirror.com/mirrors/node \
+              NPM_CONFIG_REGISTRY=https://registry.npmmirror.com \
+              bun install
+          else
+            NODEJS_ORG_MIRROR=https://npmmirror.com/mirrors/node \
+              NPM_CONFIG_REGISTRY=https://registry.npmmirror.com \
+              bun install --frozen-lockfile
+          fi
           NPM_CONFIG_REGISTRY=https://registry.npmmirror.com \
             bun run --cwd packages/opencode postinstall
 
