@@ -314,12 +314,11 @@ file, `disable: true` in frontmatter.
 
 ### Built-in agents
 
-DevEco Code ships with 5 user-facing agents and 7 hidden internal agents. To override a built-in's fields, define the same key in `agent: { <name>: { ... } }`.
+DevEco Code ships with 4 user-facing agents and 7 hidden internal agents. To override a built-in's fields, define the same key in `agent: { <name>: { ... } }`.
 
 | Agent ID             | Mode       | Hidden | Description                                                      |
 | -------------------- | ---------- | ------ |------------------------------------------------------------------|
 | `build`              | `primary`  | No     | Default agent. Executes tools based on configured permissions.   |
-| `goal`               | `primary`  | No     | Multi-turn goal-driven agent with verifiable termination.        |
 | `plan`               | `primary`  | No     | Plan mode. Disallows all edit tools.                             |
 | `general`            | `subagent` | No     | General-purpose research and parallel task execution.            |
 | `explore`            | `subagent` | No     | Fast read-only codebase search specialist.                       |
@@ -333,8 +332,7 @@ DevEco Code ships with 5 user-facing agents and 7 hidden internal agents. To ove
 
 Key permission differences:
 
-- **`build`**: Full tool access. `question: allow`, `plan_enter: ask`, `verify_ui/save_ui_screenshot/get_ui_verification_log: ask`.
-- **`goal`**: `question/plan_enter/webfetch/websearch/todowrite/spec_write/task: allow`.
+- **`build`**: Full tool access. `question: allow`, `plan_enter: ask`, `spec_write/verify_ui/save_ui_screenshot/get_ui_verification_log: allow`.
 - **`plan`**: `edit: deny *`, `bash: deny`, `plan_exit/plan_write: allow`. Only plan files under `.deveco/plans/` are editable.
 - **`general`**: Same as build but `todowrite: deny`.
 - **`explore`**: Read-only — `glob/grep/read/webfetch/websearch: allow`, all others denied.
