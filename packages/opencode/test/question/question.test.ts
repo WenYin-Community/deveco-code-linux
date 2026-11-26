@@ -25,6 +25,7 @@ const askEffect = Effect.fn("QuestionTest.ask")(function* (input: {
   sessionID: SessionID
   questions: ReadonlyArray<Question.Info>
   tool?: Question.Tool
+  timeoutMs?: number
 }) {
   const question = yield* Question.Service
   return yield* question.ask(input)
@@ -367,6 +368,86 @@ it.instance(
     Effect.gen(function* () {
       const pending = yield* listEffect
       expect(pending.length).toBe(0)
+    }),
+  { git: true },
+)
+
+// timeout tests
+
+it.instance(
+  "ask - times out with TimeoutError and notifies clients",
+  () =>
+    Effect.gen(function* () {
+      const events = yield* EventV2Bridge.Service
+      const rejected = yield* Queue.unbounded<{ sessionID: SessionID; requestID: QuestionID }>()
+      const off = yield* events.listen((event) => {
+        if (event.type === Question.Event.Rejected.type)
+          Queue.offerUnsafe(rejected, event.data as { sessionID: SessionID; requestID: QuestionID })
+        return Effect.void
+      })
+      yield* Effect.addFinalizer(() => off)
+
+      const fiber = yield* askEffect({
+        sessionID: SessionID.make("ses_test"),
+        questions: [
+          {
+            question: "What would you like to do?",
+            header: "Action",
+            options: [
+              { label: "Option 1", description: "First option" },
+              { label: "Option 2", description: "Second option" },
+            ],
+          },
+        ],
+        timeoutMs: 100,
+      }).pipe(Effect.forkScoped)
+
+      const pending = yield* waitForPending(1)
+      const requestID = pending[0].id
+
+      const exit = yield* Fiber.await(fiber)
+      expect(exit._tag).toBe("Failure")
+      if (exit._tag === "Failure") {
+        expect(Cause.squash(exit.cause)).toMatchObject({ _tag: "QuestionTimeoutError", requestID, timeoutMs: 100 })
+      }
+
+      expect((yield* listEffect).length).toBe(0)
+      expect(yield* Queue.take(rejected)).toEqual({ sessionID: SessionID.make("ses_test"), requestID })
+    }),
+  { git: true },
+)
+
+it.instance(
+  "ask - late reply after timeout fails NotFound",
+  () =>
+    Effect.gen(function* () {
+      const fiber = yield* askEffect({
+        sessionID: SessionID.make("ses_test"),
+        questions: [
+          {
+            question: "What would you like to do?",
+            header: "Action",
+            options: [
+              { label: "Option 1", description: "First option" },
+              { label: "Option 2", description: "Second option" },
+            ],
+          },
+        ],
+        timeoutMs: 100,
+      }).pipe(Effect.forkScoped)
+
+      const pending = yield* waitForPending(1)
+      const requestID = pending[0].id
+      expect((yield* Fiber.await(fiber))._tag).toBe("Failure")
+
+      const exit = yield* replyEffect({
+        requestID,
+        answers: [["Option 1"]],
+      }).pipe(Effect.exit)
+      expect(Exit.isFailure(exit)).toBe(true)
+      if (Exit.isFailure(exit)) {
+        expect(Cause.squash(exit.cause)).toMatchObject({ _tag: "Question.NotFoundError", requestID })
+      }
     }),
   { git: true },
 )
