@@ -202,6 +202,99 @@ internal class SessionSnapshotTest {
     }
 
     @Test
+    fun `snapshot matches the local user by source message id`() {
+        val localUser = ConversationItem.user(
+            id = "USER-live",
+            text = "prompt",
+            createdAt = 5,
+            sourceMessageId = "u1",
+        )
+        val rendered = renderSessionSnapshot(
+            snapshot = listOf(user("u1", 10)),
+            localUsers = listOf(localUser),
+        )
+
+        val users = rendered.filterIsInstance<ConversationItem.User>()
+        assertEquals(1, users.size)
+        assertEquals("USER-live", users.single().id)
+        assertEquals("u1", users.single().sourceMessageId)
+    }
+
+    @Test
+    fun `source matched local user wins over a different ordinal`() {
+        val localAttachment = AttachmentItem("local.png", "/tmp/local.png", "image/png", true)
+        val ordinalAttachment = AttachmentItem("ordinal.png", "/tmp/ordinal.png", "image/png", true)
+        val localUser = ConversationItem.user(
+            id = "USER-local",
+            text = "local second",
+            createdAt = 25,
+            attachments = listOf(localAttachment),
+            sourceMessageId = "u2",
+        )
+        val rendered = renderSessionSnapshot(
+            snapshot = listOf(user("u1", 10), user("u2", 20)),
+            localUsers = listOf(localUser),
+            originalTexts = mapOf(0 to "wrong first", 1 to "ordinal second"),
+            attachments = mapOf(0 to listOf(ordinalAttachment), 1 to listOf(ordinalAttachment)),
+        )
+
+        val users = rendered.filterIsInstance<ConversationItem.User>()
+        val first = users.single { it.sourceMessageId == "u1" }
+        val second = users.single { it.sourceMessageId == "u2" }
+        // The rejected ordinal slot must not graft u2's payload onto u1.
+        assertEquals("prompt", first.text)
+        assertTrue(first.attachments.isEmpty())
+        assertEquals("local second", second.text)
+        assertEquals(listOf(localAttachment), second.attachments)
+    }
+
+    @Test
+    fun `duplicate local rows for one source collapse on snapshot projection`() {
+        val first = ConversationItem.user(
+            id = "USER-1",
+            text = "prompt",
+            createdAt = 1,
+            sourceMessageId = "u1",
+        )
+        val duplicate = ConversationItem.user(
+            id = "USER-2",
+            text = "prompt",
+            createdAt = 2,
+            sourceMessageId = "u1",
+        )
+        val rendered = renderSessionSnapshot(
+            snapshot = listOf(user("u1", 10)),
+            localUsers = listOf(first, duplicate),
+        )
+
+        val merged = mergeSnapshotItems(rendered, listOf(first, duplicate), listOf(first, duplicate))
+
+        assertEquals(1, merged.count { it is ConversationItem.User })
+        assertEquals("USER-1", merged.single().id)
+    }
+
+    @Test
+    fun `local extras with an already rendered source are dropped`() {
+        val rendered = listOf(
+            ConversationItem.user(
+                id = "USER-server",
+                text = "prompt",
+                sourceMessageId = "u1",
+            ),
+        )
+        val local = ConversationItem.user(
+            id = "USER-local",
+            text = "prompt",
+            sourceMessageId = "u1",
+        )
+
+        val merged = mergeSnapshotItems(rendered, listOf(local), listOf(local))
+
+        assertEquals(1, merged.size)
+        assertEquals("USER-server", merged.single().id)
+    }
+
+    @Test
     fun `local system rows are reinserted at their previous timeline position`() {
         val previous = listOf(
             ConversationItem.user("USER-1", "prompt"),

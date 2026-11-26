@@ -51,6 +51,10 @@ internal sealed interface ConversationItem {
         override val completedAt: Long get() = 0
 
         fun withCreatedAt(value: Long): User = copy(input = input.copy(createdAt = value))
+
+        fun withAppendedText(text: String): User = copy(
+            input = input.copy(prompt = Prompt(input.prompt.parts + PromptPart.Text(text))),
+        )
     }
 
     sealed interface Assistant : ConversationItem {

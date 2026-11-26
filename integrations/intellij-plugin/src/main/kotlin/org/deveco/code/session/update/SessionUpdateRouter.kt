@@ -11,6 +11,7 @@ internal class SessionUpdateRouter(
     private val onLiveTurnEvent: () -> Unit,
     private val isSessionLoading: () -> Boolean,
     private val isPrompting: () -> Boolean,
+    private val isServerTurn: () -> Boolean,
     private val isStopped: () -> Boolean,
     private val finishThought: () -> Unit,
     private val onAgentMessage: (SessionUpdate.AgentMessageChunk) -> Unit,
@@ -22,6 +23,7 @@ internal class SessionUpdateRouter(
     private val acceptAvailableCommands: (SessionUpdate.AvailableCommandsUpdate) -> Unit,
     private val handleUsageUpdate: (Long, Long) -> Unit,
     private val reportOrderingWarning: (String) -> Unit,
+    private val onOutOfWindowMessage: () -> Unit,
     private val log: Logger = Logger.getInstance(SessionUpdateRouter::class.java),
 ) {
     fun accept(notification: AcpSessionUpdate) {
@@ -69,19 +71,27 @@ internal class SessionUpdateRouter(
 
                 else -> return
             }
-        } else if (!isPrompting() && !isStopped()) {
-            // Message events outside replay/turn violate the load ordering
-            // contract, while stopped turns drop their tail events below.
+        } else if (!isPrompting() && !isServerTurn() && !isStopped()) {
+            // A message event outside replay/turn is not live output the
+            // transcript can place by arrival. Appending it here pins it to
+            // the tail (e.g. all USER bubbles sinking below every AGENT
+            // reply), so drop it and let the durable snapshot re-project the
+            // timeline in server order instead. Server-driven turns are live
+            // and must keep streaming through the normal path below.
             when (update) {
                 is SessionUpdate.AgentMessageChunk,
                 is SessionUpdate.UserMessageChunk,
                 is SessionUpdate.AgentThoughtChunk,
                 is SessionUpdate.ToolCall,
                 is SessionUpdate.ToolCallUpdate,
-                -> reportOrderingWarning(
-                    "Message event outside replay/turn: ${update::class.java.simpleName} " +
-                        "for sessionId=${sessionId()} — replay ordering contract may be violated",
-                )
+                -> {
+                    reportOrderingWarning(
+                        "Message event outside replay/turn: ${update::class.java.simpleName} " +
+                            "for sessionId=${sessionId()} — replay ordering contract may be violated",
+                    )
+                    onOutOfWindowMessage()
+                    return
+                }
 
                 else -> Unit
             }

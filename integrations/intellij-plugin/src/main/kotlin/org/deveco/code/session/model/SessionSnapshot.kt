@@ -34,10 +34,19 @@ internal fun renderSessionSnapshot(
 ): List<ConversationItem> {
     val ordered = orderSnapshotMessages(snapshot)
     val serverVisibleUserCount = ordered.count { it.hasVisibleUserParts() }
-    val alignedLocalUsers = localUsers
+    val visibleLocalUsers = localUsers
         .mapNotNull { it as? ConversationItem.User }
         .filterNot { it.internalOnly }
-        .take(serverVisibleUserCount)
+    val alignedLocalUsers = visibleLocalUsers.take(serverVisibleUserCount)
+    // Local replay rows are keyed by their own USER-<nanoTime> id while the
+    // snapshot renders USER-<serverId>. Match them by the durable source id so
+    // one server message cannot acquire two identities (and two bubbles).
+    val localUsersBySourceId = buildMap {
+        visibleLocalUsers.forEach { user ->
+            val sourceMessageId = user.sourceMessageId?.takeIf { it.isNotBlank() } ?: return@forEach
+            if (sourceMessageId !in this) put(sourceMessageId, user)
+        }
+    }
     val previousById = previousItems.associateBy { it.id }
     var visibleUserOrdinal = -1
 
@@ -58,13 +67,25 @@ internal fun renderSessionSnapshot(
                 } else {
                     emptyList()
                 }
+                // Optimistic local prompts (no durable source id) still align by
+                // ordinal; a snapshot landing between send and persistence can
+                // briefly project both copies. Never let a source-linked local row
+                // fall back to a different message's ordinal slot, and never read
+                // that row's ordinal payload either.
+                val ordinalUser = ordinal?.let(alignedLocalUsers::getOrNull)
+                val ordinalRejected = ordinalUser != null &&
+                    ordinalUser.sourceMessageId != null &&
+                    ordinalUser.sourceMessageId != message.id
+                val localUser = localUsersBySourceId[message.id]
+                    ?: ordinalUser?.takeUnless { ordinalRejected }
                 marker + renderUserSnapshot(
                     message,
                     ordinal,
-                    ordinal?.let(alignedLocalUsers::getOrNull),
+                    localUser,
                     originalTexts,
                     fileReferences,
                     attachments,
+                    ordinalPayloadAllowed = !ordinalRejected,
                 )
             }
 
@@ -123,6 +144,7 @@ private fun renderUserSnapshot(
     originalTexts: Map<Int, String>,
     fileReferences: Map<Int, List<FileReference>>,
     attachments: Map<Int, List<AttachmentItem>>,
+    ordinalPayloadAllowed: Boolean,
 ): List<ConversationItem> {
     val visibleText = message.parts
         .filter { it.type == "text" && !it.data.bool("ignored") && !it.data.bool("synthetic") }
@@ -138,11 +160,17 @@ private fun renderUserSnapshot(
     } else {
         ""
     }
-    val displayText = ordinal?.let {
-        originalTexts[it] ?: localUser?.text ?: visibleText
-    } ?: internalText
-    val userAttachments = ordinal?.let { attachments[it] } ?: localUser?.attachments.orEmpty()
-    val userFileReferences = ordinal?.let { fileReferences[it] } ?: localUser?.fileReferences.orEmpty()
+    val displayText = if (ordinal == null) {
+        internalText
+    } else {
+        localUser?.text?.takeIf { it.isNotBlank() }
+            ?: originalTexts.takeIf { ordinalPayloadAllowed }?.get(ordinal)
+            ?: visibleText
+    }
+    val userAttachments = localUser?.attachments?.takeIf { it.isNotEmpty() }
+        ?: (if (ordinalPayloadAllowed) ordinal?.let { attachments[it] }.orEmpty() else emptyList())
+    val userFileReferences = localUser?.fileReferences?.takeIf { it.isNotEmpty() }
+        ?: (if (ordinalPayloadAllowed) ordinal?.let { fileReferences[it] }.orEmpty() else emptyList())
     val user = if (displayText.isNotBlank() || userAttachments.isNotEmpty() || userFileReferences.isNotEmpty()) {
         listOf(
             ConversationItem.user(
@@ -309,7 +337,14 @@ internal fun mergeSnapshotItems(
     val originalIndexById = previousItems.mapIndexed { index, item -> item.id to index }.toMap()
     val merged = rendered.toMutableList()
     localItems
-        .filter { item -> merged.none { it.id == item.id } }
+        .filter { item ->
+            merged.none { existing ->
+                existing.id == item.id ||
+                    (existing is ConversationItem.User && item is ConversationItem.User &&
+                        !item.sourceMessageId.isNullOrBlank() &&
+                        item.sourceMessageId == existing.sourceMessageId)
+            }
+        }
         .sortedByDescending { originalIndexById[it.id] ?: Int.MAX_VALUE }
         .forEach { item ->
             val originalIndex = originalIndexById[item.id]

@@ -151,6 +151,10 @@ internal class SessionUpdateRouterTest {
         assertEquals(1, fixture.warnings.size)
         assertTrue(fixture.warnings.single().contains("AgentMessageChunk"))
         assertTrue(fixture.warnings.single().contains("session-1"))
+        // The orphan chunk is not appended; the timeline is rebuilt from the
+        // durable snapshot instead.
+        assertEquals(listOf("live"), fixture.events)
+        assertEquals(1, fixture.outOfWindow)
 
         fixture.prompting = true
         fixture.accept(agentUpdate("agent-3", "live"))
@@ -158,14 +162,38 @@ internal class SessionUpdateRouterTest {
         assertEquals(1, fixture.warnings.size)
     }
 
+    @Test
+    fun `out of window user updates trigger timeline reconciliation instead of appending`() {
+        val fixture = Fixture()
+        fixture.accept(userUpdate("late"))
+        fixture.drain()
+
+        assertEquals(1, fixture.warnings.size)
+        assertEquals(1, fixture.outOfWindow)
+        assertEquals(listOf("live"), fixture.events)
+    }
+
+    @Test
+    fun `server driven turns keep streaming without ordering warnings`() {
+        val fixture = Fixture(serverTurn = true)
+        fixture.accept(agentUpdate("agent-1", "server"))
+        fixture.drain()
+
+        assertTrue(fixture.warnings.isEmpty())
+        assertEquals(0, fixture.outOfWindow)
+        assertEquals(listOf("live", "finish-thought", "agent:server"), fixture.events)
+    }
+
     private class Fixture(
         var loading: Boolean = false,
         var prompting: Boolean = false,
+        var serverTurn: Boolean = false,
         var stopped: Boolean = false,
     ) {
         val events = mutableListOf<String>()
         val routes = events
         val warnings = mutableListOf<String>()
+        var outOfWindow = 0
         val scheduled = mutableListOf<() -> Unit>()
         private val queue = SessionUpdateQueue(
             isDisposed = { false },
@@ -178,6 +206,7 @@ internal class SessionUpdateRouterTest {
             onLiveTurnEvent = { events.add("live") },
             isSessionLoading = { loading },
             isPrompting = { prompting },
+            isServerTurn = { serverTurn },
             isStopped = { stopped },
             finishThought = { events.add("finish-thought") },
             onAgentMessage = {
@@ -204,6 +233,7 @@ internal class SessionUpdateRouterTest {
             acceptAvailableCommands = { events.add("commands:${it.availableCommands.size}") },
             handleUsageUpdate = { used, size -> events.add("usage:$used:$size") },
             reportOrderingWarning = { warnings.add(it) },
+            onOutOfWindowMessage = { outOfWindow++ },
             log = Logger.getInstance(SessionUpdateRouterTest::class.java),
         )
 

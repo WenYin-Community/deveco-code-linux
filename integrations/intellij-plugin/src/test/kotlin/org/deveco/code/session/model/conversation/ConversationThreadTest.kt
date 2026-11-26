@@ -640,6 +640,25 @@ internal class ConversationThreadTest {
     }
 
     @Test
+    fun `user upsert by source message id replaces the same row`() {
+        val thread = ConversationThread("session-1")
+        thread.upsertUser(
+            input = ConversationInput.text(id = "USER-1", text = "first", createdAt = 1),
+            sourceMessageId = "m1",
+        )
+        val second = thread.upsertUser(
+            input = ConversationInput.text(id = "USER-2", text = "second", createdAt = 2),
+            sourceMessageId = "m1",
+        )
+
+        assertEquals(1, thread.items().count { it is ConversationItem.User })
+        assertEquals(1, thread.activities.size)
+        assertEquals("USER-1", second.id)
+        assertEquals("second", thread.message("USER-1")?.text)
+        assertEquals(1L, second.createdAt)
+    }
+
+    @Test
     fun `turn admission is owned by the thread`() {
         val thread = ConversationThread("session-1")
         val input = ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1)

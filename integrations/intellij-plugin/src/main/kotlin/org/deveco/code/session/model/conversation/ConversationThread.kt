@@ -23,6 +23,7 @@ import androidx.compose.runtime.snapshots.SnapshotStateMap
 import com.agentclientprotocol.model.SessionUpdate
 import com.agentclientprotocol.model.ToolCallStatus
 import org.deveco.code.acp.DevEcoHttpApi
+import org.deveco.code.session.model.AttachmentItem
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.session.model.configuration.SessionConfiguration
 import org.deveco.code.session.model.interaction.PermissionInteraction
@@ -142,14 +143,48 @@ internal class ConversationThread(
     fun appendTurnBoundary(id: String = "TURN-${System.nanoTime()}"): ConversationItem.System =
         append(newTurnBoundary(id)) as ConversationItem.System
 
-    fun upsertUser(input: ConversationInput, internalOnly: Boolean = false): ConversationItem.User = inTransaction {
-        val existing = message(input.id)
-        if (existing is ConversationItem.User) {
-            val replacement = ConversationItem.user(input = input, internalOnly = internalOnly)
-            replaceMessageAt(input.id, replacement)
+    fun upsertUser(
+        input: ConversationInput,
+        internalOnly: Boolean = false,
+        attachments: List<AttachmentItem> = emptyList(),
+        fileReferences: List<FileReference> = emptyList(),
+        sourceMessageId: String? = null,
+    ): ConversationItem.User = inTransaction {
+        // One session's transcript is small and this only runs while replaying
+        // user chunks; the linear scan avoids a parallel index that would have
+        // to stay in sync with restore/remove/replace.
+        val existingBySource = sourceMessageId
+            ?.takeIf { it.isNotBlank() }
+            ?.let { source ->
+                items().firstOrNull {
+                    it is ConversationItem.User && it.sourceMessageId == source
+                } as? ConversationItem.User
+            }
+        val existing = existingBySource ?: message(input.id) as? ConversationItem.User
+        if (existing != null) {
+            // Keep the row identity and original creation time so a replayed
+            // duplicate cannot move the prompt to a later position.
+            val replacement = ConversationItem.user(
+                input = if (existingBySource != null) {
+                    input.copy(id = existing.id, createdAt = existing.createdAt)
+                } else {
+                    input
+                },
+                internalOnly = internalOnly,
+                attachments = attachments,
+                fileReferences = fileReferences,
+                sourceMessageId = sourceMessageId,
+            )
+            replaceMessageAt(existing.id, replacement)
             return@inTransaction replacement
         }
-        val user = ConversationItem.user(input = input, internalOnly = internalOnly)
+        val user = ConversationItem.user(
+            input = input,
+            internalOnly = internalOnly,
+            attachments = attachments,
+            fileReferences = fileReferences,
+            sourceMessageId = sourceMessageId,
+        )
         appendInternal(user)
         user
     }

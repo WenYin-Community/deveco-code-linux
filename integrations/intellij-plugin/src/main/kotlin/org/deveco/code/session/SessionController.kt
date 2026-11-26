@@ -81,6 +81,7 @@ import org.deveco.code.session.model.forwardedDefaultEffort
 import org.deveco.code.session.model.hasVisibleUserParts
 import org.deveco.code.session.model.mergeSnapshotItems
 import org.deveco.code.session.model.renderSessionSnapshot
+import org.deveco.code.session.replay.AnonymousUserReplay
 import org.deveco.code.session.configuration.filterSessionModels
 import org.deveco.code.session.configuration.isDefaultModelChoice
 import org.deveco.code.session.configuration.planModelSelection
@@ -766,6 +767,7 @@ internal class SessionController(
     // multiple UserMessageChunk events for the same message (e.g. text + file parts)
     // are merged into a single conversation item instead of creating duplicates.
     private val replayMessageIdToIndex = mutableMapOf<String, Int>()
+    private val anonymousUserReplay = AnonymousUserReplay()
     // Tracks the last messageId that triggered a message creation from a non-text
     // content chunk (image/resource). Prevents duplicate messages when multiple
     // non-text chunks arrive for the same message.
@@ -831,6 +833,11 @@ internal class SessionController(
     private val timelineEpoch = AtomicLong()
     private val snapshotRequestSequence = AtomicLong()
     private val latestSnapshotRequest = AtomicLong()
+    // A message event outside replay/turn must not extend the transcript by arrival
+    // order. The handler requests a durable-snapshot re-projection instead; remember
+    // that request so one follow-up runs after an in-flight refresh settles.
+    @Volatile
+    private var pendingLateMessageRefresh = false
     // Headless mode: the editor closed while a turn is in flight; the registry keeps
     // this controller alive so the response keeps streaming and persisting.
     @Volatile
@@ -2560,6 +2567,7 @@ internal class SessionController(
                 debugModeActive = false
                 replayMessageIdToIndex.clear()
                 replayLastNonTextMsgId = null
+                anonymousUserReplay.reset()
                 // Pre-load original texts, file refs, and attachments for replay
                 // to avoid flashing text-only state before chips are restored
                 replayOrigTexts = SessionStorage.loadOriginalTexts(project, sessionId)
@@ -2819,6 +2827,7 @@ internal class SessionController(
                     replayUserMsgCount = 0
                     replayMessageIdToIndex.clear()
                     replayLastNonTextMsgId = null
+                    anonymousUserReplay.reset()
                     // ACP does not replay a user-only turn after the session is reopened. Run
                     // the durable HTTP reconciliation once replay has drained so an early-stop
                     // conversation is not left as an empty new-session screen. The replay-time
@@ -2936,6 +2945,7 @@ internal class SessionController(
         onLiveTurnEvent = ::handleLiveTurnEvent,
         isSessionLoading = { sessionLoading },
         isPrompting = { prompting },
+        isServerTurn = { serverTurn },
         isStopped = { stopped },
         finishThought = ::finishThought,
         onAgentMessage = ::handleAgentMessage,
@@ -2949,6 +2959,7 @@ internal class SessionController(
         acceptAvailableCommands = ::applyAvailableCommands,
         handleUsageUpdate = ::handleUsageUpdate,
         reportOrderingWarning = { message -> log.warn(message) },
+        onOutOfWindowMessage = ::requestLateMessageTimelineRefresh,
         log = log,
     )
 
@@ -2979,6 +2990,7 @@ internal class SessionController(
     }
 
     private fun handleAgentMessage(update: SessionUpdate.AgentMessageChunk) {
+        anonymousUserReplay.reset()
         // ACP mirrors terminal session.error into an agent_message_chunk. Its
         // text is the same human-readable message the TUI renders. Normal
         // chunks fall through. The messageId shape selects attribution: live
@@ -3018,7 +3030,16 @@ internal class SessionController(
 
         SessionStorage.markInteracted(project, sessionId)
         val msgId = update.messageId?.value
+        // Identified user messages, internal-only notifications, and non-text
+        // chunks end the anonymous text run; only visible null-id text extends it.
+        anonymousUserReplay.endRun(msgId, internalOnly, textContent != null)
         if (textContent != null) {
+            val existing = anonymousUserReplay.extendTarget(msgId, internalOnly)
+                ?.let { id -> messages.firstOrNull { it.id == id } as? ConversationItem.User }
+            if (existing != null) {
+                replaceMessage(existing.withAppendedText(textContent.text))
+                return
+            }
             val isFirstChunk = msgId == null || !replayMessageIdToIndex.containsKey(msgId)
             val userMsgIdx = if (isFirstChunk) {
                 val idx = if (internalOnly) -1 else replayUserMsgCount++
@@ -3039,13 +3060,14 @@ internal class SessionController(
                 ?: textContent.text
             val fileRefs = replayFileRefs[userMsgIdx] ?: emptyList()
             val attachments = replayAttachments[userMsgIdx] ?: emptyList()
-            appendUserMessageNow(
+            val item = appendUserMessageNow(
                 displayText,
                 attachments,
                 fileRefs,
                 internalOnly = internalOnly,
                 sourceMessageId = msgId,
             )
+            if (msgId == null && !internalOnly) anonymousUserReplay.started(item.id)
             if (internalOnly) {
                 // Wire text is authoritative; replay index mappings can skew.
                 mergeBackgroundNotification(textContent.text)
@@ -3074,12 +3096,14 @@ internal class SessionController(
     }
 
     private fun handleThought(update: SessionUpdate.AgentThoughtChunk) {
+        anonymousUserReplay.reset()
         (update.content as? ContentBlock.Text)?.let {
             appendThought(update.messageId?.value, it.text)
         }
     }
 
     private fun handleToolUpdate(update: SessionUpdate) {
+        anonymousUserReplay.reset()
         when (update) {
             is SessionUpdate.ToolCall -> updateTool(
                 ToolUpdate(
@@ -4031,10 +4055,12 @@ internal class SessionController(
     private fun refreshSessionTimeline(
         reason: String,
         prefetched: List<DevEcoHttpApi.SessionMessageTime>? = null,
+        coalesceLateMessage: Boolean = false,
     ) {
         val targetSession = sessionId
         val epoch = timelineEpoch.get()
         if (!snapshotRefreshInFlight.compareAndSet(false, true)) {
+            if (coalesceLateMessage) pendingLateMessageRefresh = true
             log.debug("Skipping duplicate session snapshot refresh ($reason): another refresh is in flight")
             return
         }
@@ -4046,18 +4072,18 @@ internal class SessionController(
                     .onFailure { log.debug("Session snapshot refresh failed ($reason)", it) }
                     .getOrNull()
             if (snapshot.isNullOrEmpty()) {
-                snapshotRefreshInFlight.set(false)
+                finishTimelineRefresh()
                 return@executeOnPooledThread
             }
             val signature = Triple(targetSession, snapshot.size, snapshot.hashCode())
             if (signature == lastAppliedSnapshotSignature) {
                 log.debug("Skipping unchanged durable session snapshot ($reason): messages=${snapshot.size}, sessionId=$targetSession")
-                snapshotRefreshInFlight.set(false)
+                finishTimelineRefresh()
                 return@executeOnPooledThread
             }
             enqueueSessionUiUpdate {
                 if (snapshotRequestStale(targetSession, epoch, request)) {
-                    snapshotRefreshInFlight.set(false)
+                    finishTimelineRefresh()
                     return@enqueueSessionUiUpdate
                 }
                 // Only the mutable transcript is read on the EDT; projection runs pooled.
@@ -4066,7 +4092,7 @@ internal class SessionController(
                     val plan = try {
                         planSessionSnapshot(snapshot, previousItems)
                     } catch (t: Throwable) {
-                        snapshotRefreshInFlight.set(false)
+                        finishTimelineRefresh()
                         throw t
                     }
                     enqueueSessionUiUpdate {
@@ -4077,12 +4103,26 @@ internal class SessionController(
                                 commitSessionSnapshot(reason, signature, snapshot.size, plan.first, plan.second)
                             }
                         } finally {
-                            snapshotRefreshInFlight.set(false)
+                            finishTimelineRefresh()
                         }
                     }
                 }
             }
         }
+    }
+
+    private fun requestLateMessageTimelineRefresh() {
+        pendingLateMessageRefresh = true
+        if (snapshotRefreshInFlight.get()) return
+        pendingLateMessageRefresh = false
+        refreshSessionTimeline("out-of-window-message", coalesceLateMessage = true)
+    }
+
+    private fun finishTimelineRefresh() {
+        snapshotRefreshInFlight.set(false)
+        if (!pendingLateMessageRefresh) return
+        pendingLateMessageRefresh = false
+        refreshSessionTimeline("out-of-window-message", coalesceLateMessage = true)
     }
 
     private fun snapshotRequestStale(targetSession: String, epoch: Long, request: Long): Boolean =
@@ -4100,10 +4140,14 @@ internal class SessionController(
             .filterNot { it.internalOnly }
         val currentInternalUsers = previousItems.filterIsInstance<ConversationItem.User>()
             .filter { it.internalOnly }
-        val serverVisibleUserCount = snapshot.count { it.hasVisibleUserParts() }
-        val serverInternalUserCount = snapshot.count {
-            it.role == "user" && !it.hasVisibleUserParts()
-        }
+        val serverVisibleUserIds = snapshot
+            .filter { it.hasVisibleUserParts() }
+            .map { it.id }
+            .toSet()
+        val serverInternalUserIds = snapshot
+            .filter { it.role == "user" && !it.hasVisibleUserParts() }
+            .map { it.id }
+            .toSet()
         val canonical = renderSessionSnapshot(
             snapshot = snapshot,
             localUsers = currentVisibleUsers,
@@ -4116,8 +4160,14 @@ internal class SessionController(
         // local rows: the snapshot re-projects them from the persisted subtask/
         // compaction/debug-state user messages, and keeping the live copies would
         // show every marker twice after the live→snapshot handover.
-        val localExtras = currentVisibleUsers.drop(serverVisibleUserCount) +
-            currentInternalUsers.drop(serverInternalUserCount) +
+        // A local row whose durable source is already projected must not be kept
+        // as an extra: it would render the same prompt twice under two ids.
+        val localExtras = currentVisibleUsers.filter { user ->
+            user.sourceMessageId == null || user.sourceMessageId !in serverVisibleUserIds
+        } +
+            currentInternalUsers.filter { user ->
+                user.sourceMessageId == null || user.sourceMessageId !in serverInternalUserIds
+            } +
             snapshotLocalSystemRows(previousItems)
         return canonical to mergeSnapshotItems(canonical, previousItems, localExtras)
     }
@@ -4590,16 +4640,15 @@ internal class SessionController(
     ): ConversationItem.User {
         val displayText = text.ifBlank { "" }
         val id = "${idPrefix ?: "USER-"}${System.nanoTime()}"
-        val item = ConversationItem.user(
+        val item = conversationThread.upsertUser(
             input = conversationInput(id, displayText, fileRefs),
             internalOnly = internalOnly,
             attachments = attachmentsForDisplay,
             fileReferences = fileRefs,
             sourceMessageId = sourceMessageId,
         )
-        appendMessage(item)
         log.info(
-            "appendUserMessageNow id=$id textLen=${displayText.length} " +
+            "appendUserMessageNow id=${item.id} textLen=${displayText.length} " +
                 "attachments=${attachmentsForDisplay.size} fileRefs=${fileRefs.size}",
         )
         return item
