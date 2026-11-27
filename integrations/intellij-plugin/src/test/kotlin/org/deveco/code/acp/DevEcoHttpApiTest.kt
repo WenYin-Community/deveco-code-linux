@@ -281,6 +281,119 @@ class DevEcoHttpApiTest {
         assertEquals("/global/config", request.path)
     }
 
+    @Test
+    fun mcpDetailParsesScopeStatusAndShadowedEntries() {
+        server.stub(
+            "/mcp/detail",
+            body = """
+                {"servers": {
+                  "alpha": {"config": {"type": "remote", "url": "https://a"},
+                            "scope": "global",
+                            "status": {"status": "connected"}},
+                  "beta":  {"config": {"type": "local"},
+                            "scope": "global",
+                            "status": {"status": "failed", "error": "boom"}},
+                  "shadow": {"config": {}, "scope": "project", "overridden": true}
+                }}
+            """.trimIndent(),
+        )
+        val detail = api.mcpDetail("/dir")
+
+        assertEquals(listOf("alpha", "beta", "shadow"), detail.map { it.name })
+        val alpha = detail[0]
+        assertEquals("global", alpha.scope)
+        assertFalse(alpha.overridden)
+        assertEquals("connected", alpha.status)
+        assertNull(alpha.statusError)
+        val beta = detail[1]
+        assertEquals("failed", beta.status)
+        assertEquals("boom", beta.statusError)
+        assertTrue(detail[2].overridden)
+        assertTrue(server.recordedRequests.single().query!!.startsWith("directory=%2Fdir"))
+    }
+
+    @Test
+    fun mcpDetailSendsRevealFlagWhenAsked() {
+        server.stub("/mcp/detail", body = """{"servers":{}}""")
+        api.mcpDetail("/dir", reveal = true)
+
+        assertTrue(server.recordedRequests.single().query!!.contains("reveal=true"))
+    }
+
+    @Test
+    fun mcpDetailReturnsEmptyForUnexpectedPayload() {
+        server.stub("/mcp/detail", body = """{"nope": 1}""")
+        assertTrue(api.mcpDetail("/dir").isEmpty())
+    }
+
+    @Test
+    fun mcpToolsParsesToolsAndParameters() {
+        server.stub(
+            "/mcp/alpha/tools",
+            body = """
+                {"name": "alpha", "status": {"status": "connected"}, "tools": [
+                  {"id": "t1", "name": "fs_read", "description": "Reads files",
+                   "parameters": [{"name": "path", "description": "The path", "required": true}]},
+                  {"name": "bare"}
+                ]}
+            """.trimIndent(),
+        )
+        val tools = api.mcpTools("alpha", "/dir")
+
+        assertEquals("alpha", tools.name)
+        assertEquals("connected", tools.status)
+        assertEquals(2, tools.tools.size)
+        val first = tools.tools[0]
+        assertEquals("fs_read", first.name)
+        assertEquals("Reads files", first.description)
+        assertEquals(DevEcoHttpApi.McpToolParameter("path", "The path", true), first.parameters.single())
+        val bare = tools.tools[1]
+        assertEquals("bare", bare.id)
+        assertEquals("", bare.description)
+        assertTrue(bare.parameters.isEmpty())
+    }
+
+    @Test
+    fun mcpToolsThrowsOnInvalidPayload() {
+        server.stub("/mcp/alpha/tools", body = "[]")
+        assertThrows(IOException::class.java) { api.mcpTools("alpha", "/dir") }
+    }
+
+    @Test
+    fun putMcpSendsConfigAndGlobalScope() {
+        api.putMcp("alpha", buildJsonObject { put("type", "remote") }, "/dir", 42)
+
+        val request = server.recordedRequests.single()
+        assertEquals("PUT", request.method)
+        assertEquals("/mcp/alpha", request.path)
+        assertEquals("directory=%2Fdir", request.query)
+        assertTrue(request.body.contains("\"scope\":\"global\""))
+        assertTrue(request.body.contains("\"type\":\"remote\""))
+    }
+
+    @Test
+    fun setMcpEnabledPutsBooleanPayload() {
+        api.setMcpEnabled("alpha", false, "/dir", 42)
+
+        val request = server.recordedRequests.single()
+        assertEquals("PUT", request.method)
+        assertEquals("/mcp/alpha/enabled", request.path)
+        assertTrue(request.body.contains("\"enabled\":false"))
+    }
+
+    @Test
+    fun deleteMcpSendsGlobalScopeQuery() {
+        server.stub("/mcp/alpha", body = "true")
+
+        assertTrue(api.deleteMcp("alpha", "/dir"))
+
+        val request = server.recordedRequests.single()
+        assertEquals("DELETE", request.method)
+        assertEquals("/mcp/alpha", request.path)
+        assertTrue(request.query!!.contains("scope=global"))
+        assertTrue(request.query!!.contains("directory=%2Fdir"))
+    }
+
     private class Recorded(
         val method: String,
         val path: String,
