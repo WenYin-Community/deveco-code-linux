@@ -16,6 +16,7 @@ import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.IconLoader
 import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBLabel
+import com.intellij.util.ui.ThreeStateCheckBox
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.AcpClientService
 import org.deveco.code.session.FavoriteRecord
@@ -27,14 +28,18 @@ import org.deveco.code.util.runInEdt
 import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Dimension
+import java.awt.FlowLayout
 import java.awt.Font
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
 import java.awt.Insets
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
 import javax.swing.BorderFactory
 import javax.swing.Box
 import javax.swing.BoxLayout
 import javax.swing.Icon
+import javax.swing.JCheckBox
 import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JPanel
@@ -42,6 +47,7 @@ import javax.swing.JScrollPane
 import javax.swing.JSeparator
 import javax.swing.JTable
 import javax.swing.ListSelectionModel
+import javax.swing.SwingConstants
 import javax.swing.border.EmptyBorder
 import javax.swing.table.AbstractTableModel
 import javax.swing.table.TableCellRenderer
@@ -51,7 +57,9 @@ class ArchivedSessionsConfigurable(private val project: Project) : Configurable 
     private val tableModel = ArchivedTableModel()
     private val mainPanel: JPanel = JPanel(BorderLayout())
     private lateinit var toolbar: ActionToolbar
+    private lateinit var selectAllRow: JPanel
     private val pendingActions = mutableMapOf<String, PendingAction>()
+    private val checkedIds = mutableSetOf<String>()
     private val table: JTable = JTable(tableModel).apply {
         rowHeight = 28
         autoCreateRowSorter = true
@@ -61,10 +69,63 @@ class ArchivedSessionsConfigurable(private val project: Project) : Configurable 
         // painted with the table background instead of showing the scroll
         // pane/panel background through (visible in light themes).
         fillsViewportHeight = true
-        columnModel.getColumn(0).preferredWidth = 520
-        columnModel.getColumn(0).cellRenderer = ArchivedCellRenderer()
-        setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION)
+        columnModel.getColumn(0).apply {
+            cellRenderer = CheckColumnRenderer()
+            preferredWidth = CHECK_COLUMN_WIDTH
+            minWidth = CHECK_COLUMN_WIDTH
+            maxWidth = CHECK_COLUMN_WIDTH
+        }
+        columnModel.getColumn(1).preferredWidth = 520
+        columnModel.getColumn(1).cellRenderer = ArchivedCellRenderer()
+        setSelectionMode(ListSelectionModel.SINGLE_SELECTION)
         tableHeader.isVisible = false
+        // Clicking anywhere in a row toggles its checkbox; the check column is
+        // render-only (isCellEditable=false), so no default editor competes
+        // with this handler.
+        addMouseListener(object : MouseAdapter() {
+            override fun mousePressed(e: MouseEvent) {
+                if (e.button != MouseEvent.BUTTON1 || e.isPopupTrigger) return
+                val row = rowAtPoint(e.point)
+                if (row < 0) return
+                toggleChecked(convertRowIndexToModel(row))
+            }
+        })
+    }
+
+    // Select-all tri-state checkbox for the archived rows, mirroring the row
+    // checkboxes: checkmark when every row is checked, empty when none, and
+    // the platform indeterminate dash for partial selection. The third state
+    // is display-only — user clicks always mean "all on" or "all off". The
+    // caption lives on a separate JLabel so the bare box can be centered in a
+    // cell matching the table's check column (see selectAllRow); centering a
+    // box+text checkbox by a fixed inset drifts right of the row boxes on
+    // high-DPI, where the icon scales but the inset does not.
+    private val selectAllCheckBox = ThreeStateCheckBox(
+        "",
+        ThreeStateCheckBox.State.NOT_SELECTED,
+    ).apply {
+        isThirdStateEnabled = false
+        isOpaque = false
+        horizontalAlignment = SwingConstants.CENTER
+        border = EmptyBorder(0, 0, 0, 0)
+        addActionListener { applySelectAllState() }
+    }
+    private val selectAllLabel = JLabel(MyMessageBundle.message("archived.select.all")).apply {
+        isOpaque = false
+        border = EmptyBorder(0, 2, 0, 6)
+        cursor = java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR)
+        addMouseListener(object : MouseAdapter() {
+            override fun mousePressed(e: MouseEvent) {
+                if (e.button != MouseEvent.BUTTON1 || !selectAllCheckBox.isEnabled) return
+                selectAllCheckBox.state =
+                    if (selectAllCheckBox.state == ThreeStateCheckBox.State.SELECTED) {
+                        ThreeStateCheckBox.State.NOT_SELECTED
+                    } else {
+                        ThreeStateCheckBox.State.SELECTED
+                    }
+                applySelectAllState()
+            }
+        })
     }
     private val emptyLabel = JBLabel(MyMessageBundle.message("archived.empty")).apply {
         foreground = JBColor.namedColor("Label.infoForeground", 0x6C707E)
@@ -114,11 +175,11 @@ class ArchivedSessionsConfigurable(private val project: Project) : Configurable 
 
         val restoreAction =
             makeAction(::restoreIcon, "archived.restore", {
-                table.selectedRowCount > 0
+                checkedIds.isNotEmpty()
             }) { markPending(PendingAction.RESTORE) }
         val deleteAction =
             makeAction({ AllIcons.General.Remove }, "archived.delete", {
-                table.selectedRowCount > 0
+                checkedIds.isNotEmpty()
             }) { markPending(PendingAction.DELETE) }
         toolbar = ActionManager.getInstance().createActionToolbar(
             "archivedToolbar",
@@ -136,31 +197,97 @@ class ArchivedSessionsConfigurable(private val project: Project) : Configurable 
             // An opaque ActionToolbar paints its own Panel.background, which
             // shows as a differently-colored block beside the buttons.
             toolbar.component.isOpaque = false
-            add(toolbar.component, BorderLayout.WEST)
+            add(
+                JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
+                    isOpaque = false
+                    add(toolbar.component)
+                },
+                BorderLayout.WEST,
+            )
+        }
+        // Select-all is separated from the restore/delete buttons and lives with
+        // the rows it controls: a header line at the top of the list section,
+        // painted with the table background and with no divider so it reads as
+        // part of the list. Hidden entirely when nothing is archived (reload()).
+        // The bare box sits in a cell exactly CHECK_COLUMN_WIDTH wide and is
+        // centered — identical to CheckColumnRenderer's row boxes — so the two
+        // columns line up at any DPI; the caption follows in the next cell.
+        selectAllRow = JPanel(GridBagLayout()).apply {
+            isOpaque = true
+            background = table.background
+            val gbc = GridBagConstraints().apply {
+                gridy = 0
+                anchor = GridBagConstraints.WEST
+                fill = GridBagConstraints.NONE
+            }
+            gbc.gridx = 0
+            gbc.weightx = 0.0
+            add(
+                JPanel(BorderLayout()).apply {
+                    isOpaque = false
+                    preferredSize = Dimension(CHECK_COLUMN_WIDTH, selectAllCheckBox.preferredSize.height)
+                    add(selectAllCheckBox, BorderLayout.CENTER)
+                },
+                gbc,
+            )
+            gbc.gridx = 1
+            gbc.weightx = 1.0
+            add(selectAllLabel, gbc)
+        }
+        val listSection = JPanel(BorderLayout()).apply {
+            add(selectAllRow, BorderLayout.NORTH)
+            add(scrollPane, BorderLayout.CENTER)
         }
         val tablePanel = JPanel(BorderLayout()).apply {
             border = BorderFactory.createMatteBorder(1, 1, 1, 1, JBColor.border())
             add(toolbarPanel, BorderLayout.NORTH)
-            add(scrollPane, BorderLayout.CENTER)
+            add(listSection, BorderLayout.CENTER)
         }
         mainPanel.add(tablePanel, BorderLayout.CENTER)
 
-        table.selectionModel.addListSelectionListener {
-            ApplicationManager.getApplication().invokeLater { toolbar.updateActionsImmediately() }
-        }
         reload()
         return mainPanel
     }
 
-    private fun selectedRecords(): List<FavoriteRecord> = table.selectedRows.toList().mapNotNull { row ->
-        tableModel.items.getOrNull(table.convertRowIndexToModel(row))
+    private fun toggleChecked(modelRow: Int) {
+        val rec = tableModel.items.getOrNull(modelRow) ?: return
+        if (!checkedIds.remove(rec.sessionId)) checkedIds.add(rec.sessionId)
+        refreshCheckedUi()
+    }
+
+    private fun refreshCheckedUi() {
+        tableModel.fireTableDataChanged()
+        updateSelectAll()
+        toolbar.updateActionsImmediately()
+    }
+
+    private fun updateSelectAll() {
+        val total = tableModel.items.size
+        val checked = tableModel.items.count { it.sessionId in checkedIds }
+        selectAllCheckBox.isEnabled = total > 0
+        selectAllCheckBox.state = when {
+            total == 0 || checked == 0 -> ThreeStateCheckBox.State.NOT_SELECTED
+            checked == total -> ThreeStateCheckBox.State.SELECTED
+            else -> ThreeStateCheckBox.State.DONT_CARE
+        }
+    }
+
+    // Shared by the box's own action listener and the caption label's click, so
+    // both drive selection from the checkbox's resulting state.
+    private fun applySelectAllState() {
+        when (selectAllCheckBox.state) {
+            ThreeStateCheckBox.State.SELECTED -> checkedIds.addAll(tableModel.items.map { it.sessionId })
+            else -> checkedIds.clear()
+        }
+        refreshCheckedUi()
     }
 
     private fun markPending(action: PendingAction) {
-        val records = selectedRecords()
+        val records = tableModel.items.filter { it.sessionId in checkedIds }
         if (records.isEmpty()) return
         for (rec in records) pendingActions[rec.sessionId] = action
-        tableModel.fireTableDataChanged()
+        checkedIds.clear()
+        refreshCheckedUi()
     }
 
     override fun isModified(): Boolean = pendingActions.isNotEmpty()
@@ -237,7 +364,12 @@ class ArchivedSessionsConfigurable(private val project: Project) : Configurable 
         val records = SessionStorage.archived(project).values
             .sortedByDescending { it.archivedAt ?: 0L }
         tableModel.items = records
+        checkedIds.clear()
         scrollPane.setViewportView(if (records.isEmpty()) emptyLabel else table)
+        // Hide the whole select-all header when there is nothing to select.
+        selectAllRow.isVisible = records.isNotEmpty()
+        selectAllRow.parent?.revalidate()
+        updateSelectAll()
         ApplicationManager.getApplication().invokeLater { toolbar.updateActionsImmediately() }
     }
 
@@ -271,15 +403,58 @@ class ArchivedSessionsConfigurable(private val project: Project) : Configurable 
         return IconLoader.getIcon("/icons/archived-restore-$variant.svg", ArchivedSessionsConfigurable::class.java)
     }
 
-    private class ArchivedTableModel : AbstractTableModel() {
+    private inner class ArchivedTableModel : AbstractTableModel() {
         var items: List<FavoriteRecord> = emptyList()
         override fun getRowCount(): Int = items.size
-        override fun getColumnCount(): Int = 1
+        override fun getColumnCount(): Int = 2
         override fun getColumnName(c: Int): String = ""
-        override fun getValueAt(r: Int, c: Int): Any = items[r]
+        override fun getValueAt(r: Int, c: Int): Any = when (c) {
+            0 -> items[r].sessionId in checkedIds
+            else -> items[r]
+        }
+        override fun getColumnClass(c: Int): Class<*> = when (c) {
+            0 -> java.lang.Boolean::class.java
+            else -> Any::class.java
+        }
+
+        // Toggling goes through the table-wide mouse handler instead of cell
+        // editing, so a click anywhere in the row flips the checkbox.
+        override fun isCellEditable(r: Int, c: Int): Boolean = false
     }
 
     private enum class PendingAction { RESTORE, DELETE }
+
+    private class CheckColumnRenderer :
+        JPanel(BorderLayout()),
+        TableCellRenderer {
+        private val cb = JCheckBox().apply {
+            isOpaque = false
+            horizontalAlignment = SwingConstants.CENTER
+        }
+
+        init {
+            isOpaque = true
+            add(cb, BorderLayout.CENTER)
+        }
+
+        override fun getTableCellRendererComponent(
+            table: JTable,
+            value: Any?,
+            isSelected: Boolean,
+            hasFocus: Boolean,
+            row: Int,
+            column: Int,
+        ): Component {
+            cb.isSelected = value as? Boolean ?: false
+            background = if (isSelected) table.selectionBackground else table.background
+            cb.background = background
+            return this
+        }
+    }
+
+    private companion object {
+        const val CHECK_COLUMN_WIDTH = 32
+    }
 
     private inner class ArchivedCellRenderer :
         JPanel(GridBagLayout()),
