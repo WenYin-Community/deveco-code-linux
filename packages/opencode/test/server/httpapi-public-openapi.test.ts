@@ -301,7 +301,6 @@ describe("PublicApi OpenAPI v2 errors", () => {
       ["post", "/mcp/{name}/auth"],
       ["post", "/mcp/{name}/auth/authenticate"],
       ["post", "/mcp/{name}/auth/callback"],
-      ["delete", "/mcp/{name}/auth"],
       ["post", "/mcp/{name}/connect"],
       ["post", "/mcp/{name}/disconnect"],
     ] as const) {

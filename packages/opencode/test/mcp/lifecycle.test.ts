@@ -504,6 +504,31 @@ it.instance(
 )
 
 it.instance(
+  "disabled entry no longer serves stale tool definitions",
+  () =>
+    MCP.Service.use((mcp: MCPNS.Interface) =>
+      Effect.gen(function* () {
+        lastCreatedClientName = "stale-defs-server"
+        getOrCreateClientState("stale-defs-server")
+
+        yield* mcp.add("stale-defs-server", { type: "local", command: ["echo", "test"] })
+        const before = yield* mcp.definitions("stale-defs-server")
+        expect(before.status?.status).toBe("connected")
+        expect(before.defs.length).toBeGreaterThan(0)
+
+        // The disabled create leaves no live client: the cached tool
+        // definitions must go with it, or GET /mcp/:name/tools keeps serving
+        // the pre-disable list ("Empty while not connected", review finding).
+        yield* mcp.add("stale-defs-server", { type: "local", command: ["echo", "test"], enabled: false })
+        const after = yield* mcp.definitions("stale-defs-server")
+        expect(after.status).toEqual({ status: "disabled" })
+        expect(after.defs).toEqual([])
+      }),
+    ),
+  { config: { mcp: {} } },
+)
+
+it.instance(
   "connect() after disconnect() re-establishes the server",
   () =>
     MCP.Service.use((mcp: MCPNS.Interface) =>

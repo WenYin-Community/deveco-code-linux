@@ -4,6 +4,9 @@ import { client } from "./client.gen.js"
 import { buildClientParams, type Client, type Options as Options2, type TDataShape } from "./client/index.js"
 import type {
   AgentPartInput,
+  AnalyticsClientCommandPayload,
+  AnalyticsCommandErrors,
+  AnalyticsCommandResponses,
   AppAgentsErrors,
   AppAgentsResponses,
   AppLogErrors,
@@ -119,12 +122,22 @@ import type {
   McpAuthStartResponses,
   McpConnectErrors,
   McpConnectResponses,
+  McpDetailErrors,
+  McpDetailResponses,
   McpDisconnectErrors,
   McpDisconnectResponses,
   McpLocalConfig,
+  McpPutErrors,
+  McpPutResponses,
   McpRemoteConfig,
+  McpRemoveErrors,
+  McpRemoveResponses,
+  McpSetEnabledErrors,
+  McpSetEnabledResponses,
   McpStatusErrors,
   McpStatusResponses,
+  McpToolsErrors,
+  McpToolsResponses,
   MoveSessionDestination,
   OutputFormat,
   Part as Part2,
@@ -1588,6 +1601,45 @@ export class Event extends HeyApiClient {
   }
 }
 
+export class Analytics extends HeyApiClient {
+  /**
+   * Report a client-executed slash command
+   *
+   * Record a slash command the client (e.g. the TUI) executed locally. Server-dispatched commands are recorded by the command hook instead.
+   */
+  public command<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      analyticsClientCommandPayload?: AnalyticsClientCommandPayload
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { key: "analyticsClientCommandPayload", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<AnalyticsCommandResponses, AnalyticsCommandErrors, ThrowOnError>({
+      url: "/analytics/command",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
 export class Config2 extends HeyApiClient {
   /**
    * Get configuration
@@ -2430,7 +2482,7 @@ export class Auth2 extends HeyApiClient {
   /**
    * Remove MCP OAuth
    *
-   * Remove OAuth credentials for an MCP server.
+   * Remove OAuth credentials for an MCP server. No existence guard: retained credentials stay reachable through this endpoint even after the server is deleted and instances rebuild; unknown names are a safe no-op.
    */
   public remove<ThrowOnError extends boolean = false>(
     parameters: {
@@ -2690,6 +2742,184 @@ export class Mcp extends HeyApiClient {
     )
     return (options?.client ?? this.client).post<McpDisconnectResponses, McpDisconnectErrors, ThrowOnError>({
       url: "/mcp/{name}/disconnect",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Get MCP server detail
+   *
+   * Live view of configured MCP servers: global-side configs merged from config files in loader priority, runtime status, per-entry scope and overridden flag (a project-level same-name entry marks the global row overridden; project-only names are returned so the client can validate same names and hide them from the settings list). Values of sensitive-looking keys (token/secret/authorization/key/password) are masked unless reveal=true; secrets embedded inside command arguments or URLs are a known boundary and stay visible (masking is a display convenience, not a security boundary).
+   */
+  public detail<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      reveal?: "true" | "false"
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "reveal" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<McpDetailResponses, McpDetailErrors, ThrowOnError>({
+      url: "/mcp/detail",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Remove MCP server
+   *
+   * Delete a server entry from the config file and disconnect the runtime. Idempotent: a missing entry succeeds.
+   */
+  public remove<ThrowOnError extends boolean = false>(
+    parameters: {
+      name: string
+      directory?: string
+      workspace?: string
+      scope?: "global" | "project"
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "name" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "scope" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).delete<McpRemoveResponses, McpRemoveErrors, ThrowOnError>({
+      url: "/mcp/{name}",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Create or update MCP server
+   *
+   * Upsert a server config into the config file (jsonc, comments preserved) and apply it to the runtime immediately.
+   */
+  public put<ThrowOnError extends boolean = false>(
+    parameters: {
+      name: string
+      directory?: string
+      workspace?: string
+      config?: McpLocalConfig | McpRemoteConfig
+      scope?: "global" | "project"
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "name" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "config" },
+            { in: "body", key: "scope" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).put<McpPutResponses, McpPutErrors, ThrowOnError>({
+      url: "/mcp/{name}",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Enable or disable MCP server
+   *
+   * Lightweight enable flip: only the enabled field is rewritten inside the file lock, other fields are never overwritten by a stale full config. Global-scope entries only (project-only rows are not manageable by design).
+   */
+  public setEnabled<ThrowOnError extends boolean = false>(
+    parameters: {
+      name: string
+      directory?: string
+      workspace?: string
+      enabled?: boolean
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "name" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "enabled" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).put<McpSetEnabledResponses, McpSetEnabledErrors, ThrowOnError>({
+      url: "/mcp/{name}/enabled",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * List MCP server tools
+   *
+   * Tool definitions of a server with per-tool parameters. Empty while not connected.
+   */
+  public tools<ThrowOnError extends boolean = false>(
+    parameters: {
+      name: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "name" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<McpToolsResponses, McpToolsErrors, ThrowOnError>({
+      url: "/mcp/{name}/tools",
       ...options,
       ...params,
     })
@@ -7255,6 +7485,11 @@ export class OpencodeClient extends HeyApiClient {
   private _event?: Event
   get event(): Event {
     return (this._event ??= new Event({ client: this.client }))
+  }
+
+  private _analytics?: Analytics
+  get analytics(): Analytics {
+    return (this._analytics ??= new Analytics({ client: this.client }))
   }
 
   private _config?: Config2

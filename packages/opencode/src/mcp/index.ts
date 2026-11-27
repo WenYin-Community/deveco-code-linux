@@ -35,6 +35,7 @@ import { InstanceState } from "@/effect/instance-state"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { McpCatalog } from "./catalog"
+import { McpCoalesce } from "./coalesce"
 
 const DEFAULT_TIMEOUT = 30_000
 const CLIENT_OPTIONS = {
@@ -165,6 +166,10 @@ export interface Interface {
   readonly add: (name: string, mcp: ConfigMCPV1.Info) => Effect.Effect<{ status: Record<string, Status> | Status }>
   readonly connect: (name: string) => Effect.Effect<void, NotFoundError>
   readonly disconnect: (name: string) => Effect.Effect<void, NotFoundError>
+  readonly remove: (name: string) => Effect.Effect<void>
+  readonly definitions: (
+    name: string,
+  ) => Effect.Effect<{ status: Status | undefined; defs: MCPToolDef[] }, NotFoundError>
   readonly getPrompt: (
     clientName: string,
     name: string,
@@ -594,30 +599,105 @@ export const layer = Layer.effect(
       if (!result.mcpClient) {
         yield* closeClient(s, name)
         delete s.clients[name]
+        // No live client means no trustworthy tool list: drop the cached
+        // definitions too, or GET /mcp/:name/tools keeps serving a stale list
+        // after the server is disabled or failed to connect ("Empty while
+        // not connected", review finding).
+        delete s.defs[name]
         return result.status
       }
 
       return yield* storeClient(s, name, result.mcpClient, result.defs!, mcp.timeout)
     })
 
+    // The single-flight table is process-global while MCP state is per-instance
+    // (InstanceState keys by directory): scope the key by the instance directory
+    // so same-instance dedup keeps working (design doc §10.3) and two projects
+    // operating the same server name no longer join each other's in-flight
+    // attempt, which silently dropped the second instance's state update.
+    const coalesceKey = Effect.fnUntraced(function* (name: string) {
+      return `mcp:${yield* InstanceState.directory}:${name}`
+    })
+
     const add = Effect.fn("MCP.add")(function* (name: string, mcp: ConfigMCPV1.Info) {
+      // Single-flight per server name (design doc §10.3): a duplicate in-flight
+      // add with the same config joins the first attempt instead of racing it.
+      // EffectBridge preserves the request context (InstanceRef) across the
+      // promise boundary.
+      const key = yield* coalesceKey(name)
+      const bridge = yield* EffectBridge.make()
+      yield* Effect.promise(() =>
+        McpCoalesce.singleFlight(key, JSON.stringify(mcp), () =>
+          bridge.promise(
+            Effect.gen(function* () {
+              const s = yield* InstanceState.get(state)
+              s.config[name] = mcp
+              return yield* createAndStore(name, mcp)
+            }),
+          ),
+        ),
+      )
       const s = yield* InstanceState.get(state)
-      s.config[name] = mcp
-      yield* createAndStore(name, mcp)
       return { status: s.status }
     })
 
     const connect = Effect.fn("MCP.connect")(function* (name: string) {
       const mcp = yield* requireMcpConfig(name)
-      yield* createAndStore(name, { ...mcp, enabled: true })
+      const target = { ...mcp, enabled: true }
+      const key = yield* coalesceKey(name)
+      const bridge = yield* EffectBridge.make()
+      yield* Effect.promise(() =>
+        McpCoalesce.singleFlight(key, JSON.stringify(target), () =>
+          bridge.promise(createAndStore(name, target)),
+        ),
+      )
     })
 
     const disconnect = Effect.fn("MCP.disconnect")(function* (name: string) {
       yield* requireMcpConfig(name)
-      const s = yield* InstanceState.get(state)
-      yield* closeClient(s, name)
-      delete s.clients[name]
-      s.status[name] = { status: "disabled" }
+      // Serialized with in-flight add/connect/remove of the same name via the
+      // per-instance single-flight table (distinct "disconnect" payload), so
+      // disabling can never close a connection another request is still
+      // building — the flip waits for the in-flight attempt, then applies.
+      const key = yield* coalesceKey(name)
+      const bridge = yield* EffectBridge.make()
+      yield* Effect.promise(() =>
+        McpCoalesce.singleFlight(key, "disconnect", () =>
+          bridge.promise(
+            Effect.gen(function* () {
+              const s = yield* InstanceState.get(state)
+              yield* closeClient(s, name)
+              delete s.clients[name]
+              // Same staleness rule as the disabled path: a disconnected server
+              // serves no tools (tools endpoint returns empty until reconnect).
+              delete s.defs[name]
+              s.status[name] = { status: "disabled" }
+            }),
+          ),
+        ),
+      )
+    })
+
+    // Runtime-side removal for DELETE /mcp/:name. Serialized against in-flight
+    // add/connect of the same name so a delete never closes a connection that
+    // another request is still building (design doc §10.3).
+    const remove = Effect.fn("MCP.remove")(function* (name: string) {
+      const key = yield* coalesceKey(name)
+      const bridge = yield* EffectBridge.make()
+      yield* Effect.promise(() =>
+        McpCoalesce.singleFlight(key, "remove", () =>
+          bridge.promise(
+            Effect.gen(function* () {
+              const s = yield* InstanceState.get(state)
+              yield* closeClient(s, name)
+              delete s.clients[name]
+              delete s.defs[name]
+              delete s.status[name]
+              delete s.config[name]
+            }),
+          ),
+        ),
+      )
     })
 
     function requestTimeout(s: State, name: string, configured: McpEntry | undefined, fallback?: number) {
@@ -648,6 +728,18 @@ export const layer = Layer.effect(
         }
       }
       return result
+    })
+
+    const definitions = Effect.fn("Mcp.definitions")(function* (name: string) {
+      const s = yield* InstanceState.get(state)
+      const status = s.status[name]
+      const defs = s.defs[name]
+      if (!status && !defs && !s.config[name]) {
+        const cfg = yield* cfgSvc.get()
+        const entry = cfg.mcp?.[name]
+        if (!entry || !isMcpConfigured(entry)) return yield* new NotFoundError({ name })
+      }
+      return { status, defs: defs ?? [] }
     })
 
     function collectFromConnected<T extends { name: string }>(
@@ -923,6 +1015,8 @@ export const layer = Layer.effect(
       add,
       connect,
       disconnect,
+      remove,
+      definitions,
       getPrompt,
       readResource,
       startAuth,

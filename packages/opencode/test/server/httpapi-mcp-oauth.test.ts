@@ -27,7 +27,12 @@ const testMcpHandlers = HttpApiBuilder.group(TestHttpApi, "mcp", (handlers) =>
       .handle("authAuthenticate", () => Effect.die("unexpected MCP authAuthenticate"))
       .handle("authRemove", () => Effect.die("unexpected MCP authRemove"))
       .handle("connect", () => Effect.die("unexpected MCP connect"))
-      .handle("disconnect", () => Effect.die("unexpected MCP disconnect")),
+      .handle("disconnect", () => Effect.die("unexpected MCP disconnect"))
+      .handle("detail", () => Effect.die("unexpected MCP detail"))
+      .handle("put", () => Effect.die("unexpected MCP put"))
+      .handle("remove", () => Effect.die("unexpected MCP remove"))
+      .handle("setEnabled", () => Effect.die("unexpected MCP setEnabled"))
+      .handle("tools", () => Effect.die("unexpected MCP tools")),
   ),
 )
 
