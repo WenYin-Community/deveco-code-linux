@@ -288,6 +288,7 @@ private fun AuthenticatedDevEcoSessions(project: Project) {
                 when (tab) {
                     ConfigTab.Skill -> project.openProductSettings("ai.coding.skill")
                     ConfigTab.Models -> project.openProductSettings("ai.coding.models")
+                    ConfigTab.Mcp -> project.openProductSettings("ai.coding.mcp")
                 }
             },
         )

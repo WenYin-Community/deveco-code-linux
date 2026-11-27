@@ -740,6 +740,8 @@ dependencies {
             bundledModule("intellij.platform.jewel.markdown.ideLafBridgeStyling")
             bundledPlugin("com.intellij.mcpServer")
         }
+        // JSON language for the MCP config editor (com.intellij.modules.json).
+        bundledModule("intellij.json")
         testFramework(TestFrameworkType.Platform)
 
         // Add plugin dependencies for compilation here, for example:

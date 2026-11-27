@@ -26,6 +26,7 @@ import org.jetbrains.jewel.ui.component.Text
 enum class ConfigTab(private val displayKey: String, val iconName: String) {
     Skill("sidebar.tab.skill", "skill"),
     Models("sidebar.tab.models", "model"),
+    Mcp("sidebar.tab.mcp", "mcp"),
     ;
 
     val displayName: String get() = MyMessageBundle.message(displayKey)

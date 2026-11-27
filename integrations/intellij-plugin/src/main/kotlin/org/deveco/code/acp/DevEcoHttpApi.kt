@@ -521,6 +521,178 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         }
     }
 
+    // ---- MCP settings management (dedicated endpoints; never instance/dispose) ----
+
+    /** Runtime status of one MCP server, as returned by PUT/enabled/connect responses. */
+    data class McpStatusInfo(val status: String, val error: String?)
+
+    /** One row of GET /mcp/detail: global-side config + runtime status. */
+    data class McpServerDetail(
+        val name: String,
+        val config: JsonObject,
+        val scope: String,
+        val overridden: Boolean,
+        val status: String?,
+        val statusError: String?,
+    )
+
+    data class McpToolParameter(val name: String, val description: String, val required: Boolean)
+
+    /** Tool entry of GET /mcp/:name/tools. No per-tool enablement: FR-9 was
+     *  removed from the backend contract, tools list only what the server
+     *  exposes. */
+    data class McpToolInfo(
+        val id: String,
+        val name: String,
+        val description: String,
+        val parameters: List<McpToolParameter>,
+    )
+
+    data class McpToolsResponse(
+        val name: String,
+        val status: String?,
+        val statusError: String?,
+        val tools: List<McpToolInfo>,
+    )
+
+    /**
+     * Live view of configured MCP servers (GET /mcp/detail): configs merged
+     * from the files in loader priority, runtime status, per-entry scope and
+     * the project-override flag. Values are masked unless [reveal] is set
+     * (edit-dialog prefill only).
+     */
+    fun mcpDetail(directory: String, reveal: Boolean = false): List<McpServerDetail> {
+        val path = "mcp/detail?directory=${encQuery(directory)}" + if (reveal) "&reveal=true" else ""
+        // First call after a backend restart pays the instance bootstrap, which
+        // connects enabled remote MCP servers (~30s worst case) — see
+        // McpSettingsConfigurable.reload for the matching poll guard.
+        val parsed = Json.parseToJsonElement(get(path, Duration.ofSeconds(35)))
+        if (parsed !is JsonObject) return emptyList()
+        val servers = parsed.obj("servers") ?: return emptyList()
+        return servers.entries.mapNotNull { (name, value) ->
+            val obj = value as? JsonObject ?: return@mapNotNull null
+            val config = obj.obj("config") ?: JsonObject(emptyMap())
+            McpServerDetail(
+                name = name,
+                config = config,
+                scope = obj.str("scope") ?: "global",
+                overridden = obj["overridden"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false,
+                status = obj.obj("status")?.str("status"),
+                statusError = obj.obj("status")?.str("error"),
+            )
+        }.sortedBy { it.name.lowercase() }
+    }
+
+    /** Tool list of one server (GET /mcp/:name/tools); empty while not connected. */
+    fun mcpTools(name: String, directory: String): McpToolsResponse {
+        val path = "mcp/${encode(name)}/tools?directory=${encQuery(directory)}"
+        val parsed = Json.parseToJsonElement(get(path, Duration.ofSeconds(35)))
+        if (parsed !is JsonObject) throw IOException("DevEco Code MCP tools returned an invalid response")
+        val tools = (parsed["tools"] as? JsonArray)?.mapNotNull { item ->
+            val obj = item as? JsonObject ?: return@mapNotNull null
+            val toolName = obj.str("name") ?: return@mapNotNull null
+            val parameters = (obj["parameters"] as? JsonArray)?.mapNotNull { p ->
+                val po = p as? JsonObject ?: return@mapNotNull null
+                McpToolParameter(
+                    po.str("name") ?: "",
+                    po.str("description") ?: "",
+                    po["required"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false,
+                )
+            } ?: emptyList()
+            McpToolInfo(
+                id = obj.str("id") ?: toolName,
+                name = toolName,
+                description = obj.str("description") ?: "",
+                parameters = parameters,
+            )
+        } ?: emptyList()
+        return McpToolsResponse(
+            name = parsed.str("name") ?: name,
+            status = parsed.obj("status")?.str("status"),
+            statusError = parsed.obj("status")?.str("error"),
+            tools = tools,
+        )
+    }
+
+    /** Upsert a global MCP entry (PUT /mcp/:name): file write + immediate runtime connect. */
+    fun putMcp(name: String, config: JsonObject, directory: String, timeoutSeconds: Long = 35): McpStatusInfo {
+        require(name.isNotBlank()) { "MCP server name is required" }
+        val body = buildJsonObject {
+            put("config", config)
+            put("scope", "global")
+        }
+        return sendMcpStatus(
+            "mcp/${encode(name)}?directory=${encQuery(directory)}",
+            "PUT",
+            body,
+            "MCP server save",
+            timeoutSeconds,
+        )
+    }
+
+    /** Enable flip (PUT /mcp/:name/enabled): the backend rewrites the boolean
+     *  and re-connects enabled entries through mcp.add, so the HTTP timeout
+     *  must follow the entry's own connect budget like putMcp/connectMcp. */
+    fun setMcpEnabled(name: String, enabled: Boolean, directory: String, timeoutSeconds: Long = 35): McpStatusInfo {
+        val body = buildJsonObject { put("enabled", enabled) }
+        return sendMcpStatus(
+            "mcp/${encode(name)}/enabled?directory=${encQuery(directory)}",
+            "PUT",
+            body,
+            "MCP server enable toggle",
+            timeoutSeconds,
+        )
+    }
+
+    /** Delete a global MCP entry (DELETE /mcp/:name); idempotent, always true on success. */
+    fun deleteMcp(name: String, directory: String): Boolean {
+        val response = delete("mcp/${encode(name)}?scope=global&directory=${encQuery(directory)}")
+        requireSuccess(response, "MCP server deletion")
+        return response.body()?.trim()?.toBooleanStrictOrNull() == true
+    }
+
+    /** Manual reconnect (POST /mcp/:name/connect): forces enabled, waits for the result. */
+    fun connectMcp(name: String, directory: String, timeoutSeconds: Long = 35) {
+        postEmpty("mcp/${encode(name)}/connect?directory=${encQuery(directory)}", "MCP server connect", timeoutSeconds)
+    }
+
+    /** Like [sendJson] but surfaces the returned MCP status and 400 issue list. */
+    private fun sendMcpStatus(
+        path: String,
+        method: String,
+        body: JsonObject,
+        operation: String,
+        timeoutSeconds: Long = 30,
+    ): McpStatusInfo {
+        val request = newRequest(path, Duration.ofSeconds(timeoutSeconds))
+            .header("Content-Type", "application/json")
+            .method(method, HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+        val response = client.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+        if (response.statusCode() !in 200..299) {
+            throw IOException(
+                "DevEco Code $operation returned HTTP ${response.statusCode()}: ${issuesText(response.body())}",
+            )
+        }
+        val parsed = runCatching { Json.parseToJsonElement(response.body() ?: "") }.getOrNull()
+        val obj = parsed as? JsonObject
+        return McpStatusInfo(
+            status = obj?.str("status") ?: "unknown",
+            error = obj?.str("error"),
+        )
+    }
+
+    /** Best-effort readable failure text: joins `issues[]` when the backend sent them. */
+    private fun issuesText(body: String?): String {
+        val text = body?.trim().orEmpty()
+        val parsed = runCatching { Json.parseToJsonElement(text) }.getOrNull() as? JsonObject ?: return text.take(500)
+        val issues = (parsed["issues"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            ?.filter { it.isNotBlank() }
+            .orEmpty()
+        if (issues.isEmpty()) return text.take(500)
+        return issues.joinToString("\n")
+    }
+
     fun skills(directory: String): List<SkillEntry> {
         val codePaths = paths(directory)
         val path = "skill/status?directory=${encQuery(directory)}"
@@ -999,16 +1171,16 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         return stream
     }
 
-    private fun sendJson(path: String, method: String, body: JsonObject, operation: String) {
-        val request = newRequest(path, Duration.ofSeconds(30))
+    private fun sendJson(path: String, method: String, body: JsonObject, operation: String, timeoutSeconds: Long = 30) {
+        val request = newRequest(path, Duration.ofSeconds(timeoutSeconds))
             .header("Content-Type", "application/json")
             .method(method, HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
         val response = client.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
         requireSuccess(response, operation)
     }
 
-    private fun postEmpty(path: String, operation: String) {
-        val request = newRequest(path, Duration.ofSeconds(30))
+    private fun postEmpty(path: String, operation: String, timeoutSeconds: Long = 30) {
+        val request = newRequest(path, Duration.ofSeconds(timeoutSeconds))
             .POST(HttpRequest.BodyPublishers.noBody())
         val response = client.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
         requireSuccess(response, operation)

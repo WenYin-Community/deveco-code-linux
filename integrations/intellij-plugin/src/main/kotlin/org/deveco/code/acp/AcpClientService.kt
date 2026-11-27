@@ -42,6 +42,9 @@ class AcpClientService(private val project: Project) : Disposable {
 
     companion object {
         private val log = Logger.getInstance(AcpClientService::class.java)
+
+        /** Upper bound for connect-class HTTP timeouts (see mcpTimeoutSeconds). */
+        private const val MCP_HTTP_TIMEOUT_CAP_SECONDS = 300L
     }
 
     private val shared = ApplicationManager.getApplication().getService(SharedAcpBackend::class.java)
@@ -233,6 +236,57 @@ class AcpClientService(private val project: Project) : Disposable {
 
     internal fun addMcpServer(name: String, config: kotlinx.serialization.json.JsonObject) {
         requireHttpApi().addMcpServer(name, config, workingDirectory())
+    }
+
+    // ---- MCP settings management (dedicated endpoints; no instance disposal) ----
+
+    internal fun mcpDetail(reveal: Boolean = false): List<DevEcoHttpApi.McpServerDetail> =
+        shared.httpApi()?.mcpDetail(workingDirectory(), reveal).orEmpty()
+
+    internal fun mcpTools(name: String): DevEcoHttpApi.McpToolsResponse? =
+        shared.httpApi()?.mcpTools(name, workingDirectory())
+
+    internal fun putMcp(name: String, config: kotlinx.serialization.json.JsonObject): DevEcoHttpApi.McpStatusInfo {
+        val timeout = mcpTimeoutSeconds(config)
+        return requireHttpApi().putMcp(name, config, workingDirectory(), timeout)
+    }
+
+    internal fun setMcpEnabled(
+        name: String,
+        enabled: Boolean,
+        config: kotlinx.serialization.json.JsonObject? = null,
+    ): DevEcoHttpApi.McpStatusInfo {
+        // The backend's setEnabled re-connects enabled entries through
+        // mcp.add — the same connect-class budget as putMcp/reconnectMcp, not
+        // the 30s default (a slower entry timeout would be misreported as a
+        // failed toggle while the backend is still connecting). The batch
+        // apply passes the already-loaded entry config so N toggles need no
+        // extra reveal=1 detail round-trip per server; masked config is fine
+        // — only the numeric timeout is read.
+        val timeout = mcpTimeoutSeconds(config ?: mcpDetail(reveal = true).firstOrNull { it.name == name }?.config)
+        return requireHttpApi().setMcpEnabled(name, enabled, workingDirectory(), timeout)
+    }
+
+    internal fun deleteMcp(name: String): Boolean = requireHttpApi().deleteMcp(name, workingDirectory())
+
+    internal fun reconnectMcp(name: String) {
+        val timeout = mcpTimeoutSeconds(mcpDetail(reveal = true).firstOrNull { it.name == name }?.config)
+        requireHttpApi().connectMcp(name, workingDirectory(), timeout)
+    }
+
+    /** HTTP timeout for connect-class calls: max(35s, entry timeout + 5s),
+     *  design doc §13.2. The config `timeout` is in MILLISECONDS (schema:
+     *  "Timeout in ms for MCP server requests", default 5000) — convert to
+     *  seconds before the formula, or a 30000ms entry would yield a
+     *  30005-second HTTP timeout. Capped so a huge entry timeout cannot pin
+     *  the request (and the busy settings page) forever; past the cap the
+     *  operation is reported as failed even though the backend may still
+     *  finish it. */
+    private fun mcpTimeoutSeconds(config: kotlinx.serialization.json.JsonObject?): Long {
+        val entryTimeoutMs = config?.get("timeout")
+            ?.let { it as? kotlinx.serialization.json.JsonPrimitive }
+            ?.content?.toLongOrNull() ?: return 35
+        return minOf(maxOf(35, entryTimeoutMs / 1000 + 5), MCP_HTTP_TIMEOUT_CAP_SECONDS)
     }
 
     internal fun modelCatalog(): List<DevEcoHttpApi.ModelInfo> = shared.httpApi()?.models(workingDirectory()).orEmpty()
