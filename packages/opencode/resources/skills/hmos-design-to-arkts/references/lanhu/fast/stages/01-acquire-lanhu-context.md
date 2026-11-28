@@ -2,7 +2,7 @@
 
 ## 阶段入口
 
-读取本次成功 stage-start 返回的 todoPayloadPath，原样把 .todos 调用一次 todowrite。同步成功后才执行以下工作。正常完成后 stage-complete --stage 1 --result passed；失败使用现有稳定 reason code blocked，并保存具体原因。
+读取本次成功 stage-start 返回的 todoPayloadPath，原样把完整 `.todos` 调用一次 todowrite；该调用替换当前整个 Todo，不得追加或合并旧项。同步成功后才执行以下工作。正常完成后 stage-complete --stage 1 --result passed；失败使用现有稳定 reason code blocked，并保存具体原因。
 
 读取 references/lanhu/mcp-setup.md 和 input-contract.md。完成一次性需求预检后将 requirement-clarification.json 写入当前 run；designSource=lanhu。
 

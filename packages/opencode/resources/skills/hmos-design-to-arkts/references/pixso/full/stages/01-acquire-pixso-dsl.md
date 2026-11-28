@@ -14,8 +14,8 @@
 在本阶段执行任何工作前：
 
 1. 读取成功的 `stage-start` 调用返回的 `todoPayloadPath`。
-2. 原样调用一次 `todowrite`，传入 `todo-payload.json.todos`，不得修改。
-3. 不得翻译、摘要、重建、追加、删除或重排 Todo 项。
+2. 原样调用一次 `todowrite`，传入完整的 `todo-payload.json.todos`；该调用替换当前整个 Todo，不得追加或合并旧项。
+3. 不得翻译、摘要、重建、追加、删除或重排 payload 中的 Todo 项；其内容、项数和顺序必须与原文件一致。
 4. 不得运行 `status` 来准备本次同步；`stage-start` 已经刷新过 payload。
 5. 只有 `todowrite` 成功后，才可以加载所需能力、查看项目文件、修改代码、构建、截图或发送阶段进度回复。
 

@@ -50,7 +50,7 @@ Agent 在开始某阶段前必须执行 `stage-start`。正常阶段执行只有
 每次 `status`、`stage-start`、`confirm` 和 `stage-complete` 前重新计算摘要：
 
 - 摘要相同：继续执行。
-- 摘要不同：阻塞，输出 `workflow_digest_mismatch`，要求重新初始化本次工作流。不得自动更新状态中的摘要、自动采用新版阶段文件或自动迁移已完成阶段。
+- 摘要不同：阻塞，输出 `workflow_digest_mismatch`。旧工作流状态保持阻塞，不得自动更新状态中的摘要、自动采用新版阶段文件或自动迁移已完成阶段；不得绕过 `status` 在旧运行目录直接 `init` 覆盖已有状态，也不得自动删除旧运行目录。需要重新开始时，使用新的运行目录（`runDir`）初始化并重新完成首次 Todo 同步；同目录重置只能由用户明确授权的独立流程处理，不属于自动恢复。仅更换运行目录不能绕过 run-index 的页面、组件或路由冲突校验。发生冲突时，不得自行删除或改写历史记录；需要清理或改写时，必须先向用户展示冲突并取得明确授权。
 
 ## Controller 操作
 
@@ -281,10 +281,10 @@ Pixso Full 阶段 5 使用完成前确认；Figma/others-html/others-visual Full
 1. `workflow-state.json` 是事实来源，Todo 是可重建的 UI 投影。
 2. `stage-start` 负责刷新阶段入口 payload。
 3. 阶段 reference 负责在开始工作前调用一次 `todowrite`。
-4. 普通阶段出口不更新 Todo。
-5. 最终阶段出口额外更新一次 Todo。
-6. 无法验证 UI 是否已经写入，因此不使用伪造的 acknowledge 机制。
-7. 恢复后重新执行 `status → stage-start → 读取当前 reference → todowrite → 继续当前阶段`。
+4. 每次提交 Controller 当前 payload 的完整 `.todos`，用它替换当前整个 Todo，不得追加或合并旧项；本次任务的第一次同步因此完成既有宿主计划接管。
+5. 普通阶段出口不更新 Todo。
+6. 最终阶段出口额外更新一次 Todo。
+7. 无法验证 UI 是否已经写入，因此不使用伪造的 acknowledge 机制。
 
 Todo 每次根据 catalog 和 state 动态生成：
 
@@ -301,7 +301,7 @@ workflow completed    -> 全部 completed
 
 ## 恢复规则
 
-恢复时执行 `status`，按返回的 `nextRequiredAction` 分流：
+`init` 成功后，本次任务即进入可恢复状态，不直接重新 `init`，也不重新识别来源或 variant。会话恢复时先执行 `status`，按返回的 `nextRequiredAction` 分流；Controller 调用返回非零退出码时先读取 stdout 的结构化结果，存在专门恢复动作时优先按对应条款执行。常规状态恢复分派如下：
 
 ```text
 running（当前阶段有 pending Gate 或已确认）:
