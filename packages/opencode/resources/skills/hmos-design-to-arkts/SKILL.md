@@ -1,6 +1,6 @@
 ---
 name: hmos-design-to-arkts
-description: 处理 Pixso、Figma、MasterGo、蓝湖或 HTML 设计稿转 HarmonyOS ArkTS 代码的任务。当用户使用 `$hmos-design-to-arkts`、提供 Pixso/Figma/MasterGo/蓝湖链接、Pixso/MasterGo 客户端选中节点、设计稿 DSL/截图/本地资源/HTML 设计源路径，或要求把 UI 设计稿转换为 ArkTS 时，必须使用本 skill。
+description: 处理 Figma、Pixso、MasterGo、蓝湖设计稿，或单页面 HTML 源文件、单页面 UI 截图转 HarmonyOS ArkTS 代码的任务。当用户提供 Figma/Pixso/MasterGo/蓝湖链接、Pixso/MasterGo 客户端选中节点、直接提供的本地 Pixso DSL、单页面 HTML 源文件或其所在目录、单个页面的完整 UI 截图图片或其路径、包含这些设计源的本地压缩包，或在上述任一设计输入的上下文中以“实现此页面”“把这个页面做出来”“将设计稿转成代码”等自然语言要求实现页面时，必须使用本 skill。
 ---
 
 # hmos-design-to-arkts
