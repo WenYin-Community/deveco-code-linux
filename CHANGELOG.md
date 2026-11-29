@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-11-29 (Linux x64)
+
+### DevEco Code Linux
+
+#### 新特性
+
+- 同步上游 Harness `0.2.0-test.17`，新增内置 `/goal` 四阶段 SDD 工作流
+- 会话归档支持多选批量操作，插件区新增归档管理入口
+- 同步 D2A 0.4.0 工作流与触发描述
+- Linux Release 继续内置 Harness 依赖，离线安装流程不变
+
+#### 缺陷修复
+
+- 修复 grep / glob 访问外部路径时缺少 `external_directory` 审批的问题
+- analytics 配置损坏时改为 fail-closed，敏感键掩码改为归一化匹配
+- 修复长对话详情行截断、内存消息复数与过期路径展示问题
+
 ## 2026-11-24 (Linux x64)
 
 ### DevEco Code Linux
