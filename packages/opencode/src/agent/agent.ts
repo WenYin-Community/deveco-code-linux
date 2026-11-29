@@ -86,6 +86,15 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Ag
 
 export const use = serviceUse(Service)
 
+// goal arrives via the Harness plugin config hook and appends after the
+// native declarations, so the visible workflow order needs an explicit pin.
+const workflowRank = new Map([
+  ["build", 0],
+  ["goal", 1],
+  ["plan", 2],
+  ["ask", 3],
+])
+
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -111,6 +120,7 @@ export const layer = Layer.effect(
           Truncate.GLOB,
           path.join(Global.Path.config, "*"),
           path.join(Global.Path.tmp, "*"),
+          path.join(Global.Path.data, "specs", "*"),
           ...skillDirs.map((dir) => path.join(dir, "*")),
           ...referenceDirs.map((dir) => path.join(dir, "*")),
         ]
@@ -157,9 +167,10 @@ export const layer = Layer.effect(
                 question: "allow",
                 plan_enter: "ask",
                 plan_write: "deny",
-                verify_ui: "ask",
-                save_ui_screenshot: "ask",
-                get_ui_verification_log: "ask",
+                spec_write: "allow",
+                verify_ui: "allow",
+                save_ui_screenshot: "allow",
+                get_ui_verification_log: "allow",
               }),
               user,
             ),
@@ -317,7 +328,7 @@ export const layer = Layer.effect(
                   explore: "allow",
                   ask: "deny",
                   build: "deny",
-                  goal: "deny",
+                  dfx: "allow",
                 },
                 external_directory: readonlyExternalDirectory,
                 bash: {
@@ -333,7 +344,7 @@ export const layer = Layer.effect(
             native: true,
             color: "#A89FF9",
             // ArkTS codegen rules arrive via the RULES_AGENTS injection of
-            // rules/common.txt — single source of truth shared with build/goal.
+            // rules/common.txt — single source of truth shared with build.
             prompt: PROMPT_ASK,
           },
         }
@@ -422,6 +433,7 @@ export const layer = Layer.effect(
                   cfg.default_agent ? x.name === cfg.default_agent : x.name === AgentPromptProfile.current.defaultAgent,
                 "desc",
               ],
+              [(x) => workflowRank.get(x.name) ?? workflowRank.size, "asc"],
             ),
           )
         })

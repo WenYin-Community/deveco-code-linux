@@ -99,6 +99,15 @@ export class RejectedError extends Schema.TaggedErrorClass<RejectedError>()("Que
   }
 }
 
+export class TimeoutError extends Schema.TaggedErrorClass<TimeoutError>()("QuestionTimeoutError", {
+  requestID: QuestionID,
+  timeoutMs: Schema.Number,
+}) {
+  override get message() {
+    return "The user did not answer within the timeout"
+  }
+}
+
 export class NotFoundError extends Schema.TaggedErrorClass<NotFoundError>()("Question.NotFoundError", {
   requestID: QuestionID,
 }) {}
@@ -119,7 +128,8 @@ export interface Interface {
     sessionID: SessionID
     questions: ReadonlyArray<Info>
     tool?: Tool
-  }) => Effect.Effect<ReadonlyArray<Answer>, RejectedError>
+    timeoutMs?: number
+  }) => Effect.Effect<ReadonlyArray<Answer>, RejectedError | TimeoutError>
   readonly reply: (input: {
     requestID: QuestionID
     answers: ReadonlyArray<Answer>
@@ -157,6 +167,7 @@ export const layer = Layer.effect(
       sessionID: SessionID
       questions: ReadonlyArray<Info>
       tool?: Tool
+      timeoutMs?: number
     }) {
       const pending = (yield* InstanceState.get(state)).pending
       const id = QuestionID.ascending()
@@ -172,10 +183,28 @@ export const layer = Layer.effect(
       pending.set(id, { info, deferred })
       yield* events.publish(Event.Asked, info)
 
-      return yield* Effect.ensuring(
+      const awaited = Effect.ensuring(
         Deferred.await(deferred),
         Effect.sync(() => {
           pending.delete(id)
+        }),
+      )
+      if (input.timeoutMs === undefined) return yield* awaited
+
+      return yield* awaited.pipe(
+        Effect.timeoutOrElse({
+          duration: input.timeoutMs,
+          orElse: () =>
+            Effect.gen(function* () {
+              // Time out the pending request: drop it so late replies become
+              // NotFound, and notify clients so their question UI closes.
+              pending.delete(id)
+              yield* events.publish(Event.Rejected, {
+                sessionID: input.sessionID,
+                requestID: id,
+              })
+              return yield* new TimeoutError({ requestID: id, timeoutMs: input.timeoutMs! })
+            }),
         }),
       )
     })

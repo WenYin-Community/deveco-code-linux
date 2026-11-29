@@ -4,10 +4,13 @@ import com.intellij.util.PathUtil
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -26,6 +29,8 @@ class ToolWindowPreloaderTest {
             zip.closeEntry()
             zip.putNextEntry(ZipEntry("META-INF/MANIFEST.MF"))
             zip.closeEntry()
+            zip.putNextEntry(ZipEntry("META-INF/versions/9/org/deveco/code/Sample.class"))
+            zip.closeEntry()
         }
         assertEquals(listOf("org.deveco.code.Sample"), ToolWindowPreloader.classNames(jar))
     }
@@ -36,6 +41,45 @@ class ToolWindowPreloaderTest {
         val pkg = File(classes, "org/deveco/code").apply { mkdirs() }
         File(pkg, "Sample.class").writeBytes(ByteArray(0))
         assertEquals(listOf("org.deveco.code.Sample"), ToolWindowPreloader.classNames(classes))
+    }
+
+    @Test
+    fun `platform jars cover click text Jewel and the chat editor`() {
+        val names = ToolWindowPreloader.platformClassNames(javaClass.classLoader)
+        assertTrue(names.contains("androidx.compose.foundation.ClickableKt"))
+        assertTrue(names.contains("androidx.compose.foundation.text.BasicTextKt"))
+        assertTrue(names.contains("androidx.compose.foundation.text.CoreTextFieldKt"))
+        assertTrue(names.contains("androidx.compose.ui.text.AnnotatedString"))
+        assertTrue(names.contains("org.jetbrains.jewel.ui.component.TextKt"))
+        assertTrue(names.any { it.startsWith("org.jetbrains.jewel.bridge.") })
+        assertTrue(names.contains("org.jetbrains.jewel.markdown.MarkdownBlock"))
+        assertTrue(names.contains("org.jetbrains.jewel.markdown.extensions.github.tables.GfmTableColors"))
+        assertTrue(names.contains("org.jetbrains.jewel.intui.markdown.bridge.BridgeProvideMarkdownStylingKt"))
+    }
+
+    @Test
+    fun `predefinition does not execute static initializers`() {
+        assertEquals(
+            1,
+            ToolWindowPreloader.predefineClasses(listOf(InitializationTrap::class.java.name), javaClass.classLoader),
+        )
+    }
+
+    @Test
+    fun `startup and tool window callers share a completed preload`() {
+        val first = ToolWindowPreloader.schedule()
+        val second = ToolWindowPreloader.schedule()
+        assertSame(first, second)
+        first.get(30, TimeUnit.SECONDS)
+        assertTrue(second.isDone)
+    }
+
+    class InitializationTrap {
+        companion object {
+            init {
+                error("Predefinition must not initialize this class")
+            }
+        }
     }
 
     @Test

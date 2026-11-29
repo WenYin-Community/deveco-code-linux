@@ -12,7 +12,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import org.deveco.code.DevEcoIcons
+import org.deveco.code.DevEcoIcon
 import org.deveco.code.util.hoverable
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -22,7 +22,6 @@ import com.agentclientprotocol.model.SessionInfo
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.ui.OrbitingLoadingIndicator
-import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 
 internal enum class SessionCardStatus { NEW, RUNNING, NORMAL_UNREAD, NORMAL_READ, ABNORMAL_UNREAD, ABNORMAL_READ }
@@ -148,7 +147,7 @@ private fun StopButton(onStop: () -> Unit) {
             .clickable(interactionSource = interactionSource, indication = null) { onStop() },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(key = DevEcoIcons.iconKey("session-stop"), contentDescription = null)
+        DevEcoIcon(name = "session-stop")
     }
 }
 
@@ -160,7 +159,7 @@ private fun DeleteButton(onDelete: () -> Unit) {
             .clickable(interactionSource = interactionSource, indication = null) { onDelete() },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(key = DevEcoIcons.iconKey("session-delete"), contentDescription = null)
+        DevEcoIcon(name = "session-delete")
     }
 }
 
@@ -172,7 +171,7 @@ private fun MoreButton(onMore: () -> Unit) {
             .clickable(interactionSource = interactionSource, indication = null) { onMore() },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(key = DevEcoIcons.iconKey("session-more"), contentDescription = null)
+        DevEcoIcon(name = "session-more")
     }
 }
 
@@ -195,9 +194,8 @@ private fun StatusIndicator(status: SessionCardStatus, accent: Color, muted: Col
         SessionCardStatus.ABNORMAL_READ -> "session-abnormal-read"
         SessionCardStatus.RUNNING -> "session-running"
     }
-    Icon(
-        key = DevEcoIcons.iconKey(iconName),
-        contentDescription = null,
+    DevEcoIcon(
+        name = iconName,
         modifier = Modifier.size(size),
     )
 }

@@ -130,7 +130,9 @@ export function DialogMemory(props: { current?: string }) {
             {
               value: "empty:" + data.dir,
               title: t("dialog.memory_empty"),
-              description: data.dir,
+              // Own detail line(s): inline after the title the path is hard-clipped by the
+              // row's overflow-hidden single line, and it is longer than that budget.
+              details: [data.dir],
               category: t("category.memory_items"),
             },
           ]

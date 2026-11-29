@@ -65,6 +65,7 @@ import org.deveco.code.session.Thumbnailer
 import org.deveco.code.session.SendImageOptimizer
 import org.deveco.code.session.model.AttachmentItem
 import org.deveco.code.session.model.FileReference
+import org.deveco.code.session.model.configuration.ModelCapabilities
 import org.deveco.code.DevEcoIcons
 import org.deveco.code.session.ui.messages.StopIconKey
 import org.jetbrains.jewel.bridge.toComposeColor
@@ -705,6 +706,9 @@ internal fun ComposerContent(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         AddAttachmentButton(
                             muted = muted,
+                            imageEnabled = controller.selectedModel?.let {
+                                ModelCapabilities.supportsImages(it.providerId, it.modelId)
+                            } ?: true,
                             onSelectFile = { openFileChooser(false) },
                             onSelectImage = { openFileChooser(true) },
                         )

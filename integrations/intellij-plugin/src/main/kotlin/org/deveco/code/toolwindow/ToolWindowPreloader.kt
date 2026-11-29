@@ -4,30 +4,12 @@ import com.intellij.openapi.diagnostic.Logger
 import com.intellij.util.PathUtil
 import org.jetbrains.annotations.TestOnly
 import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.CompletableFuture
 import java.util.zip.ZipFile
 
-/**
- * Defines this plugin's classes and the Jewel/Compose/Skiko stack they render through on a
- * background daemon thread at startup.
- *
- * The first tool window tab is created synchronously on the EDT when DevEco Studio's login
- * handler force-shows the window, and its first-use defineClass/verify cascade — thousands
- * of classes across the plugin jars and the platform UI modules — froze the IDE for
- * seconds: the EDT sat in `ClassLoader.defineClass2` while the macOS Appkit thread stalled
- * behind it, which is what the freeze report captured.
- *
- * Only class *definition* moves off the EDT. `Class.forName(..., initialize = false)` never
- * runs a static initializer, and the JVM defines a given class name under a per-class lock
- * exactly once per loader, so the EDT either finds the class already defined or defines it
- * exactly as before. One thread loading through the same parent-first delegation order the
- * EDT itself would use cannot deadlock or double-define anything: the preload changes
- * timing, never behavior. A class that fails to resolve here would fail equally on the
- * EDT and is simply skipped.
- */
+/** Predefines UI classes without running their static initializers or creating UI. */
 object ToolWindowPreloader {
     private val log = Logger.getInstance(ToolWindowPreloader::class.java)
-    private val scheduled = AtomicBoolean(false)
 
     // Flipped by ToolWindowPreloadLifecycle.beforePluginUnload so a dynamically unloaded
     // plugin does not keep its old classloader alive for the rest of the run. The flag is
@@ -68,15 +50,30 @@ object ToolWindowPreloader {
         "org.jetbrains.jewel.",
         "androidx.compose.",
         "org.jetbrains.skiko.",
+        "org.jetbrains.skia.",
     )
 
-    fun schedule() {
-        if (!scheduled.compareAndSet(false, true)) return
-        Thread(::preload, "DevEco Code class preload").apply {
-            isDaemon = true
-            start()
+    private val completion by lazy {
+        CompletableFuture<Unit>().also { future ->
+            Thread(
+                {
+                    runCatching(::preload)
+                        .onSuccess { future.complete(Unit) }
+                        .onFailure { failure ->
+                            log.warn("DevEco Code UI class preload failed", failure)
+                            future.completeExceptionally(failure)
+                        }
+                },
+                "DevEco Code class preload",
+            ).apply {
+                isDaemon = true
+                start()
+            }
         }
     }
+
+    // Startup hooks and first-use callers share completion, not just a "started" flag.
+    fun schedule(): CompletableFuture<Unit> = completion
 
     fun stop() {
         stopping = true
@@ -90,35 +87,28 @@ object ToolWindowPreloader {
     private fun preload() {
         if (stopping) return
         val startedAt = System.currentTimeMillis()
-        try {
-            val loader = ToolWindowPreloader::class.java.classLoader
-            val names = LinkedHashSet(pluginClassNames())
-            if (stopping) return
-            names.addAll(platformClassNames(loader))
-            var defined = 0
-            for (name in names) {
-                if (stopping) return
-                try {
-                    Class.forName(name, false, loader)
-                    defined++
-                } catch (e: ClassNotFoundException) {
-                    // A class that cannot resolve off the EDT could not resolve on the
-                    // EDT either; skipping keeps first-use behavior identical.
-                } catch (e: LinkageError) {
-                    // Optional-dependency failures (NoClassDefFoundError, ClassFormatError,
-                    // ...) resolve no better on the EDT; skip.
-                }
-            }
-            log.info(
-                "Defined $defined of ${names.size} DevEco Code UI classes off the EDT in ${System.currentTimeMillis() - startedAt} ms",
-            )
-        } catch (e: Throwable) {
-            log.warn(
-                "DevEco Code UI class preload failed; the first tool window open pays the load on the EDT as before",
-                e,
-            )
-        }
+        val loader = ToolWindowPreloader::class.java.classLoader
+        val names = (pluginClassNames() + platformClassNames(loader)).distinct()
+        val defined = predefineClasses(names, loader)
+        log.info(
+            "Defined $defined of ${names.size} DevEco Code UI classes off the EDT in ${System.currentTimeMillis() - startedAt} ms",
+        )
     }
+
+    internal fun predefineClasses(names: Iterable<String>, loader: ClassLoader): Int = names.asSequence()
+        .takeWhile { !stopping }
+        .count { name ->
+            try {
+                Class.forName(name, false, loader)
+                true
+            } catch (missing: ClassNotFoundException) {
+                log.debug("UI preload class is unavailable: $name", missing)
+                false
+            } catch (linkage: LinkageError) {
+                log.debug("UI preload class cannot be linked: $name", linkage)
+                false
+            }
+        }
 
     private fun pluginClassNames(): List<String> {
         // Locate every jar this plugin ships with through our own class's location: the
@@ -126,8 +116,7 @@ object ToolWindowPreloader {
         // next to a classes/ directory. This stays independent of the loader's internals.
         // takeWhile lets a dynamic unload truncate the walk and the per-jar enumeration
         // instead of holding the old classloader until every jar has been read.
-        val ourLocation =
-            PathUtil.getJarPathForClass(ToolWindowPreloader::class.java)?.let(::File) ?: return emptyList()
+        val ourLocation = File(PathUtil.getJarPathForClass(ToolWindowPreloader::class.java))
         val pluginRoot = ourLocation.parentFile ?: return emptyList()
         val jars = pluginRoot.walkTopDown().filter { it.isFile && it.name.endsWith(".jar") }
         val classes = if (ourLocation.isDirectory) sequenceOf(ourLocation) else emptySequence()
@@ -138,14 +127,26 @@ object ToolWindowPreloader {
     }
 
     internal fun platformClassNames(loader: ClassLoader): List<String> = platformSeedClasses
+        .asSequence()
         .takeWhile { !stopping }
-        .flatMap { seed ->
-            runCatching { Class.forName(seed, false, loader) }.getOrNull()
-                ?.let { PathUtil.getJarPathForClass(it) }
-                ?.let { classNames(File(it)) }
-                .orEmpty()
-                .filter { name -> platformUiPackages.any { name.startsWith(it) } }
-        }.distinct()
+        .mapNotNull { seed ->
+            try {
+                PathUtil.getJarPathForClass(Class.forName(seed, false, loader))
+            } catch (missing: ClassNotFoundException) {
+                // The bridge pair and other platform-specific seeds may be absent by design.
+                log.debug("UI preload seed is unavailable: $seed", missing)
+                null
+            } catch (linkage: LinkageError) {
+                log.warn("UI preload seed cannot be linked: $seed", linkage)
+                null
+            }
+        }
+        .distinct()
+        .takeWhile { !stopping }
+        .flatMap { classNames(File(it)) }
+        .filter { name -> platformUiPackages.any { name.startsWith(it) } }
+        .distinct()
+        .toList()
 
     internal fun classNames(file: File): List<String> = runCatching {
         when {
@@ -159,7 +160,8 @@ object ToolWindowPreloader {
             else -> emptyList()
         }
     }
+        .onFailure { log.warn("Unable to enumerate UI preload classes in $file", it) }
         .getOrDefault(emptyList())
-        .filter { it.endsWith(".class") && it != "module-info.class" }
+        .filter { it.endsWith(".class") && it != "module-info.class" && !it.startsWith("META-INF/") }
         .map { it.removeSuffix(".class").replace('/', '.') }
 }

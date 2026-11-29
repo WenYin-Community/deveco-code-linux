@@ -24,6 +24,8 @@ import {
   getEntrypointPath,
   ensureMemoryDir,
   memoryNameToFilename,
+  normalizeMemoryDescription,
+  MEMORY_NAME_MAX_CHARS,
   parseFrontmatter,
   createMemoryContent,
   readFrontmatter,
@@ -72,17 +74,35 @@ export class MemoryStorage {
   }
 
   /**
-   * Read a specific memory by name or filename
+   * Resolve a memory name to a file path inside this.memoryPath.
+   * memoryNameToFilename only emits [a-z0-9_] slugs or hex hashes, so path
+   * separators and ".." cannot survive it; the resolve+prefix assert is
+   * defense-in-depth in case that contract ever regresses.
    */
-  async read(nameOrFile: string): Promise<Memory | null> {
-    let filename = nameOrFile
-
-    // If not a filename, convert name to filename
-    if (!filename.endsWith(".md")) {
-      filename = memoryNameToFilename(nameOrFile)
+  private resolveMemoryFile(name: string): string {
+    const filename = memoryNameToFilename(name)
+    const root = path.resolve(this.memoryPath)
+    const filepath = path.resolve(root, filename)
+    if (filepath === root || !filepath.startsWith(root + path.sep)) {
+      throw new Error(`Memory name resolves outside the memory directory: ${JSON.stringify(name)}`)
     }
+    return filepath
+  }
 
-    const filepath = path.join(this.memoryPath, filename)
+  /**
+   * Read a specific memory by name. Only names are accepted — passing a raw
+   * filename no longer reaches the filesystem, which used to allow
+   * "../../x.md" style traversal outside the memory directory. The stored
+   * name is returned exactly as written — mirroring what write() stores.
+   */
+  async read(name: string): Promise<Memory | null> {
+    let filepath: string
+    try {
+      filepath = this.resolveMemoryFile(name)
+    } catch (e) {
+      logger.warn('[MemoryStorage]', 'Blocked memory read:', e instanceof Error ? e.message : String(e))
+      return null
+    }
 
     try {
       const content = await fs.readFile(filepath, "utf-8")
@@ -115,8 +135,22 @@ export class MemoryStorage {
    * Write a new memory or update existing
    */
   async write(memory: Omit<Memory, "filepath" | "mtime">): Promise<Memory> {
-    const filename = memoryNameToFilename(memory.name)
-    const filepath = path.join(this.memoryPath, filename)
+    // Names are stored exactly as provided — no bracket stripping or
+    // whitespace collapsing — so the caller's spelling is preserved
+    // verbatim for every write path (main agent, extraction fork, dream
+    // fork). A name containing "]" or a line break still lands on a safe
+    // derived filename (memoryNameToFilename folds both away) but emits an
+    // index line the parser cannot read back, until the index format learns
+    // to escape those characters. Descriptions are still single-lined here
+    // so the one-entry-per-line index format holds.
+    const name = memory.name
+    if (!name.trim()) throw new Error("Memory name must not be empty")
+    if (name.length > MEMORY_NAME_MAX_CHARS) {
+      throw new Error(`Memory name exceeds ${MEMORY_NAME_MAX_CHARS} characters (got ${name.length})`)
+    }
+    const description = normalizeMemoryDescription(memory.description)
+    if (!description) throw new Error("Memory description must not be empty")
+    const filepath = this.resolveMemoryFile(name)
     const now = Date.now()
 
     // Validate timestamps: if created is in the future (> now + 1 day), use now instead.
@@ -124,8 +158,8 @@ export class MemoryStorage {
     const createdTs = memory.created && memory.created <= now + 86400000 ? memory.created : now
 
     const frontmatter: MemoryFrontmatter = {
-      name: memory.name,
-      description: memory.description,
+      name,
+      description,
       type: memory.type,
       created: createdTs,
       updated: now,
@@ -146,6 +180,8 @@ export class MemoryStorage {
 
     return {
       ...memory,
+      name,
+      description,
       created: frontmatter.created,
       updated: frontmatter.updated,
       pin: frontmatter.pin,
@@ -159,10 +195,8 @@ export class MemoryStorage {
    * Delete a memory by name
    */
   async delete(name: string): Promise<boolean> {
-    const filename = memoryNameToFilename(name)
-    const filepath = path.join(this.memoryPath, filename)
-
     try {
+      const filepath = this.resolveMemoryFile(name)
       await fs.unlink(filepath)
       await this.updateEntrypoint()
       return true
@@ -205,10 +239,8 @@ export class MemoryStorage {
    * Check if memory exists
    */
   async exists(name: string): Promise<boolean> {
-    const filename = memoryNameToFilename(name)
-    const filepath = path.join(this.memoryPath, filename)
-
     try {
+      const filepath = this.resolveMemoryFile(name)
       await fs.access(filepath)
       return true
     } catch {
@@ -239,11 +271,12 @@ export class MemoryStorage {
     const headers = await Promise.all(
       this.parseIndexEntries(content).map((entry) => this.readEntryHeader(entry)),
     )
+    const valid = headers.filter((h): h is MemoryHeader => h !== null)
 
     // Sort by modification time, newest first
-    headers.sort((a, b) => (b.mtime || 0) - (a.mtime || 0))
+    valid.sort((a, b) => (b.mtime || 0) - (a.mtime || 0))
 
-    return headers
+    return valid
   }
 
   private parseIndexEntries(content: string): { name: string; filename: string; description: string }[] {
@@ -267,16 +300,30 @@ export class MemoryStorage {
       }
 
       // Parse entry format: - [name](filename.md) description
-      const match = line.match(/^- \[([^\]]+)\]\(([^)]+)\) (.+)$/)
+      // Description may be empty: hand-edited indexes lose entries silently
+      // otherwise.
+      const match = line.match(/^- \[([^\]]+)\]\(([^)]+)\) (.*)$/)
       if (match) {
         entries.push({ name: match[1], filename: match[2], description: match[3] })
+      } else if (line.startsWith("- [")) {
+        logger.warn('[MemoryStorage]', 'Skipping malformed index entry:', JSON.stringify(line))
       }
     }
 
     return entries
   }
 
-  private async readEntryHeader(entry: { name: string; filename: string; description: string }): Promise<MemoryHeader> {
+  /**
+   * Build a header from one index entry. MEMORY.md is hand-editable and, in
+   * project storage mode, travels with the repo — a crafted filename must not
+   * read outside the memory directory, so only bare memory-file names are
+   * honored and anything else skips the entry.
+   */
+  private async readEntryHeader(entry: { name: string; filename: string; description: string }): Promise<MemoryHeader | null> {
+    if (path.basename(entry.filename) !== entry.filename || !isMemoryFile(entry.filename)) {
+      logger.warn('[MemoryStorage]', 'Skipping index entry with unsafe filename:', JSON.stringify(entry.filename))
+      return null
+    }
     const filepath = path.join(this.memoryPath, entry.filename)
     const header = await readFrontmatter(filepath)
     if (header) return header

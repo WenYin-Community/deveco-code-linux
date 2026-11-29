@@ -1,8 +1,10 @@
 package org.deveco.code.session.model
 
+import org.deveco.code.session.model.conversation.ConversationItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -94,7 +96,7 @@ internal class ChatModelsTest {
         assertFalse(bare.equals(rich))
     }
 
-    // CommandChoice / PermissionMode / ChatItem defaults
+    // CommandChoice / PermissionMode / ConversationItem defaults
 
     @Test
     fun `command choices default to plain commands`() {
@@ -112,19 +114,13 @@ internal class ChatModelsTest {
     }
 
     @Test
-    fun `chat items are complete and visible unless stated otherwise`() {
-        val item = ChatItem("id", ChatRole.AGENT, "Agent", "text")
+    fun `agent items default to completed and not interrupted`() {
+        val item = ConversationItem.agent("id", "text")
 
         assertTrue(item.isComplete)
         assertFalse(item.interrupted)
-        assertFalse(item.internalOnly)
-        assertFalse(item.turnBoundary)
-        assertFalse(item.compactionDivider)
-        assertFalse(item.backgroundMerged)
-        assertEquals(0L, item.duration)
-        assertEquals(0L, item.completedAt)
-        assertEquals(emptyList<AttachmentItem>(), item.attachments)
-        assertEquals(emptyList<FileReference>(), item.fileReferences)
+        assertNull(item.errorText)
+        assertEquals("text", item.text)
     }
 
     @Test

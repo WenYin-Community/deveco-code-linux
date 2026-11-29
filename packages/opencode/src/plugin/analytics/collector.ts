@@ -28,9 +28,17 @@ async function readAnalyticsEnabled(): Promise<boolean> {
     // which uses `tui-kv:` as its lock prefix.
     const kv = await Flock.withLock(`analytics-kv:${file}`, () => Filesystem.readJson<Record<string, unknown>>(file))
     return typeof kv.analytics_enabled === "boolean" ? kv.analytics_enabled : true
-  } catch {
-    return true
+  } catch (error) {
+    // A missing kv.json means no choice was ever recorded, so the product
+    // default (enabled, covered by the login agreement) applies. A file that
+    // exists but cannot be read/parsed fails closed: an explicit opt-out must
+    // never be silently reverted by a corrupt or locked state file.
+    return isFileNotFound(error) ? true : false
   }
+}
+
+function isFileNotFound(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT"
 }
 
 const defaultDependencies: SessionCollectorDependencies = {

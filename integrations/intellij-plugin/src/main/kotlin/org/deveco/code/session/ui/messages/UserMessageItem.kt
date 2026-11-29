@@ -31,7 +31,7 @@ import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.SessionController
 import org.deveco.code.session.model.AttachmentItem
-import org.deveco.code.session.model.ChatItem
+import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.ui.composer.FileReferenceChipRow
 import org.deveco.code.session.ui.composer.ImageViewerPopup
 import org.deveco.code.session.ui.composer.decodeToImageBitmap
@@ -44,7 +44,7 @@ private val CheckmarkIconKey = PathIconKey("/icons/checkmark.svg", DevEcoTheme::
 
 @Composable
 internal fun UserMessage(
-    item: ChatItem,
+    item: ConversationItem.User,
     accent: Color,
     background: Color,
     controller: SessionController?,

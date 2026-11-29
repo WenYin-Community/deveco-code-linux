@@ -1,6 +1,9 @@
 package org.deveco.code.session.model.conversation
 
-import com.agentclientprotocol.model.ToolCallContent
+import com.agentclientprotocol.model.ToolCallStatus
+import com.agentclientprotocol.model.ToolKind
+import org.deveco.code.acp.AcpToolInputParser
+import org.deveco.code.session.ui.messages.FileTreeParser
 
 /**
  * A group of messages where an AGENT message acts as the parent
@@ -25,12 +28,10 @@ internal data class MessageGroup(
  * - Consecutive TOOL messages without a preceding AGENT are grouped together
  *   under a synthetic parent (the first TOOL in the sequence).
  * - A new AGENT/USER/SYSTEM message ends the current group's children collection.
- * - **Only consecutive TOOL items belonging to one file-list family are merged**
- *   into a single group (see `mergeableToolName`), so three `read` calls collapse into
- *   one card. Merging is per exact tool name: `write` never joins an `edit` run.
- *   Everything else keeps one card per call: a merged text card would hide its own
- *   output behind the parent's row. TODO calls stay standalone; interleaved families
- *   keep their stream order.
+ * - Consecutive TOOL items with the same [ToolKind] merge into one group, so three
+ *   `read` calls collapse into one card. THINK (subagent) and EXECUTE (command)
+ *   calls never merge: merging hides each call's own output. TODO calls stay
+ *   standalone; interleaved kinds keep their stream order.
  */
 internal fun groupMessages(messages: List<ConversationItem>): List<MessageGroup> {
     if (messages.isEmpty()) return emptyList()
@@ -57,14 +58,15 @@ internal fun groupMessages(messages: List<ConversationItem>): List<MessageGroup>
         for (tool in todoTools) {
             groups.add(MessageGroup(tool))
         }
-        // Orphan tools group in stream order: a run of one mergeable tool name joins a single
-        // group, everything else stays one card per call (see mergeableToolName). A call whose
-        // row the card could not draw never merges either.
-        var runName: String? = null
+        // Orphan tools group in stream order: a run of one kind joins a single group.
+        // THINK (subagent) and EXECUTE (command) calls never merge: merging hides each
+        // call's own output behind a working-directory row, so every command keeps its
+        // text at its original position in the stream. Pathless tools never merge either.
+        var runKind: ToolKind? = null
         var run = mutableListOf<ConversationItem>()
         fun flushRun() {
             if (run.isEmpty()) return
-            if (runName == null) {
+            if (runKind == ToolKind.THINK || runKind == ToolKind.EXECUTE) {
                 run.forEach { groups.add(MessageGroup(it)) }
             } else {
                 groups.add(MessageGroup(run.first(), run.drop(1)))
@@ -72,10 +74,14 @@ internal fun groupMessages(messages: List<ConversationItem>): List<MessageGroup>
             run = mutableListOf()
         }
         for (tool in otherTools) {
-            val name = mergeableToolName(tool.toolCall()?.name())
-            if (name == null || name != runName || isToolChildEmpty(tool)) {
+            val kind = tool.toolCall()?.kind()
+            if (kind != runKind ||
+                kind == ToolKind.THINK ||
+                kind == ToolKind.EXECUTE ||
+                isToolChildEmpty(tool)
+            ) {
                 flushRun()
-                runName = name
+                runKind = kind
             }
             run.add(tool)
         }
@@ -100,11 +106,12 @@ internal fun groupMessages(messages: List<ConversationItem>): List<MessageGroup>
         thoughtBuffer = mutableListOf()
     }
 
-    fun isSameMergeableTool(a: ConversationItem, b: ConversationItem): Boolean {
+    fun isSameToolKind(a: ConversationItem, b: ConversationItem): Boolean {
         val aTool = a.toolCall() ?: return false
         val bTool = b.toolCall() ?: return false
-        val name = mergeableToolName(aTool.name()) ?: return false
-        if (name != mergeableToolName(bTool.name())) return false
+        val kind = aTool.kind()
+        if (kind == null || kind != bTool.kind()) return false
+        if (kind == ToolKind.THINK || kind == ToolKind.EXECUTE) return false
         // TODO tools should never be merged as children - each call is a separate group
         if (isTodoTool(a) || isTodoTool(b)) return false
         // A merged child renders as a file row, so anything isToolChildEmpty would drop must
@@ -145,14 +152,14 @@ internal fun groupMessages(messages: List<ConversationItem>): List<MessageGroup>
             is ConversationItem.Assistant.ToolItem -> {
                 flushThoughts()
                 val parent = currentParent
-                if (parent != null && isSameMergeableTool(parent, item)) {
+                if (parent != null && isSameToolKind(parent, item)) {
                     currentChildren.add(item)
                 } else if (parent != null) {
                     flushGroup()
                     currentParent = item
                 } else {
                     if (orphanTools.isNotEmpty() &&
-                        isSameMergeableTool(orphanTools.last(), item)
+                        isSameToolKind(orphanTools.last(), item)
                     ) {
                         orphanTools.add(item)
                     } else {
@@ -174,7 +181,7 @@ internal fun groupMessages(messages: List<ConversationItem>): List<MessageGroup>
  */
 internal fun isTodoTool(item: ConversationItem): Boolean = item.toolCall()?.let(::isTodoTool) == true
 
-internal fun isTodoTool(tool: ToolItem): Boolean = tool.displayTitle()?.contains("todo", ignoreCase = true) == true
+internal fun isTodoTool(tool: ToolItem): Boolean = tool.native.title.contains("todo", ignoreCase = true)
 
 /**
  * A visible USER bubble or an invisible turn marker delimits one logical turn.
@@ -219,36 +226,19 @@ internal fun insertSubtaskTurnBoundaries(
 }
 
 /**
- * Normalized name a call merges under, or null when it keeps its own card.
- *
- * Merging is per exact file-list tool name: `write` must not collapse into `edit`.
- */
-internal fun mergeableToolName(toolName: String?): String? = toolName?.trim()?.lowercase()
-    ?.takeIf { it in MERGEABLE_FILE_TOOLS }
-
-private val MERGEABLE_FILE_TOOLS = setOf("read", "edit", "write", "glob")
-
-/**
  * True when a merged child would contribute no content to the parent card.
  *
  * Grouping reads only ACP fields from [ConversationItem]. It must not depend on card-local parsing
  * helpers, which would make the model layer depend on UI.
  */
 internal fun isToolChildEmpty(item: ConversationItem): Boolean {
-    val tool = item.toolCall() ?: return true
-    return when (mergeableToolName(tool.name())) {
-        "read" -> tool.locations().firstOrNull()?.path.isNullOrBlank()
-
-        "edit", "write" -> {
-            tool.locations().firstOrNull()?.path.isNullOrBlank() &&
-                (tool as? ConversationItem.Assistant.ToolItem.FileMutation)?.fileEdits.isNullOrEmpty() &&
-                tool.content().any { it is ToolCallContent.Diff } == false
-        }
-
-        "glob" -> item.text.isBlank()
-
-        else -> true
-    }
+    val tool = item.toolCall() ?: return false
+    val path = AcpToolInputParser.readOutputPath(tool.rawOutput())
+        ?: tool.locations().firstOrNull()?.path
+        ?: AcpToolInputParser.readPath(tool.rawInput())
+    if (path.isNullOrBlank()) return true
+    if (FileTreeParser.isDirectoryPath(path)) return true
+    return false
 }
 
 /**
@@ -270,3 +260,96 @@ internal fun collectTurnAgentText(messages: List<ConversationItem>, item: Conver
 }
 
 private fun ConversationItem.textOutput(): ConversationItem.Assistant.Text? = this as? ConversationItem.Assistant.Text
+
+internal fun isToolItemEmpty(item: ConversationItem): Boolean {
+    val tool = item.toolCall() ?: return false
+    if (tool.kind() == com.agentclientprotocol.model.ToolKind.THINK &&
+        AcpToolInputParser.backgroundJobId(tool.rawOutput()) != null
+    ) {
+        return false
+    }
+    if (tool.status() == ToolCallStatus.PENDING || tool.status() == ToolCallStatus.IN_PROGRESS) {
+        return false
+    }
+    if (item.text.isNotBlank()) return false
+    if (tool.kind() == com.agentclientprotocol.model.ToolKind.SEARCH) {
+        val paths = FileTreeParser.parseFilePaths(item.text)
+        if (paths.isNotEmpty()) return false
+    }
+    return true
+}
+
+internal data class TurnFooterAnchors(
+    val agentByAnchorId: Map<String, String>,
+    val terminalStatusByAnchorId: Map<String, TurnTerminalStatus>,
+)
+
+internal data class TurnTerminalStatus(val status: String, val timestamp: Long, val errorText: String? = null)
+
+internal fun turnFooterAnchors(groups: List<MessageGroup>): TurnFooterAnchors {
+    val agentByAnchorId = mutableMapOf<String, String>()
+    val terminalStatusByAnchorId = mutableMapOf<String, TurnTerminalStatus>()
+    var turnAgents = mutableListOf<ConversationItem.Assistant.Text>()
+    var turnGroups = mutableListOf<MessageGroup>()
+    var lastVisibleGroupId: String? = null
+
+    fun isVisible(group: MessageGroup): Boolean = when (val parent = group.parent) {
+        is ConversationItem.Assistant.Text -> parent.text.isNotBlank()
+
+        is ConversationItem.Assistant.ToolItem ->
+            !isToolItemEmpty(parent) || group.children.any { !isToolChildEmpty(it) }
+
+        is ConversationItem.User -> !parent.internalOnly
+
+        is ConversationItem.System -> !parent.internalOnly
+
+        is ConversationItem.Assistant.Thought -> true
+    }
+
+    fun flushTurn() {
+        val agentId = turnAgents.lastOrNull { it.text.isNotBlank() }?.id
+        lastVisibleGroupId?.let { anchorId -> agentId?.let { agentByAnchorId[anchorId] = it } }
+        turnAgents
+            .filter { it.interrupted || it.errorText != null }
+            .forEach { terminal ->
+                val messageAnchorId = terminal.sourceMessageId?.let { sourceMessageId ->
+                    turnGroups.asReversed().firstOrNull { group ->
+                        isVisible(group) &&
+                            (
+                                group.parent.sourceMessageId == sourceMessageId ||
+                                    group.children.any { it.sourceMessageId == sourceMessageId }
+                                )
+                    }?.parent?.id ?: turnGroups.asReversed().firstOrNull { group ->
+                        group.parent.sourceMessageId == sourceMessageId ||
+                            group.children.any { it.sourceMessageId == sourceMessageId }
+                    }?.parent?.id
+                }
+                val anchorId = messageAnchorId ?: terminal.id.takeIf { source ->
+                    turnGroups.any { it.parent.id == source }
+                } ?: lastVisibleGroupId
+                if (anchorId != null) {
+                    terminalStatusByAnchorId[anchorId] = TurnTerminalStatus(
+                        status = if (terminal.errorText != null) "failed" else "stopped",
+                        timestamp = terminal.completedAt.takeIf { it > 0 } ?: terminal.createdAt,
+                        errorText = terminal.errorText,
+                    )
+                }
+            }
+        turnAgents = mutableListOf()
+        turnGroups = mutableListOf()
+        lastVisibleGroupId = null
+    }
+
+    for (group in groups) {
+        val parent = group.parent
+        if (isTurnBoundary(parent)) {
+            flushTurn()
+            continue
+        }
+        turnGroups += group
+        if (parent is ConversationItem.Assistant.Text) turnAgents += parent
+        if (isVisible(group)) lastVisibleGroupId = parent.id
+    }
+    flushTurn()
+    return TurnFooterAnchors(agentByAnchorId, terminalStatusByAnchorId)
+}

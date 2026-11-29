@@ -18,6 +18,7 @@ import { useDialog, type DialogContext } from "./dialog"
 import { useI18n } from "../i18n"
 import { Locale } from "../util/locale"
 import { getScrollAcceleration } from "../util/scroll"
+import { countWrappedTerminalLines } from "../util/text-wrap"
 import { useTuiConfig } from "../config"
 import { formatKeyBindings, useBindings, useKeymapSelector } from "../keymap"
 
@@ -210,15 +211,26 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
     )
   })
 
+  const dimensions = useTerminalDimensions()
+
   const rows = createMemo(() => {
     const headers = grouped().reduce((acc, [category], i) => {
       if (!category) return acc
       return acc + (i > 0 ? 2 : 1)
     }, 0)
-    return flat().reduce((acc, option) => acc + 1 + (option.details?.length ?? 0), headers)
+    // Details wrap at their rendered width — dialog width is min(88, terminal - 2), minus the
+    // scrollbox (1+1) and detail box (3+3) paddings — so their lines must be measured, not
+    // assumed one per entry, or the viewport comes up short and the tail scrolls out of view.
+    const detailWidth = Math.min(80, dimensions().width - 10)
+    return flat().reduce(
+      (acc, option) =>
+        acc +
+        1 +
+        (option.details?.reduce((sum, detail) => sum + countWrappedTerminalLines(detail, detailWidth), 0) ?? 0),
+      headers,
+    )
   })
 
-  const dimensions = useTerminalDimensions()
   const height = createMemo(() =>
     Math.min(rows(), props.maxHeight ?? Math.floor(dimensions().height / 2) - 6),
   )
@@ -719,8 +731,10 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
                           <For each={option.details}>
                             {(detail) => (
                               <box paddingLeft={3} paddingRight={3}>
-                                <text fg={theme.textMuted} wrapMode="none">
-                                  {Locale.truncateMiddle(detail, Math.max(1, Math.min(76, dimensions().width - 12)))}
+                                {/* char wrap: paths and dirs have no spaces, and wrapping keeps
+                                    them fully visible where one truncated line would lose them */}
+                                <text fg={theme.textMuted} wrapMode="char">
+                                  {detail}
                                 </text>
                               </box>
                             )}

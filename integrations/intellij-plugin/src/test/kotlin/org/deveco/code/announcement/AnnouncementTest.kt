@@ -52,14 +52,17 @@ class AnnouncementTest {
 
     @Test fun `only the current signed product agreement enables announcements`() {
         val file = Files.createTempDirectory("announcement-agreement").resolve("product-agreement.json")
-        assertFalse(hasAcceptedProductAgreement(file, "2"))
-        for (unsigned in listOf("{", "{}", """{"version":"0"}""", """{"version":2}""")) {
+        val agreement = StudioAnnouncementAgreement(file)
+        assertEquals(AnnouncementAgreement.NOT_SIGNED, agreement.status())
+        for (unsigned in listOf("{", "null", "[]", "{}", """{"version":"outdated"}""", """{"version":1}""")) {
             Files.writeString(file, unsigned)
-            assertFalse(unsigned, hasAcceptedProductAgreement(file, "2"))
+            assertEquals(unsigned, AnnouncementAgreement.NOT_SIGNED, agreement.status())
         }
-        Files.writeString(file, """{"version":"1","acceptedAt":1763059200000}""")
-        assertFalse(hasAcceptedProductAgreement(file, "2"))
-        assertTrue(hasAcceptedProductAgreement(file, "1"))
+        // Like CLI admission, local consent needs only the matching version, without host APIs or an account.
+        Files.writeString(file, """{"version":"$PRODUCT_AGREEMENT_VERSION"}""")
+        assertEquals(AnnouncementAgreement.ACCEPTED, agreement.status())
+        Files.delete(file)
+        assertEquals(AnnouncementAgreement.NOT_SIGNED, agreement.status())
     }
 
     @Test fun `HTTP sends an unauthenticated GET with the installed client version`() {

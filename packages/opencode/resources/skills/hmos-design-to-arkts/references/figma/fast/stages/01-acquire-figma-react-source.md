@@ -11,7 +11,7 @@
 
 ## 强制阶段入口 Todo 同步
 
-开始任何阶段工作前，读取成功的 `stage-start` 返回的 `todoPayloadPath`，把其中 `.todos` 原样调用一次 `todowrite`。不得运行 `status` 准备同步，不得修改 Todo；同步成功前不得执行阶段工作。
+开始任何阶段工作前，读取成功的 `stage-start` 返回的 `todoPayloadPath`，把其中完整 `.todos` 原样调用一次 `todowrite`；该调用替换当前整个 Todo，不得追加或合并旧项。不得运行 `status` 准备同步，不得改写 payload 中 `.todos` 的内容、项数或顺序；同步成功前不得执行阶段工作。
 
 ## 目标与执行
 

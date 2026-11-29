@@ -837,7 +837,6 @@ export const RunCommand = effectCmd({
                   action: "start",
                   objective: initialInput!,
                   tokenBudget: budget.value,
-                  agent: "build",
                   model: pick(args.model),
                   variant: args.variant,
                   parts: files,

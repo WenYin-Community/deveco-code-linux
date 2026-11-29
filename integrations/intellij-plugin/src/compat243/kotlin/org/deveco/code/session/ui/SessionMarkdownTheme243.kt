@@ -63,11 +63,11 @@ internal fun SessionMarkdownTheme(project: Project, content: @Composable () -> U
     // Use the IDE editor font family/size/ligatures so code blocks match the editor exactly.
     val codeTextStyle = remember(editorSchemeTick) { retrieveEditorTextStyle() }.copy(color = codeTextColor)
     // Jewel 0.27.0 exposes no inline rendering hooks, so the 243 line approximates
-    // the 261 chip look with flat SpanStyle backgrounds: a neutral fill for inline
-    // code (the 1px outline is not expressible) and a filled chip for links.
+    // the 261 chip look with flat SpanStyle backgrounds: a filled chip for inline
+    // code and a filled chip for links.
     val inlineCodeSpan = SpanStyle(
-        color = textColor,
-        background = DevEcoTheme.lightOverlay,
+        color = DevEcoTheme.inlineCodeChipText,
+        background = DevEcoTheme.inlineCodeChipBg,
         fontFamily = codeTextStyle.fontFamily,
     )
     val linkSpan = SpanStyle(

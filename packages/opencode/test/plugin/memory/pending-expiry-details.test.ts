@@ -36,7 +36,8 @@ it("renders every pending memory so the confirmation can be checked", async () =
     expect(details).toContain("~~created~~      ")
     expect(details).toContain("~~updated~~      ")
     expect(details).toContain("Never declare with var, always const.")
-    expect(details).toContain(`~~${path.join(root, "no_var.md")}~~`)
+    // the path rides in an inline code span, not a strikethrough scope
+    expect(details).toContain(`\`${path.join(root, "no_var.md")}\``)
     // no name row: the heading already carries it, same as the /memory detail view
     expect(details).not.toContain("~~name~~")
     expect(details).not.toContain("**metadata**")
@@ -81,6 +82,30 @@ it("numbers each file and separates sections by a blank line, not a rule", async
     // the TUI splits each file into its own framed block on this sentinel
     expect(details).toContain("<!--memory-section-->")
     expect(details).not.toContain("\n\n---\n\n")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it("wraps emphasis-vulnerable paths in a code span so underscores survive rendering", async () => {
+  const { root, storage } = await fixture()
+  try {
+    await storage.write({ name: "hello 1", description: "underscore slot", type: "project", content: "body" })
+    await storage.writePendingExpiry({
+      pendingDeletions: [
+        { name: "hello 1", type: "project", mtime: 1, ageDays: 99, ttlDays: 0, reason: "expired" },
+      ],
+      generatedAt: 1,
+      dreamSessionID: "ses_dream",
+    })
+    const details = await readPendingExpiryDetails(storage)
+    // "hello 1" addresses hello_1.md and memory roots start with "_": inside a
+    // strikethrough scope the markdown renderer paired those flanking underscores
+    // as emphasis delimiters and swallowed both (memory/_Users.../hello_1.md
+    // rendered as memory/Users.../hello1.md). The inline code span is a literal
+    // context, so the shown path keeps matching the file on disk.
+    expect(details).toContain(`\`${path.join(root, "hello_1.md")}\``)
+    expect(details).not.toContain(`~~${path.join(root, "hello_1.md")}~~`)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

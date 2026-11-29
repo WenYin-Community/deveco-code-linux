@@ -3,7 +3,8 @@ import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-j
 import { useRenderer, useTerminalDimensions } from "@opentui/solid"
 import type { TextareaRenderable } from "@opentui/core"
 import { TextAttributes } from "@opentui/core"
-import { selectedForeground, tint, useTheme } from "../../context/theme"
+import { selectedForeground, tint, useTheme, createSyntaxStyleMemo } from "../../context/theme"
+import { generateSyntax } from "../../theme"
 import type { QuestionAnswer, QuestionRequest } from "@opencode-ai/sdk/v2"
 import { useSDK } from "../../context/sdk"
 import { SplitBorder } from "../../ui/border"
@@ -22,7 +23,14 @@ function QuestionDetails(props: { content: string }) {
   const renderer = useRenderer()
   const toast = useToast()
   const clipboard = useClipboard()
-  const { theme, syntax } = useTheme()
+  const { theme } = useTheme()
+  // The expiry card shows each file path in a code span so the markdown lexer cannot
+  // pair its flanking underscores as emphasis, but raw spans carry the syntax theme's
+  // code color — clashing with the strikethrough-muted frontmatter rows around them.
+  // This dialog is the only surface rendering those cards and owns its markdown
+  // instance, so remap code spans here to the same muted gray; code everywhere else
+  // (chat included) keeps the theme's code color.
+  const detailsSyntax = createSyntaxStyleMemo(() => generateSyntax(theme, { "markup.raw": { foreground: theme.textMuted } }))
   const { t } = useI18n()
   const dimensions = useTerminalDimensions()
   // Split on the section sentinel so each pending memory renders as its own framed block —
@@ -70,7 +78,7 @@ function QuestionDetails(props: { content: string }) {
                 padding={1}
               >
                 <markdown
-                  syntaxStyle={syntax()}
+                  syntaxStyle={detailsSyntax()}
                   internalBlockMode="top-level"
                   content={section}
                   tableOptions={{ style: "grid" }}

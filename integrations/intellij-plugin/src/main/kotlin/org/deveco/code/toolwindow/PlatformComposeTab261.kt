@@ -52,7 +52,7 @@ internal fun ToolWindow.addDevEcoComposeTab(project: Project) {
         AppExecutorUtil.getAppExecutorService(),
     )
 
-    servicePreload.whenComplete { _, failure ->
+    CompletableFuture.allOf(ToolWindowPreloader.schedule(), servicePreload).whenComplete { _, failure ->
         if (failure != null) {
             log.warn("Tool window preload failed", failure)
         }

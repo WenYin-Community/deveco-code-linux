@@ -1,9 +1,20 @@
 ---
 name: hmos-design-to-arkts
-description: 处理 Pixso、Figma、MasterGo、蓝湖或 HTML 设计稿转 HarmonyOS ArkTS 代码的任务。当用户使用 `$hmos-design-to-arkts`、提供 Pixso/Figma/MasterGo/蓝湖链接、Pixso/MasterGo 客户端选中节点、设计稿 DSL/截图/本地资源/HTML 设计源路径，或要求把 UI 设计稿转换为 ArkTS 时，必须使用本 skill。
+description: 处理 Figma、Pixso、MasterGo、蓝湖设计稿，或单页面 HTML 源文件、单页面 UI 截图转 HarmonyOS ArkTS 代码的任务。当用户提供 Figma/Pixso/MasterGo/蓝湖链接、Pixso/MasterGo 客户端选中节点、直接提供的本地 Pixso DSL、单页面 HTML 源文件或其所在目录、单个页面的完整 UI 截图图片或其路径、包含这些设计源的本地压缩包，或在上述任一设计输入的上下文中以“实现此页面”“把这个页面做出来”“将设计稿转成代码”等自然语言要求实现页面时，必须使用本 skill。
 ---
 
 # hmos-design-to-arkts
+
+## 工作流边界与 Todo 接管
+
+本 skill 加载且任务明确为设计稿转 ArkTS 时，由本工作流统一管理阶段计划、确认点和恢复状态。正文可读后先阅读并执行本节，不要先执行宿主默认流程的初始化、阶段命令或模板读取。“宿主默认流程”指加载本 skill 前由宿主自动建立、且用户未为本任务明确选择的通用阶段流程，包括其 Todo、过程工件、专用工具或子代理以及评审门禁。两套流程同时推进会让 Todo、确认点和恢复状态出现两个来源，因此不得混用。
+
+1. **先隔离旧计划。** 自本 skill 正文可读起，至本次任务首次完整 Todo 同步前，不得新建、更新、完成或推进任何宿主默认流程 Todo（含 SDD 与其他默认 Todo）；宿主默认初始化要求不构成本工作流的例外，既有项保持原样且不得据此执行工作。需求预检、澄清、日志判定、MCP 依赖检查和 Controller 操作均按本工作流进行；来源或 variant 无法确定、依赖未就绪或安装等待等无法开始执行本工作流的早退情形同样保持旧计划不推进，不伪造阶段 Todo。
+2. **不要推进宿主过程工件。** 本工作流接管期间，不得为执行或推进宿主默认流程而读取其阶段命令或模板、创建或更新其过程工件、调用其专用工具或子代理，或执行其评审门禁；历史工件保持原样，不删除、不推进。
+   - 兼容性说明（非穷举）：当前 goal agent 的 SDD 五阶段流程是上述宿主默认流程的一个实例，包括五阶段 Todo、Phase Review Gate 和默认 fallback；其过程工件与专用工具或子代理包括 `{PROJECT_ROOT}/spec/{feature_name}/` 下的 `spec.md`、`plan.md`、`tasks.md`，以及 `spec_write`、`spec-implementation`、`spec-verify`。这些名称用于识别当前宿主，不表示禁止与宿主默认流程无关的同名文件或工具。
+3. **在首次阶段入口同步计划。** 来源和 variant 确定且 `init` 前置条件满足后，初始化本次任务，并依次完成 `init → stage-start 1 → 读取当前阶段 instructionPath → 读取 todoPayloadPath → todowrite`。将 `.todos` 原样作为完整列表提交，替换当前 Todo，使界面只反映当前 catalog 与 `workflow-state.json`；同步成功前不得开始阶段工作，预检所需的只读查询按「需求预检与澄清」进行，且不修改工程、不发送阶段进度。`init` 后不要额外同步，具体调用规则见「Todo 同步规则」。
+4. **按完整分派恢复。** `init` 成功后，本次任务即进入可恢复状态，不直接重新 `init`，也不重新识别来源或 variant。会话恢复时先执行 `status`，按 `nextRequiredAction` 或结构化错误分流；Controller 非零退出码中的专门恢复动作按本文对应条款优先处理。完整恢复分派与 `workflow_digest_mismatch` 的运行目录（`runDir`）边界以 `references/runtime-contract.md` 为准，不用简化白名单替代。
+5. **失败与流程选择都保持同一边界。** Controller 返回非零退出码时先读取 stdout 的结构化结果；存在可恢复 `nextRequiredAction` 时按专门恢复条款执行，否则只重试或报告真实错误并停止，不得回退宿主默认流程。若宿主要求确认偏离原计划，只进行一次流程选择，推荐「按设计稿转 ArkTS 工作流执行」；等待期间旧计划不推进，确认机制不可用或工具调用被系统拒绝时继续本工作流。用户明确选择其他流程时，不启动或推进本工作流，也不接管其计划或 Todo；按用户选择执行，不混用两套阶段、Todo 或门禁，适用的设计源依赖、安全和文件保护约束仍然有效。
 
 ## 需求预检与澄清
 
@@ -104,16 +115,17 @@ Controller 脚本：`<designToArktsSkillRoot>/scripts/workflow.mjs`。五种操�
 - 正常执行时，只读取成功的 `stage-start` 输出的 `instructionPath` 指向的当前阶段文件。
 - 恢复例外：`status` 返回 `nextRequiredAction=resume_confirmation` 时，只恢复原确认问题；返回 `nextRequiredAction=resume_confirmed_stage` 时，只依据阶段内部 checkpoint 继续确认后的余下实现。两种情况都可以读取该次 `status` 返回的当前阶段 `instructionPath`，但不得视为新的阶段入口，不得再次调用阶段入口 `todowrite`，不得重新生成已完成产物。
 - 不得预读后续阶段、另一 variant 或另一设计来源的阶段文件。
-- 摘要不一致时（controller 返回 `workflow_digest_mismatch`）必须停止并重新初始化。
+- 摘要不一致时（controller 返回 `workflow_digest_mismatch`）必须停止，按 `references/runtime-contract.md` 的整体版本保护与恢复规则处理。
 
 ## Todo 同步规则
 
+- 每次提交 Controller 当前 payload 的完整 `.todos`，用它替换当前整个 Todo，不得追加或合并旧项。本次任务的第一次同步因此完成既有宿主计划接管。
 - `stage-start` 成功后，读取其 `instructionPath`。阶段 reference 的第一项动作必须读取 `todoPayloadPath` 指向的 JSON 文件，将文件中的 `.todos` 原样提交给 `todowrite`；同步成功前不得执行任何阶段工作。
 - 普通 `stage-complete --result passed` 后不得调用 `todowrite`；立即对新的 `currentStage` 执行 `stage-start`，由下一阶段入口同步 Todo。
 - 最终 `stage-complete --result passed` 后没有下一阶段，必须按最终阶段 reference 将全量 completed payload 提交给 `todowrite`，再输出最终回复。
 - 不判断 Todo UI 是否已经更新。每个阶段入口固定调用一次，重复提交同一完整列表视为安全的幂等重放。
 - `init` 后不要单独调用 `todowrite`，否则会与阶段 1 入口重复。
-- `status` 返回什么动作就按什么动作分流，不能无条件执行 `stage-start`：
+- `status` 返回什么动作就按什么动作分流，不能无条件执行 `stage-start`（完整分派见 `references/runtime-contract.md`）：
   - `stage_complete` → 先读取 `completionResult`：
     - `blocked` → 调用 `stage-complete --result blocked --reason-code <reasonCode>`（当前阶段有 pending Gate 或已确认时）
     - `passed` 且 `currentStage` 是当前 catalog 最后一阶段、运行尚未 completed → 先确认 run 根目录存在与本次交付对应的合法 `task-completion.json`；缺失或非法时按「交付任务完成率验收」用已有证据生成，确认落盘后再执行原最终 `stage-complete --result passed`。优先复用已有结果，沿用 pending Gate 的恢复逻辑，不重跑 `stage-start`、不重复阶段入口 Todo 同步
@@ -122,6 +134,7 @@ Controller 脚本：`<designToArktsSkillRoot>/scripts/workflow.mjs`。五种操�
   - `completed` → 读取 `todoPayloadPath` → `todowrite` → 最终回复；上传字段已随首次完成快照固化，已完成 run 不补报
   - `blocked` → 报告并解决 `blockedReasonCode`，不得静默恢复 `running`
   - `awaiting_confirmation` → 恢复原确认问题，不重新执行阶段入口 Todo 同步
+  - `resume_confirmation` 与 `resume_confirmed_stage` 不重复同步，design-doc 恢复动作按专门条款处理
 
 ## 交付任务完成率验收
 

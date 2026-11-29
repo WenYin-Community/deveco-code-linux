@@ -92,6 +92,31 @@ java {
     toolchain.languageVersion.set(JavaLanguageVersion.of(21))
 }
 
+// Keep announcement admission aligned with the CLI bundled from this repository.
+val generateProductAgreementVersion = tasks.register("generateProductAgreementVersion") {
+    val source = layout.projectDirectory.file("../../packages/opencode/src/cli/deveco-product-agreement.ts")
+    val output = layout.buildDirectory.dir("generated-sources/product-agreement")
+    inputs.file(source)
+    outputs.dir(output)
+    doLast {
+        val version = requireNotNull(
+            Regex("(?m)^export const PRODUCT_AGREEMENT_VERSION = \"([^\"]+)\"")
+                .find(source.asFile.readText())?.groupValues?.get(1),
+        ) { "Could not read the CLI product agreement version" }
+        require(version.matches(Regex("[A-Za-z0-9._-]+"))) { "Invalid CLI product agreement version" }
+        output.get().file("org/deveco/code/announcement/ProductAgreementVersion.kt").asFile.apply {
+            parentFile.mkdirs()
+            writeText(
+                "package org.deveco.code.announcement\n\n" +
+                    "internal const val PRODUCT_AGREEMENT_VERSION = \"$version\"\n",
+            )
+        }
+    }
+}
+kotlin.sourceSets.main {
+    kotlin.srcDir(generateProductAgreementVersion.map { it.outputs.files })
+}
+
 spotless {
     // Keep the formatter separate from non-autocorrectable naming and code-quality policy.
     val nonFormattingRules = listOf(

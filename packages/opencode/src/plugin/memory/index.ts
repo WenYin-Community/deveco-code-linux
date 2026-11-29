@@ -106,7 +106,7 @@ async function getPendingExpiryNotice(state: PluginState, sessionID?: string): P
     // This notice is what produces the expiry question, so mark the session: only its next
     // matching `question` call gets the real memory bodies attached as `details`.
     state.pendingExpiryNotice.add(sessionID || 'default');
-    return `\n\n---\n⚠️ **PENDING EXPIRY — ACTION REQUIRED**: ${count} memories marked for deletion.\n\n**Call the \`question\` tool only AFTER all other memory tool calls (e.g. \`memory-search\`, \`memory-write\`, \`memory-read\`) have completed. Do not batch it in the same response with other tool calls. Finish any in-flight tool calls first, then call \`question\` alone in the next response. This ensures the user sees the expiry confirmation before anything else.\n\nDo not explain the expiry in plain text. Do not call \`dream-approve\` or \`dream-reject\` directly.\n\nCall \`question\` with these exact arguments — copy verbatim, do not paraphrase, translate, reorder, add, or omit any field:**\n\n\`\`\`json\n{\n  "questions": [\n    {\n      "question": "[pending-expiry-confirm] ⚠️ ${count} 条记忆已标记删除，确认操作？",\n      "header": "记忆过期确认",\n      "options": [\n        { "label": "确认保留", "description": "保留所有记忆，取消过期标记（调用 dream-reject）" },\n        { "label": "确认删除", "description": "删除所有已标记的过期记忆（调用 dream-approve）" }\n      ],\n      "multiple": false\n    }\n  ]\n}\n\`\`\``;
+    return `\n\n---\n⚠️ **PENDING EXPIRY — ACTION REQUIRED**: ${count} ${count === 1 ? 'memory' : 'memories'} marked for deletion.\n\n**Call the \`question\` tool only AFTER all other memory tool calls (e.g. \`memory-search\`, \`memory-write\`, \`memory-read\`) have completed. Do not batch it in the same response with other tool calls. Finish any in-flight tool calls first, then call \`question\` alone in the next response. This ensures the user sees the expiry confirmation before anything else.\n\nDo not explain the expiry in plain text. Do not call \`dream-approve\` or \`dream-reject\` directly.\n\nCall \`question\` with these exact arguments — copy verbatim, do not paraphrase, translate, reorder, add, or omit any field:**\n\n\`\`\`json\n{\n  "questions": [\n    {\n      "question": "[pending-expiry-confirm] ⚠️ ${count} 条记忆已标记删除，确认操作？",\n      "header": "记忆过期确认",\n      "options": [\n        { "label": "确认保留", "description": "保留所有记忆，取消过期标记（调用 dream-reject）" },\n        { "label": "确认删除", "description": "删除所有已标记的过期记忆（调用 dream-approve）" }\n      ],\n      "multiple": false\n    }\n  ]\n}\n\`\`\``;
 }
 
 /**
@@ -152,7 +152,12 @@ function formatExpirySection(index: number, name: string, memory: Memory | null)
     // attribute, so nothing is struck through). The trailing two spaces are markdown hard breaks
     // so every row stays on its own line.
     const meta = filled.map(([key, value]) => `~~${key}~~${' '.repeat(width - key.length)}${value}  `).join('\n');
-    return [`## ${index}. Memory: ${memory.name}`, '', meta, '', memory.content.trim(), '', `~~${memory.filepath}~~`].join('\n');
+    // The file path is machine data, not prose: inside a strikethrough scope the markdown
+    // renderer can pair the directory's leading "_" (e.g. memory/_Users...) with the "_"
+    // before a digit (hello_1.md) as emphasis delimiters and swallow both, so the shown
+    // path no longer matches the file on disk. An inline code span is a literal context —
+    // underscores survive verbatim; the keys above keep the muted-gray strikethrough look.
+    return [`## ${index}. Memory: ${memory.name}`, '', meta, '', memory.content.trim(), '', `\`${memory.filepath}\``].join('\n');
 }
 
 interface ExpiryQuestion {
@@ -177,7 +182,7 @@ async function showPendingExpiryToast(state: PluginState): Promise<void> {
         await state.client.tui.showToast({
             body: {
                 title: '⚠️ Pending expiry',
-                message: `${pending.pendingDeletions.length} memories marked for deletion. Approve or keep them via the prompt in chat.`,
+                message: `${pending.pendingDeletions.length} ${pending.pendingDeletions.length === 1 ? 'memory' : 'memories'} marked for deletion. Approve or keep them via the prompt in chat.`,
                 variant: 'warning',
                 duration: 6000,
             },
@@ -882,7 +887,7 @@ function setPendingRecallNotification(
     if (!recallConfigFor(state, sid).visibleRecall) { return }
     if (isSubagentSession(sid) && !state.subagentHooksConfig.visibleRecall) { return }
     const summary = memories.map((m) => `${m.name}(${m.type})`).join(', ');
-    state.pendingRecallMap.set(sid || 'default', `Recalled ${memories.length} memories: ${summary}`);
+    state.pendingRecallMap.set(sid || 'default', `Recalled ${memories.length} ${memories.length === 1 ? 'memory' : 'memories'}: ${summary}`);
 }
 
 async function handleMessagesTransform(_input: unknown, output: MessagesTransformOutput, state: PluginState, client: OpencodeClient): Promise<void> {
@@ -1263,8 +1268,8 @@ export const MemoryPlugin: Plugin = async (input: PluginInput, options: PluginOp
             'memory-write': {
                 description: 'Write or update a project memory. (Auto-Memory feature)',
                 args: {
-                    name: z.string().describe('Memory name'),
-                    description: z.string().describe('One-line summary'),
+                    name: z.string().min(1).describe('Memory name'),
+                    description: z.string().min(1).describe('One-line summary'),
                     type: z.enum(['user', 'feedback', 'project', 'reference']),
                     content: z.string().describe('Memory content'),
                     pin: z.boolean().optional().describe('Pin memory to prevent expiry (default: false)'),
@@ -1465,8 +1470,8 @@ export const MemoryPlugin: Plugin = async (input: PluginInput, options: PluginOp
                         }
                         await state.storage.clearPendingExpiry();
                         state.pendingExpiryToastShown = false;
-                        let msg = `## Expiry Approved\n\nDeleted ${deletedCount} expired memories.`;
-                        if (failedCount > 0) msg += ` Failed to delete ${failedCount} memories.`;
+                        let msg = `## Expiry Approved\n\nDeleted ${deletedCount} expired ${deletedCount === 1 ? 'memory' : 'memories'}.`;
+                        if (failedCount > 0) msg += ` Failed to delete ${failedCount} ${failedCount === 1 ? 'memory' : 'memories'}.`;
                         return msg;
                     }
                     catch (e) {
@@ -1489,7 +1494,7 @@ export const MemoryPlugin: Plugin = async (input: PluginInput, options: PluginOp
                         const count = pending.pendingDeletions.length;
                         await state.storage.clearPendingExpiry();
                         state.pendingExpiryToastShown = false;
-                        return `## Expiry Rejected\n\nKept ${count} memories. Pending expiry cleared.`;
+                        return `## Expiry Rejected\n\nKept ${count} ${count === 1 ? 'memory' : 'memories'}. Pending expiry cleared.`;
                     }
                     catch (e) {
                         return e instanceof Error ? e.message : 'Unknown error';

@@ -50,13 +50,7 @@ import kotlinx.coroutines.launch
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.SessionController
-import org.deveco.code.session.model.ChatItem
-import org.deveco.code.session.model.ChatRole
-import org.deveco.code.session.model.MessageGroup
 import org.deveco.code.session.model.PermissionChoice
-import org.deveco.code.session.model.groupMessages
-import org.deveco.code.session.model.isToolItemEmpty
-import org.deveco.code.session.model.isToolChildEmpty
 import org.deveco.code.session.ui.composer.SessionComposer
 import org.deveco.code.session.ui.composer.TodoDock
 import org.deveco.code.session.model.SessionViewState
@@ -111,11 +105,11 @@ internal fun SessionMarkdownTheme(project: Project, content: @Composable () -> U
     }
     // Use the IDE editor font family/size/ligatures so code blocks match the editor exactly.
     val codeTextStyle = remember(editorSchemeTick) { retrieveEditorTextStyle() }.copy(color = codeTextColor)
-    // Inline code reads as neutral text and links as blue text; the outlined/filled
+    // Inline code reads in the chip text color and links as blue text; the filled
     // chips around them are drawn from text layout geometry in
     // MarkdownChipRenderer261.kt, so the spans only carry color and font here.
     val inlineCodeSpan = SpanStyle(
-        color = textColor,
+        color = DevEcoTheme.inlineCodeChipText,
         fontFamily = codeTextStyle.fontFamily,
     )
     val linkSpan = SpanStyle(

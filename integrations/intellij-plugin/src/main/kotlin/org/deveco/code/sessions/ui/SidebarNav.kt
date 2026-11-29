@@ -18,10 +18,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import org.deveco.code.DevEcoIcons
+import org.deveco.code.DevEcoIcon
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
-import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 
 enum class ConfigTab(private val displayKey: String, val iconName: String) {
@@ -40,9 +39,8 @@ internal fun Chevron(direction: ChevronDirection, size: Dp = 16.dp) {
         ChevronDirection.DOWN -> 0f
         ChevronDirection.RIGHT -> -90f
     }
-    Icon(
-        key = DevEcoIcons.iconKey("arrow"),
-        contentDescription = null,
+    DevEcoIcon(
+        name = "arrow",
         modifier = Modifier.size(size).rotate(rotation),
     )
 }
@@ -89,9 +87,8 @@ fun CollapsibleMenu(
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        key = DevEcoIcons.iconKey(tab.iconName),
-                        contentDescription = null,
+                    DevEcoIcon(
+                        name = tab.iconName,
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(Modifier.width(8.dp))
