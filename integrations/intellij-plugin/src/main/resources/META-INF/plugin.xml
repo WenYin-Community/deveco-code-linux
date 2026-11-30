@@ -54,7 +54,6 @@
     <projectService serviceImplementation="org.deveco.code.action.DevEcoSessionActions" />
     <projectService serviceImplementation="org.deveco.code.session.SessionModelStore" />
     <projectService serviceImplementation="org.deveco.code.session.SessionViewStateStore" />
-    <projectService serviceImplementation="org.deveco.code.session.TokenUsageStore" />
     <fileEditorProvider implementation="org.deveco.code.session.editor.SessionFileEditorProvider" />
     <fileIconProvider implementation="org.deveco.code.session.editor.SessionFileIconProvider" />
     <!-- The stock ai.coding.* settings pages are registered by the DevEco Studio

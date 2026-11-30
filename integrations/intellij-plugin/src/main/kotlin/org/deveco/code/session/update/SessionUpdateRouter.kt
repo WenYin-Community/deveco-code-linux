@@ -14,6 +14,7 @@ internal class SessionUpdateRouter(
     private val isServerTurn: () -> Boolean,
     private val isStopped: () -> Boolean,
     private val finishThought: () -> Unit,
+    private val resetAnonymousUserReplay: () -> Unit,
     private val onAgentMessage: (SessionUpdate.AgentMessageChunk) -> Unit,
     private val onUserMessage: (SessionUpdate.UserMessageChunk) -> Unit,
     private val onThought: (SessionUpdate.AgentThoughtChunk) -> Unit,
@@ -126,14 +127,34 @@ internal class SessionUpdateRouter(
             finishThought()
         }
         when (update) {
-            is SessionUpdate.AgentMessageChunk -> onAgentMessage(update)
+            is SessionUpdate.AgentMessageChunk -> {
+                resetAnonymousUserReplay()
+                onAgentMessage(update)
+            }
+
             is SessionUpdate.UserMessageChunk -> onUserMessage(update)
-            is SessionUpdate.AgentThoughtChunk -> onThought(update)
-            is SessionUpdate.ToolCall -> onToolCall(update)
-            is SessionUpdate.ToolCallUpdate -> onToolCall(update)
+
+            is SessionUpdate.AgentThoughtChunk -> {
+                resetAnonymousUserReplay()
+                onThought(update)
+            }
+
+            is SessionUpdate.ToolCall -> {
+                resetAnonymousUserReplay()
+                onToolCall(update)
+            }
+
+            is SessionUpdate.ToolCallUpdate -> {
+                resetAnonymousUserReplay()
+                onToolCall(update)
+            }
+
             is SessionUpdate.CurrentModeUpdate -> applyCurrentMode(update.currentModeId.value)
+
             is SessionUpdate.AvailableCommandsUpdate -> acceptAvailableCommands(update)
+
             is SessionUpdate.UsageUpdate -> handleUsageUpdate(update.used, update.size)
+
             else -> Unit
         }
     }

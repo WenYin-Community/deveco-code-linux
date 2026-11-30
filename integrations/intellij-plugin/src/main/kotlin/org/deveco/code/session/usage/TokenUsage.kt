@@ -9,6 +9,11 @@ import org.deveco.code.session.model.configuration.SessionConfiguration
 
 @Stable
 internal class TokenUsage(private val configuration: SessionConfiguration) {
+    // Server-reported session context usage: the last UsageUpdate, or the value
+    // restored from the ACP cache / HTTP replay. Model changes deliberately keep
+    // these — they remain the session's best known numbers (exact while an
+    // in-flight turn still runs the old model) and the next UsageUpdate overwrites
+    // them, so the context ring never blanks out across a model switch.
     var usedTokens by mutableLongStateOf(0L)
         private set
     var totalTokens by mutableLongStateOf(0L)

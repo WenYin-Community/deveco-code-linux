@@ -10,7 +10,6 @@ import org.deveco.code.session.SessionControllerRegistry
 import org.deveco.code.session.SessionModelStore
 import org.deveco.code.session.SessionStorage
 import org.deveco.code.session.SessionViewStateStore
-import org.deveco.code.session.TokenUsageStore
 import org.deveco.code.session.editor.SessionEditorRegistry
 import org.deveco.code.session.editor.SessionFileEditor
 import org.deveco.code.session.editor.SessionVirtualFile
@@ -46,7 +45,6 @@ class DevEcoSessionsTest : LightPlatformTestCase() {
         super.setUp()
         val project = getProject()
         Files.deleteIfExists(PluginStateFiles.path(project, "sessions.properties"))
-        Files.deleteIfExists(PluginStateFiles.path(project, "token-usage.json"))
         Files.deleteIfExists(PluginStateFiles.globalPath("models.json"))
         (ApplicationManager.getApplication() as ComponentManagerImpl).replaceServiceInstance(
             SharedAcpBackend::class.java,
@@ -71,11 +69,6 @@ class DevEcoSessionsTest : LightPlatformTestCase() {
         (project as ComponentManagerImpl).replaceServiceInstance(
             SessionModelStore::class.java,
             SessionModelStore(project),
-            testRootDisposable,
-        )
-        (project as ComponentManagerImpl).replaceServiceInstance(
-            TokenUsageStore::class.java,
-            TokenUsageStore(project),
             testRootDisposable,
         )
         controllerRegistry = SessionControllerRegistry(project)

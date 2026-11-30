@@ -209,6 +209,7 @@ internal class SessionUpdateRouterTest {
             isServerTurn = { serverTurn },
             isStopped = { stopped },
             finishThought = { events.add("finish-thought") },
+            resetAnonymousUserReplay = {},
             onAgentMessage = {
                 events.add("agent:${(it.content as ContentBlock.Text).text}")
             },

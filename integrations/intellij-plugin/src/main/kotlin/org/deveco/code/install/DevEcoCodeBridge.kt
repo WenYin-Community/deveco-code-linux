@@ -14,6 +14,7 @@ import org.deveco.code.session.SessionStorage
 import org.deveco.code.session.editor.SessionEditorRegistry
 import org.deveco.code.session.editor.SessionFileEditor
 import org.deveco.code.session.editor.revealChatTab
+import org.deveco.code.session.model.prompt.PromptDraft
 import org.deveco.code.util.errorMessage
 import org.deveco.code.util.runInEdt
 import java.io.File
@@ -155,7 +156,8 @@ object DevEcoCodeBridge {
         }
     }
 
-    private fun blankEditor(editor: SessionFileEditor?) = editor?.takeIf { it.controller.messages.isEmpty() }
+    private fun blankEditor(editor: SessionFileEditor?) =
+        editor?.takeIf { it.controller.conversationThread.items().isEmpty() }
 
     // ----------------------------------------------------------------------------------------
     // Delivery
@@ -267,7 +269,7 @@ object DevEcoCodeBridge {
         if (controller.isTurnActive) {
             // A running turn also reads !ready (sendPrompt clears it), and onReady is consumed by
             // the load-complete hook alone — parking the prompt there would lose it.
-            controller.pendingPrompt = prompt
+            controller.chatSession.stagePromptDraft(PromptDraft.of(prompt))
             log.info("bridge: ${controller.sessionId} is mid-turn; left the prompt in the composer")
             return
         }
@@ -315,7 +317,7 @@ object DevEcoCodeBridge {
      */
     private fun handOff(controller: SessionController, prompt: String, sendNow: Boolean) {
         when {
-            !sendNow || controller.isTurnActive -> controller.pendingPrompt = prompt
+            !sendNow || controller.isTurnActive -> controller.chatSession.stagePromptDraft(PromptDraft.of(prompt))
             !controller.ready -> controller.autoSendOnReady = prompt
             else -> controller.sendPrompt(prompt)
         }
