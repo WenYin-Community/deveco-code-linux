@@ -1,5 +1,6 @@
 package org.deveco.code.session.model.prompt
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -50,5 +51,24 @@ internal class PromptTest {
         )
 
         assertFalse(prompt.requiresMaterialization)
+    }
+
+    @Test
+    fun `display text falls back to typed text without an expanded snapshot`() {
+        val typed = Prompt(parts = listOf(PromptPart.Text("fix the test")))
+
+        assertEquals("fix the test", typed.displayText)
+    }
+
+    @Test
+    fun `expanded text snapshot is presentation only and outside prompt identity`() {
+        val typed = Prompt(
+            parts = listOf(PromptPart.Text("/review app")),
+            expandedTextSnapshot = "Review the app and report findings",
+        )
+
+        assertEquals("/review app", typed.text)
+        assertEquals("Review the app and report findings", typed.displayText)
+        assertEquals(Prompt(listOf(PromptPart.Text("/review app"))), typed)
     }
 }

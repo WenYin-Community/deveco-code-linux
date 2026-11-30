@@ -4,7 +4,6 @@ import org.deveco.code.session.model.FileReference
 import org.deveco.code.session.model.conversation.ConversationInput
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.ConversationThread
-import org.deveco.code.session.model.prompt.toFileReferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -26,11 +25,25 @@ internal class PromptHistoryTest {
         conversation.append(user("user-2", "newest"))
         val history = PromptHistory(conversation)
 
-        assertEquals(listOf("newest", "oldest"), history.submittedPrompts.map { it.text })
+        assertEquals(listOf("newest", "oldest"), history.prompts.map { it.text })
         assertEquals("newest", history.navigate(-1)?.text)
         assertEquals("oldest", history.navigate(-1)?.text)
         assertEquals("newest", history.navigate(1)?.text)
         assertNull(history.navigate(1))
+    }
+
+    @Test
+    fun `hidden non-echo prompt remains recallable`() {
+        val conversation = ConversationThread("session").apply {
+            append(
+                ConversationItem.user(
+                    input = ConversationInput.text(id = "subtask", text = "/subtask do it", createdAt = 0),
+                    internalOnly = true,
+                ),
+            )
+        }
+
+        assertEquals("/subtask do it", PromptHistory(conversation).navigate(-1)?.text)
     }
 
     @Test
@@ -40,7 +53,7 @@ internal class PromptHistoryTest {
         conversation.append(user("user-2", "repeat"))
         val history = PromptHistory(conversation)
 
-        assertEquals(listOf("repeat"), history.submittedPrompts.map { it.text })
+        assertEquals(listOf("repeat"), history.prompts.map { it.text })
     }
 
     @Test
@@ -49,9 +62,9 @@ internal class PromptHistoryTest {
         repeat(51) { conversation.append(user("user-$it", "prompt-$it")) }
         val history = PromptHistory(conversation)
 
-        assertEquals(50, history.submittedPrompts.size)
-        assertEquals("prompt-50", history.submittedPrompts.first().text)
-        assertEquals("prompt-1", history.submittedPrompts.last().text)
+        assertEquals(50, history.prompts.size)
+        assertEquals("prompt-50", history.prompts.first().text)
+        assertEquals("prompt-1", history.prompts.last().text)
     }
 
     @Test
@@ -61,12 +74,11 @@ internal class PromptHistoryTest {
             text = "review @$path carefully"
             addEditorSelection(path, 1, 3, "snapshot")
         }
-        val prompt = draft.snapshot()
         val conversation = ConversationThread("session").apply {
-            append(user("user-1", prompt))
+            append(user("user-1", draft.snapshot()))
         }
 
-        val stored = PromptHistory(conversation).submittedPrompts.single()
+        val stored = PromptHistory(conversation).prompts.single()
 
         assertEquals("review  carefully", stored.text)
         assertEquals(
@@ -90,10 +102,33 @@ internal class PromptHistoryTest {
             append(user("user-1", prompt))
         }
 
-        val stored = PromptHistory(conversation).submittedPrompts.single()
+        val stored = PromptHistory(conversation).prompts.single()
+        val attachment = stored.attachmentParts.single() as PromptPart.Image
 
-        assertEquals(prompt, stored)
-        assertEquals("screen.png", (stored.attachmentParts.single() as PromptPart.Image).name)
+        assertEquals("screen.png", attachment.name)
+        assertEquals("/tmp/screen.png", attachment.path)
+        assertEquals("image/png", attachment.mimeType)
+    }
+
+    @Test
+    fun `attachments stored on the user message remain available`() {
+        val attachment = PromptPart.Image(
+            path = "/tmp/screen.png",
+            name = "screen.png",
+            mimeType = "image/png",
+        )
+        val draft = PromptDraft().apply {
+            text = "look"
+            parts += attachment
+        }
+        val conversation = ConversationThread("session").apply {
+            append(user("user-1", draft.snapshot()))
+        }
+
+        val stored = PromptHistory(conversation).prompts.single()
+
+        assertEquals("look", stored.text)
+        assertEquals(listOf(attachment), stored.attachmentParts)
     }
 
     @Test
@@ -102,9 +137,8 @@ internal class PromptHistoryTest {
         val conversation = ConversationThread("session").apply {
             append(user("user-1", prompt))
         }
-        val restored = PromptDraft().apply {
-            restore(PromptHistory(conversation).navigate(-1)!!)
-        }
+
+        val restored = PromptHistory(conversation).navigate(-1)!!
 
         assertEquals("/review\n\nuser", restored.text)
     }
@@ -121,10 +155,48 @@ internal class PromptHistoryTest {
             append(user("user-1", prompt))
         }
 
-        val stored = PromptHistory(conversation).submittedPrompts.single()
+        val stored = PromptHistory(conversation).prompts.single()
 
         assertEquals("visible", stored.text)
-        assertEquals(listOf(PromptPart.Text("visible")), stored.parts)
+    }
+
+    @Test
+    fun `history prefers the original typed text over the echoed bubble text`() {
+        val conversation = ConversationThread("session").apply {
+            append(
+                ConversationItem.user(
+                    input = ConversationInput.fromPrompt(
+                        id = "user-1",
+                        prompt = Prompt(
+                            parts = listOf(PromptPart.Text("/skill typed")),
+                            expandedTextSnapshot = "expanded template",
+                        ),
+                        createdAt = 0,
+                    ),
+                ),
+            )
+        }
+
+        assertEquals("/skill typed", PromptHistory(conversation).navigate(-1)?.text)
+    }
+
+    @Test
+    fun `display snapshot does not split adjacent history entries`() {
+        val conversation = ConversationThread("session")
+        conversation.append(
+            user(
+                "user-1",
+                Prompt(listOf(PromptPart.Text("repeat")), expandedTextSnapshot = "expanded once"),
+            ),
+        )
+        conversation.append(
+            user(
+                "user-2",
+                Prompt(listOf(PromptPart.Text("repeat")), expandedTextSnapshot = "expanded twice"),
+            ),
+        )
+
+        assertEquals(listOf("repeat"), PromptHistory(conversation).prompts.map { it.text })
     }
 
     @Test
@@ -135,13 +207,23 @@ internal class PromptHistoryTest {
 
         val history = PromptHistory(conversation)
 
-        assertEquals(1, history.submittedPrompts.size)
-        assertEquals("first\n\nsecond", history.submittedPrompts.single().text)
+        assertEquals(1, history.prompts.size)
+        assertEquals("first\n\nsecond", history.prompts.single().text)
     }
 
     private fun user(id: String, text: String, internalOnly: Boolean = false): ConversationItem.User =
         ConversationItem.user(
-            input = ConversationInput.text(id = id, text = text, createdAt = 0),
+            input = if (internalOnly) {
+                ConversationInput.fromPrompt(
+                    id = id,
+                    prompt = Prompt(
+                        listOf(PromptPart.Text(text, PromptAudience.ASSISTANT)),
+                    ),
+                    createdAt = 0,
+                )
+            } else {
+                ConversationInput.text(id = id, text = text, createdAt = 0)
+            },
             internalOnly = internalOnly,
         )
 

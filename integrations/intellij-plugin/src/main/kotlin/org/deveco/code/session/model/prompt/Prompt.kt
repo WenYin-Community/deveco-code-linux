@@ -32,20 +32,23 @@ private fun throwIfImagePreparationCancelled(isCancelled: () -> Boolean) {
     if (isCancelled()) throw CancellationException("Image preparation cancelled")
 }
 
-internal data class Prompt(val parts: List<PromptPart>) {
+internal data class Prompt(val parts: List<PromptPart>, val expandedTextSnapshot: String? = null) {
     val userVisibleParts: List<PromptPart>
         get() = parts.filterNot { part ->
             part is PromptPart.Text && part.audience == PromptAudience.ASSISTANT
         }
 
     val userVisible: Prompt
-        get() = Prompt(userVisibleParts)
+        get() = Prompt(userVisibleParts, expandedTextSnapshot)
 
     val text: String
         get() = userVisibleParts
             .filterIsInstance<PromptPart.Text>()
             .joinToString("\n\n") { it.text }
             .trim()
+
+    val displayText: String
+        get() = expandedTextSnapshot ?: text
 
     val contextParts: List<PromptPart>
         get() = userVisibleParts.filterNot { it is PromptPart.Text }
@@ -64,7 +67,18 @@ internal data class Prompt(val parts: List<PromptPart>) {
 
     val requiresMaterialization: Boolean
         get() = parts.any { it is PromptPart.Image && it.cachedBase64Content == null }
+
+    override fun equals(other: Any?): Boolean = other is Prompt && parts == other.parts
+
+    override fun hashCode(): Int = parts.hashCode()
 }
+
+internal fun Prompt.withTextAudience(audience: PromptAudience): Prompt = Prompt(
+    parts = parts.map { part ->
+        if (part is PromptPart.Text) part.copy(audience = audience) else part
+    },
+    expandedTextSnapshot = expandedTextSnapshot,
+)
 
 internal enum class PromptAudience {
     USER,
@@ -223,4 +237,27 @@ internal sealed interface PromptPart {
             }
         }
     }
+}
+
+// MIME prefixes for application/* types that are actually text and can be safely inlined.
+private val TEXT_BASED_MIME_PREFIXES = listOf(
+    "application/json",
+    "application/json5",
+    "application/xml",
+    "application/javascript",
+    "application/typescript",
+    "application/sql",
+    "application/vnd.dart",
+    "application/toml",
+)
+
+// Exact-match MIME set for formats whose IANA type isn't covered by a prefix.
+private val TEXT_BASED_MIME_EXACT = setOf("application/yaml")
+
+// @return true iff the MIME type can be losslessly decoded as text.
+internal fun isTextLikeMimeType(mimeType: String): Boolean {
+    if (mimeType.isBlank()) return false
+    if (mimeType.startsWith("text/")) return true
+    if (mimeType in TEXT_BASED_MIME_EXACT) return true
+    return TEXT_BASED_MIME_PREFIXES.any { mimeType.startsWith(it) }
 }

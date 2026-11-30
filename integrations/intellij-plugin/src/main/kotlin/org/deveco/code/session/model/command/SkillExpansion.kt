@@ -1,4 +1,4 @@
-package org.deveco.code.session.model
+package org.deveco.code.session.model.command
 
 /**
  * Kotlin port of the TUI's stateless skill-expansion reverse matcher

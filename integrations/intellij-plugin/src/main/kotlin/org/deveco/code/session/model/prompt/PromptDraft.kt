@@ -7,7 +7,13 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
+import com.intellij.openapi.diagnostic.Logger
+import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.FileReference
+import java.io.File
+
+private val promptDraftLog = Logger.getInstance(PromptDraft::class.java)
+private const val CODE_PREVIEW_THRESHOLD_LINES = 500
 
 /**
  * One complete editable prompt input. The composer is the main editor, while bridge and
@@ -38,45 +44,122 @@ internal class PromptDraft {
     val hasContent: Boolean
         get() = text.isNotBlank() || parts.isNotEmpty()
 
+    /** Resource attachments whose MIME type the backend cannot inline as text. */
+    fun unsupportedAttachmentNames(): List<String> = attachments.mapNotNull { part ->
+        if (part !is PromptPart.Resource) return@mapNotNull null
+        if (isTextLikeMimeType(part.mimeType.orEmpty())) return@mapNotNull null
+        "${part.name ?: part.uri} (${part.mimeType})"
+    }
+
+    /** Transport text: file reference contents followed by the typed body. */
+    fun transportText(): String {
+        val parts = mutableListOf<String>()
+        parts.addAll(fileReferences.mapNotNull(::readFileReferenceContent))
+        val body = text.trim()
+        if (body.isNotEmpty()) parts.add(body)
+        return parts.joinToString("\n\n")
+    }
+
+    /**
+     * Advice shown when some attachments cannot be sent as text. These are the names + MIME
+     * types the plugin knows will produce a zero-token ACP response, so callers can
+     * short-circuit instead of spending a round-trip that will fail. See
+     * debug-attachment-no-response.md for the underlying evidence (ACP stopReason=END_TURN,
+     * inputTokens=0, outputTokens=0).
+     */
+    fun unsupportedAttachmentAdvice(): String? {
+        val unsupported = unsupportedAttachmentNames()
+        if (unsupported.isEmpty()) return null
+        val listed = unsupported.joinToString(", ")
+        val textAndImageNames = attachments
+            .filter {
+                it is PromptPart.Image ||
+                    (it is PromptPart.Resource && isTextLikeMimeType(it.mimeType.orEmpty()))
+            }
+            .joinToString(", ") { it.promptName().orEmpty() }
+        return if (textAndImageNames.isNotEmpty()) {
+            MyMessageBundle.message("session.error.attachmentUnsupportedPartial", listed, textAndImageNames)
+        } else {
+            MyMessageBundle.message("session.error.attachmentUnsupported", listed)
+        }
+    }
+
     fun addText(value: String) {
         text = value
     }
 
+    fun addContextPart(part: PromptPart) {
+        mergeContextPart(part)
+    }
+
+    private fun mergeContextPart(part: PromptPart): PromptPart? {
+        if (part is PromptPart.Text) return null
+        val index = parts.indexOfFirst { sameContextSlot(it, part) }
+        if (index < 0) {
+            parts += part
+            return part
+        }
+        val existing = parts[index]
+        if (contextSlotPriority(part) > contextSlotPriority(existing)) {
+            parts[index] = part
+            return part
+        }
+        return existing
+    }
+
     fun addFileMention(reference: FileReference) {
         val range = reference.takeIf { it.hasLineRange }?.let { it.startLine..it.endLine }
-        parts += PromptPart.ResourceLink(
-            uri = pathToPromptUri(reference.path, range),
-            name = reference.fileName,
+        addContextPart(
+            PromptPart.ResourceLink(
+                uri = pathToPromptUri(reference.path, range),
+                name = reference.fileName,
+            ),
         )
     }
 
     fun addFileMention(path: String) {
-        parts += PromptPart.ResourceLink(
-            uri = pathToPromptUri(path),
-            name = promptFileName(path),
+        addContextPart(
+            PromptPart.ResourceLink(
+                uri = pathToPromptUri(path),
+                name = promptFileName(path),
+            ),
         )
     }
 
     fun addEditorSelection(path: String, startLine: Int, endLine: Int, selectedText: String) {
         require(selectedText.isNotEmpty()) { "Editor selection snapshot cannot be empty" }
         require(startLine > 0 && endLine >= startLine) { "Editor selection line range is invalid" }
-        parts += PromptPart.Resource.Text(
-            uri = pathToPromptUri(path, startLine..endLine),
-            text = selectedText,
-            name = promptFileName(path),
+        addContextPart(
+            PromptPart.Resource.Text(
+                uri = pathToPromptUri(path, startLine..endLine),
+                text = selectedText,
+                name = promptFileName(path),
+            ),
         )
     }
 
     fun addImageAttachment(path: String, name: String, mimeType: String): PromptPart.Image {
         val image = PromptPart.Image(path, name, mimeType)
-        parts += image
-        return image
+        return mergeContextPart(image) as? PromptPart.Image ?: image
     }
 
     fun addFileAttachment(path: String, name: String) {
-        parts += PromptPart.ResourceLink(
-            uri = pathToPromptUri(path),
-            name = name,
+        addContextPart(
+            PromptPart.ResourceLink(
+                uri = pathToPromptUri(path),
+                name = name,
+            ),
+        )
+    }
+
+    fun addFileBlob(path: String, name: String, mimeType: String, base64Content: String) {
+        addContextPart(
+            PromptPart.Resource.Blob(
+                uri = pathToPromptUri(path),
+                name = name,
+                mimeType = mimeType,
+                base64Content = base64Content,
+            ),
         )
     }
 
@@ -130,13 +213,26 @@ internal class PromptDraft {
         clearContext()
     }
 
-    fun snapshot(referencePaths: Collection<String> = fileReferences.map { it.path }): Prompt = Prompt(
+    /** Combines typed text and context parts from two drafts without mutating either. */
+    fun mergedWith(other: PromptDraft): PromptDraft = PromptDraft().apply {
+        text = listOf(this@PromptDraft.text.trim(), other.text.trim())
+            .filter { it.isNotEmpty() }
+            .joinToString("\n\n")
+        parts.addAll(this@PromptDraft.parts)
+        parts.addAll(other.parts)
+    }
+
+    fun snapshot(
+        referencePaths: Collection<String> = fileReferences.map { it.path },
+        expandedTextSnapshot: String? = null,
+    ): Prompt = Prompt(
         buildList {
             // Composer text is canonicalized ahead of context; interleaved positions are unsupported.
             val cleanText = stripAtPathRefs(text, referencePaths)
             if (cleanText.isNotEmpty()) add(PromptPart.Text(cleanText))
             addAll(parts)
         },
+        expandedTextSnapshot,
     )
 
     fun restore(prompt: Prompt) {
@@ -144,7 +240,7 @@ internal class PromptDraft {
         val visiblePrompt = prompt.userVisible
         text = visiblePrompt.text
         parts.clear()
-        parts.addAll(visiblePrompt.contextParts)
+        visiblePrompt.contextParts.forEach { mergeContextPart(it) }
         attachmentThumbnails.clear()
     }
 
@@ -182,6 +278,81 @@ internal class PromptDraft {
             .takeIf { promptLineRange(part.uri) == null }
 
         is PromptPart.ResourceLink, is PromptPart.Text -> null
+    }
+
+    private fun sameContextSlot(a: PromptPart, b: PromptPart): Boolean = when {
+        a is PromptPart.Image && b is PromptPart.Image ->
+            if (a.path != null || b.path != null) {
+                a.path == b.path
+            } else {
+                a.name == b.name && a.mimeType == b.mimeType
+            }
+
+        a is PromptPart.Resource && b is PromptPart.Resource ->
+            promptUriToPath(a.uri) == promptUriToPath(b.uri) &&
+                promptLineRange(a.uri) == promptLineRange(b.uri)
+
+        a is PromptPart.ResourceLink && b is PromptPart.ResourceLink ->
+            promptUriToPath(a.uri) == promptUriToPath(b.uri) &&
+                promptLineRange(a.uri) == promptLineRange(b.uri)
+
+        a is PromptPart.Resource && b is PromptPart.ResourceLink ->
+            promptUriToPath(a.uri) == promptUriToPath(b.uri) &&
+                promptLineRange(a.uri) == promptLineRange(b.uri)
+
+        a is PromptPart.ResourceLink && b is PromptPart.Resource ->
+            promptUriToPath(a.uri) == promptUriToPath(b.uri) &&
+                promptLineRange(a.uri) == promptLineRange(b.uri)
+
+        else -> false
+    }
+
+    private fun contextSlotPriority(part: PromptPart): Int = when (part) {
+        is PromptPart.Resource.Text -> 3
+        is PromptPart.Resource.Blob -> 2
+        is PromptPart.ResourceLink -> 1
+        is PromptPart.Image -> 0
+        is PromptPart.Text -> 0
+    }
+
+    private fun readFileReferenceContent(fileRef: FileReference): String? {
+        if (!fileRef.hasLineRange) return "@${fileRef.path}"
+        return try {
+            val file = File(fileRef.path)
+            if (!file.exists() || !file.isFile) return null
+            val lines = file.readLines()
+            if (lines.isEmpty()) return null
+            val startIdx = (fileRef.startLine - 1).coerceIn(0, lines.size - 1)
+            val endIdx = (fileRef.endLine - 1).coerceIn(startIdx, lines.size - 1)
+            val selectedLines = lines.subList(startIdx, endIdx + 1)
+            val totalLines = selectedLines.size
+            if (totalLines <= CODE_PREVIEW_THRESHOLD_LINES) {
+                val lineNumbers = (fileRef.startLine..fileRef.endLine).toList()
+                val formatted = selectedLines.zip(lineNumbers).joinToString("\n") { (line, num) ->
+                    "%4d | %s".format(num, line)
+                }
+                "```file:${fileRef.path} lines:${fileRef.startLine}-${fileRef.endLine}\n$formatted\n```"
+            } else {
+                "```file:${fileRef.path} lines:${fileRef.startLine}-${fileRef.endLine} ($totalLines lines)\n```"
+            }
+        } catch (error: Exception) {
+            promptDraftLog.warn(
+                "Failed to read file reference: ${fileRef.path.substringAfterLast('/')}",
+                error,
+            )
+            null
+        }
+    }
+
+    companion object {
+        fun of(text: String): PromptDraft = PromptDraft().apply { this.text = text }
+
+        /** Snapshots a typed body plus context parts into a sendable prompt. */
+        fun promptOf(text: String, parts: List<PromptPart>, expandedTextSnapshot: String?): Prompt =
+            PromptDraft().apply {
+                this.text = text
+                this.parts.addAll(parts)
+            }.snapshot(expandedTextSnapshot = expandedTextSnapshot)
     }
 }
 

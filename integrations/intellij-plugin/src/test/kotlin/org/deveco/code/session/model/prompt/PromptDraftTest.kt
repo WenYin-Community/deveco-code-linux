@@ -142,4 +142,113 @@ internal class PromptDraftTest {
         assertTrue(prompt.attachmentParts.first() is PromptPart.Image)
         assertTrue(prompt.attachmentParts.last() is PromptPart.Resource.Text)
     }
+
+    @Test
+    fun `same file with distinct ranges remains two context parts`() {
+        val draft = PromptDraft().apply {
+            addFileReference(FileReference("/tmp/Main.kt", 1, 5, "first"))
+            addFileReference(FileReference("/tmp/Main.kt", 10, 20, "second"))
+        }
+
+        assertEquals(
+            listOf(1..5, 10..20),
+            draft.parts
+                .filterIsInstance<PromptPart.Resource.Text>()
+                .map { promptLineRange(it.uri) },
+        )
+        assertEquals(
+            listOf("first", "second"),
+            draft.parts.filterIsInstance<PromptPart.Resource.Text>().map { it.text },
+        )
+    }
+
+    @Test
+    fun `selected text replaces a plain link for the same range`() {
+        val draft = PromptDraft().apply {
+            addFileMention(FileReference("/tmp/Main.kt", 1, 5))
+            addFileReference(FileReference("/tmp/Main.kt", 1, 5, "selected"))
+        }
+
+        val part = draft.parts.single() as PromptPart.Resource.Text
+        assertEquals("selected", part.text)
+        assertEquals(1..5, promptLineRange(part.uri))
+    }
+
+    @Test
+    fun `same slot upgrades link to blob then to text`() {
+        val draft = PromptDraft().apply {
+            addFileAttachment("/tmp/notes.txt", "notes.txt")
+            addFileBlob("/tmp/notes.txt", "notes.txt", "text/plain", "bm90ZXM=")
+        }
+
+        assertTrue(draft.parts.single() is PromptPart.Resource.Blob)
+
+        draft.addContextPart(
+            PromptPart.Resource.Text(
+                uri = pathToPromptUri("/tmp/notes.txt"),
+                text = "selected notes",
+                name = "notes.txt",
+            ),
+        )
+
+        assertEquals("selected notes", (draft.parts.single() as PromptPart.Resource.Text).text)
+    }
+
+    @Test
+    fun `same slot never downgrades text`() {
+        val draft = PromptDraft().apply {
+            addContextPart(
+                PromptPart.Resource.Text(
+                    uri = pathToPromptUri("/tmp/notes.txt"),
+                    text = "selected notes",
+                    name = "notes.txt",
+                ),
+            )
+            addFileBlob("/tmp/notes.txt", "notes.txt", "text/plain", "bm90ZXM=")
+            addFileAttachment("/tmp/notes.txt", "notes.txt")
+        }
+
+        assertEquals("selected notes", (draft.parts.single() as PromptPart.Resource.Text).text)
+    }
+
+    @Test
+    fun `restore normalizes duplicate slots by priority`() {
+        val uri = pathToPromptUri("/tmp/notes.txt")
+        val draft = PromptDraft()
+
+        draft.restore(
+            Prompt(
+                listOf(
+                    PromptPart.ResourceLink(uri, "notes.txt"),
+                    PromptPart.Resource.Blob(uri, "notes.txt", "text/plain", "bm90ZXM="),
+                    PromptPart.Resource.Text(uri, "first selection", "notes.txt"),
+                    PromptPart.Resource.Text(uri, "second selection", "notes.txt"),
+                ),
+            ),
+        )
+
+        val restored = draft.parts.single() as PromptPart.Resource.Text
+        assertEquals("first selection", restored.text)
+    }
+
+    @Test
+    fun `duplicate image attachment returns the canonical draft image`() {
+        val draft = PromptDraft()
+        val first = draft.addImageAttachment("/tmp/icon.png", "icon.png", "image/png")
+        val second = draft.addImageAttachment("/tmp/icon.png", "icon-copy.png", "image/png")
+
+        assertTrue(first === second)
+        assertTrue(draft.parts.single() === first)
+    }
+
+    @Test
+    fun `unsupported attachment names list only non-text resources`() {
+        val draft = PromptDraft()
+        draft.addText("hello")
+        draft.addFileBlob("/tmp/a.txt", "a.txt", "text/plain", "aGk=")
+        draft.addFileBlob("/tmp/b.bin", "b.bin", "application/octet-stream", "AA==")
+        draft.addImageAttachment("/tmp/c.png", "c.png", "image/png")
+
+        assertEquals(listOf("b.bin (application/octet-stream)"), draft.unsupportedAttachmentNames())
+    }
 }

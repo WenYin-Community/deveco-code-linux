@@ -1,4 +1,4 @@
-package org.deveco.code.session.model
+package org.deveco.code.session.model.command
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
