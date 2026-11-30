@@ -4,9 +4,16 @@ import com.agentclientprotocol.annotations.UnstableApi
 import com.agentclientprotocol.model.SessionInfo
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
-import org.deveco.code.session.model.AttachmentItem
 import org.deveco.code.session.model.FileReference
+import org.deveco.code.session.model.prompt.PromptPart
+import org.deveco.code.session.model.prompt.pathToPromptUri
+import org.deveco.code.session.model.prompt.promptMimeType
+import org.deveco.code.session.model.prompt.promptName
+import org.deveco.code.session.model.prompt.promptPath
+import org.deveco.code.session.model.prompt.promptUriToPath
 import org.deveco.code.util.PluginStateFiles
+import java.io.File
+import java.util.Base64
 
 private val log = Logger.getInstance("SessionStorage")
 
@@ -30,12 +37,24 @@ object SessionStorage {
     private const val FILE_REFS_KEY = "deveco.sessions.filerefs"
     private const val ORIG_TEXT_KEY = "deveco.sessions.origtext"
     private const val BACKEND_MSG_COUNT_KEY = "deveco.sessions.backendmsgcount"
-    private const val PROMPT_HISTORY_KEY = "deveco.sessions.prompthistory"
     private const val INTERRUPTED_KEY = "deveco.sessions.interrupted"
     private const val ITEM_SEP = "\n"
     private const val FIELD_SEP = "\t"
     private const val STATE_FILE = "sessions.properties"
     private const val DURATION_FILE = "durations.properties"
+
+    /**
+     * Legacy conversations are the only ones allowed to have plugin-side prompt
+     * decorations. Any previously written key opts the session into that adapter;
+     * new sessions never create these keys.
+     */
+    fun isLegacyConversation(project: Project, sessionId: String): Boolean = listOf(
+        ATTACHMENTS_KEY,
+        FILE_REFS_KEY,
+        ORIG_TEXT_KEY,
+        BACKEND_MSG_COUNT_KEY,
+        INTERRUPTED_KEY,
+    ).any { key -> value(project, "$key.$sessionId") != null }
 
     fun lastActiveSessionId(project: Project): String? = value(project, LAST_ACTIVE_KEY)?.takeIf { it.isNotBlank() }
 
@@ -227,33 +246,33 @@ object SessionStorage {
     }
 
     /**
-     * Saves attachments for a session, keyed by USER message index (0-based).
+     * Legacy ordinal-keyed attachment persistence. Values are converted back into
+     * PromptPart.Image / PromptPart.Resource before entering conversation state.
      * Each attachment is stored as a line: index|name|path|mimeType|isImage
      */
-    internal fun saveAttachments(
-        project: Project,
-        sessionId: String,
-        attachmentsByIndex: Map<Int, List<AttachmentItem>>,
-    ) {
+    internal fun saveAttachments(project: Project, sessionId: String, attachmentsByIndex: Map<Int, List<PromptPart>>) {
         if (attachmentsByIndex.isEmpty()) {
             putValue(project, "$ATTACHMENTS_KEY.$sessionId", null)
             return
         }
         val lines = mutableListOf<String>()
         for ((idx, items) in attachmentsByIndex) {
-            for (item in items) {
-                val safeName = item.name.replace("%", "%25").replace("|", "%7C")
-                val safePath = item.path.replace("%", "%25").replace("|", "%7C")
-                lines.add("$idx|$safeName|$safePath|${item.mimeType}|${item.isImage}")
+            for (part in items) {
+                val name = part.promptName() ?: continue
+                val path = part.promptPath() ?: continue
+                val mimeType = part.promptMimeType().orEmpty()
+                val safeName = name.replace("%", "%25").replace("|", "%7C")
+                val safePath = path.replace("%", "%25").replace("|", "%7C")
+                lines.add("$idx|$safeName|$safePath|$mimeType|${part is PromptPart.Image}")
             }
         }
         putValue(project, "$ATTACHMENTS_KEY.$sessionId", lines.joinToString("\n"))
     }
 
-    internal fun loadAttachmentsByIndex(project: Project, sessionId: String): Map<Int, List<AttachmentItem>> {
+    internal fun loadAttachmentsByIndex(project: Project, sessionId: String): Map<Int, List<PromptPart>> {
         val raw = value(project, "$ATTACHMENTS_KEY.$sessionId").orEmpty()
         if (raw.isBlank()) return emptyMap()
-        val result = mutableMapOf<Int, MutableList<AttachmentItem>>()
+        val result = mutableMapOf<Int, MutableList<PromptPart>>()
         for (line in raw.split("\n").filter { it.isNotBlank() }) {
             val parts = line.split("|")
             if (parts.size < 5) continue
@@ -264,7 +283,23 @@ object SessionStorage {
             val isImage = parts[4].toBoolean()
             result.getOrPut(idx) {
                 mutableListOf()
-            }.add(AttachmentItem(name = name, path = path, mimeType = mimeType, isImage = isImage))
+            }.add(
+                if (isImage) {
+                    PromptPart.Image(path = path, name = name, mimeType = mimeType)
+                } else {
+                    val bytes = runCatching { File(path).readBytes() }.getOrNull()
+                    if (bytes == null) {
+                        PromptPart.ResourceLink(uri = pathToPromptUri(path), name = name)
+                    } else {
+                        PromptPart.Resource.Blob(
+                            uri = pathToPromptUri(path),
+                            name = name,
+                            mimeType = mimeType.ifBlank { "application/octet-stream" },
+                            base64Content = Base64.getEncoder().encodeToString(bytes),
+                        )
+                    }
+                },
+            )
         }
         return result.mapValues { it.value.toList() }.toMap()
     }
@@ -274,8 +309,10 @@ object SessionStorage {
     }
 
     /**
-     * Saves file references for a session, keyed by USER message index (0-based).
-     * Each file reference is stored as a line: index|path|startLine|endLine
+     * Ordinal decoration adapter used to reconstruct typed prompt context for replayed
+     * user messages. Each file reference is stored as:
+     * index|path|startLine|endLine|base64(selectedText)
+     * The final field is omitted when no selected-text snapshot exists.
      */
     internal fun saveFileRefs(project: Project, sessionId: String, fileRefsByIndex: Map<Int, List<FileReference>>) {
         if (fileRefsByIndex.isEmpty()) {
@@ -286,7 +323,10 @@ object SessionStorage {
         for ((idx, refs) in fileRefsByIndex) {
             for (ref in refs) {
                 val safePath = ref.path.replace("%", "%25").replace("|", "%7C")
-                lines.add("$idx|$safePath|${ref.startLine}|${ref.endLine}")
+                val selectedText = ref.selectedText
+                    ?.let { Base64.getEncoder().encodeToString(it.toByteArray()) }
+                val base = "$idx|$safePath|${ref.startLine}|${ref.endLine}"
+                lines.add(if (selectedText == null) base else "$base|$selectedText")
             }
         }
         putValue(project, "$FILE_REFS_KEY.$sessionId", lines.joinToString("\n"))
@@ -297,15 +337,25 @@ object SessionStorage {
         if (raw.isBlank()) return emptyMap()
         val result = mutableMapOf<Int, MutableList<FileReference>>()
         for (line in raw.split("\n").filter { it.isNotBlank() }) {
-            val parts = line.split("|")
+            val parts = line.split("|", limit = 5)
             if (parts.size < 4) continue
             val idx = parts[0].toIntOrNull() ?: continue
             val path = parts[1].replace("%7C", "|").replace("%25", "%")
             val startLine = parts[2].toIntOrNull() ?: 0
             val endLine = parts[3].toIntOrNull() ?: 0
+            val selectedText = parts.getOrNull(4)
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { runCatching { String(Base64.getDecoder().decode(it)) }.getOrNull() }
             result.getOrPut(idx) {
                 mutableListOf()
-            }.add(FileReference(path = path, startLine = startLine, endLine = endLine))
+            }.add(
+                FileReference(
+                    path = path,
+                    startLine = startLine,
+                    endLine = endLine,
+                    selectedText = selectedText,
+                ),
+            )
         }
         return result.mapValues { it.value.toList() }.toMap()
     }
@@ -349,6 +399,58 @@ object SessionStorage {
     }
 
     /**
+     * Legacy-only prompt decoration adapter. New sessions keep the prompt itself in ACP and
+     * never write these ordinal-keyed keys.
+     */
+    internal fun persistPromptArtifacts(
+        project: Project,
+        sessionId: String,
+        userMsgIndex: Int,
+        originalText: String,
+        promptText: String,
+        attachments: List<PromptPart>,
+        fileReferences: List<FileReference>,
+        replayableSlashText: Boolean,
+    ) {
+        if (!isLegacyConversation(project, sessionId)) return
+        val needOriginalText = originalText != promptText ||
+            attachments.isNotEmpty() ||
+            fileReferences.isNotEmpty() ||
+            replayableSlashText
+        if (attachments.isNotEmpty() || needOriginalText) {
+            val mergedAttachments = loadAttachmentsByIndex(project, sessionId).toMutableMap()
+            if (attachments.isNotEmpty()) mergedAttachments[userMsgIndex] = attachments
+            saveAttachments(project, sessionId, mergedAttachments)
+        }
+        if (fileReferences.isNotEmpty() || needOriginalText) {
+            val mergedRefs = loadFileRefsByIndex(project, sessionId).toMutableMap()
+            if (fileReferences.isNotEmpty()) mergedRefs[userMsgIndex] = fileReferences
+            saveFileRefs(project, sessionId, mergedRefs)
+        }
+        if (needOriginalText) {
+            val mergedTexts = loadOriginalTexts(project, sessionId).toMutableMap()
+            mergedTexts[userMsgIndex] = originalText
+            saveOriginalTexts(project, sessionId, mergedTexts)
+        }
+    }
+
+    internal fun discardPromptArtifacts(project: Project, sessionId: String, userMsgIndex: Int) {
+        if (!isLegacyConversation(project, sessionId)) return
+        val attachmentsByIndex = loadAttachmentsByIndex(project, sessionId).toMutableMap()
+        if (attachmentsByIndex.remove(userMsgIndex) != null) {
+            saveAttachments(project, sessionId, attachmentsByIndex)
+        }
+        val fileRefsByIndex = loadFileRefsByIndex(project, sessionId).toMutableMap()
+        if (fileRefsByIndex.remove(userMsgIndex) != null) {
+            saveFileRefs(project, sessionId, fileRefsByIndex)
+        }
+        val originalTexts = loadOriginalTexts(project, sessionId).toMutableMap()
+        if (originalTexts.remove(userMsgIndex) != null) {
+            saveOriginalTexts(project, sessionId, originalTexts)
+        }
+    }
+
+    /**
      * Persistent counter for user messages actually sent to the backend.
      * Used as the save key for fileRefs/attachments/origTexts so it matches
      * the replay index (which only counts backend-replayed messages, not
@@ -361,61 +463,12 @@ object SessionStorage {
         putValue(project, "$BACKEND_MSG_COUNT_KEY.$sessionId", count.toString())
     }
 
-    /**
-     * Saves prompt history entries so Up/Down navigation survives IDE restart.
-     * Each entry is a line: text<TAB>attachments<TAB>fileReferences
-     * Attachments joined by ";;", fields by "|"; file references likewise.
-     * Text/paths escape backslash, newline, pipe, tab to avoid delimiter collision.
-     */
-    internal fun savePromptHistory(project: Project, sessionId: String, history: List<PromptHistoryEntry>) {
-        if (history.isEmpty()) {
-            putValue(project, "$PROMPT_HISTORY_KEY.$sessionId", null)
-            return
+    internal fun legacyUserMsgIndex(project: Project, sessionId: String, skipsReplayIndex: Boolean): Int? =
+        if (isLegacyConversation(project, sessionId)) {
+            getBackendUserMsgCount(project, sessionId).takeUnless { skipsReplayIndex }
+        } else {
+            null
         }
-        val lines = history.map { entry ->
-            val text = escapeDelimiters(entry.text)
-            val atts = entry.attachments.joinToString(";;") { a ->
-                listOf(a.name, a.path, a.mimeType, a.isImage.toString()).joinToString("|") { escapeDelimiters(it) }
-            }
-            val refs = entry.fileReferences.joinToString(";;") { r ->
-                listOf(r.path, r.startLine.toString(), r.endLine.toString()).joinToString("|") { escapeDelimiters(it) }
-            }
-            "$text\t$atts\t$refs"
-        }
-        putValue(project, "$PROMPT_HISTORY_KEY.$sessionId", lines.joinToString("\n"))
-    }
-
-    internal fun loadPromptHistory(project: Project, sessionId: String): List<PromptHistoryEntry> {
-        val raw = value(project, "$PROMPT_HISTORY_KEY.$sessionId").orEmpty()
-        if (raw.isBlank()) return emptyList()
-        val result = mutableListOf<PromptHistoryEntry>()
-        for (line in raw.split("\n").filter { it.isNotBlank() }) {
-            val parts = line.split("\t")
-            if (parts.size < 3) continue
-            val text = unescapeDelimiters(parts[0])
-            val attachments = parts[1].split(";;").filter { it.isNotBlank() }.mapNotNull { att ->
-                val f = att.split("|")
-                if (f.size < 4) return@mapNotNull null
-                AttachmentItem(
-                    name = unescapeDelimiters(f[0]),
-                    path = unescapeDelimiters(f[1]),
-                    mimeType = unescapeDelimiters(f[2]),
-                    isImage = f[3].toBoolean(),
-                )
-            }
-            val fileRefs = parts[2].split(";;").filter { it.isNotBlank() }.mapNotNull { ref ->
-                val f = ref.split("|")
-                if (f.size < 3) return@mapNotNull null
-                FileReference(
-                    path = unescapeDelimiters(f[0]),
-                    startLine = f[1].toIntOrNull() ?: 0,
-                    endLine = f[2].toIntOrNull() ?: 0,
-                )
-            }
-            result.add(PromptHistoryEntry(text, attachments, fileRefs))
-        }
-        return result
-    }
 
     internal fun loadInterruptedIndices(project: Project, sessionId: String): Set<Int> {
         val raw = value(project, "$INTERRUPTED_KEY.$sessionId").orEmpty()
@@ -431,6 +484,20 @@ object SessionStorage {
         }
     }
 
+    internal fun markInterrupted(project: Project, sessionId: String, index: Int) {
+        val existing = loadInterruptedIndices(project, sessionId)
+        if (index !in existing) {
+            saveInterruptedIndices(project, sessionId, existing + index)
+        }
+    }
+
+    internal fun clearInterrupted(project: Project, sessionId: String, index: Int) {
+        val existing = loadInterruptedIndices(project, sessionId)
+        if (index in existing) {
+            saveInterruptedIndices(project, sessionId, existing - index)
+        }
+    }
+
     fun deleteLocalSession(project: Project, sessionId: String) {
         unarchive(project, sessionId)
         removeFavorite(project, sessionId)
@@ -442,7 +509,6 @@ object SessionStorage {
         removeOriginalTexts(project, sessionId)
         putValue(project, "$INTERRUPTED_KEY.$sessionId", null)
         putValue(project, "$BACKEND_MSG_COUNT_KEY.$sessionId", null)
-        runCatching { project.getService(TokenUsageStore::class.java)?.clearUsage(sessionId) }
         runCatching { project.getService(SessionModelStore::class.java)?.removeSession(sessionId) }
         runCatching { project.getService(SessionViewStateStore::class.java)?.remove(sessionId) }
     }
@@ -514,49 +580,6 @@ object SessionStorage {
     // Escape text for pipe/tab-delimited storage: backslash first, then newline.
     // Prevents literal \n in user text from being confused with escaped newlines.
     private fun escapeText(s: String): String = s.replace("\\", "\\\\").replace("\n", "\\n")
-
-    // Escape for prompt-history pipe/tab-delimited storage: backslash, newline, pipe, tab.
-    private fun escapeDelimiters(s: String): String =
-        s.replace("\\", "\\\\").replace("\n", "\\n").replace("|", "\\p").replace("\t", "\\t")
-
-    private fun unescapeDelimiters(s: String): String {
-        val sb = StringBuilder(s.length)
-        var i = 0
-        while (i < s.length) {
-            if (s[i] == '\\' && i + 1 < s.length) {
-                when (s[i + 1]) {
-                    '\\' -> {
-                        sb.append('\\')
-                        i += 2
-                    }
-
-                    'n' -> {
-                        sb.append('\n')
-                        i += 2
-                    }
-
-                    'p' -> {
-                        sb.append('|')
-                        i += 2
-                    }
-
-                    't' -> {
-                        sb.append('\t')
-                        i += 2
-                    }
-
-                    else -> {
-                        sb.append(s[i])
-                        i++
-                    }
-                }
-            } else {
-                sb.append(s[i])
-                i++
-            }
-        }
-        return sb.toString()
-    }
 
     private fun unescapeText(s: String): String {
         val sb = StringBuilder(s.length)

@@ -61,6 +61,8 @@ internal class SessionModelStore(private val project: Project) {
 
     @Volatile private var catalogEverFed: Boolean = false
 
+    private val selectedModelIds = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     @Volatile private var customModelRegistry: CustomModelRegistry =
         PluginStateFiles.readJsonGlobal("custom-models.json", CustomModelRegistry::class.java) ?: CustomModelRegistry()
 
@@ -92,6 +94,7 @@ internal class SessionModelStore(private val project: Project) {
     }
 
     fun removeSession(sessionId: String) {
+        selectedModelIds.remove(sessionId)
         synchronized(stateLock) {
             if (sessionId !in state.manuallySelected) return
             val newSelected = state.manuallySelected.filterNot { it == sessionId }.toMutableList()
@@ -157,6 +160,16 @@ internal class SessionModelStore(private val project: Project) {
     }
 
     fun wasManuallySelected(sessionId: String): Boolean = sessionId in state.manuallySelected
+
+    fun selectedModelId(sessionId: String): String? = selectedModelIds[sessionId]
+
+    fun setSelectedModelId(sessionId: String, modelId: String?) {
+        if (modelId == null) {
+            selectedModelIds.remove(sessionId)
+        } else {
+            selectedModelIds[sessionId] = modelId
+        }
+    }
 
     fun markManuallySelected(sessionId: String) {
         synchronized(stateLock) {

@@ -5,7 +5,6 @@ import java.util.concurrent.ConcurrentHashMap
 
 internal class SessionViewStateStore {
     private val states = ConcurrentHashMap<String, SessionViewState>()
-    private val promptHistories = ConcurrentHashMap<String, List<PromptHistoryEntry>>()
 
     fun get(sessionId: String): SessionViewState? = states[sessionId]
 
@@ -23,12 +22,5 @@ internal class SessionViewStateStore {
 
     fun remove(sessionId: String) {
         states.remove(sessionId)
-        promptHistories.remove(sessionId)
-    }
-
-    fun getPromptHistory(sessionId: String): List<PromptHistoryEntry>? = promptHistories[sessionId]
-
-    fun savePromptHistory(sessionId: String, history: List<PromptHistoryEntry>) {
-        promptHistories[sessionId] = history
     }
 }
