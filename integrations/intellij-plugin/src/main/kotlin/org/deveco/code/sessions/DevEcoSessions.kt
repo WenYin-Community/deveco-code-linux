@@ -57,6 +57,7 @@ import com.intellij.openapi.fileEditor.FileEditorManagerEvent
 import com.intellij.openapi.fileEditor.FileEditorManagerListener
 import com.intellij.openapi.fileEditor.impl.FileEditorManagerImpl
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.Messages
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.deveco.code.session.SessionStorage
@@ -374,6 +375,99 @@ private fun AuthenticatedDevEcoSessions(project: Project) {
                         onRefresh()
                     }
                 },
+                onBatchArchive = { infos ->
+                    // Single-session archive is UI-gated to non-running, non-new
+                    // sessions; batch archive keeps that contract by skipping both.
+                    val newIds = SessionStorage.newSessionIds(project)
+                    val archivable = infos.filter { it.sessionId.value !in runningIds && it.sessionId.value !in newIds }
+                    val skipped = infos.size - archivable.size
+                    if (archivable.isEmpty()) {
+                        Messages.showInfoMessage(
+                            project,
+                            MyMessageBundle.message("session.batch.archive.noneArchivable"),
+                            MyMessageBundle.message("session.menu.archive"),
+                        )
+                    } else {
+                        // Design: cancel on the left, primary archive action on the right.
+                        val confirmed = Messages.showDialog(
+                            project,
+                            MyMessageBundle.message("session.batch.archive.confirm"),
+                            MyMessageBundle.message("session.batch.archive.title", archivable.size),
+                            arrayOf(
+                                MyMessageBundle.message("session.batch.cancel"),
+                                MyMessageBundle.message("session.menu.archive"),
+                            ),
+                            1,
+                            Messages.getInformationIcon(),
+                        ) == 1
+                        if (confirmed) {
+                            val ids = archivable.map { it.sessionId.value }.toSet()
+                            if (actions.lastJumpSessionId in ids) actions.lastJumpSessionId = null
+                            state = state.copy(busy = true, error = null)
+                            // Batch storage writes stay off the click thread: one read
+                            // and one write per properties file for the whole selection.
+                            ApplicationManager.getApplication().executeOnPooledThread {
+                                SessionStorage.markReadBatch(project, ids)
+                                SessionStorage.markInteractedBatch(project, ids)
+                                SessionStorage.archiveBatch(project, archivable)
+                                // Same optimistic contract as single-session archive: hide
+                                // locally as soon as storage is durable, then let server
+                                // persistence run fire-and-forget.
+                                project.runInEdt {
+                                    val mgr = FileEditorManager.getInstance(project)
+                                    mgr.openFiles.filterIsInstance<SessionVirtualFile>()
+                                        .filter { it.sessionId in ids }
+                                        .forEach { mgr.closeFile(it) }
+                                    val registry = SessionControllerRegistry.getInstance(project)
+                                    ids.forEach { registry.evict(it) }
+                                    val remaining = state.sessions.filter { it.info.sessionId.value !in ids }
+                                    state = state.copy(
+                                        sessions = remaining,
+                                        status = MyMessageBundle.message("toolwindow.deveco.status.connected", remaining.size),
+                                        busy = false,
+                                    )
+                                    if (skipped > 0) {
+                                        Messages.showInfoMessage(
+                                            project,
+                                            MyMessageBundle.message("session.batch.archive.skipped", skipped),
+                                            MyMessageBundle.message("session.menu.archive"),
+                                        )
+                                    }
+                                }
+                                for (session in archivable) {
+                                    try {
+                                        service.archiveSession(session.sessionId.value)
+                                    } catch (e: Exception) {
+                                        log.warn("Server-side archive failed for ${session.sessionId.value}", e)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                onBatchDelete = { infos ->
+                    // Design: destructive action on the left, primary cancel on the
+                    // right so an accidental Enter does not delete conversations.
+                    val confirmed = Messages.showDialog(
+                        project,
+                        MyMessageBundle.message("session.batch.delete.confirm"),
+                        MyMessageBundle.message("session.batch.delete.title", infos.size),
+                        arrayOf(
+                            MyMessageBundle.message("session.menu.delete"),
+                            MyMessageBundle.message("session.batch.cancel"),
+                        ),
+                        1,
+                        Messages.getErrorIcon(),
+                    ) == 0
+                    if (confirmed) {
+                        ops.deleteSessions(
+                            infos.map { it.sessionId.value },
+                            runningIds,
+                            onStateChange = onStateChange,
+                            onRefresh = onRefresh,
+                        )
+                    }
+                },
             ),
             modifier = Modifier.weight(1f),
         )
@@ -574,6 +668,73 @@ internal class SessionOps(
                 } else {
                     project.runInEdt { reportFailure("toolwindow.deveco.status.delete.failed", e, onStateChange) }
                 }
+            }
+        }
+    }
+
+    /**
+     * Batch delete: server-side removal runs sequentially on a pooled thread
+     * (404 counts as already-deleted, like the single-session flow), running
+     * sessions are cancelled first, and local cleanup (storage purge, editor
+     * tabs, controller eviction) plus the state update happen in one EDT pass
+     * at the end. Failures are aggregated into a single status message.
+     */
+    fun deleteSessions(
+        sessionIds: List<String>,
+        runningIds: Set<String>,
+        onStateChange: ((SessionsUiState) -> SessionsUiState) -> Unit,
+        onRefresh: () -> Unit,
+    ) {
+        if (sessionIds.isEmpty()) return
+        onStateChange {
+            it.copy(status = MyMessageBundle.message("toolwindow.deveco.status.deleting"), busy = true, error = null)
+        }
+        if (sessionActions.lastJumpSessionId in sessionIds) {
+            sessionActions.lastJumpSessionId = null
+        }
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val deleted = mutableSetOf<String>()
+            var failed = 0
+            for (sessionId in sessionIds) {
+                try {
+                    if (sessionId in runningIds) runCatching { service.cancelSession(sessionId) }
+                    service.deleteSession(sessionId)
+                    SessionStorage.deleteLocalSession(project, sessionId)
+                    deleted.add(sessionId)
+                } catch (e: Exception) {
+                    log.warn("deleteSessions: server-side delete failed for $sessionId", e)
+                    if (e.message?.contains("404") == true) {
+                        SessionStorage.deleteLocalSession(project, sessionId)
+                        deleted.add(sessionId)
+                    } else {
+                        failed++
+                    }
+                }
+            }
+            SessionStorage.markReadBatch(project, deleted)
+            project.runInEdt {
+                val mgr = FileEditorManager.getInstance(project)
+                mgr.openFiles.filterIsInstance<SessionVirtualFile>()
+                    .filter { it.sessionId in deleted }
+                    .forEach { mgr.closeFile(it) }
+                val registry = SessionControllerRegistry.getInstance(project)
+                deleted.forEach { registry.evict(it) }
+                onStateChange {
+                    val remaining = it.sessions.filter { item -> item.info.sessionId.value !in deleted }
+                    it.copy(
+                        sessions = remaining,
+                        status = if (failed > 0) {
+                            MyMessageBundle.message("session.batch.delete.partialFailed", failed)
+                        } else {
+                            MyMessageBundle.message("toolwindow.deveco.status.connected", remaining.size)
+                        },
+                        error = if (failed > 0) MyMessageBundle.message("session.batch.delete.partialFailed", failed) else null,
+                        busy = false,
+                    )
+                }
+                // A refresh rebuilds the state and drops the error, so keep the
+                // partial-failure message visible until the next refresh.
+                if (failed == 0) onRefresh()
             }
         }
     }

@@ -67,6 +67,18 @@ object SessionStorage {
         writeMap(project, ARCHIVED_KEY, map)
     }
 
+    @OptIn(UnstableApi::class)
+    fun archiveBatch(project: Project, infos: List<SessionInfo>) {
+        if (infos.isEmpty()) return
+        val map = readMap(project, ARCHIVED_KEY).toMutableMap()
+        val archivedAt = System.currentTimeMillis()
+        infos.forEach { info ->
+            val id = info.sessionId.value
+            map[id] = FavoriteRecord(id, info.updatedAt, info.title, archivedAt)
+        }
+        writeMap(project, ARCHIVED_KEY, map)
+    }
+
     fun unarchive(project: Project, sessionId: String) {
         val map = readMap(project, ARCHIVED_KEY).toMutableMap()
         if (map.remove(sessionId) != null) writeMap(project, ARCHIVED_KEY, map)
@@ -166,6 +178,13 @@ object SessionStorage {
     fun markRead(project: Project, sessionId: String) {
         val ids = unreadIds(project)
         if (sessionId in ids) persistSet(project, UNREAD_KEY, ids - sessionId)
+    }
+
+    fun markReadBatch(project: Project, sessionIds: Set<String>) {
+        if (sessionIds.isEmpty()) return
+        val ids = unreadIds(project)
+        val pruned = ids - sessionIds
+        if (pruned.size != ids.size) persistSet(project, UNREAD_KEY, pruned)
     }
 
     fun pruneUnreadIds(project: Project, liveIds: Set<String>) = pruneSet(project, UNREAD_KEY, liveIds)
