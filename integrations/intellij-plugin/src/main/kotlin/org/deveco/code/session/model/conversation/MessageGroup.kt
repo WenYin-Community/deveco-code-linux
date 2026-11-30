@@ -207,7 +207,7 @@ internal fun newTurnBoundary(id: String) = ConversationItem.system(
     title = "",
     text = "",
     internalOnly = true,
-    turnBoundary = true,
+    role = SystemRole.TURN_BOUNDARY,
 )
 
 /**
@@ -295,7 +295,10 @@ internal data class TurnFooterAnchors(
 
 internal data class TurnTerminalStatus(val status: String, val timestamp: Long, val errorText: String? = null)
 
-internal fun turnFooterAnchors(groups: List<MessageGroup>): TurnFooterAnchors {
+internal fun turnFooterAnchors(
+    groups: List<MessageGroup>,
+    sourceMessageId: (ConversationItem) -> String? = { null },
+): TurnFooterAnchors {
     val agentByAnchorId = mutableMapOf<String, String>()
     val terminalStatusByAnchorId = mutableMapOf<String, TurnTerminalStatus>()
     var turnAgents = mutableListOf<ConversationItem.Assistant.Text>()
@@ -321,16 +324,16 @@ internal fun turnFooterAnchors(groups: List<MessageGroup>): TurnFooterAnchors {
         turnAgents
             .filter { it.interrupted || it.errorText != null }
             .forEach { terminal ->
-                val messageAnchorId = terminal.sourceMessageId?.let { sourceMessageId ->
+                val messageAnchorId = sourceMessageId(terminal)?.let { sourceId ->
                     turnGroups.asReversed().firstOrNull { group ->
                         isVisible(group) &&
                             (
-                                group.parent.sourceMessageId == sourceMessageId ||
-                                    group.children.any { it.sourceMessageId == sourceMessageId }
+                                sourceMessageId(group.parent) == sourceId ||
+                                    group.children.any { sourceMessageId(it) == sourceId }
                                 )
                     }?.parent?.id ?: turnGroups.asReversed().firstOrNull { group ->
-                        group.parent.sourceMessageId == sourceMessageId ||
-                            group.children.any { it.sourceMessageId == sourceMessageId }
+                        sourceMessageId(group.parent) == sourceId ||
+                            group.children.any { sourceMessageId(it) == sourceId }
                     }?.parent?.id
                 }
                 val anchorId = messageAnchorId ?: terminal.id.takeIf { source ->

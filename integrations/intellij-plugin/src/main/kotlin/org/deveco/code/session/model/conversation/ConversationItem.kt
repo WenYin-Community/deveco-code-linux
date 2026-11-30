@@ -16,7 +16,6 @@ import com.agentclientprotocol.model.SessionUpdate
 import com.agentclientprotocol.model.ToolCallLocation
 import org.deveco.code.acp.AcpToolInputParser
 import org.deveco.code.session.model.FileReference
-import org.deveco.code.session.model.prompt.Prompt
 import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.model.prompt.toFileReferences
 import org.deveco.code.session.tool.ToolEditTracker
@@ -26,7 +25,6 @@ internal sealed interface ConversationItem {
     val text: String
     val createdAt: Long
     val completedAt: Long
-    val sourceMessageId: String? get() = null
 
     fun toolCall(): Assistant.ToolItem? = this as? Assistant.ToolItem
 
@@ -36,24 +34,19 @@ internal sealed interface ConversationItem {
         return reduceConversationToolItem(tool, update)
     }
 
-    data class User(
-        val input: ConversationInput,
-        val internalOnly: Boolean = false,
-        val attachments: List<org.deveco.code.session.model.AttachmentItem> = emptyList(),
-        val storedFileReferences: List<FileReference> = emptyList(),
-        override val sourceMessageId: String? = null,
-    ) : ConversationItem {
+    data class User(val input: ConversationInput, val internalOnly: Boolean = false) : ConversationItem {
         override val id: String get() = input.id
         override val text: String get() = input.prompt.text
-        val fileReferences: List<FileReference>
-            get() = storedFileReferences.ifEmpty { input.prompt.toFileReferences() }
+        val displayText: String get() = input.prompt.displayText
+        val attachments: List<PromptPart> get() = input.prompt.attachmentParts
+        val fileReferences: List<FileReference> get() = input.fileReferences
         override val createdAt: Long get() = input.createdAt
         override val completedAt: Long get() = 0
 
         fun withCreatedAt(value: Long): User = copy(input = input.copy(createdAt = value))
 
         fun withAppendedText(text: String): User = copy(
-            input = input.copy(prompt = Prompt(input.prompt.parts + PromptPart.Text(text))),
+            input = input.copy(prompt = input.prompt.copy(parts = input.prompt.parts + PromptPart.Text(text))),
         )
     }
 
@@ -78,7 +71,6 @@ internal sealed interface ConversationItem {
             state: AssistantContentState = AssistantContentState.Completed,
             createdAt: Long = java.lang.System.currentTimeMillis(),
             completedAt: Long = 0,
-            override var sourceMessageId: String? = null,
         ) : Content {
             override var text: String by mutableStateOf(text)
                 private set
@@ -121,7 +113,6 @@ internal sealed interface ConversationItem {
             createdAt: Long = java.lang.System.currentTimeMillis(),
             completedAt: Long = 0,
             expanded: Boolean = false,
-            override var sourceMessageId: String? = null,
         ) : Content {
             override var text: String by mutableStateOf(text)
                 private set
@@ -174,7 +165,6 @@ internal sealed interface ConversationItem {
             completedAt: Long = 0,
             backgroundMerged: Boolean = false,
             expanded: Boolean = false,
-            override var sourceMessageId: String? = null,
         ) : Assistant {
             var native: SessionUpdate.ToolCall by mutableStateOf(native)
                 internal set
@@ -220,8 +210,7 @@ internal sealed interface ConversationItem {
                 createdAt: Long = java.lang.System.currentTimeMillis(),
                 completedAt: Long = 0,
                 backgroundMerged: Boolean = false,
-                sourceMessageId: String? = null,
-            ) : ToolItem(native, createdAt, completedAt, backgroundMerged, sourceMessageId = sourceMessageId)
+            ) : ToolItem(native, createdAt, completedAt, backgroundMerged)
 
             @Stable
             class Read(
@@ -229,8 +218,7 @@ internal sealed interface ConversationItem {
                 createdAt: Long = java.lang.System.currentTimeMillis(),
                 completedAt: Long = 0,
                 backgroundMerged: Boolean = false,
-                sourceMessageId: String? = null,
-            ) : ToolItem(native, createdAt, completedAt, backgroundMerged, sourceMessageId = sourceMessageId),
+            ) : ToolItem(native, createdAt, completedAt, backgroundMerged),
                 PrimaryFileLocation {
                 private val primaryLocation: ToolCallLocation?
                     get() = locations().firstOrNull { !it.path.isNullOrBlank() }
@@ -248,8 +236,7 @@ internal sealed interface ConversationItem {
                 createdAt: Long = java.lang.System.currentTimeMillis(),
                 completedAt: Long = 0,
                 backgroundMerged: Boolean = false,
-                sourceMessageId: String? = null,
-            ) : ToolItem(native, createdAt, completedAt, backgroundMerged, sourceMessageId = sourceMessageId),
+            ) : ToolItem(native, createdAt, completedAt, backgroundMerged),
                 PrimaryFileLocation {
                 var fileEdits: List<ToolEditTracker.FileEdit> by mutableStateOf(emptyList())
                     private set
@@ -275,8 +262,7 @@ internal sealed interface ConversationItem {
                 createdAt: Long = java.lang.System.currentTimeMillis(),
                 completedAt: Long = 0,
                 backgroundMerged: Boolean = false,
-                sourceMessageId: String? = null,
-            ) : ToolItem(native, createdAt, completedAt, backgroundMerged, sourceMessageId = sourceMessageId) {
+            ) : ToolItem(native, createdAt, completedAt, backgroundMerged) {
                 var description: String? by mutableStateOf(description)
                     internal set
 
@@ -294,12 +280,13 @@ internal sealed interface ConversationItem {
         val title: String,
         override val text: String,
         val internalOnly: Boolean = false,
-        val turnBoundary: Boolean = false,
-        val compactionDivider: Boolean = false,
+        val role: SystemRole = SystemRole.NOTICE,
         override val createdAt: Long = java.lang.System.currentTimeMillis(),
         override val completedAt: Long = 0,
-        override val sourceMessageId: String? = null,
-    ) : ConversationItem
+    ) : ConversationItem {
+        val turnBoundary: Boolean get() = role != SystemRole.NOTICE
+        val compactionDivider: Boolean get() = role == SystemRole.COMPACTION_DIVIDER
+    }
 
     companion object {
         fun user(
@@ -308,29 +295,14 @@ internal sealed interface ConversationItem {
             internalOnly: Boolean = false,
             createdAt: Long = java.lang.System.currentTimeMillis(),
             completedAt: Long = 0,
-            attachments: List<org.deveco.code.session.model.AttachmentItem> = emptyList(),
-            fileReferences: List<FileReference> = emptyList(),
-            sourceMessageId: String? = null,
-        ): User = User(
+        ): User = user(
             input = ConversationInput.text(id = id, text = text, createdAt = createdAt),
             internalOnly = internalOnly,
-            attachments = attachments,
-            storedFileReferences = fileReferences,
-            sourceMessageId = sourceMessageId,
         )
 
-        fun user(
-            input: ConversationInput,
-            internalOnly: Boolean = false,
-            attachments: List<org.deveco.code.session.model.AttachmentItem> = emptyList(),
-            fileReferences: List<FileReference> = emptyList(),
-            sourceMessageId: String? = null,
-        ): User = User(
+        fun user(input: ConversationInput, internalOnly: Boolean = false): User = User(
             input = input,
             internalOnly = internalOnly,
-            attachments = attachments,
-            storedFileReferences = fileReferences,
-            sourceMessageId = sourceMessageId,
         )
 
         fun agent(
@@ -339,8 +311,7 @@ internal sealed interface ConversationItem {
             state: AssistantContentState = AssistantContentState.Completed,
             createdAt: Long = java.lang.System.currentTimeMillis(),
             completedAt: Long = 0,
-            sourceMessageId: String? = null,
-        ): Assistant.Text = Assistant.Text(id, text, state, createdAt, completedAt, sourceMessageId)
+        ): Assistant.Text = Assistant.Text(id, text, state, createdAt, completedAt)
 
         fun thought(
             id: String,
@@ -348,9 +319,7 @@ internal sealed interface ConversationItem {
             state: AssistantContentState = AssistantContentState.Streaming,
             createdAt: Long = java.lang.System.currentTimeMillis(),
             completedAt: Long = 0,
-            sourceMessageId: String? = null,
-        ): Assistant.Thought =
-            Assistant.Thought(id, text, state, createdAt, completedAt, sourceMessageId = sourceMessageId)
+        ): Assistant.Thought = Assistant.Thought(id, text, state, createdAt, completedAt)
 
         fun tool(tool: Assistant.ToolItem): Assistant.ToolItem = tool
 
@@ -361,9 +330,7 @@ internal sealed interface ConversationItem {
             createdAt: Long = java.lang.System.currentTimeMillis(),
             completedAt: Long = 0,
             internalOnly: Boolean = false,
-            turnBoundary: Boolean = false,
-            compactionDivider: Boolean = false,
-            sourceMessageId: String? = null,
+            role: SystemRole = SystemRole.NOTICE,
         ): System = System(
             id = id,
             title = title,
@@ -371,11 +338,15 @@ internal sealed interface ConversationItem {
             createdAt = createdAt,
             completedAt = completedAt,
             internalOnly = internalOnly,
-            turnBoundary = turnBoundary,
-            compactionDivider = compactionDivider,
-            sourceMessageId = sourceMessageId,
+            role = role,
         )
     }
+}
+
+internal enum class SystemRole {
+    NOTICE,
+    TURN_BOUNDARY,
+    COMPACTION_DIVIDER,
 }
 
 internal sealed interface AssistantContentState {

@@ -10,9 +10,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 internal class MessageGroupTest {
+    private val origins = mutableMapOf<String, String>()
 
     private fun thought(id: String, sourceMessageId: String? = null) =
-        ConversationItem.thought(id, "thinking $id", sourceMessageId = sourceMessageId)
+        ConversationItem.thought(id, "thinking $id").also { recordOrigin(it, sourceMessageId) }
 
     private fun tool(
         id: String,
@@ -27,7 +28,7 @@ internal class MessageGroupTest {
             kind = kind,
             name = name,
         ),
-    ).also { it.sourceMessageId = sourceMessageId }
+    ).also { recordOrigin(it, sourceMessageId) }
 
     private fun fileTool(
         id: String,
@@ -44,7 +45,7 @@ internal class MessageGroupTest {
             locations = listOf(ToolCallLocation(path = path)),
             name = name,
         ),
-    ).also { it.sourceMessageId = sourceMessageId }
+    ).also { recordOrigin(it, sourceMessageId) }
 
     private fun agent(
         id: String,
@@ -62,10 +63,15 @@ internal class MessageGroupTest {
             else -> AssistantContentState.Completed
         },
         completedAt = completedAt,
-        sourceMessageId = sourceMessageId,
-    )
+    ).also { recordOrigin(it, sourceMessageId) }
 
     private fun turnBoundary(id: String) = newTurnBoundary(id)
+
+    private fun footerAnchors(groups: List<MessageGroup>) = turnFooterAnchors(groups) { origins[it.id] }
+
+    private fun recordOrigin(item: ConversationItem, sourceMessageId: String?) {
+        sourceMessageId?.let { origins[item.id] = it }
+    }
 
     private fun displayId(item: ConversationItem): String = item.id.removePrefix("tool-")
 
@@ -320,7 +326,7 @@ internal class MessageGroupTest {
             ),
         )
 
-        val anchors = turnFooterAnchors(groups)
+        val anchors = footerAnchors(groups)
 
         assertTrue("normal" in anchors.agentByAnchorId.values)
         assertTrue("subtask" in anchors.agentByAnchorId.values)
@@ -335,7 +341,7 @@ internal class MessageGroupTest {
             ),
         )
 
-        val anchors = turnFooterAnchors(groups)
+        val anchors = footerAnchors(groups)
         val status = anchors.terminalStatusByAnchorId.getValue("t1")
 
         assertEquals("stopped", status.status)
@@ -352,7 +358,7 @@ internal class MessageGroupTest {
             ),
         )
 
-        val anchors = turnFooterAnchors(groups)
+        val anchors = footerAnchors(groups)
         val status = anchors.terminalStatusByAnchorId.getValue("tool-read-1")
 
         assertEquals("failed", status.status)
@@ -370,7 +376,7 @@ internal class MessageGroupTest {
             ),
         )
 
-        val anchors = turnFooterAnchors(groups)
+        val anchors = footerAnchors(groups)
         val status = anchors.terminalStatusByAnchorId.getValue("t1")
 
         assertEquals("stopped", status.status)
@@ -391,7 +397,7 @@ internal class MessageGroupTest {
             ),
         )
 
-        val anchors = turnFooterAnchors(groups)
+        val anchors = footerAnchors(groups)
         val status = anchors.terminalStatusByAnchorId.getValue("placeholder")
 
         assertEquals("failed", status.status)
@@ -408,7 +414,7 @@ internal class MessageGroupTest {
             ),
         )
 
-        val anchors = turnFooterAnchors(groups)
+        val anchors = footerAnchors(groups)
 
         assertEquals("a1", anchors.agentByAnchorId["t1"])
         assertTrue(anchors.terminalStatusByAnchorId.isEmpty())
@@ -425,7 +431,7 @@ internal class MessageGroupTest {
             ),
         )
 
-        val anchors = turnFooterAnchors(groups)
+        val anchors = footerAnchors(groups)
 
         assertEquals("stopped", anchors.terminalStatusByAnchorId.getValue("t1").status)
         assertFalse("t2" in anchors.terminalStatusByAnchorId)

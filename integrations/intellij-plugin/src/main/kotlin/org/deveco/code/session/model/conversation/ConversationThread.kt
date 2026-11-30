@@ -22,10 +22,11 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import com.agentclientprotocol.model.SessionUpdate
 import com.agentclientprotocol.model.ToolCallStatus
+import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.DevEcoHttpApi
-import org.deveco.code.session.model.AttachmentItem
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.session.model.configuration.SessionConfiguration
+import org.deveco.code.session.model.hasVisibleUserParts
 import org.deveco.code.session.model.interaction.PermissionInteraction
 import org.deveco.code.session.model.interaction.QuestionInteraction
 import org.deveco.code.session.model.prompt.Prompt
@@ -70,9 +71,10 @@ internal class ConversationThread(
         private set
 
     private val itemLocations = mutableMapOf<String, MessageLocation>()
+    private val itemOrigins = mutableStateMapOf<String, String>()
 
     @Volatile
-    private var terminalErrorHandled = false
+    internal var terminalErrorHandled = false
 
     var activeTurnId: String? by mutableStateOf(null)
         private set
@@ -118,36 +120,86 @@ internal class ConversationThread(
         location.activity.items.getOrNull(location.itemIndex)
     }
 
-    fun append(message: ConversationItem, delivery: PromptDelivery? = null): ConversationItem = inTransaction {
+    fun append(
+        message: ConversationItem,
+        delivery: PromptDelivery? = null,
+        sourceMessageId: String? = null,
+    ): ConversationItem = inTransaction {
         appendInternal(message, delivery)
+        putOrigin(message.id, sourceMessageId)
         message
+    }
+
+    fun insertMessage(index: Int, item: ConversationItem): ConversationItem {
+        val current = items().toMutableList()
+        current.add(index.coerceIn(0, current.size), item)
+        restore(current)
+        return item
     }
 
     fun appendUser(
         input: ConversationInput,
         internalOnly: Boolean = false,
         delivery: PromptDelivery? = null,
+        sourceMessageId: String? = null,
     ): ConversationItem.User = append(
         ConversationItem.user(input = input, internalOnly = internalOnly),
         delivery,
+        sourceMessageId,
     ) as ConversationItem.User
 
-    fun appendSystem(title: String, text: String): ConversationItem.System = append(
-        ConversationItem.system(
-            id = "SYSTEM-${System.nanoTime()}",
+    fun appendSystemMessage(
+        title: String,
+        text: String,
+        internalOnly: Boolean = false,
+        idPrefix: String? = null,
+        sourceMessageId: String? = null,
+    ): ConversationItem.System {
+        val itemId = "${idPrefix ?: "SYSTEM-"}${System.nanoTime()}"
+        val item = ConversationItem.system(
+            id = itemId,
             title = title,
             text = text,
+            internalOnly = internalOnly,
+        )
+        append(item, sourceMessageId = sourceMessageId)
+        return item
+    }
+
+    fun appendPromptUser(prompt: Prompt, id: String = "USER-${System.nanoTime()}"): ConversationItem.User = appendUser(
+        ConversationInput.fromPrompt(
+            id = id,
+            prompt = prompt,
+            createdAt = System.currentTimeMillis(),
         ),
-    ) as ConversationItem.System
+    )
+
+    fun appendSystemNotice(text: String, idPrefix: String = "SYS-"): ConversationItem.System = appendSystemMessage(
+        title = MyMessageBundle.message("session.message.system"),
+        text = text,
+        idPrefix = idPrefix,
+    )
+
+    fun appendRejectedPrompt(prompt: Prompt, advice: String) {
+        appendPromptUser(prompt)
+        appendSystemNotice(advice)
+    }
 
     fun appendTurnBoundary(id: String = "TURN-${System.nanoTime()}"): ConversationItem.System =
         append(newTurnBoundary(id)) as ConversationItem.System
 
+    fun appendCompactionDivider(id: String = "TURN-COMPACT-${System.nanoTime()}"): ConversationItem.System = append(
+        ConversationItem.system(
+            id = id,
+            title = "",
+            text = "",
+            role = SystemRole.COMPACTION_DIVIDER,
+        ),
+    ) as ConversationItem.System
+
     fun upsertUser(
         input: ConversationInput,
         internalOnly: Boolean = false,
-        attachments: List<AttachmentItem> = emptyList(),
-        fileReferences: List<FileReference> = emptyList(),
         sourceMessageId: String? = null,
     ): ConversationItem.User = inTransaction {
         // One session's transcript is small and this only runs while replaying
@@ -157,7 +209,7 @@ internal class ConversationThread(
             ?.takeIf { it.isNotBlank() }
             ?.let { source ->
                 items().firstOrNull {
-                    it is ConversationItem.User && it.sourceMessageId == source
+                    it is ConversationItem.User && this.sourceMessageId(it.id) == source
                 } as? ConversationItem.User
             }
         val existing = existingBySource ?: message(input.id) as? ConversationItem.User
@@ -171,21 +223,14 @@ internal class ConversationThread(
                     input
                 },
                 internalOnly = internalOnly,
-                attachments = attachments,
-                fileReferences = fileReferences,
-                sourceMessageId = sourceMessageId,
             )
             replaceMessageAt(existing.id, replacement)
+            sourceMessageId?.let { putOrigin(replacement.id, it) }
             return@inTransaction replacement
         }
-        val user = ConversationItem.user(
-            input = input,
-            internalOnly = internalOnly,
-            attachments = attachments,
-            fileReferences = fileReferences,
-            sourceMessageId = sourceMessageId,
-        )
+        val user = ConversationItem.user(input = input, internalOnly = internalOnly)
         appendInternal(user)
+        sourceMessageId?.let { putOrigin(user.id, it) }
         user
     }
 
@@ -215,6 +260,7 @@ internal class ConversationThread(
     }
 
     fun replaceMessage(message: ConversationItem): ConversationItem = inTransaction {
+        val origin = itemOrigins[message.id]
         val location = locate(message.id)
         if (location == null) {
             appendInternal(message)
@@ -222,14 +268,18 @@ internal class ConversationThread(
             location.activity.replaceItem(location.itemIndex, message)
             itemLocations[message.id] = location
         }
+        putOrigin(message.id, origin)
         message
     }
 
     fun replaceMessageAt(itemId: String, replacement: ConversationItem): ConversationItem? = inTransaction {
         val location = locate(itemId) ?: return@inTransaction null
+        val origin = itemOrigins[itemId]
         location.activity.replaceItem(location.itemIndex, replacement)
         itemLocations.remove(itemId)
         itemLocations[replacement.id] = location
+        itemOrigins.remove(itemId)
+        putOrigin(replacement.id, origin)
         replacement
     }
 
@@ -271,6 +321,7 @@ internal class ConversationThread(
         val activity = location.activity
         val removed = activity.removeItemAt(location.itemIndex)
         itemLocations.remove(itemId)
+        itemOrigins.remove(itemId)
         reindex(activity)
         if (activity.items.isEmpty()) {
             val activityIndex = activities.indexOfFirst { it === activity }
@@ -320,6 +371,24 @@ internal class ConversationThread(
         )
     }
 
+    fun beginTurn(activityId: String) {
+        inTransaction {
+            activeTurnId = activityId
+            lastTurnId = activityId
+            sendTick++
+            stopRequested = false
+            isStopped = false
+            terminalErrorHandled = false
+        }
+    }
+
+    fun retargetTurn(activityId: String) {
+        inTransaction {
+            activeTurnId = activityId
+            lastTurnId = activityId
+        }
+    }
+
     fun isCurrentTurn(activityId: String): Boolean = activeTurnId == activityId
 
     fun isCurrentTurnRecovery(activityId: String): Boolean = lastTurnId == activityId
@@ -334,6 +403,13 @@ internal class ConversationThread(
     fun releaseStop() {
         inTransaction {
             activeTurnId?.let(::activity)?.releaseStopping()
+        }
+    }
+
+    /** Marks the current turn cancelled before its settlement action reaches the UI queue. */
+    fun markStopped() {
+        inTransaction {
+            isStopped = true
         }
     }
 
@@ -371,7 +447,6 @@ internal class ConversationThread(
         replayComplete: Boolean,
         isPrompting: Boolean,
         isLoading: Boolean,
-        isCompacting: Boolean = false,
     ): Boolean = inTransaction {
         val existing = message(id)
         if (existing == null) {
@@ -402,7 +477,7 @@ internal class ConversationThread(
             }
             val lastAgent = items()
                 .lastOrNull { it is ConversationItem.Assistant.Text } as? ConversationItem.Assistant.Text
-            if (lastAgent?.isComplete == true && !isPrompting && !isCompacting && !isLoading) {
+            if (lastAgent?.isComplete == true && !isPrompting && !isLoading) {
                 return@inTransaction false
             }
             appendInternal(ConversationItem.agent(id = id, text = chunk, state = AssistantContentState.Streaming))
@@ -459,49 +534,114 @@ internal class ConversationThread(
         thought
     }
 
-    fun completeLastAgentMessage(): Boolean = inTransaction {
+    fun completeLastAgentMessage(durationMs: Long = 0, appendPlaceholder: Boolean = true): Boolean = inTransaction {
         finishThought()
         val agent = items().lastOrNull {
             it is ConversationItem.Assistant.Text && !it.isComplete
-        } as? ConversationItem.Assistant.Text ?: return@inTransaction false
-        mutateMessage(agent.id) { (it as ConversationItem.Assistant.Text).setState(AssistantContentState.Completed) }
-        moveMessageToEnd(agent.id)
-        true
-    }
-
-    fun markLastAgentInterrupted(): ConversationItem.Assistant.Text? {
-        if (terminalErrorHandled) return null
-        return inTransaction {
-            finishThought(AssistantContentState.Interrupted())
-            val agent = items().lastOrNull {
-                it is ConversationItem.Assistant.Text && !it.isComplete
-            } as? ConversationItem.Assistant.Text ?: return@inTransaction null
+        } as? ConversationItem.Assistant.Text
+        if (agent != null) {
             mutateMessage(agent.id) {
                 (it as ConversationItem.Assistant.Text).apply {
-                    setState(AssistantContentState.Interrupted(this.errorText))
+                    setState(AssistantContentState.Completed)
                     updateCompletedAt(System.currentTimeMillis())
                 }
             }
             moveMessageToEnd(agent.id)
-            agent
+            return@inTransaction true
+        }
+        if (!appendPlaceholder) return@inTransaction false
+        if (items().none { it is ConversationItem.Assistant.Thought }) return@inTransaction false
+        val now = System.currentTimeMillis()
+        append(
+            ConversationItem.agent(
+                id = "AGENT-${System.nanoTime()}",
+                text = "",
+                state = AssistantContentState.Completed,
+                createdAt = now - durationMs,
+                completedAt = now,
+            ),
+        )
+        true
+    }
+
+    fun markLastAgentInterrupted(notBeforeMs: Long = 0): ConversationItem.Assistant.Text? {
+        if (terminalErrorHandled) return null
+        return inTransaction {
+            finishThought(AssistantContentState.Interrupted())
+            val items = items()
+            val agent = items.lastOrNull {
+                it is ConversationItem.Assistant.Text && !it.isComplete &&
+                    (notBeforeMs <= 0 || it.createdAt >= notBeforeMs)
+            } as? ConversationItem.Assistant.Text
+            if (agent != null) {
+                mutateMessage(agent.id) {
+                    (it as ConversationItem.Assistant.Text).apply {
+                        setState(AssistantContentState.Interrupted(this.errorText))
+                        updateCompletedAt(System.currentTimeMillis())
+                    }
+                }
+                moveMessageToEnd(agent.id)
+                return@inTransaction agent
+            }
+            if (items.any {
+                    it is ConversationItem.Assistant.Text && it.interrupted && it.createdAt >= notBeforeMs
+                }
+            ) {
+                return@inTransaction null
+            }
+            val anchor = if (notBeforeMs > 0) {
+                items.indexOfLast {
+                    it is ConversationItem.User && it.createdAt >= notBeforeMs
+                } + 1
+            } else {
+                items.size
+            }
+            val at = if (anchor in 1..items.size) anchor else items.size
+            val placeholder = ConversationItem.agent(
+                id = "AGENT-${System.nanoTime()}",
+                text = "",
+                state = AssistantContentState.Interrupted(),
+            )
+            insertMessage(at, placeholder)
+            placeholder
         }
     }
 
-    fun markLastAgentWithError(errorText: String): ConversationItem.Assistant.Text? {
+    fun markLastAgentWithError(
+        errorText: String,
+        appendPlaceholder: Boolean = false,
+        preserveInterrupted: Boolean = false,
+    ): ConversationItem.Assistant.Text? {
         terminalErrorHandled = true
         return inTransaction {
             finishThought(AssistantContentState.Failed(errorText))
             val agent = items().lastOrNull {
                 it is ConversationItem.Assistant.Text && !it.isComplete
-            } as? ConversationItem.Assistant.Text ?: return@inTransaction null
-            mutateMessage(agent.id) {
-                (it as ConversationItem.Assistant.Text).apply {
-                    setState(AssistantContentState.Failed(errorText))
-                    updateCompletedAt(System.currentTimeMillis())
+            } as? ConversationItem.Assistant.Text
+            if (agent != null) {
+                mutateMessage(agent.id) {
+                    (it as ConversationItem.Assistant.Text).apply {
+                        setState(
+                            if (preserveInterrupted && interrupted) {
+                                AssistantContentState.Interrupted(errorText)
+                            } else {
+                                AssistantContentState.Failed(errorText)
+                            },
+                        )
+                        updateCompletedAt(System.currentTimeMillis())
+                    }
                 }
+                moveMessageToEnd(agent.id)
+                return@inTransaction agent
             }
-            moveMessageToEnd(agent.id)
-            agent
+            if (!appendPlaceholder) return@inTransaction null
+            val placeholder = ConversationItem.agent(
+                id = "AGENT-${System.nanoTime()}",
+                text = "",
+                state = AssistantContentState.Failed(errorText),
+            )
+            append(placeholder)
+            placeholder
         }
     }
 
@@ -579,120 +719,6 @@ internal class ConversationThread(
         subagent
     }
 
-    fun applyReplayMetadata(messages: List<DevEcoHttpApi.SessionMessageTime>): ReplayMetadataResult = inTransaction {
-        if (messages.isEmpty()) {
-            var completed = 0
-            items().forEach { item ->
-                if (item is ConversationItem.Assistant.Text && !item.isComplete) {
-                    completed++
-                    item.setState(AssistantContentState.Completed)
-                }
-            }
-            return@inTransaction ReplayMetadataResult(completed = completed)
-        }
-
-        val subtaskUserIds = messages
-            .asSequence()
-            .filter { it.role == "user" && it.hasSubtaskPart }
-            .map { it.id }
-            .toSet()
-        if (subtaskUserIds.isNotEmpty()) {
-            restore(
-                insertSubtaskTurnBoundaries(
-                    items(),
-                    parentIdsByLocalItem(messages),
-                    subtaskUserIds,
-                ),
-                clearMetadata = true,
-            )
-        }
-
-        val byId = messages.associateBy { it.id }
-        val serverUsers = visibleServerUserMessages(messages)
-        val userCreatedAtById = borrowedUserCreatedAt(items(), serverUsers)
-        val missingAgentIds = agentIdsMissingServerTimes(items(), byId.keys)
-        val localUserCount = items().count { it is ConversationItem.User }
-        val currentItems = items()
-        currentItems.forEach { message ->
-            when (message) {
-                is ConversationItem.Assistant.Text -> {
-                    val server = message.id
-                        .takeUnless { it in missingAgentIds }
-                        ?.let(byId::getValue)
-                    if (server != null) {
-                        message.updateCreatedAt(server.createdAt)
-                        message.updateCompletedAt(server.completedAt ?: 0L)
-                    }
-                }
-
-                is ConversationItem.User -> {
-                    userCreatedAtById[message.id]?.let { createdAt ->
-                        replaceMessageAt(message.id, message.withCreatedAt(createdAt))
-                    }
-                }
-
-                else -> Unit
-            }
-        }
-        ReplayMetadataResult(
-            localUserCount = localUserCount,
-            serverUserCount = serverUsers.size,
-            missingAgentIds = missingAgentIds,
-        )
-    }
-
-    fun finishReplay(messages: List<DevEcoHttpApi.SessionMessageTime>): ReplayFinishResult = inTransaction {
-        var completed = 0
-        items().forEach { item ->
-            if (item is ConversationItem.Assistant.Content && !item.isComplete) {
-                completed++
-            }
-            if (item is ConversationItem.Assistant.Thought && item.state is AssistantContentState.Streaming) {
-                item.setState(AssistantContentState.Completed)
-                item.setExpanded(false)
-            }
-        }
-
-        var errors = 0
-        if (messages.isNotEmpty()) {
-            val serverUsers = visibleServerUserMessages(messages)
-            var serverUserOrdinal = 0
-            activities.toList().forEach { activity ->
-                val serverUser = serverUsers.firstOrNull { user ->
-                    activity.inputs.any { it.id == user.id }
-                } ?: serverUsers.getOrNull(serverUserOrdinal).takeIf { activity.inputs.isNotEmpty() }
-                if (activity.inputs.isNotEmpty()) serverUserOrdinal++
-
-                val latest = latestAssistantMessage(messages, serverUser?.id)
-                val terminal = terminalAssistantMessage(messages, serverUser?.id)
-                val legacy = inferredResult(
-                    activity.items.toList(),
-                    ActivityResult.Incomplete(IncompleteReason.UNKNOWN),
-                )
-                val result = when {
-                    terminal != null -> canonicalActivityResult(terminal, legacyFallback = legacy)
-                    latest != null -> ActivityResult.Incomplete(IncompleteReason.UNKNOWN)
-                    else -> canonicalActivityResult(null, legacyFallback = legacy)
-                }
-                if (result is ActivityResult.Failed) errors++
-                val serverMessage = terminal ?: latest
-                applyCanonicalTurnResult(
-                    activityId = activity.id,
-                    result = result,
-                    completedAt = serverMessage?.completedAt,
-                    serverMessageId = serverMessage?.id,
-                )
-            }
-        }
-
-        items().filterIsInstance<ConversationItem.Assistant.Text>()
-            .filterNot { it.isComplete }
-            .forEach { it.setState(AssistantContentState.Completed) }
-        lastCompleteAgentToMove(items())?.let(::moveMessageToEnd)
-        finalizeRestoredActivities()
-        ReplayFinishResult(completed = completed, errors = errors)
-    }
-
     fun finishActivity(activityId: String, result: ActivityResult, completedAt: Long? = null) {
         inTransaction {
             activities.firstOrNull { it.id == activityId }?.finish(result, completedAt)
@@ -722,6 +748,187 @@ internal class ConversationThread(
         true
     }
 
+    fun applyReplayMetadata(messages: List<DevEcoHttpApi.SessionMessageTime>): ReplayMetadataResult = inTransaction {
+        if (messages.isEmpty()) {
+            var completed = 0
+            items().forEach { item ->
+                if (item is ConversationItem.Assistant.Text && !item.isComplete) {
+                    completed++
+                    item.setState(AssistantContentState.Completed)
+                    item.updateCompletedAt(System.currentTimeMillis())
+                }
+            }
+            return@inTransaction ReplayMetadataResult(completed = completed)
+        }
+
+        val subtaskUserIds = messages
+            .asSequence()
+            .filter { it.role == "user" && it.hasSubtaskPart }
+            .map { it.id }
+            .toSet()
+        if (subtaskUserIds.isNotEmpty()) {
+            restore(
+                insertSubtaskTurnBoundaries(
+                    items(),
+                    parentIdsByLocalItem(messages),
+                    subtaskUserIds,
+                ),
+                clearMetadata = true,
+            )
+        }
+
+        val byId = messages.associateBy { it.id }
+        val serverUsers = visibleReplayUsers(messages)
+        val missingAgentIds = agentIdsMissingServerTimes(items(), byId.keys)
+        var completed = 0
+        var userOrdinal = 0
+        items().forEach { item ->
+            when (item) {
+                is ConversationItem.Assistant.Text -> {
+                    val server = item.id.takeUnless { it in missingAgentIds }?.let(byId::get)
+                    if (server != null) {
+                        if (sourceMessageId(item.id) == null) {
+                            bindSourceMessageId(item.id, server.id)
+                        }
+                        item.updateCreatedAt(server.createdAt)
+                        item.updateCompletedAt(server.completedAt ?: 0L)
+                        if (item.state == AssistantContentState.Streaming) {
+                            completed++
+                            item.setState(AssistantContentState.Completed)
+                        }
+                    } else {
+                        if (!item.isComplete) {
+                            completed++
+                            item.setState(AssistantContentState.Completed)
+                        }
+                        item.updateCompletedAt(System.currentTimeMillis())
+                    }
+                }
+
+                is ConversationItem.User -> {
+                    if (!item.internalOnly && userOrdinal < serverUsers.size) {
+                        val serverUser = serverUsers[userOrdinal]
+                        if (sourceMessageId(item.id) == null) {
+                            bindSourceMessageId(item.id, serverUser.id)
+                        }
+                        val createdAt = serverUser.createdAt
+                        if (createdAt != item.createdAt) {
+                            replaceMessageAt(item.id, item.withCreatedAt(createdAt))
+                        }
+                        userOrdinal++
+                    }
+                }
+
+                else -> Unit
+            }
+        }
+        ReplayMetadataResult(
+            completed = completed,
+            localUserCount = items().count { it is ConversationItem.User && !it.internalOnly },
+            serverUserCount = serverUsers.size,
+            missingAgentIds = missingAgentIds,
+        )
+    }
+
+    fun finishReplay(messages: List<DevEcoHttpApi.SessionMessageTime>): ReplayFinishResult =
+        finishReplay(messages, interruptedUserIndices = emptySet(), userMessageCount = 0)
+
+    fun finishReplay(
+        messages: List<DevEcoHttpApi.SessionMessageTime>,
+        interruptedUserIndices: Set<Int>,
+        userMessageCount: Int,
+    ): ReplayFinishResult = inTransaction {
+        var completed = 0
+        items().forEach { item ->
+            if (item is ConversationItem.Assistant.Text && !item.isComplete) {
+                completed++
+                item.setState(AssistantContentState.Completed)
+                item.updateCompletedAt(System.currentTimeMillis())
+            }
+        }
+
+        if (interruptedUserIndices.isNotEmpty()) {
+            var userIndex = -1
+            items().forEach { item ->
+                when (item) {
+                    is ConversationItem.User -> userIndex++
+
+                    is ConversationItem.Assistant.Text -> {
+                        if (userIndex in interruptedUserIndices && !item.interrupted) {
+                            item.setState(AssistantContentState.Interrupted(item.errorText))
+                            item.updateCompletedAt(System.currentTimeMillis())
+                        }
+                    }
+
+                    else -> Unit
+                }
+            }
+        }
+
+        val finalItem = items().lastOrNull()
+        if (finalItem is ConversationItem.User || finalItem is ConversationItem.Assistant.Thought) {
+            append(
+                ConversationItem.agent(
+                    id = "AGENT-${System.nanoTime()}",
+                    text = "",
+                    state = if (userMessageCount - 1 in interruptedUserIndices) {
+                        AssistantContentState.Interrupted()
+                    } else {
+                        AssistantContentState.Completed
+                    },
+                ),
+            )
+        }
+
+        var errors = 0
+        if (messages.isNotEmpty()) {
+            val serverUsers = visibleReplayUsers(messages)
+            val usersById = messages.filter { it.role == "user" }.associateBy { it.id }
+            var serverUserOrdinal = 0
+            activities.toList().forEach { activity ->
+                val explicitUser = serverUsers.firstOrNull { user ->
+                    activity.inputs.any { it.id == user.id }
+                }
+                val boundaryUserId = activity.items
+                    .firstOrNull { it is ConversationItem.System && it.turnBoundary }
+                    ?.id
+                    ?.removePrefix("TURN-")
+                    ?.takeIf { it in usersById }
+                val ordinalUser = serverUsers.getOrNull(serverUserOrdinal)
+                    .takeIf { activity.inputs.isNotEmpty() }
+                val serverUserId = explicitUser?.id ?: boundaryUserId ?: ordinalUser?.id
+                if (activity.inputs.isNotEmpty()) serverUserOrdinal++
+
+                val latest = latestAssistantMessage(messages, serverUserId)
+                val terminal = terminalAssistantMessage(messages, serverUserId)
+                val legacy = inferredResult(
+                    activity.items.toList(),
+                    ActivityResult.Incomplete(IncompleteReason.UNKNOWN),
+                )
+                val result = when {
+                    terminal != null -> canonicalActivityResult(terminal, legacyFallback = legacy)
+                    latest != null -> ActivityResult.Incomplete(IncompleteReason.UNKNOWN)
+                    else -> canonicalActivityResult(null, legacyFallback = legacy)
+                }
+                if (result is ActivityResult.Failed) errors++
+                val serverMessage = terminal ?: latest
+                applyCanonicalTurnResult(
+                    activityId = activity.id,
+                    result = result,
+                    completedAt = serverMessage?.completedAt,
+                    serverMessageId = serverMessage?.id,
+                )
+            }
+        }
+
+        items().filterIsInstance<ConversationItem.Assistant.Text>()
+            .filterNot { it.isComplete }
+            .forEach { it.setState(AssistantContentState.Completed) }
+        lastCompleteAgentToMove(items())?.let(::moveMessageToEnd)
+        finalizeRestoredActivities()
+        ReplayFinishResult(completed = completed, errors = errors)
+    }
+
     fun markActiveActivityStopping() {
         inTransaction {
             activities.firstOrNull { it.id == activeActivityId }?.markStopping()
@@ -744,6 +951,16 @@ internal class ConversationThread(
                 }
             }
         }
+    }
+
+    private fun visibleReplayUsers(
+        messages: List<DevEcoHttpApi.SessionMessageTime>,
+    ): List<DevEcoHttpApi.SessionMessageTime> = messages.filter {
+        it.role == "user" &&
+            it.hasVisibleUserParts() &&
+            !it.hasSubtaskPart &&
+            !it.hasCompactionPart &&
+            !(it.hasDebugStatePart && !it.hasTextPart)
     }
 
     fun permissionInteraction(id: String): PermissionInteraction? = permissionInteractions[id]
@@ -782,11 +999,19 @@ internal class ConversationThread(
         subagents[subagent.id] = subagent
     }
 
-    fun restore(messages: List<ConversationItem>, clearMetadata: Boolean = false) {
+    fun restore(
+        messages: List<ConversationItem>,
+        clearMetadata: Boolean = false,
+        origins: Map<String, String>? = null,
+    ) {
         val restored = groupActivities(messages)
+        val restoredIds = messages.mapTo(mutableSetOf()) { it.id }
+        val nextOrigins = (origins ?: itemOrigins).filterKeys { it in restoredIds }
         inTransaction {
             activities.clear()
             activities.addAll(restored)
+            itemOrigins.clear()
+            itemOrigins.putAll(nextOrigins)
             rebuildIndexes()
             activeActivityId = restored.lastOrNull()?.id
             activeTurnId = null
@@ -802,6 +1027,31 @@ internal class ConversationThread(
         }
     }
 
+    fun applySnapshot(
+        messages: List<ConversationItem>,
+        origins: Map<String, String> = emptyMap(),
+        replayMessages: List<DevEcoHttpApi.SessionMessageTime> = emptyList(),
+        finalize: Boolean = !isPrompting,
+    ) = inTransaction {
+        val itemIds = messages.mapTo(mutableSetOf()) { it.id }
+        val existingOrigins = itemOrigins.filterKeys { id -> id in itemIds && id !in origins }
+        restore(messages, origins = origins + existingOrigins)
+        if (finalize && replayMessages.isNotEmpty()) {
+            applyReplayMetadata(replayMessages)
+            finishReplay(replayMessages)
+        }
+    }
+
+    fun sourceMessageId(itemId: String): String? = itemOrigins[itemId]
+
+    fun sourceMessageId(item: ConversationItem): String? = itemOrigins[item.id]
+
+    fun sourceOrigins(): Map<String, String> = itemOrigins.toMap()
+
+    fun bindSourceMessageId(itemId: String, sourceMessageId: String?) = inTransaction {
+        putOrigin(itemId, sourceMessageId)
+    }
+
     fun clear() {
         inTransaction {
             activities.clear()
@@ -810,6 +1060,7 @@ internal class ConversationThread(
             questionInteractions.clear()
             subagents.clear()
             itemLocations.clear()
+            itemOrigins.clear()
             activeActivityId = null
             activeTurnId = null
             lastTurnId = null
@@ -864,6 +1115,14 @@ internal class ConversationThread(
         }
     }
 
+    private fun putOrigin(itemId: String, sourceMessageId: String?) {
+        if (sourceMessageId.isNullOrBlank()) {
+            itemOrigins.remove(itemId)
+        } else {
+            itemOrigins[itemId] = sourceMessageId
+        }
+    }
+
     private fun reindex(activity: ConversationActivity) {
         activity.items.forEachIndexed { index, item ->
             itemLocations[item.id] = MessageLocation(activity, index)
@@ -875,7 +1134,25 @@ internal class ConversationThread(
         activities.forEach(::reindex)
     }
 
-    private inline fun <T> inTransaction(block: () -> T): T = Snapshot.withMutableSnapshot { block() }
+    private val transactionDepth = ThreadLocal.withInitial { 0 }
+
+    /**
+     * All writes from one logical update share a single mutable snapshot. Nested
+     * public mutations (for example restore -> applyReplayMetadata -> finishReplay)
+     * reuse the outer snapshot so observers never see an intermediate transcript.
+     */
+    private fun <T> inTransaction(block: () -> T): T {
+        if (transactionDepth.get() > 0) return block()
+        transactionDepth.set(1)
+        return try {
+            Snapshot.withMutableSnapshot { block() }
+        } finally {
+            transactionDepth.set(0)
+        }
+    }
+
+    /** Runs a grouped model update under one snapshot commit. */
+    internal fun <T> writeTransaction(block: () -> T): T = inTransaction(block)
 
     private data class MessageLocation(val activity: ConversationActivity, val itemIndex: Int)
 
@@ -931,15 +1208,6 @@ internal enum class TurnRejectionReason {
     CONTEXT_LIMIT_REACHED,
     TURN_IN_PROGRESS,
 }
-
-internal data class ReplayMetadataResult(
-    val completed: Int = 0,
-    val localUserCount: Int = 0,
-    val serverUserCount: Int = 0,
-    val missingAgentIds: Set<String> = emptySet(),
-)
-
-internal data class ReplayFinishResult(val completed: Int, val errors: Int)
 
 @Stable
 internal class ConversationActivity(val id: String) {
@@ -1163,6 +1431,15 @@ private class ActivityBuilder(private val id: String) {
         )
     }
 }
+
+internal data class ReplayMetadataResult(
+    val completed: Int = 0,
+    val localUserCount: Int = 0,
+    val serverUserCount: Int = 0,
+    val missingAgentIds: Set<String> = emptySet(),
+)
+
+internal data class ReplayFinishResult(val completed: Int, val errors: Int)
 
 internal data class ConversationInput(
     val id: String,

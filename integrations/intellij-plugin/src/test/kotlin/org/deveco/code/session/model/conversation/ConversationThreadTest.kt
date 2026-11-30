@@ -15,8 +15,11 @@ import com.agentclientprotocol.model.SessionUpdate
 import com.agentclientprotocol.model.ToolCallId
 import com.agentclientprotocol.model.ToolCallStatus
 import com.agentclientprotocol.model.ToolKind
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.put
+import org.deveco.code.acp.DevEcoHttpApi
 import org.deveco.code.session.model.interaction.InteractionState
 import org.deveco.code.session.model.interaction.PermissionInteraction
 import org.deveco.code.session.model.interaction.QuestionInteraction
@@ -36,6 +39,194 @@ import kotlinx.coroutines.withTimeout
 
 @OptIn(ExperimentalComposeApi::class)
 internal class ConversationThreadTest {
+    @Test
+    fun `source message origins survive restore and snapshot apply`() {
+        val thread = ConversationThread("session-1")
+        val input = ConversationInput.text("u1", "hello")
+
+        thread.upsertUser(input, sourceMessageId = "server-user")
+        thread.append(agent("a1", "answer"), sourceMessageId = "server-agent")
+
+        assertEquals("server-user", thread.sourceMessageId("u1"))
+        assertEquals("server-agent", thread.sourceMessageId("a1"))
+
+        thread.restore(thread.items())
+        assertEquals("server-user", thread.sourceMessageId("u1"))
+        assertEquals("server-agent", thread.sourceMessageId("a1"))
+
+        val snapshotAgent = agent("a2", "snapshot")
+        thread.applySnapshot(
+            messages = listOf(ConversationItem.user(input), snapshotAgent),
+            origins = mapOf("u1" to "server-user-2", "a2" to "server-agent-2"),
+        )
+
+        assertEquals("server-user-2", thread.sourceMessageId("u1"))
+        assertEquals("server-agent-2", thread.sourceMessageId("a2"))
+        assertNull(thread.sourceMessageId("a1"))
+    }
+
+    @Test
+    fun `system role makes compaction divider a turn boundary`() {
+        val divider = ConversationItem.system(
+            id = "divider",
+            title = "",
+            text = "",
+            role = SystemRole.COMPACTION_DIVIDER,
+        )
+        val boundary = newTurnBoundary("turn")
+        val notice = ConversationItem.system(id = "notice", title = "System", text = "text")
+
+        assertTrue(divider.turnBoundary)
+        assertTrue(divider.compactionDivider)
+        assertTrue(boundary.turnBoundary)
+        assertFalse(boundary.compactionDivider)
+        assertFalse(notice.turnBoundary)
+        assertFalse(notice.compactionDivider)
+    }
+
+    @Test
+    fun `apply replay metadata fills missing origins without overwriting`() {
+        val thread = ConversationThread("session-1")
+        thread.upsertUser(ConversationInput.text("u1", "hello"))
+        thread.append(agent("a1", "answer"), sourceMessageId = "existing-origin")
+        thread.append(agent("a2", "second answer"))
+
+        val messages = listOf(
+            serverUser("u1", created = 10),
+            serverAssistant("a1", parent = "u1", created = 11, completed = 12),
+            serverAssistant("a2", parent = "u1", created = 13, completed = 14),
+        )
+
+        thread.applyReplayMetadata(messages)
+
+        assertEquals("u1", thread.sourceMessageId("u1"))
+        assertEquals("existing-origin", thread.sourceMessageId("a1"))
+        assertEquals("a2", thread.sourceMessageId("a2"))
+    }
+
+    @Test
+    fun `apply replay metadata rebuilds subtask boundaries`() {
+        val thread = ConversationThread("session-1")
+        thread.upsertUser(ConversationInput.text("u1", "hello"))
+        thread.append(agent("a1", "normal answer"))
+        thread.append(agent("a2", "subtask answer"), sourceMessageId = "existing-a2")
+
+        val messages = listOf(
+            serverUser("u1", created = 10),
+            serverAssistant("a1", parent = "u1", created = 11, completed = 12),
+            serverUser("u2", created = 20, subtask = true),
+            serverAssistant("a2", parent = "u2", created = 21, completed = 22),
+        )
+
+        thread.applyReplayMetadata(messages)
+
+        val items = thread.items()
+        val boundary = items.indexOfFirst { it is ConversationItem.System && it.id == "TURN-u2" }
+        val subtaskAnswer = items.indexOfFirst { it.id == "a2" }
+        assertTrue(boundary >= 0)
+        assertTrue(boundary < subtaskAnswer)
+        assertTrue((items[boundary] as ConversationItem.System).turnBoundary)
+        assertEquals("existing-a2", thread.sourceMessageId("a2"))
+    }
+
+    @Test
+    fun `finish replay attributes aborted and parented errors to the right activity`() {
+        val thread = ConversationThread("session-1")
+        thread.append(user("u1", "hello"))
+        val aborted = agent("a1", "partial", state = AssistantContentState.Streaming)
+        thread.append(aborted)
+        val parented = agent("a2", "", state = AssistantContentState.Streaming)
+        thread.append(parented)
+
+        val messages = listOf(
+            serverUser("u1", created = 10),
+            serverAssistant(
+                "a1",
+                parent = "u1",
+                created = 11,
+                completed = 12,
+                errorName = "MessageAbortedError",
+            ),
+            serverUser("u2", created = 20, subtask = true),
+            serverAssistant(
+                "a2",
+                parent = "u2",
+                created = 21,
+                completed = 22,
+                errorName = "APIError",
+                errorMessage = "failed",
+            ),
+        )
+
+        thread.applyReplayMetadata(messages)
+        thread.finishReplay(messages)
+
+        assertTrue(aborted.interrupted)
+        assertEquals("failed", parented.errorText)
+    }
+
+    @Test
+    fun `finish replay attributes errors after compaction divider`() {
+        val thread = ConversationThread("session-1")
+        thread.append(newTurnBoundary("TURN-u1"))
+        val aborted = agent("a1", "partial", state = AssistantContentState.Streaming)
+        thread.append(aborted)
+
+        val messages = listOf(
+            serverUser("u1", created = 10, compaction = true),
+            serverAssistant(
+                "a1",
+                parent = "u1",
+                created = 11,
+                completed = 12,
+                errorName = "MessageAbortedError",
+            ),
+        )
+
+        thread.applyReplayMetadata(messages)
+        thread.finishReplay(messages)
+
+        assertTrue(aborted.interrupted)
+    }
+
+    @Test
+    fun `snapshot apply does not finalize while prompting`() {
+        val thread = ConversationThread("session-1")
+        thread.beginTurn("turn")
+        val streaming = agent("a1", "partial", state = AssistantContentState.Streaming)
+        thread.append(streaming)
+
+        thread.applySnapshot(
+            messages = listOf(streaming),
+            replayMessages = listOf(
+                serverUser("u1", created = 10),
+                serverAssistant("a1", parent = "u1", created = 11, completed = 12),
+            ),
+        )
+
+        assertTrue(streaming.state is AssistantContentState.Streaming)
+    }
+
+    @Test
+    fun `snapshot apply finalizes replay metadata and origins in one commit`() {
+        val thread = ConversationThread("session-1")
+        val user = user("u1", "hello")
+        val streaming = agent("a1", "partial", state = AssistantContentState.Streaming)
+
+        thread.applySnapshot(
+            messages = listOf(user, streaming),
+            replayMessages = listOf(
+                serverUser("u1", created = 10),
+                serverAssistant("a1", parent = "u1", created = 11, completed = 12),
+            ),
+        )
+
+        assertTrue(streaming.isComplete)
+        assertEquals(12L, streaming.completedAt)
+        assertEquals("u1", thread.sourceMessageId("u1"))
+        assertEquals("a1", thread.sourceMessageId("a1"))
+    }
+
     @Test
     fun `visible user prompts start separate activities`() {
         val thread = ConversationThread("session-1")
@@ -796,6 +987,51 @@ internal class ConversationThreadTest {
         assertTrue(thread.isCurrentTurn(second.activityId))
     }
 
+    @Test
+    fun `complete last agent appends a completed placeholder after thought-only turn`() {
+        val thread = ConversationThread("session-1")
+        thread.append(ConversationItem.thought("t1", "thinking", AssistantContentState.Streaming))
+
+        assertTrue(thread.completeLastAgentMessage(durationMs = 50))
+
+        val agent = thread.items().last() as ConversationItem.Assistant.Text
+        assertTrue(agent.state is AssistantContentState.Completed)
+    }
+
+    @Test
+    fun `mark last agent interrupted appends placeholder when no agent exists`() {
+        val thread = ConversationThread("session-1")
+
+        val item = thread.markLastAgentInterrupted() ?: error("expected interrupted placeholder")
+
+        assertTrue(item.state is AssistantContentState.Interrupted)
+    }
+
+    @Test
+    fun `mark last agent with error appends failed placeholder when requested`() {
+        val thread = ConversationThread("session-1")
+
+        val item = thread.markLastAgentWithError("boom", appendPlaceholder = true)
+            ?: error("expected failed placeholder")
+
+        assertTrue(item.state is AssistantContentState.Failed)
+        assertTrue(item.text.isEmpty())
+    }
+
+    @Test
+    fun `failed thought-only turn appends failed placeholder instead of completed`() {
+        val thread = ConversationThread("session-1")
+        thread.append(ConversationItem.thought("t1", "thinking", AssistantContentState.Streaming))
+
+        assertFalse(thread.completeLastAgentMessage(durationMs = 50, appendPlaceholder = false))
+        val item = thread.markLastAgentWithError("boom", appendPlaceholder = true)
+            ?: error("expected failed placeholder")
+
+        val agent = thread.items().last() as ConversationItem.Assistant.Text
+        assertTrue(agent.state is AssistantContentState.Failed)
+        assertSame(item, agent)
+    }
+
     private fun user(id: String, text: String, internalOnly: Boolean = false) = ConversationItem.user(
         id = id,
         text = text,
@@ -813,6 +1049,48 @@ internal class ConversationThreadTest {
 
     private fun agent(id: String, text: String, state: AssistantContentState = AssistantContentState.Completed) =
         ConversationItem.agent(id = id, text = text, state = state)
+
+    private fun serverUser(
+        id: String,
+        created: Long,
+        subtask: Boolean = false,
+        compaction: Boolean = false,
+    ) = DevEcoHttpApi.SessionMessageTime(
+        id = id,
+        role = "user",
+        createdAt = created,
+        completedAt = created,
+        hasSubtaskPart = subtask,
+        hasCompactionPart = compaction,
+        parts = if (subtask || compaction) emptyList() else listOf(serverTextPart(id)),
+    )
+
+    private fun serverAssistant(
+        id: String,
+        parent: String?,
+        created: Long,
+        completed: Long,
+        errorName: String? = null,
+        errorMessage: String? = null,
+    ) = DevEcoHttpApi.SessionMessageTime(
+        id = id,
+        role = "assistant",
+        createdAt = created,
+        completedAt = completed,
+        errorName = errorName,
+        errorMessage = errorMessage,
+        parentID = parent,
+    )
+
+    private fun serverTextPart(messageId: String) = DevEcoHttpApi.SessionPart(
+        id = "$messageId-text",
+        messageID = messageId,
+        type = "text",
+        data = buildJsonObject {
+            put("type", "text")
+            put("text", "hello")
+        },
+    )
 }
 
 private class RecompositionCounts {
