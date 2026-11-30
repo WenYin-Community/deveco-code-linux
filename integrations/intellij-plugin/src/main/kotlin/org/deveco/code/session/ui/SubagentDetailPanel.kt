@@ -730,7 +730,6 @@ private fun TranscriptGroup(
             editorBackground,
             expandedThoughts,
             expandedTools,
-            emptyMap(),
             onOpenFile = onOpenFile,
             preserveScroll = { it() },
             children = mergedChildren,
@@ -749,7 +748,6 @@ private fun TranscriptGroup(
                         editorBackground,
                         expandedThoughts,
                         expandedTools,
-                        emptyMap(),
                         onOpenFile = onOpenFile,
                         preserveScroll = { it() },
                         isChild = true,
@@ -797,7 +795,7 @@ private fun SubagentDetailsFooter(
         it is ConversationItem.Assistant.Text && it.text.isNotBlank()
     } as? ConversationItem.Assistant.Text
     val footerItem = footerSource?.let {
-        ConversationItem.agent(it.id, it.text, it.state, endedAt, endedAt, it.sourceMessageId)
+        ConversationItem.agent(it.id, it.text, it.state, endedAt, endedAt)
     }
     TurnFooter(
         item = footerItem,

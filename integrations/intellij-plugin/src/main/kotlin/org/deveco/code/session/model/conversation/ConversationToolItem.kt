@@ -139,6 +139,11 @@ private fun ToolItem.mergeConversationToolNative(update: SessionUpdate.ToolCallU
     val mergedMeta = update._meta ?: native._meta
     val incomingTitle = update.title
         ?.takeIf { !isSyntheticConversationToolTitle(it, AcpToolInputParser.toolNameFromMeta(mergedMeta), mergedKind) }
+        ?.takeUnless {
+            it.equals("task", ignoreCase = true) &&
+                mergedKind == ToolKind.THINK &&
+                native.title.isNotBlank()
+        }
     return native.copy(
         title = incomingTitle ?: native.title,
         kind = mergedKind,
