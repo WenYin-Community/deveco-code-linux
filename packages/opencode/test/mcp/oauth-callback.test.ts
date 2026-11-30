@@ -69,4 +69,51 @@ describe("McpOAuthCallback.ensureRunning", () => {
 
     expect(await response.text()).toContain('<div class="error">The user denied access</div>')
   })
+
+  test("concurrent ensureRunning for different ports serializes to one listener", async () => {
+    // Without the startup serialization, both calls pass the running-server
+    // check across await boundaries: one stops the server the other is still
+    // binding, and the orphaned listen rejects (EADDRINUSE / ERR_SERVER_CLOSED).
+    const results = await Promise.allSettled([
+      McpOAuthCallback.ensureRunning("http://127.0.0.1:18005/first/callback"),
+      McpOAuthCallback.ensureRunning("http://127.0.0.1:18006/second/callback"),
+    ])
+
+    expect(results.every((r) => r.status === "fulfilled")).toBe(true)
+    expect(McpOAuthCallback.isRunning()).toBe(true)
+  })
+
+  test("stopIfIdle keeps the server while a flow holds the startup lease", async () => {
+    const redirectUri = "http://127.0.0.1:18007/lease/callback"
+    await McpOAuthCallback.ensureRunning(redirectUri)
+    McpOAuthCallback.beginAuthFlow()
+
+    const callback = McpOAuthCallback.waitForCallback("state-lease")
+    const response = await fetch(`${redirectUri}?code=code&state=state-lease`)
+    expect(response.status).toBe(200)
+    expect(await callback).toBe("code")
+    // The pending resolved, but the flow is still between its start and its
+    // wait registration: the lease must keep the listener alive.
+    expect(McpOAuthCallback.isRunning()).toBe(true)
+
+    McpOAuthCallback.endAuthFlow()
+    expect(McpOAuthCallback.isRunning()).toBe(false)
+  })
+
+  test("switching callback port while a flow is active rejects instead of cancelling it", async () => {
+    const firstUri = "http://127.0.0.1:18008/first/callback"
+    await McpOAuthCallback.ensureRunning(firstUri)
+    const callback = McpOAuthCallback.waitForCallback("state-conflict")
+
+    await expect(McpOAuthCallback.ensureRunning("http://127.0.0.1:18009/second/callback")).rejects.toThrow(
+      "OAuth callback port conflict",
+    )
+
+    // The active flow survives: the listener still runs and its pending wait
+    // still resolves.
+    expect(McpOAuthCallback.isRunning()).toBe(true)
+    const response = await fetch(`${firstUri}?code=code&state=state-conflict`)
+    expect(response.status).toBe(200)
+    expect(await callback).toBe("code")
+  })
 })
