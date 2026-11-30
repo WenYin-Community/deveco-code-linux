@@ -5,6 +5,7 @@ import {
   completedToolRawOutput,
   extractImageAttachments,
   imageContents,
+  runningToolUpdate,
   shellOutputSnapshot,
   toLocations,
   toToolKind,
@@ -213,5 +214,38 @@ describe("acp tool conversion", () => {
     expect(shellOutputSnapshot({ metadata: { output: "line 1\nline 2" } })).toBe("line 1\nline 2")
     expect(shellOutputSnapshot({ metadata: { output: 42 } })).toBeUndefined()
     expect(shellOutputSnapshot({ metadata: undefined })).toBeUndefined()
+  })
+
+  test("surfaces the child session id on running task updates", () => {
+    const metadata = {
+      parentSessionId: "ses_parent",
+      sessionId: "ses_child",
+      model: { providerID: "p", modelID: "m" },
+    }
+    const update = runningToolUpdate({
+      toolCallId: "call_1",
+      toolName: "task",
+      state: { status: "running", input: { description: "search things" }, title: "search things", metadata },
+    })
+
+    expect(update.status).toBe("in_progress")
+    expect(update.rawOutput).toEqual({ metadata })
+  })
+
+  test("running updates for non-task tools carry no rawOutput", () => {
+    const update = runningToolUpdate({
+      toolCallId: "call_2",
+      toolName: "read",
+      state: { status: "running", input: { filePath: "/tmp/a.ts" }, metadata: { display: { type: "file" } } },
+    })
+
+    expect(update.rawOutput).toBeUndefined()
+
+    const bare = runningToolUpdate({
+      toolCallId: "call_3",
+      toolName: "task",
+      state: { status: "running", input: {} },
+    })
+    expect(bare.rawOutput).toBeUndefined()
   })
 })

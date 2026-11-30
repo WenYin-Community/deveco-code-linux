@@ -394,7 +394,14 @@ private fun renderToolPart(
     }
     val id = "tool-$callID"
     val previous = previousById[id]
+    // Error/abort states drop the persisted title along with metadata; keep
+    // whatever the live item already showed instead of regressing to the bare
+    // tool name ("task") on the live-to-snapshot handover after a stop. Across
+    // restarts there is no live item, but the task input survives error states
+    // and its description is the title's original source.
     val title = state.str("title")
+        ?: (previous as? ToolItem)?.displayTitle()?.takeIf { it.isNotBlank() && !it.equals(toolName, ignoreCase = true) }
+        ?: state.obj("input")?.str("description")?.takeIf { it.isNotBlank() }
         ?: toolName.takeIf { it.isNotBlank() }
         ?: MyMessageBundle.message("session.tool.call")
     val kind = toolKind(toolName)
@@ -521,7 +528,7 @@ internal fun snapshotLocalSystemRows(messages: List<ConversationItem>): List<Con
         !it.id.startsWith(PROVISIONAL_ERROR_ID_PREFIX)
 }
 
-private fun toolKind(name: String): ToolKind = when (name.lowercase()) {
+internal fun toolKind(name: String): ToolKind = when (name.lowercase()) {
     "bash", "shell" -> ToolKind.EXECUTE
     "webfetch" -> ToolKind.FETCH
     "edit", "apply_patch", "patch", "write" -> ToolKind.EDIT

@@ -41,6 +41,7 @@ import org.deveco.code.SmallSpinner
 import org.deveco.code.acp.AcpToolInputParser
 import org.deveco.code.util.hoverable
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.DevEcoIcons
 import org.deveco.code.session.model.PermissionChoice
 import org.deveco.code.session.model.ToolFileLocation
 import org.deveco.code.session.model.conversation.ConversationItem
@@ -293,6 +294,7 @@ internal fun ToolItem(
     children: List<ToolItem> = emptyList(),
     isChild: Boolean = false,
     permissionChoices: List<PermissionChoice>? = null,
+    onOpenSubagentDetails: ((ConversationItem) -> Unit)? = null,
 ) {
     val expanded = expandedTools[item.id] ?: false
     val toolKind = item.kind()
@@ -485,6 +487,33 @@ internal fun ToolItem(
                         color = if (failed) DevEcoTheme.danger else muted,
                         fontSize = DevEcoTheme.toolLabelSize.sp,
                     )
+                    // Subagent details entry: THINK cards offer the transcript
+                    // panel; the click handler resolves the child session on the
+                    // controller side (rawOutput metadata may be dropped by an
+                    // error/abort update, so it cannot gate visibility here).
+                    // Standalone hit area so it never toggles the card's expand state.
+                    if (item.kind() == ToolKind.THINK && onOpenSubagentDetails != null) {
+                        Spacer(Modifier.width(6.dp))
+                        var detailsHovered by remember { mutableStateOf(false) }
+                        Box(
+                            Modifier
+                                .size(18.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable { onOpenSubagentDetails(item) }
+                                .hoverable { detailsHovered = it }
+                                .background(
+                                    if (detailsHovered) muted.copy(alpha = 0.12f) else Color.Transparent
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                key = DevEcoIcons.iconKey("expand"),
+                                contentDescription = MyMessageBundle.message("session.subagent.details.open"),
+                                modifier = Modifier.size(12.dp),
+                                tint = muted,
+                            )
+                        }
+                    }
                 }
 
                 // File list content (when expanded or always for READ groups)

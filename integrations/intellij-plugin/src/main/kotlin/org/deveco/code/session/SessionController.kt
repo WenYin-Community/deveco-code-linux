@@ -52,6 +52,9 @@ import org.deveco.code.session.model.conversation.rawOutput
 import org.deveco.code.session.model.conversation.status
 import org.deveco.code.session.model.conversation.toolItemFrom
 import org.deveco.code.session.model.prompt.PromptDraft
+import org.deveco.code.session.model.SubagentDetailsState
+import org.deveco.code.session.model.SubagentDetailsView
+import org.deveco.code.session.model.SubagentTab
 import org.deveco.code.session.model.isSubtaskCommand
 import org.deveco.code.session.model.expandCommandTemplate
 import org.deveco.code.session.model.hasShellSubstitution
@@ -87,12 +90,17 @@ import org.deveco.code.session.configuration.isDefaultModelChoice
 import org.deveco.code.session.configuration.planModelSelection
 import org.deveco.code.session.update.SessionUpdateQueue
 import org.deveco.code.session.update.SessionUpdateRouter
+import org.deveco.code.session.ui.messages.SubagentState
+import org.deveco.code.session.ui.messages.subagentStateOf
+import org.deveco.code.session.ui.messages.subagentStatusLine
+import org.deveco.code.session.ui.subagentModelMetaOf
 import org.deveco.code.session.ui.composer.isTextLikeMimeType
 import java.io.File
 import java.util.Base64
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import javax.swing.Timer
 
 private data class ToolUpdate(
     val id: String,
@@ -304,6 +312,23 @@ internal data class PromptHistoryEntry(
     val fileReferences: List<FileReference>,
 )
 
+internal fun normalizeChildTitle(title: String): String = title.substringBefore(" (@").trim()
+
+/**
+ * Children available for relinking, keyed by normalized title, excluding ids
+ * already claimed by cards whose metadata survived — same-named parallel
+ * subagents must never share a child. Pure so the revisit logic is
+ * unit-testable; stream order is preserved within each pool.
+ */
+internal fun reconcilePools(
+    children: List<DevEcoHttpApi.ChildSessionInfo>,
+    claimedIds: Set<String>,
+): Map<String, MutableList<DevEcoHttpApi.ChildSessionInfo>> =
+    children.asSequence()
+        .filter { it.id !in claimedIds }
+        .groupBy { normalizeChildTitle(it.title) }
+        .mapValues { (_, group) -> group.toMutableList() }
+
 @Suppress("TooManyFunctions")
 internal class SessionController(
     initialSessionId: String,
@@ -327,6 +352,9 @@ internal class SessionController(
     // live in a companion. Putting them at file-level would pollute the package namespace.
     // ------------------------------------------------------------------------------------
     companion object {
+        // Poll cadence for an open subagent transcript while its child is running.
+        private const val SUBAGENT_DETAILS_POLL_MS = 3000
+
         // Matches queue position in backend messages: "position N of the queue"
         private val QUEUE_POSITION_REGEX = Regex("position\\s+(\\d+)\\s+of\\s+the\\s+queue", RegexOption.IGNORE_CASE)
 
@@ -2484,6 +2512,7 @@ internal class SessionController(
 
     fun dispose() {
         disposed = true
+        stopSubagentDetailsPolling()
         // Flush the in-memory prompt history to the view-state store so a later
         // tab reopen can restore Up/Down navigation even when the controller is
         // disposed (idle session, no turn in flight).
@@ -3252,6 +3281,17 @@ internal class SessionController(
             log.debug("updateTool: ignoring late $status update for merged background card id=$id")
         }
         val displayText = if (merged) previous?.text.orEmpty() else outputText
+        // THINK cards are backed by a subagent child session. Its id arrives in
+        // rawOutput metadata (running updates on upgraded backends, completed
+        // and error always) or in the <task id> wrapper text; every other kind
+        // simply never carries one.
+        val childSessionId = if ((kind ?: previousTool?.kind()) == ToolKind.THINK) {
+            AcpToolInputParser.childSessionId(effectiveRawOutput)
+                ?: AcpToolInputParser.parseTaskWrapper(displayText)?.id
+                ?: AcpToolInputParser.childSessionId(previousTool?.rawOutput())
+        } else {
+            AcpToolInputParser.childSessionId(previousTool?.rawOutput())
+        }
         val readRange = AcpToolInputParser.readRange(rawInput)
         val path = AcpToolInputParser.readOutputPath(rawOutput)
             ?: locations?.firstOrNull()?.path
@@ -3302,9 +3342,23 @@ internal class SessionController(
             SaveAndSyncHandler.getInstance().scheduleRefresh()
         }
 
+// The backend's error/abort update drops the persisted title and falls
+        // back to the bare tool name ("task"); keep the description an earlier
+        // update already carried so a stopped subagent does not rename to "task".
+        val incomingTitle = title?.takeIf { it.isNotBlank() }
+        val effectiveTitle = if (
+            incomingTitle != null &&
+            incomingTitle.equals("task", ignoreCase = true) &&
+            (kind ?: previousTool?.kind()) == ToolKind.THINK &&
+            !previousTool?.displayTitle().isNullOrBlank()
+        ) {
+            previousTool?.displayTitle()
+        } else {
+            incomingTitle
+        }
         val native = SessionUpdate.ToolCall(
             toolCallId = ToolCallId(id),
-            title = title?.takeIf { it.isNotBlank() }
+            title = effectiveTitle
                 ?: kind?.name?.lowercase()?.replace('_', ' ')
                 ?: previousTool?.native?.title
                 ?: MyMessageBundle.message("session.tool.call"),
@@ -3329,6 +3383,16 @@ internal class SessionController(
                     },
                 )
             }
+        }
+        // Error/abort updates replace rawOutput and drop the metadata the card
+        // used to track its child session; keep the id and the model in the
+        // side tables so the details entry and the model row survive the
+        // transition (see subagentChildId/subagentModelDisplay).
+        childSessionId?.let {
+            childSessionByItemId[item.id] = it
+            val model = subagentModelMetaOf(effectiveRawOutput)
+                ?: previousTool?.rawOutput()?.let(::subagentModelMetaOf)
+            if (model != null) childModelByItemId[item.id] = model
         }
         val existed = previous != null
         val transitionedToFailure = toolStatus == ToolCallStatus.FAILED &&
@@ -4203,6 +4267,97 @@ internal class SessionController(
             todoInferredActive = -1
         }
         log.info("Applied durable session snapshot ($reason): messages=$snapshotSize, sessionId=$sessionId")
+        reconcileMissingChildSessions()
+    }
+
+    /**
+     * Error/abort part states drop their metadata, so replayed cancelled THINK
+     * cards lose the child-session link and their details entry dies. The child
+     * rows survive server-side: match them back by title (the " (@… subagent)"
+     * suffix stripped) and dispatch order, and pick up each child's own model
+     * for the card's model row while at it.
+     */
+    private fun reconcileMissingChildSessions() {
+        if (messages.none { it.toolCall()?.kind() == ToolKind.THINK && subagentChildId(it) == null }) return
+        ApplicationManager.getApplication().executeOnPooledThread {
+            if (disposed || detached || project.isDisposed) return@executeOnPooledThread
+            val children = runCatching { service.sessionChildren(sessionId) }
+                .onFailure { log.debug("sessionChildren failed for $sessionId", it) }
+                .getOrDefault(emptyList())
+            if (children.isEmpty()) return@executeOnPooledThread
+            updateUi {
+                val missing = messages.filter { it.toolCall()?.kind() == ToolKind.THINK && subagentChildId(it) == null }
+                if (missing.isEmpty()) return@updateUi
+                // Children already claimed by cards whose metadata survived must
+                // not be re-assigned: without this, two same-named parallel
+                // subagents (one still linked, one missing) would both end up on
+                // the same child.
+                val claimed = messages.mapNotNullTo(mutableSetOf()) { subagentChildId(it) }
+                val pools = reconcilePools(children, claimed)
+                for ((title, cards) in missing.groupBy { subagentCardTitle(it) }) {
+                    val pool = pools[normalizeChildTitle(title)] ?: continue
+                    for (card in cards) {
+                        val child = pool.removeFirstOrNull() ?: continue
+                        childSessionByItemId[card.id] = child.id
+                        child.modelId?.takeIf { it.isNotBlank() }?.let { modelId ->
+                            childModelByItemId[card.id] = child.providerId.orEmpty() to modelId
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Child session id of a THINK card: rawOutput metadata first (running
+     * updates on upgraded backends, completed/error always), then the title
+     * "(@ <id>)" suffix (dispatch receipts), then the reconcile side table
+     * for replayed cards whose error/abort part dropped the metadata.
+     */
+    internal fun subagentChildId(item: ConversationItem): String? {
+        val tool = item.toolCall() ?: return null
+        return AcpToolInputParser.childSessionId(tool.rawOutput())
+            ?: AcpToolInputParser.parseTaskWrapper(item.text)?.id
+            ?: childSessionByItemId[item.id]
+    }
+
+    private val childSessionByItemId = mutableMapOf<String, String>()
+
+    /**
+     * Terminal error of a loaded child transcript: the task tool can complete
+     * while the subagent's own last message errored (provider rate limit,
+     * session errors), so a trailing ERROR entry overrides the card's
+     * completed status inside the details pane.
+     */
+    fun subagentTranscriptError(state: SubagentDetailsState): String? {
+        val last = state.entries.lastOrNull() ?: return null
+        return if (last.kind == DevEcoHttpApi.TranscriptKind.ERROR) last.text.takeIf { it.isNotBlank() } else null
+    }
+
+    /** End time from the transcript's last message stamp (0 when unknown). */
+    fun subagentTranscriptEndedAt(state: SubagentDetailsState): Long {
+        val last = state.entries.lastOrNull() ?: return 0L
+        return last.completedAt.takeIf { it > 0 } ?: last.createdAt
+    }
+
+    /**
+     * Display state of a THINK card inside the pane: the tool status, overridden
+     * to FAILED when a cached transcript ends on an error. Cards whose transcript
+     * was never fetched keep the tool status (no extra HTTP per card).
+     */
+    fun subagentDisplayState(item: ConversationItem): SubagentState {
+        val base = subagentStateOf(item)
+        if (base != SubagentState.COMPLETED) return base
+        val cached = subagentChildId(item)?.let { subagentDetailStates[it] } ?: return base
+        return if (subagentTranscriptError(cached) != null) SubagentState.FAILED else base
+    }
+
+    /** Status line consistent with [subagentDisplayState]: the transcript error
+     *  text when it overrides a completed card. */
+    fun subagentDisplayStatusLine(item: ConversationItem): String {
+        if (subagentStateOf(item) != SubagentState.COMPLETED) return subagentStatusLine(item)
+        val cached = subagentChildId(item)?.let { subagentDetailStates[it] } ?: return subagentStatusLine(item)
+        return subagentTranscriptError(cached) ?: subagentStatusLine(item)
     }
 
     private fun restoreReplayedMessageTimes() {
@@ -4551,6 +4706,266 @@ internal class SessionController(
     }
     fun dismissElicitation() {
         pendingElicitation.value?.onSubmit?.invoke(null)
+    }
+
+    // ── Subagent tabs & details ────────────────────────────────────────────
+
+    // In-panel tab strip: each tab is either the session's subagent list or
+    // one child's transcript. Controller-owned so tabs survive recomposition;
+    // several DETAIL tabs may coexist and titles may duplicate.
+    val subagentTabs = mutableStateListOf<SubagentTab>()
+    var activeSubagentTabId by mutableStateOf<String?>(null)
+    val subagentDetailStates = mutableStateMapOf<String, SubagentDetailsState>()
+    private var subagentTabSeq = 0
+
+    val activeSubagentTab: SubagentTab?
+        get() = subagentTabs.firstOrNull { it.id == activeSubagentTabId }
+
+    /** Chat row click: focus the child's own tab, or take back a backed-out one. */
+    fun openSubagentDetails(item: ConversationItem) {
+        val child = subagentChildId(item) ?: return
+        val title = subagentCardTitle(item)
+        val existing = subagentTabs.firstOrNull {
+            it.view == SubagentDetailsView.DETAIL && it.childSessionId == child
+        }
+        if (existing != null) {
+            selectSubagentTab(existing.id)
+            return
+        }
+        // A tab that was backed out to the list still belongs to this child
+        // (its origin survives the flip): reuse it instead of accumulating a
+        // new tab for the same subagent.
+        val backedOut = subagentTabs.firstOrNull {
+            it.view == SubagentDetailsView.LIST && it.childSessionId == child
+        }
+        if (backedOut != null) {
+            selectSubagentTab(backedOut.id)
+            flipActiveTab(SubagentDetailsView.DETAIL, child, title)
+            loadSubagentTranscript(child, title, silent = subagentDetailStates.containsKey(child))
+            return
+        }
+        addSubagentTab(SubagentDetailsView.DETAIL, child, title)
+        loadSubagentTranscript(child, title)
+    }
+
+    /** A list card click: flip this tab in place to that child's transcript. */
+    fun openSubagentDetailsFromList(item: ConversationItem) {
+        val child = subagentChildId(item) ?: return
+        val title = subagentCardTitle(item)
+        flipActiveTab(SubagentDetailsView.DETAIL, child, title)
+        loadSubagentTranscript(child, title, silent = subagentDetailStates.containsKey(child))
+    }
+
+    /** Tab/card title for a THINK card: the task description, else its text. */
+    internal fun subagentCardTitle(item: ConversationItem): String =
+        (item as? ToolItem)?.displayTitle()?.takeIf { it.isNotBlank() }
+            ?: item.text.takeIf { it.isNotBlank() }
+            ?: MyMessageBundle.message("session.tool.call")
+
+    /** Back chevron: flip this tab in place to the list, renamed "Subagent". */
+    fun showSubagentDetailsList() {
+        val tab = activeSubagentTab ?: return
+        // The child origin survives the flip so a later chat-row click on the
+        // same subagent can take this tab back instead of opening a new one.
+        flipActiveTab(SubagentDetailsView.LIST, tab.childSessionId, MyMessageBundle.message("subagents.title"))
+        scheduleSubagentDetailsPolling()
+    }
+
+    /** Running-banner click: focus an existing LIST tab, else create one. */
+    fun openSubagentList() {
+        val existing = subagentTabs.firstOrNull { it.view == SubagentDetailsView.LIST }
+        if (existing != null) selectSubagentTab(existing.id)
+        else addSubagentTab(SubagentDetailsView.LIST, "", MyMessageBundle.message("subagents.title"))
+    }
+
+    fun selectSubagentTab(tabId: String) {
+        if (activeSubagentTabId == tabId) return
+        activeSubagentTabId = tabId
+        refreshActiveTabTranscript()
+    }
+
+    fun closeSubagentTab(tabId: String) {
+        val index = subagentTabs.indexOfFirst { it.id == tabId }
+        if (index < 0) return
+        subagentTabs.removeAt(index)
+        if (activeSubagentTabId == tabId) activeSubagentTabId = subagentTabs.lastOrNull()?.id
+        refreshActiveTabTranscript()
+    }
+
+    private fun addSubagentTab(view: SubagentDetailsView, child: String, title: String) {
+        subagentTabSeq++
+        val tab = SubagentTab("stab-$subagentTabSeq", view, child, title)
+        subagentTabs += tab
+        activeSubagentTabId = tab.id
+    }
+
+    private fun flipActiveTab(view: SubagentDetailsView, child: String, title: String) {
+        val id = activeSubagentTabId ?: return
+        val index = subagentTabs.indexOfFirst { it.id == id }
+        if (index < 0) return
+        subagentTabs[index] = subagentTabs[index].copy(view = view, childSessionId = child, title = title)
+    }
+
+    /** Keeps a switched-to DETAIL tab fresh: load, silent-refresh, or stop polling. */
+    private fun refreshActiveTabTranscript() {
+        val tab = activeSubagentTab
+        if (tab == null || tab.view != SubagentDetailsView.DETAIL) {
+            scheduleSubagentDetailsPolling()
+            return
+        }
+        when {
+            // First open loads fresh; a revisit always reloads (silently) so a
+            // child that finished while the user was on another tab does not
+            // leave a stale transcript on screen.
+            !subagentDetailStates.containsKey(tab.childSessionId) ->
+                loadSubagentTranscript(tab.childSessionId, tab.title)
+            else -> loadSubagentTranscript(tab.childSessionId, tab.title, silent = true)
+        }
+    }
+
+    fun isSubagentRunning(childSessionId: String): Boolean =
+        subagentListItems().any {
+            subagentChildId(it) == childSessionId && subagentStateOf(it) == SubagentState.RUNNING
+        }
+
+    /** Stops every running subagent of this session (the list's 全部停止 action). */
+    fun stopAllSubagents() {
+        subagentListItems()
+            .filter { subagentStateOf(it) == SubagentState.RUNNING }
+            .forEach { subagentChildId(it)?.let(::stopSubagent) }
+    }
+
+    private val missingSubagentModelLogged = mutableSetOf<String>()
+
+    /** Child-session model (provider, model) recovered by [reconcileMissingChildSessions]. */
+    private val childModelByItemId = mutableStateMapOf<String, Pair<String, String>>()
+
+    /**
+     * Display string for a card's model row, e.g. "DevEco Code/GLM-5.3": the
+     * child's own task metadata first (always a concrete model, never the
+     * selector's Auto), then the reconciled child row, then the session's
+     * concrete selection. Provider ids resolve through the model catalog so
+     * the wording matches the composer's option list.
+     */
+    fun subagentModelDisplay(item: ConversationItem): String? {
+        val pair = subagentModelMetaOf(item.toolCall()?.rawOutput())
+            ?: childModelByItemId[item.id]
+            ?: selectedModel
+                ?.takeIf { it.providerId.isNotBlank() && it.modelId.isNotBlank() }
+                ?.let { it.providerId to it.modelId }
+            ?: return null
+        return catalogModelName(pair.first, pair.second) ?: "${pair.first}/${pair.second}"
+    }
+
+    private fun catalogModelName(providerId: String, modelId: String): String? =
+        models.firstOrNull { it.providerId == providerId && it.modelId == modelId }?.name
+
+    /** Once-per-card debug hint when task metadata carries no model for the row. */
+    fun noteMissingSubagentModel(itemId: String) {
+        if (missingSubagentModelLogged.add(itemId)) {
+            log.debug("subagent card $itemId: no model in task metadata; model row hidden")
+        }
+    }
+
+    /** Stops a running subagent; the HTTP abort reaches child sessions, ACP cancel does not. */
+    fun stopSubagent(childSessionId: String) {
+        ApplicationManager.getApplication().executeOnPooledThread {
+            if (disposed || detached || project.isDisposed) return@executeOnPooledThread
+            runCatching { service.abortSession(childSessionId) }
+                .onFailure { log.debug("Failed to abort subagent $childSessionId", it) }
+        }
+    }
+
+    /** All THINK cards of this session, stream order: the panel's list state. */
+    fun subagentListItems(): List<ConversationItem> =
+        messages.filter { it.toolCall()?.kind() == ToolKind.THINK }
+
+    private fun loadSubagentTranscript(childSessionId: String, title: String, silent: Boolean = false) {
+        // A silent refresh (poll tick or tab switch) keeps the current rows on
+        // screen instead of flashing a loading state.
+        val carried = subagentDetailStates[childSessionId]?.takeIf { silent }
+        subagentDetailStates[childSessionId] = SubagentDetailsState(
+            childSessionId = childSessionId,
+            title = title,
+            loading = carried == null,
+            entries = carried?.entries.orEmpty(),
+            messageCount = carried?.messageCount ?: 0,
+            truncated = carried?.truncated ?: false,
+            error = carried?.error,
+        )
+        // The transcript read is blocking HTTP: keep it off the EDT and hand
+        // only the parsed entries back to the UI thread.
+        ApplicationManager.getApplication().executeOnPooledThread {
+            if (disposed || project.isDisposed) return@executeOnPooledThread
+            // Detached mid-load: never leave the pane stuck on loading; a later
+            // tab revisit (refreshActiveTabTranscript) repopulates it.
+            if (detached) {
+                updateUi {
+                    subagentDetailStates[childSessionId]?.let { s ->
+                        subagentDetailStates[childSessionId] = s.copy(loading = false)
+                    }
+                }
+                return@executeOnPooledThread
+            }
+            val result = runCatching { service.sessionTranscript(childSessionId) }
+                .onFailure { log.debug("Failed to load subagent transcript for $childSessionId", it) }
+            updateUi {
+                val current = subagentDetailStates[childSessionId] ?: return@updateUi
+                subagentDetailStates[childSessionId] = result.fold(
+                    onSuccess = {
+                        current.copy(
+                            loading = false,
+                            entries = it.entries,
+                            messageCount = it.messageCount,
+                            truncated = it.truncated,
+                            error = null,
+                        )
+                    },
+                    onFailure = {
+                        // A failed poll tick must not wipe rows or raise an error banner.
+                        if (silent) current.copy(loading = false)
+                        else current.copy(loading = false, error = it.message ?: it.javaClass.simpleName)
+                    },
+                )
+                scheduleSubagentDetailsPolling()
+            }
+        }
+    }
+
+    private var subagentDetailsPoller: Timer? = null
+
+    /**
+     * Keeps the visible running subagent transcript fresh: a 3s tick re-reads
+     * the active DETAIL tab while its child runs, takes one final full read
+     * when it settles, and stops otherwise. Re-armed after every load.
+     */
+    private fun scheduleSubagentDetailsPolling() {
+        val tab = activeSubagentTab
+        val running = tab != null &&
+            tab.view == SubagentDetailsView.DETAIL &&
+            isSubagentRunning(tab.childSessionId)
+        if (!running) {
+            stopSubagentDetailsPolling()
+            return
+        }
+        if (subagentDetailsPoller?.isRunning == true) return
+        subagentDetailsPoller = Timer(SUBAGENT_DETAILS_POLL_MS) {
+            val current = activeSubagentTab
+            if (current == null || current.view != SubagentDetailsView.DETAIL) return@Timer
+            val state = subagentDetailStates[current.childSessionId] ?: return@Timer
+            if (state.loading) return@Timer
+            val stillRunning = isSubagentRunning(current.childSessionId)
+            loadSubagentTranscript(current.childSessionId, current.title, silent = true)
+            if (!stillRunning) stopSubagentDetailsPolling()
+        }.apply {
+            isRepeats = true
+            start()
+        }
+    }
+
+    private fun stopSubagentDetailsPolling() {
+        subagentDetailsPoller?.stop()
+        subagentDetailsPoller = null
     }
 
     private fun cancelPendingElicitation() {

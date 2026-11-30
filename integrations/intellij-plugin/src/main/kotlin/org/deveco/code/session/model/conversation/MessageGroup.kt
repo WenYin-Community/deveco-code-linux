@@ -29,9 +29,9 @@ internal data class MessageGroup(
  *   under a synthetic parent (the first TOOL in the sequence).
  * - A new AGENT/USER/SYSTEM message ends the current group's children collection.
  * - Consecutive TOOL items with the same [ToolKind] merge into one group, so three
- *   `read` calls collapse into one card. THINK (subagent) and EXECUTE (command)
- *   calls never merge: merging hides each call's own output. TODO calls stay
- *   standalone; interleaved kinds keep their stream order.
+ *   `read` calls collapse into one card. THINK (subagent) calls merge only with
+ *   each other into a single collapsible block; EXECUTE (command) calls never
+ *   merge. TODO calls stay standalone; interleaved kinds keep their stream order.
  */
 internal fun groupMessages(messages: List<ConversationItem>): List<MessageGroup> {
     if (messages.isEmpty()) return emptyList()
@@ -59,14 +59,17 @@ internal fun groupMessages(messages: List<ConversationItem>): List<MessageGroup>
             groups.add(MessageGroup(tool))
         }
         // Orphan tools group in stream order: a run of one kind joins a single group.
-        // THINK (subagent) and EXECUTE (command) calls never merge: merging hides each
-        // call's own output behind a working-directory row, so every command keeps its
-        // text at its original position in the stream. Pathless tools never merge either.
+        // THINK (subagent) runs merge into a single group; EXECUTE (command) calls
+        // never merge: merging hides each call's own output behind a
+        // working-directory row, so every command keeps its text at its original
+        // position in the stream. Pathless tools never merge either (THINK runs
+        // aside: their children carry no file rows and the isToolChildEmpty guard
+        // below must not drop them).
         var runKind: ToolKind? = null
         var run = mutableListOf<ConversationItem>()
         fun flushRun() {
             if (run.isEmpty()) return
-            if (runKind == ToolKind.THINK || runKind == ToolKind.EXECUTE) {
+            if (runKind == ToolKind.EXECUTE) {
                 run.forEach { groups.add(MessageGroup(it)) }
             } else {
                 groups.add(MessageGroup(run.first(), run.drop(1)))
@@ -76,9 +79,8 @@ internal fun groupMessages(messages: List<ConversationItem>): List<MessageGroup>
         for (tool in otherTools) {
             val kind = tool.toolCall()?.kind()
             if (kind != runKind ||
-                kind == ToolKind.THINK ||
                 kind == ToolKind.EXECUTE ||
-                isToolChildEmpty(tool)
+                (kind != ToolKind.THINK && isToolChildEmpty(tool))
             ) {
                 flushRun()
                 runKind = kind
@@ -111,7 +113,14 @@ internal fun groupMessages(messages: List<ConversationItem>): List<MessageGroup>
         val bTool = b.toolCall() ?: return false
         val kind = aTool.kind()
         if (kind == null || kind != bTool.kind()) return false
-        if (kind == ToolKind.THINK || kind == ToolKind.EXECUTE) return false
+        // Each command (EXECUTE) call stays its own group; merging would render
+        // every call after the first as a bare working-directory row and drop
+        // the command output the user needs to read.
+        if (kind == ToolKind.EXECUTE) return false
+        // Consecutive subagent (THINK) calls merge into one group so the UI
+        // renders them as a single collapsible block; the children carry no
+        // file rows, so the isToolChildEmpty guard below must not apply.
+        if (kind == ToolKind.THINK) return true
         // TODO tools should never be merged as children - each call is a separate group
         if (isTodoTool(a) || isTodoTool(b)) return false
         // A merged child renders as a file row, so anything isToolChildEmpty would drop must

@@ -62,6 +62,15 @@ internal object AcpToolInputParser {
         return meta.field("jobId")?.asString() ?: meta.field("sessionId")?.asString()
     }
 
+    /**
+     * Child session id of a task tool call, from rawOutput metadata, without the
+     * background precondition: foreground tasks carry `metadata.sessionId` from
+     * the running stage on (the backend includes it in running tool updates),
+     * and completed/error states carry it in both variants.
+     */
+    fun childSessionId(rawOutput: Any?): String? =
+        rawOutput.field("metadata")?.field("sessionId")?.asString()
+
     /** Parent session id of a background task tool call, from rawOutput metadata. */
     fun backgroundParentId(rawOutput: Any?): String? {
         val meta = rawOutput.field("metadata") ?: return null

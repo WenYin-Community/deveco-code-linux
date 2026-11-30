@@ -1,7 +1,7 @@
 import * as Tool from "./tool"
 import DESCRIPTION from "./task.txt"
 import { ToolJsonSchema } from "./json-schema"
-import { SessionV1 } from "@opencode-ai/core/v1/session"
+import { AbortedError, SessionV1 } from "@opencode-ai/core/v1/session"
 import { BackgroundJob } from "@/background/job"
 import { Session } from "@/session/session"
 import { SessionID, MessageID } from "../session/schema"
@@ -220,7 +220,23 @@ export const TaskTool = Tool.define(
           agent: next.name,
           parts,
         })
-        return result.parts.findLast((item) => item.type === "text")?.text ?? ""
+        // A subagent turn that ends with an error recorded on its final
+        // message (provider rate limit, API failure) still resolves prompt()
+        // normally, with the error only on the message info. Without this
+        // check the failure would appear as a completed task with an empty
+        // result, and the parent (and the UI) would treat it as success.
+        // Cancelled turns are excluded: cancellation is reported through the
+        // interrupt path and keeps its aborted state here. A turn that still
+        // has text keeps that text (as with truncated or length-limited
+        // completions); only the empty-result error case fails.
+        const childError = result.info.role === "assistant" ? result.info.error : undefined
+        const childText = result.parts.findLast((item) => item.type === "text")?.text ?? ""
+        if (childError && !AbortedError.isInstance(childError) && !childText) {
+          const data = childError.data as { message?: unknown }
+          const detail = typeof data.message === "string" && data.message ? data.message : childError.name
+          return yield* Effect.fail(new Error(detail))
+        }
+        return childText
       })
 
       const inject = Effect.fn("TaskTool.injectBackgroundResult")(function* (job: BackgroundJob.Info | undefined) {

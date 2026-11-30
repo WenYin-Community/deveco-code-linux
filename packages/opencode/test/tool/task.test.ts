@@ -93,6 +93,7 @@ function stubOps(opts?: {
   onPrompt?: (input: SessionPrompt.PromptInput) => void
   onDeliver?: (input: TaskBackgroundDelivery) => void
   text?: string
+  error?: SessionV1.Assistant["error"]
 }): TaskPromptOps {
   return {
     cancel: () => Effect.void,
@@ -100,7 +101,7 @@ function stubOps(opts?: {
     prompt: (input) =>
       Effect.sync(() => {
         opts?.onPrompt?.(input)
-        return reply(input, opts?.text ?? "done")
+        return reply(input, opts?.text ?? "done", opts?.error)
       }),
     deliverBackground: (input) =>
       Effect.sync(() => {
@@ -109,7 +110,7 @@ function stubOps(opts?: {
   }
 }
 
-function reply(input: SessionPrompt.PromptInput, text: string): SessionV1.WithParts {
+function reply(input: SessionPrompt.PromptInput, text: string, error?: SessionV1.Assistant["error"]): SessionV1.WithParts {
   const id = MessageID.ascending()
   return {
     info: {
@@ -126,6 +127,7 @@ function reply(input: SessionPrompt.PromptInput, text: string): SessionV1.WithPa
       providerID: input.model?.providerID ?? ref.providerID,
       time: { created: Date.now() },
       finish: "stop",
+      ...(error ? { error } : {}),
     },
     parts: [
       {
@@ -253,6 +255,93 @@ describe("tool.task", () => {
       expect(result.output).toContain(`<task id="${child.id}" state="completed">`)
       expect(seen?.sessionID).toBe(child.id)
       expect(seen?.variant).toBe("xhigh")
+    }),
+  )
+
+  it.instance("execute fails when the child session ends on a durable message error", () =>
+    Effect.gen(function* () {
+      const { chat, assistant } = yield* seed()
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      const promptOps = stubOps({
+        text: "",
+        error: { name: "UnknownError", data: { message: "New session request rate exceeded. Please retry later." } },
+      })
+
+      const exit = yield* def
+        .execute(
+          { description: "log script", prompt: "print 10 lines", subagent_type: "general" },
+          {
+            sessionID: chat.id,
+            messageID: assistant.id,
+            agent: "build",
+            abort: new AbortController().signal,
+            extra: { promptOps, bypassAgentCheck: true },
+            messages: [],
+            metadata: () => Effect.void,
+            ask: () => Effect.void,
+          },
+        )
+        .pipe(Effect.exit)
+
+      expect(Exit.isFailure(exit)).toBe(true)
+      if (Exit.isFailure(exit)) {
+        expect(String(Cause.squash(exit.cause))).toContain("New session request rate exceeded")
+      }
+    }),
+  )
+
+  it.instance("execute keeps an aborted child turn completed (interrupt path owns cancellation)", () =>
+    Effect.gen(function* () {
+      const { chat, assistant } = yield* seed()
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      const promptOps = stubOps({ text: "partial", error: { name: "MessageAbortedError", data: { message: "Aborted" } } })
+
+      const result = yield* def.execute(
+        { description: "log script", prompt: "print 10 lines", subagent_type: "general" },
+        {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "build",
+          abort: new AbortController().signal,
+          extra: { promptOps, bypassAgentCheck: true },
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        },
+      )
+
+      expect(result.output).toContain(`state="completed"`)
+      expect(result.output).toContain("partial")
+    }),
+  )
+
+it.instance("execute keeps a partial answer when the errored turn produced text", () =>
+    Effect.gen(function* () {
+      const { chat, assistant } = yield* seed()
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      const promptOps = stubOps({
+        text: "partial analysis before the error",
+        error: { name: "MessageOutputLengthError", data: { type: "output_length", message: "Output truncated", attempts: 1 } },
+      })
+
+      const result = yield* def.execute(
+        { description: "review code", prompt: "audit the module", subagent_type: "general" },
+        {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "build",
+          abort: new AbortController().signal,
+          extra: { promptOps, bypassAgentCheck: true },
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        },
+      )
+
+      expect(result.output).toContain("partial analysis before the error")
     }),
   )
 

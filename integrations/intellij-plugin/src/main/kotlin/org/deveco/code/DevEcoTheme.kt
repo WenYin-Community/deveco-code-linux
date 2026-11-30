@@ -136,6 +136,11 @@ object DevEcoTheme {
     val lineDiffAdded: Color get() = Color(0xFF4EC9B0)
     val lineDiffRemoved: Color get() = Color(0xFFF48771)
 
+    // Subagent (parallel tasks) block: failed state color matches the design
+    // icon (icons/subagent-fail.svg light/dark variants); running/completed
+    // states come from the icons themselves.
+    val subagentFail: Color get() = JBColor(0xE84026, 0xD94838).toComposeColor()
+
     // Tool-type-specific output styles
     val toolEditBg: Color get() = JBColor(0xF0F4EE, 0x1B2A1F).toComposeColor()
     val toolEditBorder: Color get() = JBColor(0x4E9C5A, 0x3D6B4A).toComposeColor().copy(alpha = 0.3f)

@@ -399,6 +399,17 @@ class AcpClientService(private val project: Project) : Disposable {
     internal fun deleteMessage(sessionId: String, messageId: String): Boolean =
         shared.httpApi()?.deleteMessage(sessionId, messageId, workingDirectory()) ?: false
 
+    internal fun sessionTranscript(sessionId: String): DevEcoHttpApi.TranscriptResult =
+        requireHttpApi().sessionTranscript(sessionId, workingDirectory())
+
+    /** Stops a (sub)session; see [DevEcoHttpApi.abortSession] for why not ACP cancel. */
+    internal fun abortSession(sessionId: String) {
+        requireHttpApi().abortSession(sessionId, workingDirectory())
+    }
+
+    internal fun sessionChildren(parentId: String): List<DevEcoHttpApi.ChildSessionInfo> =
+        requireHttpApi().sessionChildren(parentId, workingDirectory())
+
     fun isConnected(): Boolean = shared.isConnected()
 
     /** Migration support: working directory string for source detection. */

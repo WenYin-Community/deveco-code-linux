@@ -21,6 +21,7 @@ export type RunningToolState = {
   readonly status: "running"
   readonly input: ToolInput
   readonly title?: string
+  readonly metadata?: unknown
 }
 
 export type ErrorToolState = {
@@ -164,7 +165,18 @@ export function runningToolUpdate(input: {
     locations: toLocations(input.toolName, input.state.input, input.cwd),
     rawInput: rawInput(input.toolName, input.state.input, input.cwd),
     ...(content ? { content } : {}),
+    ...runningRawOutput(input.toolName, input.state),
   }
+}
+
+// Task subagents: the child session id lands in state.metadata while the call is
+// still running (task.ts writes it via ctx.metadata). Surfacing it in the same
+// rawOutput.metadata slot the completed update uses lets clients link the card
+// to the child session during execution instead of only after completion.
+function runningRawOutput(toolName: string, state: RunningToolState) {
+  if (toolName.toLocaleLowerCase() !== "task") return {}
+  if (!state.metadata || typeof state.metadata !== "object") return {}
+  return { rawOutput: { metadata: state.metadata } }
 }
 
 export function duplicateRunningToolUpdate(input: {

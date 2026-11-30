@@ -38,11 +38,14 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.intellij.ide.util.PropertiesComponent
 import androidx.compose.ui.zIndex
 import com.intellij.openapi.project.Project
 import com.intellij.ui.JBColor
+import com.agentclientprotocol.model.ToolKind
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -73,6 +76,8 @@ import org.deveco.code.session.model.ToolFileLocation
 import org.deveco.code.session.ui.composer.SessionComposer
 import org.deveco.code.session.ui.composer.TodoDock
 import org.deveco.code.session.ui.messages.ElicitationDialog
+import org.deveco.code.session.ui.messages.SubagentsGroup
+import org.deveco.code.session.ui.messages.SubagentState
 import org.deveco.code.session.ui.messages.TurnFooter
 import org.deveco.code.session.ui.messages.toolItemRendersNothing
 import org.deveco.code.session.model.SessionViewState
@@ -83,6 +88,14 @@ import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
 
 private val WIDE_WIDTH_THRESHOLD = 924.dp
+
+/**
+ * Clamps a requested subagent pane width against the window-derived maximum.
+ * The effective minimum shrinks with the maximum, so coerceIn can never see
+ * min > max (which would throw) on narrow windows.
+ */
+internal fun clampPanelWidth(requested: Dp, maximum: Dp): Dp =
+    requested.coerceIn(minOf(PANEL_MIN_WIDTH, maximum), maximum)
 
 private fun ConversationItem.rendersNoToolContent(children: List<ConversationItem>): Boolean {
     val tool = this as? ToolItem ?: return false
@@ -166,13 +179,18 @@ private fun SessionContent(
                     val parent = group.parent
                     parent !is ToolItem || !isTodoDockSource(parent)
                 }
-                // Filter children to remove empty TOOL items within each group
+                // Filter children to remove empty TOOL items within each group.
+                // THINK children are the subagent rows of a merged parallel-tasks
+                // group: they carry no file path, so the emptiness probe would
+                // drop every sibling and leave the block with a single member.
                 .map { group ->
                     if (group.children.isEmpty()) group
                     else group.copy(
                         children = group.children.filter { child ->
-                            child !is ToolItem || !isToolChildEmpty(child)
-                        }
+                            child !is ToolItem ||
+                                child.kind() == ToolKind.THINK ||
+                                !isToolChildEmpty(child)
+                        },
                     )
                 }
         }
@@ -292,7 +310,41 @@ private fun SessionContent(
         label = "scrollbar-alpha",
     )
 
-    Column(Modifier.fillMaxSize().background(editorBackground)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(editorBackground)) {
+        val totalWidth = maxWidth
+        val tabsOpen = controller.subagentTabs.isNotEmpty()
+        var panelWidth by remember { mutableStateOf(0.dp) }
+        // The pane must stay inside the window even when it is narrower than the
+        // preferred minimum: clamping against a fixed minimum would make
+        // coerceIn(min > max) throw, so the effective minimum shrinks with the
+        // maximum on narrow windows.
+        val maxPanelWidth = totalWidth * 0.7f
+        // First open takes 40% of the chat width; afterwards the last dragged
+        // width wins, restored from the IDE's persistent properties. Closing
+        // the last tab persists whatever width the pane had.
+        LaunchedEffect(tabsOpen, totalWidth) {
+            if (!tabsOpen) {
+                if (panelWidth > 0.dp) {
+                    PropertiesComponent.getInstance()
+                        .setValue(SUBAGENT_PANEL_WIDTH_KEY, panelWidth.value.toInt().toString())
+                }
+                return@LaunchedEffect
+            }
+            // The window may have narrowed since the pane was sized; re-clamp
+            // against the new maximum so the chat column is never squeezed out.
+            if (panelWidth > 0.dp) {
+                panelWidth = clampPanelWidth(panelWidth, maxPanelWidth)
+                return@LaunchedEffect
+            }
+            val saved = PropertiesComponent.getInstance().getInt(SUBAGENT_PANEL_WIDTH_KEY, 0)
+            panelWidth = if (saved > 0) {
+                clampPanelWidth(saved.dp, maxPanelWidth)
+            } else {
+                clampPanelWidth(totalWidth * 0.4f, maxPanelWidth)
+            }
+        }
+        Row(Modifier.fillMaxSize()) {
+            Column(Modifier.weight(1f).fillMaxHeight()) {
         Box(
             Modifier.fillMaxSize().padding(top = 12.dp, bottom = 12.dp).clipToBounds(),
             contentAlignment = Alignment.TopCenter,
@@ -424,6 +476,14 @@ private fun SessionContent(
                         )
                     }
                     QueueNoticeBar(notice = controller.retryNotice)
+                    // Same state source as the list and the aggregate block, so
+                    // the banner count cannot drift from the pane.
+                    val runningSubagents = controller.subagentListItems()
+                        .count { controller.subagentDisplayState(it) == SubagentState.RUNNING }
+                    if (runningSubagents > 0) {
+                        SubagentRunningBanner(runningSubagents) { controller.openSubagentList() }
+                        Spacer(Modifier.height(8.dp))
+                    }
                     SessionComposer(
                         controller = controller,
                         project = project,
@@ -435,6 +495,24 @@ private fun SessionContent(
                     )
                     Spacer(Modifier.fillMaxWidth().weight(welcomeAnim.value.coerceAtLeast(0.001f)))
                 }
+            }
+        }
+            }
+            if (tabsOpen) {
+                SubagentPanelResizeHandle(
+                    onDrag = { delta ->
+                        panelWidth = clampPanelWidth(panelWidth - delta, maxPanelWidth)
+                    },
+                    onDragEnd = {
+                        PropertiesComponent.getInstance()
+                            .setValue(SUBAGENT_PANEL_WIDTH_KEY, panelWidth.value.toInt().toString())
+                    },
+                )
+                SubagentPane(
+                    controller = controller,
+                    width = panelWidth,
+                    onOpenFile = onOpenFile,
+                )
             }
         }
     }
@@ -746,8 +824,25 @@ private fun MessageList(
                 SelectionContainer {
                     Column {
                         val hasChildren = separateChildren.isNotEmpty() || mergedChildren.isNotEmpty()
+                        // A run of consecutive subagent calls arrives as one THINK
+                        // group with THINK children; render it as the collapsible
+                        // parallel-tasks block instead of standalone tool cards.
+                        val subagentMembers = if (group.parent.toolCall()?.kind() == ToolKind.THINK) {
+                            listOf(group.parent) + group.children.filter { it.toolCall()?.kind() == ToolKind.THINK }
+                        } else {
+                            emptyList()
+                        }
 
-                        if (parentRendersNothing) {
+                        if (subagentMembers.size >= 2) {
+                            SubagentsGroup(
+                                members = subagentMembers,
+                                expandedTools = controller.expandedTools,
+                                preserveScroll = preserveScroll,
+                                onOpenDetails = { controller.openSubagentDetails(it) },
+                                stateOf = controller::subagentDisplayState,
+                                statusLine = controller::subagentDisplayStatusLine,
+                            )
+                        } else if (parentRendersNothing) {
                             // Invisible parent: render its children as standalone rows so
                             // every file row keeps its own title instead of orphaning
                             // under a parent that shows nothing.
@@ -769,6 +864,7 @@ private fun MessageList(
                                     onOpenFile,
                                     preserveScroll,
                                     controller = controller,
+                                    onOpenSubagentDetails = { controller.openSubagentDetails(it) },
                                 )
                             }
                         } else if (hasChildren) {
@@ -797,6 +893,7 @@ private fun MessageList(
                                         children = mergedChildren,
                                         textOverride = group.displayText,
                                         onOverlayLift = { lifted -> liftedOverlayIds[group.parent.id] = lifted },
+                                        onOpenSubagentDetails = { controller.openSubagentDetails(it) },
                                     )
                                 }
                                 // Children rows - only show when expanded
@@ -862,6 +959,7 @@ private fun MessageList(
                                 children = mergedChildren,
                                 textOverride = group.displayText,
                                 onOverlayLift = { lifted -> liftedOverlayIds[group.parent.id] = lifted },
+                                onOpenSubagentDetails = { controller.openSubagentDetails(it) },
                             )
                         }
                         if (showTurnFooter) {

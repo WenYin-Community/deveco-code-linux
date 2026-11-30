@@ -152,7 +152,7 @@ internal class MessageGroupTest {
     }
 
     @Test
-    fun `parallel subagent calls are separate groups and keep stream order`() {
+    fun `parallel subagent calls merge into one group and keep stream order`() {
         val groups = groupMessages(
             listOf(
                 thought("t1"),
@@ -162,7 +162,7 @@ internal class MessageGroupTest {
             ),
         )
 
-        assertEquals("THOUGHT:t1[], TOOL:read-1[], TOOL:task-1[], TOOL:task-2[]", roles(groups))
+        assertEquals("THOUGHT:t1[], TOOL:read-1[], TOOL:task-1[TOOL:task-2]", roles(groups))
     }
 
     @Test

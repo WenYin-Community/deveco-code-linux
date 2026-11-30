@@ -379,6 +379,182 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         return SubagentOutcome(state, text ?: reason)
     }
 
+    // ── Subagent transcript (details view) ─────────────────────────────────
+
+    enum class TranscriptKind { TEXT, REASONING, TOOL, ERROR }
+
+    data class TranscriptToolCall(
+        val name: String,
+        val status: String,
+        val title: String?,
+        val input: String?,
+        val output: String?,
+    )
+
+    /** One renderable row of a session transcript. */
+    data class TranscriptEntry(
+        val id: String,
+        val role: String,
+        val kind: TranscriptKind,
+        val text: String,
+        val tool: TranscriptToolCall? = null,
+        // Message-level stamps: the footer's end time must survive replayed
+        // cancelled cards whose tool part lost its metadata, so the transcript
+        // itself is the authoritative end-time source.
+        val createdAt: Long = 0,
+        val completedAt: Long = 0,
+    )
+
+    data class TranscriptResult(
+        val entries: List<TranscriptEntry>,
+        val messageCount: Int,
+        /** True when the endpoint hit the page cap, so older messages are dropped. */
+        val truncated: Boolean,
+    )
+
+    /**
+     * Full transcript of a (sub)session for the subagent details view. The paged
+     * endpoint returns newest-first, so messages are reversed into chronological
+     * order. Tool inputs/outputs are pretty-printed and capped per field so a
+     * giant read cannot blow up the renderer.
+     */
+    fun sessionTranscript(sessionId: String, directory: String): TranscriptResult {
+        val path = "session/${encode(sessionId)}/message?directory=${encQuery(directory)}&limit=$TRANSCRIPT_MESSAGE_LIMIT"
+        return parseTranscript(get(path))
+    }
+
+    /** Response-body parser split out from [sessionTranscript] so tests need no HTTP. */
+    internal fun parseTranscript(response: String): TranscriptResult {
+        val parsed = runCatching { Json.parseToJsonElement(response) }.getOrNull() as? JsonArray
+            ?: return TranscriptResult(emptyList(), 0, false)
+        // Order by creation time, not response order: the paged endpoint's
+        // direction is not dependable across backends, while info.time.created
+        // is always stamped. Ties (or missing stamps) keep the response order.
+        val chronological = parsed.withIndex()
+            .sortedWith(compareBy({ it.value.messageCreated() }, { it.index }))
+            .map { it.value }
+        val entries = chronological.flatMap { item ->
+            transcriptEntries(item as? JsonObject ?: return@flatMap emptyList())
+        }
+        return TranscriptResult(entries, parsed.size, parsed.size >= TRANSCRIPT_MESSAGE_LIMIT)
+    }
+
+    private fun JsonElement.messageCreated(): Long =
+        (this as? JsonObject)?.obj("info")?.obj("time")?.get("created")?.jsonPrimitive?.longOrNull ?: 0L
+
+    private fun transcriptEntries(message: JsonObject): List<TranscriptEntry> {
+        val info = message.obj("info") ?: return emptyList()
+        val messageId = info.str("id") ?: return emptyList()
+        val role = info.str("role") ?: return emptyList()
+        if (role != "user" && role != "assistant") return emptyList()
+        // Message stamps ride along on every part so the details footer can end
+        // on the transcript's own time even when the tool part lost its metadata.
+        val time = info.obj("time")
+        val created = time?.get("created")?.jsonPrimitive?.longOrNull ?: 0L
+        val completed = time?.get("completed")?.jsonPrimitive?.longOrNull ?: 0L
+        val entries = message.array("parts").orEmpty()
+            .mapNotNull { transcriptEntry(messageId, role, it as? JsonObject, created, completed) }
+        // A failed turn is durable on the message; surface it as its own row so
+        // the details view explains why the transcript stops.
+        val error = info.obj("error")
+        val errorText = error?.let { it.obj("data")?.str("message") ?: it.str("name") }
+        return if (errorText.isNullOrBlank()) {
+            entries
+        } else {
+            entries + TranscriptEntry("$messageId-error", role, TranscriptKind.ERROR, errorText, createdAt = created, completedAt = completed)
+        }
+    }
+
+    private fun transcriptEntry(messageId: String, role: String, part: JsonObject?, createdAt: Long, completedAt: Long): TranscriptEntry? {
+        if (part == null) return null
+        val partId = part.str("id") ?: messageId
+        return when (part.str("type")) {
+            // Server-ignored text parts are model-facing injections, not transcript.
+            "text" -> if (part["ignored"]?.jsonPrimitive?.booleanOrNull == true) {
+                null
+            } else {
+                part.str("text")?.let { TranscriptEntry(partId, role, TranscriptKind.TEXT, it, createdAt = createdAt, completedAt = completedAt) }
+            }
+
+            "reasoning" -> part.str("text")
+                ?.let { TranscriptEntry(partId, role, TranscriptKind.REASONING, it, createdAt = createdAt, completedAt = completedAt) }
+
+            "tool" -> transcriptToolEntry(partId, role, part, createdAt, completedAt)
+            else -> null
+        }
+    }
+
+    private fun transcriptToolEntry(partId: String, role: String, part: JsonObject, createdAt: Long, completedAt: Long): TranscriptEntry? {
+        val state = part.obj("state") ?: return null
+        val status = state.str("status") ?: "pending"
+        val output = when (status) {
+            "completed" -> state.str("output")
+
+            "error" -> state.str("error")
+
+            else -> null
+        }
+        val tool = TranscriptToolCall(
+            name = part.str("tool") ?: "tool",
+            status = status,
+            title = state.str("title"),
+            input = state.obj("input")?.let { capTranscriptField(prettyJson(it)) },
+            output = output?.let { capTranscriptField(it) },
+        )
+        return TranscriptEntry(partId, role, TranscriptKind.TOOL, tool.title.orEmpty(), tool, createdAt = createdAt, completedAt = completedAt)
+    }
+
+    private fun prettyJson(value: JsonElement): String =
+        runCatching { TRANSCRIPT_JSON.encodeToString(JsonElement.serializer(), value) }
+            .getOrDefault(value.toString())
+
+    private fun capTranscriptField(text: String): String =
+        if (text.length <= TRANSCRIPT_FIELD_LIMIT) text else text.take(TRANSCRIPT_FIELD_LIMIT) + "…"
+
+    /**
+     * Aborts a (sub)session's running execution. The HTTP abort is session-id
+     * based, unlike ACP cancel which only resolves ACP-registered sessions and
+     * therefore never reaches task subagent children.
+     */
+    fun abortSession(sessionId: String, directory: String) {
+        postEmpty("session/${encode(sessionId)}/abort?directory=${encQuery(directory)}", "abortSession")
+    }
+
+    /** A child (subagent) session row, for relinking replayed cards. */
+    data class ChildSessionInfo(
+        val id: String,
+        val title: String,
+        val created: Long,
+        val modelId: String?,
+        val providerId: String?,
+    )
+
+    /**
+     * Direct children of a session, oldest-first. Error/abort part states drop
+     * their metadata, so replayed cancelled THINK cards lose the child link;
+     * the child rows survive server-side and are matched back by title/order.
+     */
+    fun sessionChildren(parentId: String, directory: String): List<ChildSessionInfo> =
+        parseChildren(get("session/${encode(parentId)}/children?directory=${encQuery(directory)}"))
+
+    /** Response-body parser split out from [sessionChildren] so tests need no HTTP. */
+    internal fun parseChildren(response: String): List<ChildSessionInfo> {
+        val parsed = runCatching { Json.parseToJsonElement(response) }.getOrNull() as? JsonArray
+            ?: return emptyList()
+        return parsed.mapNotNull { item ->
+            val obj = item as? JsonObject ?: return@mapNotNull null
+            val id = obj.str("id") ?: return@mapNotNull null
+            val model = obj.obj("model")
+            ChildSessionInfo(
+                id = id,
+                title = obj.str("title").orEmpty(),
+                created = obj.obj("time")?.get("created")?.jsonPrimitive?.longOrNull ?: 0L,
+                modelId = model?.str("modelID") ?: model?.str("id"),
+                providerId = model?.str("providerID"),
+            )
+        }.sortedBy { it.created }
+    }
+
     /** Server-authoritative non-archived root session ids for a workspace. */
     fun activeSessionIds(directory: String): Set<String> {
         val path = "session?directory=${encQuery(directory)}&roots=true&limit=1000"
@@ -1400,6 +1576,9 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         private const val RECONNECT_MAX_MS = 15_000L
         private const val EVENT_HEADERS_TIMEOUT_MS = 30_000L
         private const val SESSION_PAGE_LIMIT = 1000
+        private const val TRANSCRIPT_MESSAGE_LIMIT = 200
+        private const val TRANSCRIPT_FIELD_LIMIT = 4000
+        private val TRANSCRIPT_JSON = Json { prettyPrint = true }
 
         private val NO_PROXY_SELECTOR = object : ProxySelector() {
             override fun select(uri: URI): List<Proxy> = listOf(Proxy.NO_PROXY)

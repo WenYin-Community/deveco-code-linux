@@ -33,6 +33,7 @@ internal fun SessionMessageItem(
     isChild: Boolean = false,
     textOverride: String? = null,
     onOverlayLift: ((Boolean) -> Unit)? = null,
+    onOpenSubagentDetails: ((ConversationItem) -> Unit)? = null,
 ) {
     if (item is ConversationItem.System && item.compactionDivider) {
         CompactionDividerItem(muted)
@@ -66,6 +67,7 @@ internal fun SessionMessageItem(
                 onOpenFile = onOpenFile,
                 children = children.mapNotNull { it as? ConversationItem.Assistant.ToolItem },
                 isChild = isChild,
+                onOpenSubagentDetails = onOpenSubagentDetails,
             )
 
         is ConversationItem.System -> SystemItem(
