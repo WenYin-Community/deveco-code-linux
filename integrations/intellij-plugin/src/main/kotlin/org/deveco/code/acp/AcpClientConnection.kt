@@ -375,31 +375,37 @@ internal class AcpClientConnection(
     /**
      * Sends a prompt; returns immediately — the turn runs as a coroutine in
      * [scope] and waiting suspends, so no thread is pinned. [onDone] receives
-     * null on success, or the failure (idle-timeout IOException, backend
-     * error, CancellationException for user cancel or teardown).
+     * the terminal ACP stop reason on success, or the local failure
+     * (idle-timeout IOException, backend error, CancellationException for user
+     * cancel or teardown).
      */
-    fun prompt(sessionId: String, text: String, onDone: (Throwable?) -> Unit) {
+    fun prompt(sessionId: String, text: String, onDone: (Throwable?, StopReason?) -> Unit) {
         startPrompt(sessionId, listOf(ContentBlock.Text(text)), onDone)
     }
 
     /** Overload of [prompt] for prompts with prebuilt content blocks (attachments). */
-    fun prompt(sessionId: String, blocks: List<ContentBlock>, onDone: (Throwable?) -> Unit) {
+    fun prompt(sessionId: String, blocks: List<ContentBlock>, onDone: (Throwable?, StopReason?) -> Unit) {
         startPrompt(sessionId, blocks, onDone)
     }
 
-    private fun startPrompt(sessionId: String, blocks: List<ContentBlock>, onDone: (Throwable?) -> Unit) {
+    private fun startPrompt(
+        sessionId: String,
+        blocks: List<ContentBlock>,
+        onDone: (Throwable?, StopReason?) -> Unit,
+    ) {
         val session = sessions[sessionId]
         if (session == null) {
-            onDone(IllegalStateException("ACP session is not loaded: $sessionId"))
+            onDone(IllegalStateException("ACP session is not loaded: $sessionId"), null)
             return
         }
         scope.launch {
+            var stopReason: StopReason? = null
             val error = try {
-                runPromptTurn(session, sessionId, blocks)
+                runPromptTurn(session, sessionId, blocks) { stopReason = it }
             } catch (e: Throwable) {
                 e // includes CancellationException (user cancel, teardown)
             }
-            onDone(error)
+            onDone(error, stopReason)
         }
     }
 
@@ -411,6 +417,7 @@ internal class AcpClientConnection(
         session: ClientSession,
         sessionId: String,
         blocks: List<ContentBlock>,
+        onStopReason: (StopReason) -> Unit,
     ): Throwable? {
         var promptResponse: com.agentclientprotocol.model.PromptResponse? = null
         var eventCount = 0
@@ -469,6 +476,7 @@ internal class AcpClientConnection(
                             }
                             is Event.PromptResponseEvent -> {
                                 promptResponse = event.response
+                                onStopReason(event.response.stopReason)
                             }
                         }
                     }

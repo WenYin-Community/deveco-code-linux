@@ -18,6 +18,7 @@ import com.intellij.serviceContainer.ComponentManagerImpl
 import com.intellij.testFramework.LightPlatformTestCase
 import kotlinx.coroutines.runBlocking
 import org.deveco.code.session.SessionStorage
+import org.deveco.code.session.model.conversation.ActivityResult
 import java.io.File
 
 /**
@@ -85,12 +86,14 @@ class AcpClientServiceTest : LightPlatformTestCase() {
         val service = service()
         val abnormal = mutableListOf<String>()
         service.addOnAbnormalChanged { abnormal.add(it) }
-        val errors = mutableListOf<Throwable?>()
+        val results = mutableListOf<ActivityResult>()
 
-        service.prompt("sess-x", "hello") { errors.add(it) }
+        service.prompt("sess-x", "hello") { results.add(it) }
 
-        assertEquals(1, errors.size)
-        assertTrue(errors.single() is IllegalStateException)
+        assertEquals(1, results.size)
+        val result = results.single()
+        assertTrue(result is ActivityResult.Failed)
+        assertTrue((result as ActivityResult.Failed).error.message!!.contains("not connected"))
         assertFalse(service.isSessionRunning("sess-x"))
         assertTrue(SessionStorage.abnormalIds(getProject()).contains("sess-x"))
         assertEquals(listOf("sess-x"), abnormal)
