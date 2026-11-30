@@ -119,7 +119,14 @@ export const Status = Schema.Union([
 ]).annotate({ identifier: "MCPStatus", discriminator: "status" })
 export type Status = Schema.Schema.Type<typeof Status>
 
-// Store transports for OAuth servers to allow finishing auth
+// Transports for OAuth servers to allow finishing auth, keyed by the
+// instance-scoped auth coalesce key (see authCoalesceKey): two projects
+// running same-named servers must never overwrite each other's in-flight
+// transport (review finding). The file-backed credential store (McpAuth →
+// Global.Path data, name-keyed) is global by design — the same server name
+// shares credentials across projects — so a concurrent cross-instance
+// same-name auth degrades gracefully through the oauth-state mismatch check
+// instead of corrupting stored state.
 type TransportWithAuth = StreamableHTTPClientTransport | SSEClientTransport
 const pendingOAuthTransports = new Map<string, TransportWithAuth>()
 
@@ -231,6 +238,7 @@ export const layer = Layer.effect(
     ) {
       const oauthDisabled = mcp.oauth === false
       const oauthConfig = typeof mcp.oauth === "object" ? mcp.oauth : undefined
+      const transportKey = yield* authCoalesceKey(key)
       const url = remoteURL(mcp.url)
       if (!url) {
         return {
@@ -283,35 +291,44 @@ export const layer = Layer.effect(
           Effect.map((client) => ({ client, transportName: name })),
           Effect.catch((error) => {
             const lastError = error instanceof Error ? error : new Error(String(error))
+            // Registration check FIRST, regardless of the error type: SDK 1.29
+            // throws a plain Error("Incompatible auth server: does not support
+            // dynamic client registration") for a server without RFC 7591
+            // support — not an UnauthorizedError, and the message contains
+            // neither "OAuth" nor "Unauthorized", so the isAuthError gate below
+            // would drop it to plain failed (manual verification: the row showed
+            // 未连接 instead of 需要补充认证配置). Gated on authProvider so a
+            // non-OAuth transport whose error merely mentions these substrings
+            // stays a plain failure (review finding).
+            if (authProvider && (lastError.message.includes("registration") || lastError.message.includes("client_id"))) {
+              lastStatus = {
+                status: "needs_client_registration" as const,
+                error: "Server does not support dynamic client registration. Please provide clientId in config.",
+              }
+              return events
+                .publish(TuiEvent.ToastShow, {
+                  title: "MCP Authentication Required",
+                  message: `Server "${key}" requires a pre-registered client ID. Add clientId to your config.`,
+                  variant: "warning",
+                  duration: 8000,
+                })
+                .pipe(Effect.ignore, Effect.as(undefined))
+            }
+
             const isAuthError =
               error instanceof UnauthorizedError || (authProvider && lastError.message.includes("OAuth"))
 
             if (isAuthError) {
-              if (lastError.message.includes("registration") || lastError.message.includes("client_id")) {
-                lastStatus = {
-                  status: "needs_client_registration" as const,
-                  error: "Server does not support dynamic client registration. Please provide clientId in config.",
-                }
-                return events
-                  .publish(TuiEvent.ToastShow, {
-                    title: "MCP Authentication Required",
-                    message: `Server "${key}" requires a pre-registered client ID. Add clientId to your config.`,
-                    variant: "warning",
-                    duration: 8000,
-                  })
-                  .pipe(Effect.ignore, Effect.as(undefined))
-              } else {
-                pendingOAuthTransports.set(key, transport)
-                lastStatus = { status: "needs_auth" as const }
-                return events
-                  .publish(TuiEvent.ToastShow, {
-                    title: "MCP Authentication Required",
-                    message: `Server "${key}" requires authentication. Run: deveco mcp auth ${key}`,
-                    variant: "warning",
-                    duration: 8000,
-                  })
-                  .pipe(Effect.ignore, Effect.as(undefined))
-              }
+              pendingOAuthTransports.set(transportKey, transport)
+              lastStatus = { status: "needs_auth" as const }
+              return events
+                .publish(TuiEvent.ToastShow, {
+                  title: "MCP Authentication Required",
+                  message: `Server "${key}" requires authentication. Run: deveco mcp auth ${key}`,
+                  variant: "warning",
+                  duration: 8000,
+                })
+                .pipe(Effect.ignore, Effect.as(undefined))
             }
 
             lastStatus = { status: "failed" as const, error: lastError.message }
@@ -374,7 +391,14 @@ export const layer = Layer.effect(
 
         if (!mcpClient) {
           if (status.status !== "connected" && status.status !== "disabled") {
-            yield* Effect.logWarning("server unavailable", { key, type: mcp.type, status: status.status })
+            // The transport error is otherwise invisible: it only lives in the
+            // status the settings page polls, never reaches any log line.
+            yield* Effect.logWarning("server unavailable", {
+              key,
+              type: mcp.type,
+              status: status.status,
+              ...(status.status === "failed" ? { error: status.error } : {}),
+            })
           }
           return { status } satisfies CreateResult
         }
@@ -475,11 +499,20 @@ export const layer = Layer.effect(
       }
     }
 
+    // Identity for the oauth flow's in-memory state (single-flight key,
+    // generation counter, pending transports, callback reverse index):
+    // instance-scoped so two projects' same-named servers never touch each
+    // other's flow. Declared before `state` because the instance finalizer
+    // closes over it — a later declaration would be a TDZ hazard if the layer
+    // build failed or tore down between the two (review finding).
+    const authKeyFor = (directory: string, name: string) => `mcp-auth:${directory}:${name}`
+
     const state = yield* InstanceState.make<State>(
       Effect.fn("MCP.state")(function* () {
         const cfg = yield* cfgSvc.get()
         const bridge = yield* EffectBridge.make()
         const config = cfg.mcp ?? {}
+        const directory = yield* InstanceState.directory
         const s: State = {
           config: {},
           status: {},
@@ -534,7 +567,12 @@ export const layer = Layer.effect(
                 }),
               { concurrency: "unbounded" },
             )
-            pendingOAuthTransports.clear()
+            // Drop only this instance's pending auth transports: the map is
+            // process-global with instance-scoped keys, so a plain clear()
+            // would also kill another project's in-flight auth flow.
+            for (const k of pendingOAuthTransports.keys()) {
+              if (k.startsWith(authKeyFor(directory, ""))) pendingOAuthTransports.delete(k)
+            }
           }),
         )
 
@@ -618,6 +656,29 @@ export const layer = Layer.effect(
     const coalesceKey = Effect.fnUntraced(function* (name: string) {
       return `mcp:${yield* InstanceState.directory}:${name}`
     })
+
+    // authenticate gets its own single-flight namespace, still instance-scoped:
+    // sharing the lifecycle key would serialize a same-name DELETE/PUT/connect
+    // behind a potentially 5-minute browser wait (review finding), while a
+    // bare-name key would let two instances join each other's in-flight auth.
+    // The same identity keys the in-memory oauth flow state (generation
+    // counter, pending transports, callback reverse index); only the
+    // file-backed credential store stays name-global (see
+    // pendingOAuthTransports). authKeyFor itself is declared before `state`
+    // (see there).
+    const authCoalesceKey = Effect.fnUntraced(function* (name: string) {
+      return authKeyFor(yield* InstanceState.directory, name)
+    })
+
+    // Generation counter for the oauth flow, keyed by the instance-scoped auth
+    // key: the layer itself is process-global, so a bare-name map would let one
+    // project's removeAuth cancel another project's in-flight authenticate for
+    // the same server name (review finding). removeAuth bumps it; an in-flight
+    // authenticate re-reads it after startAuth — a cancel landing while
+    // startAuth is still running has nothing registered for cancelPending to
+    // reject yet, so this counter is the only signal the flow can see at that
+    // checkpoint.
+    const oauthGenerations = new Map<string, number>()
 
     const add = Effect.fn("MCP.add")(function* (name: string, mcp: ConfigMCPV1.Info) {
       // Single-flight per server name (design doc §10.3): a duplicate in-flight
@@ -852,7 +913,12 @@ export const layer = Layer.effect(
         oauthConfig?.redirectUri ??
         (oauthConfig?.callbackPort ? `http://127.0.0.1:${oauthConfig.callbackPort}${OAUTH_CALLBACK_PATH}` : undefined)
 
-      // Start the callback server with custom redirectUri if configured
+      // Start the callback server with custom redirectUri if configured.
+      // With single-flight on authenticate, this runs only when no previous
+      // flow for this name is still in flight — the shared callback server
+      // is either already ours (running) or was stopped by the previous
+      // flow's cancelPending in removeAuth (DELETE auth), so ensureRunning
+      // rebinds it.
       yield* Effect.promise(() => McpOAuthCallback.ensureRunning(effectiveRedirectUri))
 
       const oauthState = Array.from(crypto.getRandomValues(new Uint8Array(32)))
@@ -882,6 +948,7 @@ export const layer = Layer.effect(
         requestInit: mcpConfig.headers ? { headers: mcpConfig.headers } : undefined,
       })
       const directory = yield* InstanceState.directory
+      const transportKey = yield* authCoalesceKey(mcpName)
 
       return yield* Effect.tryPromise({
         try: () => {
@@ -894,7 +961,7 @@ export const layer = Layer.effect(
       }).pipe(
         Effect.catch((error) => {
           if (error instanceof UnauthorizedError && capturedUrl) {
-            pendingOAuthTransports.set(mcpName, transport)
+            pendingOAuthTransports.set(transportKey, transport)
             return Effect.succeed({ authorizationUrl: capturedUrl.toString(), oauthState } satisfies AuthResult)
           }
           return Effect.die(error)
@@ -903,80 +970,182 @@ export const layer = Layer.effect(
     })
 
     const authenticate = Effect.fn("MCP.authenticate")(function* (mcpName: string) {
-      const result = yield* startAuth(mcpName)
-      if (!result.authorizationUrl) {
-        const client = "client" in result ? result.client : undefined
-        const mcpConfig = yield* requireMcpConfig(mcpName).pipe(
-          Effect.tapError(() => Effect.tryPromise(() => client?.close() ?? Promise.resolve()).pipe(Effect.ignore)),
-        )
+      // Single-flight per server name (design doc §10.3): a duplicate
+      // authenticate while one is in flight joins the first result instead of
+      // racing it — the prescribed mechanism for "插件提前超时误判重试".
+      // This replaces the earlier supersede approach, which cancelled the
+      // in-flight flow mid-wait and introduced the 竞态时序 the hard
+      // constraints (§17) prohibit. tryPromise keeps typed failures typed: an
+      // unknown server fails with NotFoundError (the route maps it to 404)
+      // instead of the bridge rejection dying as a defect / HTTP 500
+      // (review finding); anything unexpected stays a defect.
+      const key = yield* authCoalesceKey(mcpName)
+      const bridge = yield* EffectBridge.make()
+      return yield* Effect.tryPromise({
+        try: () =>
+          McpCoalesce.singleFlight(key, "authenticate", () => bridge.promise(authenticateInner(key, mcpName))),
+        catch: (error) => (error instanceof NotFoundError ? error : new Error(String(error))),
+      }).pipe(
+        Effect.catch((error) => (error instanceof NotFoundError ? Effect.fail(error) : Effect.die(error))),
+      )
+    })
 
-        const listed = client
-          ? client.getServerCapabilities()?.tools
-            ? yield* McpCatalog.defs(client, mcpConfig.timeout)
-            : []
-          : undefined
-        if (!client || !listed) {
-          yield* Effect.tryPromise(() => client?.close() ?? Promise.resolve()).pipe(Effect.ignore)
-          return { status: "failed", error: "Failed to get tools" } satisfies Status
+    const authenticateInner = Effect.fn("MCP.authenticate")(function* (authKey: string, mcpName: string) {
+      // Hold the callback-server lease for the whole flow: pendingAuths alone
+      // cannot keep the listener alive between ensureRunning and the wait
+      // registration, and another flow completing in that gap would stop it
+      // out from under this one (review finding). endAuthFlow releases on any
+      // exit of this body.
+      McpOAuthCallback.beginAuthFlow()
+      return yield* Effect.gen(function* () {
+        const generation = oauthGenerations.get(authKey) ?? 0
+        const started = yield* startAuth(mcpName).pipe(Effect.exit)
+        if (Exit.isFailure(started)) {
+          const error = Cause.squash(started.cause)
+          // Unknown servers keep the typed 404; ensureRunning failures (a
+          // callback-port conflict with an active flow, bind errors) become a
+          // graceful failed status instead of a defect (review finding).
+          if (error instanceof NotFoundError) return yield* error
+          return {
+            status: "failed",
+            error: `OAuth flow failed to start: ${error instanceof Error ? error.message : String(error)}`,
+          } satisfies Status
+        }
+        const result = started.value
+        // A cancel (removeAuth) that landed while startAuth was still in flight
+        // never reached waitForCallback, so cancelPending had nothing to reject —
+        // the generation is the only record of it. Abort here instead of opening
+        // the browser and waiting out the full 5-minute window (review finding).
+        if ((oauthGenerations.get(authKey) ?? 0) !== generation) {
+          const staleClient = "client" in result ? result.client : undefined
+          yield* Effect.tryPromise(() => staleClient?.close() ?? Promise.resolve()).pipe(Effect.ignore)
+          yield* auth.clearOAuthState(mcpName)
+          // startAuth registered the transport before the cancel landed; drop
+          // it so a later /auth/callback cannot pick up the stale flow
+          // (review finding).
+          pendingOAuthTransports.delete(authKey)
+          return { status: "failed", error: "Authorization cancelled" } satisfies Status
+        }
+        if (!result.authorizationUrl) {
+          const client = "client" in result ? result.client : undefined
+          const mcpConfig = yield* requireMcpConfig(mcpName).pipe(
+            Effect.tapError(() => Effect.tryPromise(() => client?.close() ?? Promise.resolve()).pipe(Effect.ignore)),
+          )
+
+          const listed = client
+            ? client.getServerCapabilities()?.tools
+              ? yield* McpCatalog.defs(client, mcpConfig.timeout)
+              : []
+            : undefined
+          if (!client || !listed) {
+            yield* Effect.tryPromise(() => client?.close() ?? Promise.resolve()).pipe(Effect.ignore)
+            return { status: "failed", error: "Failed to get tools" } satisfies Status
+          }
+
+          const s = yield* InstanceState.get(state)
+          yield* auth.clearOAuthState(mcpName)
+          return yield* storeClient(s, mcpName, client, listed, mcpConfig.timeout)
         }
 
-        const s = yield* InstanceState.get(state)
-        yield* auth.clearOAuthState(mcpName)
-        return yield* storeClient(s, mcpName, client, listed, mcpConfig.timeout)
-      }
+        // The reverse index in oauth-callback is keyed by the auth key (instance
+        // scoped), so cancelPending from this instance only targets this
+        // instance's flow.
+        const callbackPromise = McpOAuthCallback.waitForCallback(result.oauthState, authKey)
 
-      const callbackPromise = McpOAuthCallback.waitForCallback(result.oauthState, mcpName)
-
-      yield* Effect.tryPromise(() => open(result.authorizationUrl)).pipe(
-        Effect.flatMap((subprocess) =>
-          Effect.callback<void, Error>((resume) => {
-            const timer = setTimeout(() => resume(Effect.void), 500)
-            subprocess.on("error", (err) => {
-              clearTimeout(timer)
-              resume(Effect.fail(err))
-            })
-            subprocess.on("exit", (code) => {
-              if (code !== null && code !== 0) {
+        yield* Effect.tryPromise(() => open(result.authorizationUrl)).pipe(
+          Effect.flatMap((subprocess) =>
+            Effect.callback<void, Error>((resume) => {
+              const timer = setTimeout(() => resume(Effect.void), 500)
+              subprocess.on("error", (err) => {
                 clearTimeout(timer)
-                resume(Effect.fail(new Error(`Browser open failed with exit code ${code}`)))
-              }
-            })
+                resume(Effect.fail(err))
+              })
+              subprocess.on("exit", (code) => {
+                if (code !== null && code !== 0) {
+                  clearTimeout(timer)
+                  resume(Effect.fail(new Error(`Browser open failed with exit code ${code}`)))
+                }
+              })
+            }),
+          ),
+          Effect.catch(() => {
+            return events.publish(BrowserOpenFailed, { mcpName, url: result.authorizationUrl }).pipe(Effect.ignore)
           }),
-        ),
-        Effect.catch(() => {
-          return events.publish(BrowserOpenFailed, { mcpName, url: result.authorizationUrl }).pipe(Effect.ignore)
-        }),
-      )
+        )
 
-      const code = yield* Effect.promise(() => callbackPromise)
+        // The wait resolves with the code, or rejects when the flow is cancelled
+        // (取消认证 → DELETE auth), invalidated by removeAuth, times out, or the
+        // provider reported an error at the callback. A cancelled authentication
+        // is not a server error — the Exit keeps the rejection as a graceful
+        // failed status carrying the real reason: Effect.promise would die as a
+        // defect and show up as HTTP 500, and a hardcoded message would hide the
+        // provider's error (review finding).
+        const codeResult = yield* Effect.exit(
+          Effect.tryPromise({
+            try: () => callbackPromise,
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+          }),
+        )
+        if (Exit.isFailure(codeResult)) {
+          yield* auth.clearOAuthState(mcpName)
+          const error = Cause.squash(codeResult.cause)
+          return {
+            status: "failed",
+            error: error instanceof Error ? error.message : String(error),
+          } satisfies Status
+        }
+        const code = codeResult.value
 
-      const storedState = yield* auth.getOAuthState(mcpName)
-      if (storedState !== result.oauthState) {
+        const storedState = yield* auth.getOAuthState(mcpName)
+        if (storedState !== result.oauthState) {
+          yield* auth.clearOAuthState(mcpName)
+          return { status: "failed", error: "OAuth state mismatch - potential CSRF attack" } satisfies Status
+        }
         yield* auth.clearOAuthState(mcpName)
-        throw new Error("OAuth state mismatch - potential CSRF attack")
-      }
-      yield* auth.clearOAuthState(mcpName)
-      return yield* finishAuth(mcpName, code)
+        return yield* finishAuth(mcpName, code)
+      }).pipe(Effect.onExit(() => Effect.sync(() => McpOAuthCallback.endAuthFlow())))
     })
 
     const finishAuth = Effect.fn("MCP.finishAuth")(function* (mcpName: string, authorizationCode: string) {
       yield* requireMcpConfig(mcpName)
-      const transport = pendingOAuthTransports.get(mcpName)
-      if (!transport) throw new Error(`No pending OAuth flow for MCP server: ${mcpName}`)
+      const authKey = yield* authCoalesceKey(mcpName)
+      // Snapshot the generation: a removeAuth landing DURING the token
+      // exchange already removed the credentials, and the SDK's provider
+      // callbacks write fresh tokens as part of the exchange — the cancel must
+      // win, so the post-exchange check re-removes them (review finding).
+      const generation = oauthGenerations.get(authKey) ?? 0
+      const transport = pendingOAuthTransports.get(authKey)
+      if (!transport) {
+        // A concurrent removeAuth took the transport, or the flow was
+        // cancelled during startAuth and cleaned up: a graceful failure, not
+        // a defect (HTTP 500) (review finding).
+        return { status: "failed", error: `No pending OAuth flow for MCP server: ${mcpName}` } satisfies Status
+      }
 
-      const result = yield* Effect.tryPromise({
-        try: () => transport.finishAuth(authorizationCode).then(() => true as const),
-        catch: (error) => {
-          return error
-        },
-      }).pipe(Effect.option)
+      const result = yield* Effect.exit(
+        Effect.tryPromise({
+          try: () => transport.finishAuth(authorizationCode).then(() => true as const),
+          catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+        }),
+      )
+      if (Exit.isFailure(result)) {
+        const error = Cause.squash(result.cause)
+        return {
+          status: "failed",
+          error: error instanceof Error ? error.message : String(error),
+        } satisfies Status
+      }
 
-      if (Option.isNone(result)) {
-        return { status: "failed", error: "OAuth completion failed" } satisfies Status
+      if ((oauthGenerations.get(authKey) ?? 0) !== generation) {
+        // The exchange wrote tokens after removeAuth removed them — drop them
+        // again so the cancelled flow leaves no credentials behind.
+        pendingOAuthTransports.delete(authKey)
+        yield* auth.remove(mcpName)
+        return { status: "failed", error: "Authorization cancelled" } satisfies Status
       }
 
       yield* auth.clearCodeVerifier(mcpName)
-      pendingOAuthTransports.delete(mcpName)
+      pendingOAuthTransports.delete(authKey)
 
       const mcpConfig = yield* requireMcpConfig(mcpName)
 
@@ -984,9 +1153,15 @@ export const layer = Layer.effect(
     })
 
     const removeAuth = Effect.fn("MCP.removeAuth")(function* (mcpName: string) {
+      // Invalidate any in-flight authenticate for this instance's entry of the
+      // name: a cancel landing during startAuth has nothing registered yet, so
+      // the generation bump is what the flow's post-startAuth checkpoint reads
+      // (see authenticateInner).
+      const authKey = yield* authCoalesceKey(mcpName)
+      oauthGenerations.set(authKey, (oauthGenerations.get(authKey) ?? 0) + 1)
       yield* auth.remove(mcpName)
-      McpOAuthCallback.cancelPending(mcpName)
-      pendingOAuthTransports.delete(mcpName)
+      McpOAuthCallback.cancelPending(authKey)
+      pendingOAuthTransports.delete(authKey)
     })
 
     const supportsOAuth = Effect.fn("MCP.supportsOAuth")(function* (mcpName: string) {
