@@ -1,7 +1,7 @@
 package org.deveco.code.session.configuration
 
-import org.deveco.code.session.model.ModelChoice
 import org.deveco.code.session.model.ModelPreferenceResolver
+import org.deveco.code.session.model.configuration.ModelChoice
 
 internal data class ModelBackendWrite(val modelId: String, val manualReassert: Boolean)
 
