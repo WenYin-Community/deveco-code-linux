@@ -1,28 +1,20 @@
 package org.deveco.code.session
 
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.agentclientprotocol.model.*
 import com.intellij.ide.SaveAndSyncHandler
 import com.intellij.openapi.application.ApplicationManager
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.suspendCancellableCoroutine
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.diagnostic.Logger
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import org.deveco.code.acp.AcpClientService
-import org.deveco.code.acp.ElicitationRequest
-import org.deveco.code.acp.ElicitationResponse
 import org.deveco.code.acp.SessionStatusInfo
 import org.deveco.code.action.DevEcoSessionActions
 import org.deveco.code.MyMessageBundle
@@ -31,18 +23,16 @@ import org.deveco.code.util.resolveVirtualFileWithRefresh
 import org.deveco.code.util.runInEdt
 import org.deveco.code.acp.AcpToolInputParser
 import org.deveco.code.acp.AcpSessionUpdate
-import org.deveco.code.acp.DevEcoHttpApi
 import org.deveco.code.session.SessionStorage
-import org.deveco.code.skill.SkillStore
+import org.deveco.code.session.command.SessionCommands
 import org.deveco.code.session.SESSION_REFRESH_TOPIC
 import org.deveco.code.session.SessionRefreshListener
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.ConversationThread
 import org.deveco.code.session.model.conversation.ToolItem
-import org.deveco.code.session.model.conversation.AssistantContentState
+import org.deveco.code.session.model.conversation.ToolBusEvent
+import org.deveco.code.session.model.conversation.ToolChange
 import org.deveco.code.session.model.conversation.collectTurnAgentText
-import org.deveco.code.session.model.conversation.content
-import org.deveco.code.session.model.conversation.insertSubtaskTurnBoundaries
 import org.deveco.code.session.model.conversation.isTodoTool
 import org.deveco.code.session.model.conversation.kind
 import org.deveco.code.session.model.conversation.locations
@@ -51,266 +41,76 @@ import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.rawOutput
 import org.deveco.code.session.model.conversation.status
 import org.deveco.code.session.model.conversation.toolItemFrom
+import org.deveco.code.session.model.conversation.publishToolBusEvent
 import org.deveco.code.session.model.prompt.PromptDraft
 import org.deveco.code.session.model.SubagentDetailsState
 import org.deveco.code.session.model.SubagentDetailsView
 import org.deveco.code.session.model.SubagentTab
-import org.deveco.code.session.model.isSubtaskCommand
-import org.deveco.code.session.model.expandCommandTemplate
-import org.deveco.code.session.model.hasShellSubstitution
-import org.deveco.code.session.model.SkillBody
-import org.deveco.code.session.model.SkillExpansionIndex
-import org.deveco.code.session.model.slashCommandArgs
-import org.deveco.code.session.model.slashCommandName
 import org.deveco.code.session.model.LabeledChoice
 import org.deveco.code.session.model.AttachmentItem
-import org.deveco.code.session.model.CommandChoice
-import org.deveco.code.session.model.CommandKind
-import org.deveco.code.session.model.CommandKindInference
-import org.deveco.code.session.model.ElicitationFieldItem
-import org.deveco.code.session.model.ElicitationItem
-import org.deveco.code.session.model.ElicitationOptionItem
+import org.deveco.code.session.model.prompt.Prompt
+import org.deveco.code.session.model.command.CommandChoice
+import org.deveco.code.session.model.command.CommandKind
+import org.deveco.code.session.model.command.CommandKindInference
+import org.deveco.code.session.model.command.SkillBody
+import org.deveco.code.session.model.command.SkillExpansionIndex
+import org.deveco.code.session.model.command.expandCommandTemplate
+import org.deveco.code.session.model.command.hasShellSubstitution
+import org.deveco.code.session.model.command.isSubtaskCommand
+import org.deveco.code.session.model.command.slashCommandArgs
+import org.deveco.code.session.model.command.slashCommandName
+import org.deveco.code.session.model.interaction.ElicitationFieldItem
+import org.deveco.code.session.model.interaction.ElicitationItem
+import org.deveco.code.session.model.interaction.ElicitationOptionItem
 import org.deveco.code.session.model.FileReference
-import org.deveco.code.session.model.ModeChoice
-import org.deveco.code.session.model.ModelChoice
-import org.deveco.code.session.model.PermissionChoice
-import org.deveco.code.session.model.PermissionMode
-import org.deveco.code.session.model.ModelPreferenceResolver
 import org.deveco.code.session.model.PROVISIONAL_ERROR_ID_PREFIX
 import org.deveco.code.session.model.SessionViewState
-import org.deveco.code.session.model.snapshotLocalSystemRows
-import org.deveco.code.session.model.defaultEffortToApply
-import org.deveco.code.session.model.forwardedDefaultEffort
+import org.deveco.code.session.model.SnapshotPlan
 import org.deveco.code.session.model.hasVisibleUserParts
-import org.deveco.code.session.model.mergeSnapshotItems
-import org.deveco.code.session.model.renderSessionSnapshot
-import org.deveco.code.session.replay.AnonymousUserReplay
-import org.deveco.code.session.configuration.filterSessionModels
-import org.deveco.code.session.configuration.isDefaultModelChoice
-import org.deveco.code.session.configuration.planModelSelection
+import org.deveco.code.session.model.conversation.ActivityResult
+import org.deveco.code.session.replay.ConversationLoader
+import org.deveco.code.session.replay.ConversationReplay
+import org.deveco.code.session.configuration.SessionOptions
+import org.deveco.code.session.interaction.ElicitationQuestions
+import org.deveco.code.session.interaction.PermissionRequests
+import org.deveco.code.session.interaction.SessionInteractionHost
+import org.deveco.code.session.model.ChatSession
+import org.deveco.code.session.lifecycle.SessionLifecycle
+import org.deveco.code.session.reset.ConversationReset
+import org.deveco.code.session.status.RetryNoticeListener
+import org.deveco.code.session.stream.ConversationStream
+import org.deveco.code.session.stream.ToolCallHost
+import org.deveco.code.session.stream.ToolCallProjection
+import org.deveco.code.session.tool.EditToolHandler
+import org.deveco.code.session.tool.SubagentToolHandler
+import org.deveco.code.session.tool.TodoDockHandler
+import org.deveco.code.session.tool.TodoDockItem
+import org.deveco.code.session.tool.TodoDockStatus
+import org.deveco.code.session.tool.ToolEditTracker
+import org.deveco.code.session.tool.editVfsRefresher
+import org.deveco.code.session.tool.parseTodoDockItems
+import org.deveco.code.session.turn.TurnEvent
+import org.deveco.code.session.turn.CanonicalResultHandler
+import org.deveco.code.session.turn.PromptRecovery
+import org.deveco.code.session.turn.PromptTurn
+import org.deveco.code.session.turn.TurnDurationListener
+import org.deveco.code.session.turn.TurnEventListener
+import org.deveco.code.session.turn.TurnStatusListener
+import org.deveco.code.session.turn.TurnTitleListener
+import org.deveco.code.session.turn.TurnWatchdog
+import org.deveco.code.session.turn.TurnNoResponseListener
+import org.deveco.code.session.turn.publishTurnEvent
+import org.deveco.code.session.turn.subscribeTurnEvents
 import org.deveco.code.session.update.SessionUpdateQueue
 import org.deveco.code.session.update.SessionUpdateRouter
 import org.deveco.code.session.ui.messages.SubagentState
 import org.deveco.code.session.ui.messages.subagentStateOf
 import org.deveco.code.session.ui.messages.subagentStatusLine
 import org.deveco.code.session.ui.subagentModelMetaOf
-import org.deveco.code.session.ui.composer.isTextLikeMimeType
-import java.io.File
-import java.util.Base64
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.ConcurrentHashMap
 import javax.swing.Timer
-
-private data class ToolUpdate(
-    val id: String,
-    val title: String?,
-    val kind: ToolKind?,
-    val status: ToolCallStatus?,
-    val content: List<ToolCallContent>?,
-    val rawInput: Any?,
-    val rawOutput: Any?,
-    val locations: List<ToolCallLocation>?,
-    val meta: JsonObject?,
-)
-
-// The only tool titles whose output the plugin is allowed to parse as a JSON
-// path listing. ACP tool calls carry no tool name; MCP tools — the only
-// producers of such listings — keep their tool name as the call title in the
-// form `<client>_<tool>` (`ide_list_directory_tree`), so the suffix is matched.
-// Everything else is rendered verbatim: an unrecognized title never gets parsed.
-private val PATH_LISTING_TOOL_TITLES = listOf("list_directory_tree")
-
-private fun isPathListingTool(title: String?): Boolean =
-    PATH_LISTING_TOOL_TITLES.any { title?.endsWith(it) == true }
-
-internal enum class TodoDockStatus {
-    COMPLETED, IN_PROGRESS, PENDING, CANCELLED;
-
-    companion object {
-        fun fromString(s: String?): TodoDockStatus = when (s?.lowercase()?.replace("-", "_")) {
-            "completed", "done" -> COMPLETED
-            "in_progress", "inprogress", "running", "active" -> IN_PROGRESS
-            "cancelled", "canceled" -> CANCELLED
-            else -> PENDING
-        }
-    }
-}
-
-internal data class TodoDockItem(
-    val content: String,
-    val status: TodoDockStatus,
-    val toolItemId: String,
-)
-
-internal fun parseTodoDockItems(rawInput: Any?, toolItemId: String): List<TodoDockItem> {
-    val values: Map<*, *>? = when (rawInput) {
-        is JsonObject -> rawInput
-        is Map<*, *> -> rawInput
-        is String -> try { Json.parseToJsonElement(rawInput) as? JsonObject } catch (e: Exception) { null }
-        else -> null
-    }
-    val todosValue = values?.get("todos") ?: values?.get("tasks") ?: values?.get("items")
-    val items: List<*>? = when (todosValue) {
-        is JsonArray -> todosValue
-        is List<*> -> todosValue
-        else -> null
-    }
-    return items?.mapNotNull { item ->
-        val itemMap = when (item) {
-            is JsonObject -> item
-            is Map<*, *> -> item
-            else -> null
-        } ?: return@mapNotNull null
-        val content = when (val v = itemMap["content"] ?: itemMap["task"] ?: itemMap["description"]) {
-            is String -> v
-            is JsonPrimitive -> v.contentOrNull
-            else -> null
-        } ?: return@mapNotNull null
-        val status = when (val v = itemMap["status"] ?: itemMap["state"]) {
-            is String -> v
-            is JsonPrimitive -> v.contentOrNull
-            else -> null
-        }
-        TodoDockItem(content, TodoDockStatus.fromString(status), toolItemId)
-    } ?: emptyList()
-}
-
-/**
- * Heuristic TODO completion inference (section 5 tightened).
- *
- * Layer 1: file path exact match. Layer 2: shell keywords must appear in BOTH
- * the todo content and the command text. Layer 3: edit/delete match against
- * the tool title only — the full diff text shares a word with almost any item.
- * The old sequential fallback (tick the next pending item on ANY tool
- * completion) is gone: it pre-checked items the agent had not reached.
- * IN_PROGRESS items may be completed by exact matches so a turn that dies
- * after a single todowrite can still progress.
- */
-private fun tryInferTodoCompletion(
-    completedToolKind: ToolKind?,
-    completedToolPath: String?,
-    completedToolTitle: String,
-    completedToolText: String,
-    baseline: List<TodoDockItem>,
-    inferredCompleted: MutableSet<Int>,
-): Int? {
-    if (baseline.isEmpty()) return null
-
-    val candidates = baseline.indices.filter {
-        it !in inferredCompleted &&
-            (baseline[it].status == TodoDockStatus.PENDING || baseline[it].status == TodoDockStatus.IN_PROGRESS)
-    }
-    if (candidates.isEmpty()) return null
-
-    // Layer 1: File path exact match
-    if (!completedToolPath.isNullOrBlank()) {
-        val normalizedPath = completedToolPath.replace("\\", "/")
-        val matched = candidates.firstOrNull { idx ->
-            val todoContent = baseline[idx].content
-            todoContent.contains(normalizedPath, ignoreCase = true) ||
-                normalizedPath.substringAfterLast('/').let { fileName ->
-                    fileName.length > 2 && todoContent.contains(fileName, ignoreCase = true)
-                }
-        }
-        if (matched != null) return matched
-    }
-
-    // Layer 2: keyword must appear in both the todo content and the command
-    val shellKeywords = listOf("build", "run", "check", "lint", "test", "compile")
-    if (completedToolKind == ToolKind.EXECUTE) {
-        val commandText = completedToolTitle.lowercase()
-        val matched = candidates.firstOrNull { idx ->
-            val todoContent = baseline[idx].content.lowercase()
-            shellKeywords.any { kw -> todoContent.contains(kw) && commandText.contains(kw) }
-        }
-        if (matched != null) return matched
-    }
-
-    // Layer 3: title-only match for edit/delete tools
-    if (completedToolKind == ToolKind.EDIT || completedToolKind == ToolKind.DELETE) {
-        val titleLower = completedToolTitle.lowercase()
-        val matched = candidates.firstOrNull { idx ->
-            val todoContent = baseline[idx].content.lowercase()
-            todoContent.split(" ").filter { it.length > 3 }.any { word ->
-                titleLower.contains(word)
-            }
-        }
-        if (matched != null) return matched
-    }
-
-    return null
-}
-
-/**
- * Section 11: the model forgets to close the previous in_progress item when
- * switching tasks. Keep only the LAST in_progress; earlier ones become
- * completed (advancing to phase N implies phase N-1 ended).
- */
-private fun normalizeTodoStatuses(items: List<TodoDockItem>): List<TodoDockItem> {
-    val lastInProgress = items.indexOfLast { it.status == TodoDockStatus.IN_PROGRESS }
-    if (lastInProgress < 0) return items
-    return items.mapIndexed { idx, item ->
-        if (idx < lastInProgress && item.status == TodoDockStatus.IN_PROGRESS) {
-            item.copy(status = TodoDockStatus.COMPLETED)
-        } else {
-            item
-        }
-    }
-}
-
-/**
- * Sections 10/12/13: activity inference. Non-todo tool paths light up the
- * matching item as IN_PROGRESS (spin), scanning only from the sequential
- * cursor forward. A path segment that also appears in any other item's
- * content is ambiguous and never matches (wrong state is worse than missing
- * state). When the hit lies beyond the cursor, every open item between the
- * cursor and the hit is marked completed.
- *
- * Returns the rebuilt list, or null when nothing matches.
- */
-private fun inferTodoActivity(
-    toolPath: String?,
-    baseline: List<TodoDockItem>,
-): List<TodoDockItem>? {
-    if (toolPath.isNullOrBlank() || baseline.isEmpty()) return null
-    val segments = toolPath.replace("\\", "/").split('/').filter { it.length > 2 }
-    if (segments.isEmpty()) return null
-
-    // Sequential cursor: the explicit in_progress item (at most one after
-    // normalization), else the earliest open item.
-    val cursor = baseline.indexOfFirst { it.status == TodoDockStatus.IN_PROGRESS }
-        .takeIf { it >= 0 }
-        ?: baseline.indexOfFirst { it.status == TodoDockStatus.PENDING }
-    if (cursor < 0) return null
-
-    for (idx in cursor until baseline.size) {
-        if (baseline[idx].status != TodoDockStatus.PENDING) continue
-        val content = baseline[idx].content
-        val unambiguous = segments.filter { seg ->
-            content.contains(seg, ignoreCase = true) &&
-                baseline.indices.none { other ->
-                    other != idx && baseline[other].content.contains(seg, ignoreCase = true)
-                }
-        }
-        if (unambiguous.isEmpty()) continue
-        return baseline.mapIndexed { i, item ->
-            when {
-                i == idx -> item.copy(status = TodoDockStatus.IN_PROGRESS)
-                i in cursor until idx && item.status == TodoDockStatus.PENDING ->
-                    item.copy(status = TodoDockStatus.COMPLETED)
-                else -> item
-            }
-        }
-    }
-    return null
-}
-
-internal data class PromptHistoryEntry(
-    val text: String,
-    val attachments: List<AttachmentItem>,
-    val fileReferences: List<FileReference>,
-)
 
 internal fun normalizeChildTitle(title: String): String = title.substringBefore(" (@").trim()
 
@@ -334,16 +134,14 @@ internal class SessionController(
     initialSessionId: String,
     private val service: AcpClientService,
     private val modelStore: SessionModelStore,
-    private val tokenUsageStore: TokenUsageStore,
     restoredState: SessionViewState?,
     internal val project: com.intellij.openapi.project.Project,
     private var onLoaded: (() -> Unit)?,
 ) {
     private val log = Logger.getInstance(SessionController::class.java)
-    private val viewStateStore = project.getService(SessionViewStateStore::class.java)
 
     // Mutable session ID: replaced when editing a message creates a new backend session.
-    // @Volatile: written on the EDT, read by ACP notification threads in onSessionUpdate.
+    // @Volatile: written on the EDT, read by ACP notification threads in the update listener.
     @Volatile
     internal var sessionId: String = initialSessionId
 
@@ -379,82 +177,25 @@ internal class SessionController(
 
         // Decode bytes as UTF-8. Invalid sequences become replacement chars; never throws.
         private fun decodeTextBytes(bytes: ByteArray): String = String(bytes, Charsets.UTF_8)
-
-
     }
 
-    private val conversationThread = ConversationThread(sessionId)
-    val messages: List<ConversationItem> get() = conversationThread.items()
+    internal val chatSession = ChatSession(
+        id = initialSessionId,
+        initialStatusText = MyMessageBundle.message("session.status.loading"),
+    )
+    internal val conversationThread get() = chatSession.conversation
 
-    private fun appendMessage(item: ConversationItem): ConversationItem =
-        conversationThread.append(item)
-
-    private fun replaceMessage(item: ConversationItem): ConversationItem =
-        conversationThread.replaceMessage(item)
-
-    private fun replaceMessageAt(id: String, item: ConversationItem): ConversationItem? =
-        conversationThread.replaceMessageAt(id, item)
-
-    private fun replaceAllMessages(items: List<ConversationItem>) {
-        conversationThread.restore(items)
-    }
-
-    private fun removeMessage(id: String): ConversationItem? =
-        conversationThread.removeMessage(id)
-
-    private fun insertMessage(index: Int, item: ConversationItem) {
-        val updated = messages.toMutableList().apply { add(index.coerceIn(0, size), item) }
-        replaceAllMessages(updated)
-    }
-
-    private fun conversationInput(
-        id: String,
-        text: String,
-        fileRefs: List<FileReference>,
-        createdAt: Long = System.currentTimeMillis(),
-    ): org.deveco.code.session.model.conversation.ConversationInput {
-        val draft = PromptDraft().apply {
-            this.text = text
-            fileRefs.forEach(::addFileReference)
-        }
-        return org.deveco.code.session.model.conversation.ConversationInput.fromPrompt(
-            id = id,
-            prompt = draft.snapshot(),
-            createdAt = createdAt,
-        )
-    }
     val expandedThoughts = mutableStateMapOf<String, Boolean>()
     val expandedTools = mutableStateMapOf<String, Boolean>()
-    val permissionChoices = mutableStateMapOf<String, List<PermissionChoice>>()
-    val permissionResults = mutableStateMapOf<String, String>()
-    private val deniedPermissions = mutableStateMapOf<String, Boolean>()
-    val permissionDeniedIds: Set<String> get() = deniedPermissions.keys
-    // Permission ids with a localized action noun (session.permission.label.<id>);
-    // anything else keeps the generic title carrying the raw id.
-    private val permissionLabelIds = setOf(
-        "external_directory",
-        "bash",
-        "shell",
-        "edit",
-        "write",
-        "apply_patch",
-        "read",
-        "webfetch",
-        "grep",
-        "glob",
-        "doom_loop",
-    )
-    val pendingElicitation = mutableStateOf<ElicitationItem?>(null)
-    val attachments = mutableStateListOf<AttachmentItem>()
-
-    val fileReferences = mutableStateListOf<FileReference>()
-
-    var pendingPrompt by mutableStateOf<String?>(null)
-
-    // Text handed back to the composer when a prompt was dropped during
-    // attachment prep (stop before dispatch). One-shot: the composer consumes
-    // and clears it. Mirrors the TUI's interrupt-before-output recall.
-    var restoreDraft by mutableStateOf<String?>(null)
+    private val permissionRequests by lazy { PermissionRequests(sessionContext) }
+    private val elicitationQuestions by lazy { ElicitationQuestions(sessionContext) }
+    val questionInteractions get() = chatSession.conversation.questionInteractions
+    fun permissionInteraction(id: String) = chatSession.conversation.permissionInteraction(id)
+    fun selectPermissionOption(messageId: String, optionId: String) = enqueueSessionUiUpdate {
+        permissionRequests.select(messageId, optionId)
+    }
+    fun submitQuestion(interactionId: String, answers: Map<String, List<String>>?) =
+        enqueueSessionUiUpdate { elicitationQuestions.submit(interactionId, answers) }
 
     @Volatile
     var autoSendOnReady: String? = null
@@ -469,88 +210,43 @@ internal class SessionController(
     @Volatile
     var onReady: (() -> Unit)? = null
 
-    var permissionMode by mutableStateOf(PermissionMode.RECOMMENDED)
-        private set
-
-    // Server-reported session context usage: the last UsageUpdate, or the value
-    // restored from disk. Model changes deliberately keep these — they remain the
-    // session's best known numbers (exact while an in-flight turn still runs the
-    // old model) and the next UsageUpdate overwrites them, so the context ring
-    // never blanks out across a model switch.
-    var usedTokens by mutableStateOf(0L)
-        private set
-    var totalTokens by mutableStateOf(0L)
-        private set
-    var customTokenLimit by mutableStateOf(0L)
-        private set
-
-    // Prompt history for Up/Down arrow navigation (newest first, capped at 50).
-    // When the user presses Up we walk backwards through previously sent prompts; Down walks
-    // forward toward the most recent or an empty draft. Each entry stores both the text and
-    // the lightweight attachment metadata (without thumbnails/originalBytes) so that Up/Down
-    // can restore attachments alongside the text.
-    private val promptHistory = mutableStateListOf<PromptHistoryEntry>()
-
     init {
-        // Restore persisted usage so the ring shows real numbers on session re-open.
-        tokenUsageStore.getUsage(sessionId)?.let { (u, t, c) ->
-            usedTokens = u
-            totalTokens = t
-            if (c > 0) customTokenLimit = c
-        }
+        chatSession.updateLifecycle { it.copy(hasAttachedEditor = true) }
         restoredState?.let {
             expandedThoughts.putAll(it.expandedThoughts)
             expandedTools.putAll(it.expandedTools)
-            fileReferences.addAll(it.fileReferences)
-            attachments.addAll(it.attachments.map { it.copy(thumbnail = null, originalBytes = null, optimizedBytes = null, optimizedMime = null) })
         }
-        // Restore prompt history so Up/Down navigation survives a tab switch that
-        // disposed the previous controller. Stored lightweight (no thumb/bytes).
-        // Falls back to disk persistence so history survives IDE restart.
-        val history = project.getService(SessionViewStateStore::class.java)
-            .getPromptHistory(sessionId)
-            ?: SessionStorage.loadPromptHistory(project, sessionId)
-        if (history.isNotEmpty()) promptHistory.addAll(history)
     }
 
-    // 0 until the backend reports a real limit via UsageUpdate; UI hides the ring on 0.
-    val effectiveTotalTokens: Long
-        get() = when {
-            customTokenLimit > 0 -> customTokenLimit
-            else                 -> totalTokens
-    }
+    val lastDuration: Long get() = chatSession.turnTiming.lastDuration
 
-    val tokenThreshold: Long
-        get() = effectiveTotalTokens
+    fun getPromptDuration(): Long = chatSession.turnTiming.currentDuration()
 
-    var lastDuration by mutableStateOf(0L)
-        private set
+    val memoryLimitReached: Boolean get() = conversationThread.tokenUsage.memoryLimitReached
 
-    fun getPromptDuration(): Long {
-        return if (promptStartMs > 0) System.currentTimeMillis() - promptStartMs else lastDuration
-    }
-
-    var memoryLimitReached by mutableStateOf(false)
-        private set
-
-    private var promptStartMs by mutableStateOf(0L)
-
-    var status by mutableStateOf(MyMessageBundle.message("session.status.loading"))
-        private set
-    var ready by mutableStateOf(false)
-        private set
-    var sendTick by mutableStateOf(0)
-        private set
-    var responding by mutableStateOf(false)
-        private set
+    var status: String
+        get() = chatSession.status.statusText
+        private set(value) {
+            chatSession.status.statusChanged(value)
+        }
+    var ready: Boolean
+        get() = chatSession.status.ready
+        private set(value) {
+            chatSession.status.updateReady(value)
+        }
+    val sendTick: Int get() = conversationThread.sendTick
+    val responding: Boolean get() = conversationThread.isPrompting
 
     /**
      * A server-side turn is running that no client RPC started (a background
      * notice re-prompted this session). The composer offers stop for it; message
      * actions keep reading [responding], so they are unaffected.
      */
-    var serverTurn by mutableStateOf(false)
-        private set
+    var serverTurn: Boolean
+        get() = chatSession.status.serverTurn
+        private set(value) {
+            chatSession.status.updateServerTurn(value)
+        }
 
     /**
      * True from the first stop click until the turn settles in the UI. A large
@@ -558,167 +254,69 @@ internal class SessionController(
      * prompt on the same stdio pipe), so the composer immediately dims and
      * disables the stop button, and repeat clicks do not re-send the cancel.
      */
-    var stopping by mutableStateOf(false)
-        private set
-    var todoDockItems by mutableStateOf<List<TodoDockItem>>(emptyList())
-        private set
-    // Heuristic TODO inference state
-    @Volatile
-    private var todoInferBaseline: List<TodoDockItem> = emptyList()
-    @Volatile
-    private var todoInferredCompleted: MutableSet<Int> = mutableSetOf()
-    // Section 10: single index lit by activity inference / frontier fallback;
-    // cleared whenever an explicit todowrite arrives.
-    @Volatile
-    private var todoInferredActive: Int = -1
-    var models by mutableStateOf(emptyList<ModelChoice>())
-        private set
-    // Backend models from the backend's configOptions, filtered to connected
-    // providers and the blacklist; blacklistListener re-filters on change
-    // without re-fetching.
-    @Volatile
-    private var rawModels: List<ModelChoice> = emptyList()
-    // Backend-sourced models (from ACP session config). Kept separately so
-    // that refreshModels can rebuild rawModels without losing the backend
-    // portion.
-    @Volatile
-    private var backendModels: List<ModelChoice> = emptyList()
-    var selectedModel by mutableStateOf<ModelChoice?>(null)
-        private set
-    var modes by mutableStateOf(emptyList<ModeChoice>())
-        private set
-    var selectedMode by mutableStateOf<ModeChoice?>(null)
-        private set
-    var commands by mutableStateOf(emptyList<CommandChoice>())
-        private set
-    // `commands` is the union of non-skill server commands (init/review/...)
-    // and skill commands filtered by the user's per-scope selection. Skills are
-    // sourced solely from /skill (which carries scope for priority de-dup);
-    // available_commands only contributes non-skill commands, with any name
-    // that is a known skill excluded so a skill can never appear in both lists.
-    @Volatile
-    private var nonSkillCommands: List<CommandChoice> = emptyList()
-    @Volatile
-    private var skillCommands: List<CommandChoice> = emptyList()
-    @Volatile
-    private var skillScopeByName: Map<String, DevEcoHttpApi.SkillScope> = emptyMap()
-    @Volatile
-    private var lastAvailableCommandsUpdate: SessionUpdate.AvailableCommandsUpdate? = null
-    @Volatile
-    private var lastAcuNames: Set<String> = emptySet()
-    @Volatile
-    private var lastSkillEntries: List<DevEcoHttpApi.SkillEntry> = emptyList()
-    @Volatile
-    private var lastDiskEntries: List<DevEcoHttpApi.SkillEntry> = emptyList()
-    @Volatile
-    private var lastHttpCommands: List<DevEcoHttpApi.CommandEntry> = emptyList()
-    // Precomputed reverse-match index over skill bodies (/skill/status content).
-    // Rebuilt on the pooled thread by refreshCommands; read on the EDT during
-    // replay to restore the typed "/name args" for skill turns whose original
-    // text was never saved locally — sent from another client (TUI/CLI),
-    // persisted before the origText decoration, or sent via the pendingPrompt
-    // path (#1388). Mirrors the TUI's render-time matchSkillExpansion.
-    @Volatile
-    private var skillExpansionIndex: SkillExpansionIndex = SkillExpansionIndex.EMPTY
-    // Sticky-debug activity as observed from the server's debug-state markers
-    // (live chunks and replay both carry them). The server resolves a bare
-    // "/debug" by state — enter when idle, marker-only status echo when active
-    // (packages/opencode/src/session/agent-mode/debug.ts) — and only the enter
-    // turn consumes a replay index, so the send path needs this to classify it.
-    // Reset on session load; replay rebuilds it from the markers in order.
-    @Volatile
-    private var debugModeActive = false
-    // Index of this turn's user message in the replay order, or -1 when the turn
-    // has none (subtask commands persist no user text, so the transcript and the
-    // replay both skip it). Interrupted markers must use this instead of
-    // `getBackendUserMsgCount() - 1`, which would point at an older message.
-    @Volatile
-    private var activeUserMsgIndex: Int = -1
-    @Volatile
-    private var skillDataLoaded = false
-
-    @Volatile
-    private var historyIndex = -1
-
+    var stopping: Boolean
+        get() = chatSession.status.stopping
+        private set(value) {
+            chatSession.status.updateStopping(value)
+        }
+    var todoDockItems: List<TodoDockItem>
+        get() = chatSession.todoDockItems
+        private set(value) {
+            chatSession.todoDockItems = value
+        }
+    private val sessionOptions = SessionOptions(
+        service = service,
+        modelStore = modelStore,
+        sessionId = { sessionId },
+        isPrompting = { prompting },
+        isReady = { ready },
+        isHeadless = { detached },
+        isDisposed = { disposed },
+        setStatus = { status = it },
+        settleStatus = {
+            status = if (responding) MyMessageBundle.message("session.status.responding")
+            else MyMessageBundle.message("session.status.connected")
+        },
+        reportError = { key, cause ->
+            addSystemMessage(MyMessageBundle.message("session.message.system"), error(key, cause))
+        },
+        dispatchUi = ::enqueueSessionUiUpdate,
+        log = log,
+    )
+    val models get() = sessionOptions.models
+    val selectedModel get() = sessionOptions.selectedModel
+    val modes get() = sessionOptions.modes
+    val selectedMode get() = sessionOptions.selectedMode
+    private val sessionUpdateQueue = SessionUpdateQueue(
+        isDisposed = { disposed },
+        reportFailure = { message, error -> log.error("$message, sessionId=$sessionId", error) },
+    )
+    private val sessionContext by lazy {
+        SessionContext(
+            chatSession = chatSession,
+            project = project,
+            acp = service,
+            sessionOptions = sessionOptions,
+            sessionCommands = sessionCommands,
+            sessionUpdateQueue = sessionUpdateQueue,
+            runOnUi = ::enqueueSessionUiUpdate,
+            onPermissionToolCall = ::capturePermissionToolCall,
+        )
+    }
     /**
      * Navigate prompt history. `direction < 0` = older (Up arrow), `direction > 0` = newer
      * (Down arrow). Returns the entry at the target position, or `null` if we should
      * show an empty draft (i.e. we've exhausted the history in that direction).
      */
-    fun navigateHistory(direction: Int): PromptHistoryEntry? {
-        if (promptHistory.isEmpty()) return null
-        historyIndex = when {
-            direction < 0 -> (historyIndex + 1) % promptHistory.size
-            historyIndex <= 0 -> -1
-            else -> historyIndex - 1
-        }
-        return if (historyIndex >= 0) promptHistory[historyIndex] else null
+    fun navigateHistory(direction: Int): Prompt? {
+        return chatSession.promptHistory.navigate(direction)
     }
 
-    fun saveToHistory(text: String, attachments: List<AttachmentItem> = emptyList(), fileRefs: List<FileReference> = emptyList()) {
-        // Strip @path text for file refs that are stored as chips, so Up/Down restores
-        // chips instead of duplicating the path as both chip and @path text.
-        val cleanedText = stripAtPathRefs(text.trim(), fileRefs)
-        // Skip entries with no text AND no attachments AND no file refs — nothing to restore.
-        if (cleanedText.isEmpty() && attachments.isEmpty() && fileRefs.isEmpty()) return
-        // Avoid consecutive duplicates (common when the user resends the same prompt after an
-        // error) while still allowing the same prompt at different positions later on.
-        val entry = PromptHistoryEntry(cleanedText, attachments.map { it.copy(thumbnail = null, originalBytes = null, optimizedBytes = null, optimizedMime = null) }, fileRefs.toList())
-        if (promptHistory.firstOrNull() != entry) {
-            promptHistory.add(0, entry)
-            if (promptHistory.size > MAX_PROMPT_HISTORY) promptHistory.removeAt(promptHistory.lastIndex)
-            persistPromptHistory()
-        }
-        historyIndex = -1
+    fun resetHistoryIndex() {
+        chatSession.promptHistory.resetNavigation()
     }
 
-    private fun stripAtPathRefs(text: String, fileRefs: List<FileReference>): String {
-        if (fileRefs.isEmpty() || !text.contains('@')) return text
-        var result = text
-        for (ref in fileRefs) {
-            val atPath = "@${ref.path}"
-            if (result.contains(atPath)) {
-                result = result.replace(atPath, "").trim()
-            }
-        }
-        return result
-    }
-
-    private fun persistPromptHistory() {
-        val history = promptHistory.toList()
-        // The constructor-stored store, not a fresh getService(): this runs inside
-        // dispose(), where a plugin unload/disable may already have unregistered the
-        // service — the lookup would return null and abort the whole disposal chain.
-        viewStateStore.savePromptHistory(sessionId, history)
-        // Disk write is best-effort here: failing it must not abort the controller's
-        // teardown (which would leave listeners registered and pin the classloader).
-        runCatching { SessionStorage.savePromptHistory(project, sessionId, history) }
-            .onFailure { log.warn("Failed to persist prompt history for session $sessionId", it) }
-    }
-
-    fun resetHistoryIndex() { historyIndex = -1 }
-
-    // Image viewer state —shared between composer (pre-send) and message list (post-send).
-    var viewerBytes by mutableStateOf<ByteArray?>(null)
-        private set
-    fun showImageViewer(bytes: ByteArray) { viewerBytes = bytes }
-    fun dismissImageViewer() { viewerBytes = null }
-
-    @Volatile
-    private var modelConfigId: String? = null
-    @Volatile
-    private var activeThoughtId: String? = null
-    @Volatile
-    private var activeAssistantMessageId: String? = null
-    @Volatile
-    private var prompting = false
-
-    // True once a terminal session.error has been routed to markLastAgentWithError
-    // this turn. Suppresses the subsequent markLastAgentInterrupted call (e.g. from
-    // a CancellationException or turnInterrupted) so "Generation cancelled" cannot
-    // overwrite the real error card. Reset at each prompt start.
-    @Volatile
-    private var terminalErrorHandled = false
+    private val prompting get() = chatSession.prompting
 
     /**
      * Non-null while the backend is retrying (queue waiting, 429 concurrent-
@@ -727,211 +325,152 @@ internal class SessionController(
      * blocking notice bar above the input while this is non-null.
      * Cleared on idle transitions, prompt start/end, and session/update.
      */
-    var retryNotice by mutableStateOf<String?>(null)
-        private set
-    private val sessionStatusListener: (String, SessionStatusInfo) -> Unit = { sid, status ->
-        if (sid == sessionId) {
-            if (status.type == "idle" && !sessionLoading && !prompting) {
-                refreshSessionTimeline("idle")
-            }
-            if (prompting) {
-                project.runInEdt {
-                    if (!prompting) return@runInEdt
-                    // The backend re-asserts "busy" at the start of every retry attempt, so
-                    // clearing on it blinks the bar off between queue position updates.
-                    when (status.type) {
-                        "retry" -> retryNotice = localizeRetryMessage(status.message)
-                        "busy" -> Unit
-                        else -> retryNotice = null
-                    }
-                }
-            }
+    var retryNotice: String?
+        get() = chatSession.status.retryNotice
+        private set(value) {
+            chatSession.status.updateRetryNotice(value)
         }
-    }
-
-    /**
-     * Maps backend retry messages to localized UI text.
-     * Backend always emits English messages; this function detects known patterns
-     * and returns the corresponding localized bundle string.
-     */
-    private fun localizeRetryMessage(message: String?): String? {
-        if (message == null) return null
-        // Queue position: "You are now in position N of the queue"
-        val queueMatch = QUEUE_POSITION_REGEX.find(message)
-        if (queueMatch != null) {
-            val position = queueMatch.groupValues[1]
-            return MyMessageBundle.message("session.retry.queue.notice", position)
-        }
-        // Concurrent connection limit
-        if (message.contains("concurrent connections", ignoreCase = true) ||
-            message.contains("has reached its limit", ignoreCase = true)) {
-            return MyMessageBundle.message("session.retry.concurrent.limit")
-        }
-        // Unknown retry message — pass through as-is
-        return message
-    }
-
-    // Pre-loaded original texts for replay to avoid flashing promptText
-    @Volatile
-    private var replayOrigTexts: Map<Int, String> = emptyMap()
-    // Pre-loaded file refs and attachments for replay to avoid flashing text-only state
-    @Volatile
-    private var replayFileRefs: Map<Int, List<FileReference>> = emptyMap()
-    @Volatile
-    private var replayAttachments: Map<Int, List<AttachmentItem>> = emptyMap()
-    // Pre-loaded interrupted USER message indices for replay to restore
-    // "Generation cancelled" markers on the correct AGENT messages.
-    @Volatile
-    private var replayInterruptedIndices: Set<Int> = emptySet()
-    // Synchronous counter for replay user message index. Incremented in
-    // handleSessionUpdate (on EDT) so it's correct even though addMessage
-    // is async (invokeLater) — the actual messages list update is deferred
-    // but the index advances immediately, matching the persistent save key.
-    // @Volatile: reset on pooled thread (loadFromBackend), read/incremented on EDT.
-    // Visibility relies on @Volatile + the load-response ordering + invokeLater FIFO ordering.
-    @Volatile
-    private var replayUserMsgCount = 0
-    // Tracks which messageId has been assigned which replay index, so that
-    // multiple UserMessageChunk events for the same message (e.g. text + file parts)
-    // are merged into a single conversation item instead of creating duplicates.
-    private val replayMessageIdToIndex = mutableMapOf<String, Int>()
-    private val anonymousUserReplay = AnonymousUserReplay()
-    // Tracks the last messageId that triggered a message creation from a non-text
-    // content chunk (image/resource). Prevents duplicate messages when multiple
-    // non-text chunks arrive for the same message.
-    // @Volatile: same cross-thread pattern as replayUserMsgCount.
-    @Volatile
-    private var replayLastNonTextMsgId: String? = null
-    @Volatile
-    private var pendingModelRefresh = false
-    @Volatile
-    private var cancelled = false
-    @Volatile
-    private var stopped = false
-    // Set by stopSession() while the client-side attachment prep (decode/optimize/
-    // base64 of large images) is still running and no ACP prompt has been sent yet.
-    // In that window session/cancel is a server-side no-op and the connection-layer
-    // cancel marker is discarded as stale when the turn starts, so the prep thread
-    // must check this flag itself and drop the prompt. Reset at every sendPrompt.
-    @Volatile
-    private var stopRequested = false
+    private val stopped get() = conversationThread.isStopped
     @Volatile
     private var disposed = false
     // Compose state: the position-restore effect watches it so a load attempt that
     // ends without ready can release the restoringPosition mute (which would
-    // otherwise block follow-tail forever). Also read on the EDT in
-    // handleSessionUpdate.
-    var sessionLoading by mutableStateOf(false)
-        private set
-    @Volatile
-    private var started = false
+    // otherwise block follow-tail forever). Also read on the EDT by the session
+    // update router.
+    var sessionLoading: Boolean
+        get() = chatSession.status.sessionLoading
+        private set(value) {
+            chatSession.status.updateSessionLoading(value)
+        }
     // Monotonic: set once the backend load completes successfully, never reset (a turn in
     // flight or clearConversation() leaves it true). The registry only caches controllers
     // that reached this, so a load that failed after retries is disposed on release instead
     // of being served stale — reopening the tab then rebuilds and retries the load.
     @Volatile
     private var loadSucceeded = false
-    // Flipped once the load response is processed (queued behind the replay
-    // notifications in the same FIFO). The SDK can dispatch queued replay chunks
-    // before the response completes, so this flag may still be false while replay
-    // chunks are handled — appendAgent exempts that window via sessionLoading;
-    // this flag covers chunks arriving after the load, marking them complete.
-    @Volatile
-    private var replayComplete = false
-    // Server messages fetched via HTTP during restoreReplayedMessageTimes; used by
-    // the replay safety net to restore error info (errorText / interrupted) that ACP
-    // replay doesn't carry. Cleared after the safety net consumes it.
-    @Volatile
-    private var serverMessageCache: List<DevEcoHttpApi.SessionMessageTime> = emptyList()
-    // The same replay-time fetch paired with the timeline epoch it observed, so the
-    // post-replay "load" reconciliation can reuse it instead of issuing a second
-    // full request; stale once a prompt bumps the epoch.
-    @Volatile
-    private var replaySnapshotFetch: Pair<Long, List<DevEcoHttpApi.SessionMessageTime>>? = null
-    // Read on the pooled refresh thread (unchanged-snapshot skip) and written on
-    // the EDT commit; the signature hashes every part, so computing it off the EDT
-    // keeps long sessions from stalling the UI thread.
-    @Volatile
-    private var lastAppliedSnapshotSignature: Triple<String, Int, Int>? = null
-    // One snapshot pipeline (fetch → project → commit) at a time: turn-complete and
-    // the server's idle status fire at the same turn end, and running both would
-    // re-transfer and re-render identical state.
-    private val snapshotRefreshInFlight = AtomicBoolean(false)
-    // Invalidates snapshot requests that outlive the turn/load which started them.
-    private val timelineEpoch = AtomicLong()
-    private val snapshotRequestSequence = AtomicLong()
-    private val latestSnapshotRequest = AtomicLong()
-    // A message event outside replay/turn must not extend the transcript by arrival
-    // order. The handler requests a durable-snapshot re-projection instead; remember
-    // that request so one follow-up runs after an in-flight refresh settles.
-    @Volatile
-    private var pendingLateMessageRefresh = false
     // Headless mode: the editor closed while a turn is in flight; the registry keeps
     // this controller alive so the response keeps streaming and persisting.
-    @Volatile
-    internal var detached = false
-        private set
-    // Fires when the in-flight turn finishes while headless; cleared on re-attach.
-    @Volatile
-    private var onTurnCompleted: (() -> Unit)? = null
-    private val pendingPermissions = mutableListOf<CompletableFuture<RequestPermissionResponse>>()
-    @Volatile
-    private var pendingElicitationResult: CompletableFuture<ElicitationResponse>? = null
-    private val listener: (AcpSessionUpdate) -> Unit = ::onSessionUpdate
+    internal val detached: Boolean get() = chatSession.lifecycle.isHeadless
+    private val listener: (AcpSessionUpdate) -> Unit = { update -> sessionUpdateRouter.accept(update) }
     private val editTracker = ToolEditTracker(sessionId, project.basePath ?: "")
+    private val sessionModulesDisposable = Disposer.newDisposable("DevEco session modules $sessionId")
+    private val toolCallHost = object : ToolCallHost {
+        override fun currentSessionId() = sessionId
+        override fun replay() = sessionLoading
+        override fun activityId() = conversationThread.interactionActivityId()
+        override fun publish(event: ToolBusEvent) = project.messageBus.publishToolBusEvent(event)
+        override fun dispatchUi(action: () -> Unit) = enqueueSessionUiUpdate(action)
+    }
+    private val toolCallProjection = ToolCallProjection(
+        conversation = conversationThread,
+        host = toolCallHost,
+        onApplied = ::onToolApplied,
+        log = log,
+    )
+    private val editToolHandler = EditToolHandler(
+        messageBus = project.messageBus,
+        currentSessionId = { sessionId },
+        refreshFiles = editVfsRefresher(project),
+        workingDirectory = project.basePath ?: "",
+        disposable = sessionModulesDisposable,
+        editTracker = editTracker,
+        onFileEdits = { itemId, edits -> conversationThread.setFileEdits(itemId, edits) },
+    )
+    private val subagentToolHandler = SubagentToolHandler(
+        messageBus = project.messageBus,
+        service = service,
+        chatSession = chatSession,
+        currentSessionId = { sessionId },
+        disposable = sessionModulesDisposable,
+        updateUi = ::enqueueSessionUiUpdate,
+        onToolExpanded = { id, expanded ->
+            expandedTools[id] = expanded
+            expandedThoughts[id] = expanded
+        },
+        noteSubagentDispatch = { parent, child -> service.noteSubagentDispatch(parent, child) },
+    )
+    private val backgroundSettledHandler = subagentToolHandler::onBackgroundSettled
+    private val todoDockHandler = TodoDockHandler(
+        messageBus = project.messageBus,
+        chatSession = chatSession,
+        disposable = sessionModulesDisposable,
+    )
+    private val sessionCommands: SessionCommands = SessionCommands(
+        project = project,
+        service = service,
+        sessionId = { sessionId },
+        onRefreshed = {
+            enqueueSessionUiUpdate { sessionCommands.restoreSkillExpansionsInMessages(conversationThread) }
+        },
+        log = log,
+    )
+    val commands get() = sessionCommands.commands
+    private val promptTurn: PromptTurn = PromptTurn(sessionContext, log)
+    private val conversationReplay = ConversationReplay()
+    private val conversationStream = ConversationStream(
+        chatSession = chatSession,
+        replay = conversationReplay,
+        onDebugModeChanged = sessionCommands::setDebugModeActive,
+        onThoughtExpansionChanged = { id, expanded -> expandedThoughts[id] = expanded },
+    )
+    private val conversationLoader = ConversationLoader(
+        context = sessionContext,
+        replay = conversationReplay,
+        applySnapshotUi = ::applySnapshotUi,
+        resetActiveStreamIds = conversationStream::resetActiveStreamIds,
+        log = log,
+        enqueueSessionUiUpdate = ::enqueueSessionUiUpdate,
+        isDisposed = { disposed },
+        resetTurnState = {
+            promptTurn.releaseStopping()
+            conversationThread.resetTurnState()
+            sessionCommands.resetDebugMode()
+        },
+        resetActiveMessage = conversationStream::resetActiveAssistantMessage,
+        consumeOnLoaded = { onLoaded.also { onLoaded = null } },
+        consumeOnReady = { onReady.also { onReady = null } },
+        consumeAutoSendOnReady = { autoSendOnReady.also { autoSendOnReady = null } },
+        sendPrompt = ::sendPrompt,
+        restoreCommands = ::refreshCommands,
+        markLoadSucceeded = { loadSucceeded = true },
+        restoreEditedFiles = {
+            editToolHandler.applySessionDiffs(
+                diffProvider = { service.sessionDiff(sessionId) },
+                items = conversationThread.items().toList(),
+                applyOnUi = ::enqueueSessionUiUpdate,
+            )
+        },
+        onLoadFinished = { succeeded -> sessionLifecycle.onLoadFinished(succeeded) },
+        applyUsage = { usage ->
+            conversationThread.tokenUsage.restore(usage.first, usage.second, usage.third)
+        },
+        reportLoadFailure = { failure ->
+            addSystemMessage(
+                MyMessageBundle.message("session.message.system"),
+                error("session.error.load", failure),
+            )
+        },
+        reconcileBackgroundCards = subagentToolHandler::reconcileActiveCards,
+        restoreSkillExpansion = sessionCommands::restoreSkillExpansionText,
+        mergeBackgroundNotification = subagentToolHandler::mergeNotification,
+    )
+    private val conversationReset = ConversationReset(
+        chatSession = chatSession,
+        clearConversationThread = { conversationThread.restore(emptyList()) },
+        cancelPermissionRequests = permissionRequests::cancelPending,
+        cancelElicitationQuestions = elicitationQuestions::cancelPending,
+        clearTokenUsage = {
+            conversationThread.tokenUsage.clear()
+        },
+        stopPromptWatchdog = {},
+        resetConversationLoader = {
+            conversationLoader.onConversationCleared()
+        },
+        resetSessionStatus = chatSession.status::resetConversation,
+    )
     private val messageBusConnection = project.messageBus.connect()
-    private val permissionHandler: suspend (RequestPermissionRequest) -> RequestPermissionResponse? =
-        ::onPermissionRequest
-    private val elicitationHandler: suspend (ElicitationRequest) -> ElicitationResponse? =
-        ::onElicitationRequest
-    private val globalModelListener: (String?) -> Unit = { _ ->
-        applyGlobalModelPreference()
-    }
-
-    // Applies the current global model preference to this session. Sessions
-    // where the user explicitly picked a model keep their own choice (the
-    // same semantics as updateModels' restore branch); only sessions without
-    // a per-session selection follow the global preference. No-ops while
-    // the session is busy (prompting), its model list is empty, or the
-    // stored model is not in the list — turn completion re-runs this for
-    // sessions that were busy when the preference changed.
-    private fun applyGlobalModelPreference() {
-        // Headless cached controller: nobody is viewing it, so defer the backend write until
-        // it is shown again (markAttached re-runs this). Avoids turning one global-model change
-        // into a config write for every cached session.
-        if (detached) return
-        if (!ready || models.isEmpty()) return
-        if (modelStore.wasManuallySelected(sessionId)) return
-        val stored = modelStore.getGlobalModelId() ?: return
-        val model = resolveStoredModel(stored) ?: return
-        if (model.id == selectedModel?.id) return
-        // Simple MutableState write —Compose snapshot system is multi-thread safe, no EDT
-        // needed. Running this via updateUi{} would risk dropping it when disposed=true.
-        selectedModel = model
-        ApplicationManager.getApplication().executeOnPooledThread {
-            try {
-                val configId = modelConfigId ?: return@executeOnPooledThread
-                writeModelAndApplyDefault(configId, model.id)
-            } catch (e: Exception) {
-                log.warn("Failed to set session config option", e)
-            }
-        }
-    }
-
-    // Re-filters models when the blacklist changes; falls back to the
-    // default model if the current selection was just blacklisted. Deferred
-    // to the end of an in-flight prompt, same as refreshModels.
-    private val blacklistListener: () -> Unit = {
-        if (prompting) {
-            pendingModelRefresh = true
-        } else {
-            rebuildRawModels()
-            val current = selectedModel
-            if (current != null && models.none { it.id == current.id }) {
-                selectFallbackModel()
-            }
-        }
-    }
+    private val permissionHandler = permissionRequests.handler
+    private val elicitationHandler = elicitationQuestions.handler
 
     private val runningListener: () -> Unit = {
         project.runInEdt {
@@ -945,58 +484,30 @@ internal class SessionController(
 
     fun start() {
         // Idempotent: re-attached headless controllers are already started.
-        if (started) return
-        started = true
+        if (chatSession.lifecycle.isStarted) return
+        sessionLifecycle.start()
         service.addSessionListener(listener)
         service.addPermissionHandler(permissionHandler)
         service.addElicitationHandler(elicitationHandler)
         service.addBackgroundSettledHandler(backgroundSettledHandler)
         service.addOnRunningChanged(runningListener)
-        service.addQueuePositionListener(sessionStatusListener)
         serverTurn = service.hasServerTurn(sessionId)
-        modelStore.addGlobalModelListener(globalModelListener)
-        modelStore.addBlacklistListener(blacklistListener)
+        sessionOptions.start()
         messageBusConnection.subscribe(SESSION_REFRESH_TOPIC, SessionRefreshListener {
             // A headless cached controller has no UI to update; skip the backend-hitting
             // skill/catalog refresh and catch up in markAttached when it is shown again.
             if (detached) return@SessionRefreshListener
             refreshCommands()
-            refreshModels()
+            sessionOptions.refreshModels()
         })
         ApplicationManager.getApplication().executeOnPooledThread { loadSession() }
     }
 
     fun stopSession() {
-        // Reach the client-side attachment-prep phase too: until the ACP prompt
-        // is on the wire, session/cancel has nothing to abort server-side.
-        stopRequested = true
-        // One cancel per turn: with a large attachment payload the cancel lands
-        // seconds late (queued behind the prompt on the same stdio pipe), so
-        // repeat clicks would only stack redundant RPCs without stopping any
-        // sooner. stopping drives the immediate composer feedback and is
-        // cleared when the turn settles (onDone / runningListener).
-        if (!stopping) {
-            stopping = true
-            status = MyMessageBundle.message("session.status.stopping")
-            ApplicationManager.getApplication().executeOnPooledThread {
-                // Same guard as the raced-stop re-send: an unwrapped throw here
-                // (cancelPrompt wraps a runBlocking cancel) would leave stopping
-                // true with no cancel on the wire — release the button so the
-                // click stays retryable until the turn settles anyway.
-                runCatching { service.cancelSession(sessionId) }
-                    .onFailure { e ->
-                        log.warn("session/cancel dispatch failed, sessionId=$sessionId", e)
-                        project.runInEdt { stopping = false }
-                    }
-            }
-        }
+        promptTurn.stop()
         // 清空当前会话待处理的授权请求
-        permissionChoices.clear()
-        synchronized(pendingPermissions) {
-            pendingPermissions.forEach { it.complete(cancelledPermission()) }
-            pendingPermissions.clear()
-        }
-        cancelPendingElicitation()
+        permissionRequests.cancelPending()
+        elicitationQuestions.cancelPending()
     }
 
     /** True while a prompt round-trip is in flight (sendPrompt). */
@@ -1005,7 +516,7 @@ internal class SessionController(
 
     /** True once [start] has run; a headless-reused controller is already started. */
     internal val isStarted: Boolean
-        get() = started
+        get() = chatSession.lifecycle.isStarted
 
     /** True once a backend load completed successfully; the registry caches only these. */
     internal val isLoaded: Boolean
@@ -1014,322 +525,99 @@ internal class SessionController(
     /** The session's editor was (re)opened: leave headless mode. */
     internal fun markAttached() {
         val reattached = detached
-        detached = false
-        onTurnCompleted = null
+        sessionLifecycle.attach()
         // While headless we skipped SESSION_REFRESH_TOPIC refreshes and the global-model
         // preference write (no UI to show them, and they hit the backend for a session nobody
         // is viewing). Catch up now so the `/` list, model dropdown and model choice are current.
         if (reattached) {
             refreshCommands()
-            refreshModels()
-            applyGlobalModelPreference()
+            sessionOptions.refreshModels()
+            sessionOptions.applyGlobalModelPreference()
         }
         // claimRoute takes the backend monitor; never on the EDT (editor open path).
         ApplicationManager.getApplication().executeOnPooledThread { service.claimSession(sessionId) }
-        recoverPendingElicitation()
+        elicitationQuestions.recover()
     }
 
     /** The editor closed while a turn is in flight: stay headless until [onTurnFinished] fires. */
     internal fun markDetached(onTurnFinished: () -> Unit) {
-        detached = true
-        onTurnCompleted = onTurnFinished
+        sessionLifecycle.detach(onTurnFinished)
     }
 
     private fun cancelPendingTodos() {
-        todoDockItems = todoDockItems.map {
-            if (it.status == TodoDockStatus.IN_PROGRESS) it.copy(status = TodoDockStatus.CANCELLED) else it
-        }
+        todoDockHandler.cancelInProgress()
     }
 
     fun refreshCommands() {
-        ApplicationManager.getApplication().executeOnPooledThread {
-            try {
-                // Read /skill WITHOUT disposing first. refreshInstance (dispose)
-                // makes the backend re-scan, and for skills whose name collides
-                // across scopes the rescan returns a non-deterministic
-                // location/scope each time — which made the `/` popup flicker
-                // between two different lists. The running instance already
-                // carries a stable skill set; reads are idempotent.
-                val skills = SkillStore.stableSkillEntries(service)
-                // Retry skill preference PATCHes that failed earlier — the
-                // backend has now re-discovered the skills (stableSkillEntries
-                // waited for the re-scan to settle), so the PATCH can succeed.
-                SkillStore.syncPendingSkillPrefs(project, skills.map { it.name }.toSet())
-                val disk = SkillStore.diskUserSkillEntries(project, service, skills)
-                // The HTTP registry is the race-free command source; the ACP
-                // available_commands_update broadcast only fires on session
-                // create/load/fork and can be dropped by the client-side
-                // notification race, leaving the popup without builtins.
-                lastHttpCommands = runCatching { service.commandEntries() }.getOrElse { emptyList() }
-                lastSkillEntries = skills
-                lastDiskEntries = disk
-                skillScopeByName = skills.associate { it.name to it.scope }
-                // Reverse-match index over the freshly fetched skill bodies, used
-                // to restore typed "/name args" for replayed skill turns that have
-                // no locally saved original text (see skillExpansionIndex). Built
-                // here on the pooled thread so the per-message match on the EDT is
-                // cheap. Empty content (builtins whose /skill/status body is blank)
-                // is skipped by the index builder.
-                skillExpansionIndex = SkillExpansionIndex.build(skills.map { SkillBody(it.name, it.content) })
-                skillDataLoaded = true
-                rebuildCommands()
-                // Replay chunks that arrived BEFORE this index landed still show the
-                // expanded template; rewrite those bubbles now that the bodies are
-                // available. Idempotent, runs on the EDT behind the FIFO queue.
-                enqueueSessionUiUpdate { restoreSkillExpansionsInMessages() }
-            } catch (e: Exception) {
-                log.warn("refreshCommands failed for $sessionId", e)
-            }
+        sessionCommands.refresh()
+    }
+
+    fun sendPrompt(text: String): Boolean {
+        val draft = chatSession.draft
+        val previousText = draft.text
+        draft.text = text
+        return try {
+            sendPrompt(draft)
+        } finally {
+            draft.text = previousText
         }
     }
 
-    // Derived per send from the project-level command cache (populated by any
-    // session's refresh). The registry can still be empty before the first fetch
-    // ever completes; the send path then falls back to the builtin subtask names,
-    // exactly like rebuildCommands() does for the popup list — a /review sent in
-    // that window persists a subtask-part-only message replay emits no chunk for,
-    // so keying it replayable would echo a bubble AND shift every later save key.
-    private fun subtaskCommandNames(): Set<String> {
-        val registry = service.cachedCommandEntries()
-        if (registry.isEmpty()) return BUILTIN_SUBTASK_COMMANDS
-        return registry.asSequence().filter { it.subtask }.map { it.name }.toSet()
-    }
-
-    // Re-fetches the model list on SESSION_REFRESH_TOPIC so model/API-key
-    // changes in the settings page are reflected in the dropdown. Uses
-    // set_config_option, not session/load — load replays the conversation
-    // into the chat panel, duplicating already-rendered messages.
-    // If mid-prompt, defer the refresh until the prompt completes to avoid
-    // racing with the in-flight ACP stream.
-    private fun refreshModels() {
-        if (prompting) {
-            pendingModelRefresh = true
-            return
-        }
-        ApplicationManager.getApplication().executeOnPooledThread {
-            try {
-                refreshCatalogAndModels()
-            } catch (e: Exception) {
-                log.warn("refreshModels failed for $sessionId", e)
-            }
-        }
-    }
-
-    private fun refreshCatalogAndModels() {
-        val catalog = runCatching { service.modelCatalog() }.getOrElse { emptyList() }
-        val providers = runCatching { service.availableProviders() }.getOrElse { emptyList() }
-        val disconnectedIds = providers.filter { !it.hasAuth }.map { it.id }.toSet()
-        val filteredCatalog = if (catalog.isNotEmpty() && disconnectedIds.isNotEmpty()) {
-            catalog.filter { it.providerId !in disconnectedIds }
+    fun sendPrompt(draft: PromptDraft = chatSession.draft): Boolean {
+        val pending = chatSession.pendingPromptDraft
+        return if (pending != null) {
+            chatSession.pendingPromptDraft = null
+            promptTurn.submitPending(pending, draft)
         } else {
-            catalog
-        }
-        if (filteredCatalog.isNotEmpty()) modelStore.cacheCatalog(filteredCatalog)
-        val configOptions = refreshConfigOptions()
-        if (configOptions != null) {
-            ApplicationManager.getApplication().invokeLater {
-                updateConfigOptions(configOptions)
-            }
-            log.info("refreshCatalogAndModels: sessionId=$sessionId catalogSize=${catalog.size} filteredSize=${filteredCatalog.size} configOptions=${configOptions.size}")
-        } else {
-            log.warn("refreshCatalogAndModels: sessionId=$sessionId set_config_option refresh returned null")
+            promptTurn.submit(draft)
         }
     }
 
-    // set_config_option returns the full configOptions with no history replay,
-    // so re-asserting the current model doubles as a refresh (the backend
-    // disposer invalidates its snapshot caches on disposeInstance, so the
-    // first call after a config change serves fresh data). If the model no
-    // longer exists after the change, retry once with the default choice.
-    private fun refreshConfigOptions(): List<SessionConfigOption>? {
-        val configId = modelConfigId ?: return null
-        val current = selectedModel?.id
-            ?: models.firstOrNull { isDefaultModelChoice(it) }?.id
-            ?: return null
-        runCatching { writeModelAndApplyDefault(configId, current) }
-            .onSuccess { return it }
-        val fallback = models.firstOrNull { isDefaultModelChoice(it) }?.id ?: return null
-        if (fallback == current) return null
-        return runCatching { writeModelAndApplyDefault(configId, fallback) }.getOrNull()
+    fun sendPendingPromptDraft(draft: PromptDraft = chatSession.draft): Boolean {
+        val pending = chatSession.pendingPromptDraft ?: return false
+        chatSession.pendingPromptDraft = null
+        return promptTurn.submitPending(pending, draft)
     }
 
-    // backendModels (from the backend's configOptions) is the single source of
-    // truth — the model Select choices only include models the backend can
-    // actually serve, and they come back fresh after any config change (the
-    // backend disposer invalidates its snapshot caches on disposeInstance).
-    // Filter by connection state: show models from providers with a
-    // stored API key (in cachedCatalog), plus manual-type providers whose
-    // API key is optional. Then drop blacklisted models. Called from
-    // updateModels, refreshModels (SESSION_REFRESH_TOPIC) and blacklistListener.
-    private fun rebuildRawModels() {
-        val cachedCatalog = modelStore.getCachedCatalog()
-        val connectedProviderIds = cachedCatalog.map { it.providerId.lowercase() }.toSet()
-        val manualProviderIds = modelStore.getProviderTypes()
-            .filter { it.type == "manual" }
-            .map { it.providerId.lowercase() }
-            .toSet()
-        val blacklistedIds = modelStore.getBlacklist()
-            .map { "${it.providerId}/${it.modelId}" }
-            .toSet()
-        rawModels = filterSessionModels(
-            backendModels = backendModels,
-            connectedProviderIds = connectedProviderIds,
-            manualProviderIds = manualProviderIds,
-            blacklistedModelIds = blacklistedIds,
-        )
-        models = rawModels
-        log.debug("rebuildRawModels: backendModels=${backendModels.size} cachedCatalogProviders=${connectedProviderIds} manualProviders=${manualProviderIds} blacklisted=${blacklistedIds.size} models=${models.size} modelIds=${models.map { it.id }}")
+    fun clearConversation() {
+        enqueueSessionUiUpdate {
+            conversationReset.clear()
+            expandedThoughts.clear()
+            expandedTools.clear()
+            conversationStream.resetActiveStreamIds()
+        }
     }
 
-    // Called when the currently selected model is no longer in the filtered
-    // list (blacklisted or provider disconnected). Falls back to the built-in
-    // default model (deveco code/GLM-5.3), or the first available model if
-    // the built-in isn't present. Updates selectedModel, globalModelId, and
-    // pushes the new selection to the backend.
-    private fun selectFallbackModel() {
-        // Identify the built-in (deveco) model by providerId from the cached
-        // catalog — NOT by model name, because provider models (e.g.
-        // alibaba-cn) can have the same model name (e.g. GLM-5.3).
-        val builtinModelIds = modelStore.getCachedCatalog()
-            .filter { it.providerId.equals("deveco", ignoreCase = true) }
-            .map { "${it.providerId}/${it.modelId}" }
-            .toSet()
-        val fallback = models.firstOrNull { it.id in builtinModelIds }
-            ?: models.firstOrNull()
-        if (fallback == null) {
-            selectedModel = null
-            return
-        }
-        selectedModel = fallback
-        // Gate persistence on catalogEverFed: before the first successful
-        // catalog fetch, builtinModelIds is unreliable (empty), so identifying
-        // the built-in default and writing it to models.json / pushing it to
-        // the backend would persist a wrong fallback. The local selection
-        // above still keeps the session usable (dropdown shows fallback),
-        // we just don't promote it to the global preference until we know
-        // what the catalog actually says.
-        if (modelStore.catalogEverFed()) {
-            modelStore.setGlobalModelId(fallback.id)
-            ApplicationManager.getApplication().executeOnPooledThread {
-                try {
-                    val configId = modelConfigId ?: return@executeOnPooledThread
-                    writeModelAndApplyDefault(configId, fallback.id)
-                } catch (e: Exception) {
-                    log.warn("selectFallbackModel: setSessionConfigOption failed, clearing globalModelId", e)
-                    modelStore.setGlobalModelId(null)
-                }
-            }
-        }
-    }
+    // addAttachment / removeAttachment are called directly from Compose onClick callbacks (EDT) so
+    // there's no value in routing through updateUi -> invokeLater. SnapshotStateList mutations are
+    // legal from any thread but these are effectively "always EDT" entry points, so they stay as
+    // direct mutations —not wrapped in anything.
+    fun clearFileReferences() = chatSession.draft.clearFileReferences()
 
     /**
-     * `available_commands` only contributes non-skill server commands (init,
-     * review, ...). Any name that is a known skill (present in the /skill scope
-     * cache, or flagged by _meta) is dropped here so it can never also appear in
-     * the skill list built by [rebuildCommands] — that overlap produced
-     * duplicate `/skill` entries in the popup.
+     * Adds a file reference to a running session (e.g., when reusing an existing
+     * session tab via "Jump to DevEco Code"). Multiple references accumulate
+     * instead of overwriting each other.
      */
-    private fun applyAvailableCommands(update: SessionUpdate.AvailableCommandsUpdate) {
-        val names = update.availableCommands.map { it.name }.toSet()
-        val changed = names != lastAcuNames
-        lastAcuNames = names
-        lastAvailableCommandsUpdate = update
-        // Always rebuild sync — non-skill commands use the just-arrived fresh
-        // data; skill commands use cached data (brief flicker only if skill
-        // data is stale, fixed by the async refresh below).
-        rebuildCommands()
-        if (changed) refreshCommands()
+    fun addFileReference(ref: FileReference) = chatSession.draft.addFileReference(ref)
+
+    fun openFileAtLine(path: String, line: Int) = sessionContext.openFileAtLine(path, line)
+
+    fun removeAttachment(index: Int) = chatSession.draft.removeAttachmentAt(index)
+
+    fun selectModel(id: String) {
+        sessionOptions.selectModel(id)
     }
 
-    private fun rebuildCommands() {
-        // Prefer the HTTP /command registry (race-free); fall back to the last
-        // available_commands_update while the HTTP fetch has not landed yet.
-        val available: List<Triple<String, String?, String?>> = lastHttpCommands
-            .takeIf { it.isNotEmpty() }
-            ?.map { Triple(it.name, it.description, it.source) }
-            ?: lastAvailableCommandsUpdate?.availableCommands
-                ?.map { Triple(it.name, it.description, sourceOf(it._meta)) }
-            ?: emptyList()
-        val availableNames = available.map { it.first }.toSet()
-        // A command is a skill if it lives in the /skill or on-disk caches, OR
-        // if the backend tagged it source == "skill". The old code folded ALL
-        // available_names in, which made /init, /review, ... satisfy the "is a
-        // skill" filter and wiped nonSkillCommands — so every plain slash
-        // command vanished from the popup.
-        val allSkillNames = (
-            lastSkillEntries.map { it.name } +
-            lastDiskEntries.map { it.name } +
-            available.filter { it.third.equals("skill", true) }.map { it.first }
-        ).toSet()
-        if (skillDataLoaded) {
-            skillCommands = SkillStore.filterSlashSkills(lastSkillEntries, lastDiskEntries, project, availableNames)
-                .map { CommandChoice(it.name, it.description, CommandKind.SKILL) }
-        }
-        // Non-skill: registry minus any name that is a known skill.
-        // Also exclude internal prompt-template commands (contain ':') that
-        // are not meant to be user-facing slash commands.
-        val subtaskNames = lastHttpCommands.takeIf { it.isNotEmpty() }
-            ?.filter { it.subtask }?.map { it.name }?.toSet()
-            // Before the HTTP registry lands only the ACP update is available and
-            // it carries no subtask flag; fall back to the builtin subtask names so
-            // a /review sent in that window is not keyed as replayable.
-            ?: BUILTIN_SUBTASK_COMMANDS
-        nonSkillCommands = available
-            .filter { it.first !in allSkillNames && !it.first.contains(':') }
-            .map {
-                CommandChoice(
-                    it.first,
-                    it.second ?: "",
-                    CommandKindInference.infer(it.first, it.third),
-                    it.first in subtaskNames,
-                )
-            }
-        commands = nonSkillCommands + skillCommands
+    fun addCustomModel(id: String, name: String) {
+        // No-op for the dropdown — the backend config (updated via HTTP API
+        // in Settings) is the single source of truth. SESSION_REFRESH_TOPIC
+        // → refreshModels() picks up the new model via set_config_option.
+        log.debug("Custom model update: $id ($name)")
     }
 
-    // The backend persists a slash command's EXPANDED template as the turn's user
-    // message (ACP delegates "/name args" to session/command) and the TUI renders
-    // exactly that persisted text. ACP never streams the user message live, so the
-    // send path mirrors the expansion locally (expandedSlashEcho) and needs no
-    // typed-text decoration. Only when the expansion cannot be reproduced — skills,
-    // missing or lazy templates, inline shell — is the typed text echoed and saved
-    // here like the other per-message decorations, keeping live and replay
-    // consistent. Commands whose turn leaves no replayable user message must NOT
-    // save: replay emits no chunk for them, the replay index skips the turn, and
-    // this entry would then be applied to the NEXT message's bubble.
-    private fun savesReplayableSlashText(text: String): Boolean {
-        val name = slashCommandName(text) ?: return false
-        if (name == "compact" || name == "debug") return false
-        return commands.firstOrNull { it.name == name }?.subtask != true
-    }
-
-    // The expanded template text to echo for a replayable slash command, matching
-    // what the server persists and the TUI shows. Null keeps the typed echo plus
-    // its saved decoration: skills stay typed because the TUI collapses their
-    // expansion into a compact badge; MCP prompt templates resolve lazily and
-    // never reach the registry as strings; and "!`cmd`" inline shell is executed
-    // server-side, so expanding here would diverge from the persisted text.
-    private fun expandedSlashEcho(text: String): String? {
-        if (!savesReplayableSlashText(text)) return null
-        val name = slashCommandName(text) ?: return null
-        if (commands.firstOrNull { it.name == name }?.kind != CommandKind.COMMAND) return null
-        val template = service.cachedCommandEntries().firstOrNull { it.name == name }?.template
-        if (template.isNullOrEmpty() || hasShellSubstitution(template)) return null
-        return expandCommandTemplate(template, slashCommandArgs(text)).trim()
-    }
-
-    // Reverse-matches a replayed user text against the loaded skill bodies —
-    // the plugin-side twin of the TUI's matchSkillExpansion. The backend
-    // persists the EXPANDED skill template as the user message, so a skill turn
-    // no local origText decoration covers (sent from another client, persisted
-    // before the decoration existed, or sent via the pendingPrompt path #1388)
-    // would replay as the raw template. Restores the typed "/name args" shape
-    // instead. The "/" prefix guard keeps the sweep idempotent: restored or
-    // user-typed slash text can never re-match. Prompt history seeded during the
-    // cold-cache window keeps the template text (pre-existing behaviour).
-    private fun restoreSkillExpansion(text: String): String? {
-        if (text.isEmpty() || text.startsWith("/")) return null
-        return skillExpansionIndex.match(text)?.toTypedText()
+    fun selectMode(id: String) {
+        sessionOptions.selectMode(id)
     }
 
     // Cold-cache compensation: replay chunks that arrived before refreshCommands
