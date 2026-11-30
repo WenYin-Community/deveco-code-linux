@@ -12,16 +12,6 @@ internal data class SessionViewState(
     val previewOffset: Int?,
     val previewLimit: Int?,
     val previewProportion: Float,
-    val draft: String = "",
-    val fileReferences: List<FileReference> = emptyList(),
-    val attachments: List<AttachmentItem> = emptyList(),
-    // Last model explicitly picked in this session (qualified
-    // "providerId/modelId"). Memory-only, same lifetime as the draft: it
-    // survives controller disposal within the IDE process and restores the
-    // pick on reload — the backend recomputes a zero-message session's model
-    // back to its default, losing a selection that was never exercised by a
-    // prompt.
-    val selectedModelId: String? = null,
 ) {
     companion object {
         fun initial() = SessionViewState(

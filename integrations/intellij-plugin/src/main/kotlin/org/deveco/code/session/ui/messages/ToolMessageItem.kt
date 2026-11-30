@@ -42,7 +42,6 @@ import org.deveco.code.acp.AcpToolInputParser
 import org.deveco.code.util.hoverable
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.DevEcoIcons
-import org.deveco.code.session.model.PermissionChoice
 import org.deveco.code.session.model.ToolFileLocation
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.ToolItem
@@ -293,7 +292,6 @@ internal fun ToolItem(
     onOpenFile: (ToolFileLocation) -> Unit,
     children: List<ToolItem> = emptyList(),
     isChild: Boolean = false,
-    permissionChoices: List<PermissionChoice>? = null,
     onOpenSubagentDetails: ((ConversationItem) -> Unit)? = null,
 ) {
     val expanded = expandedTools[item.id] ?: false
@@ -655,47 +653,6 @@ internal fun ToolItem(
                     }
                     }
                 }
-                permissionChoices?.takeIf { it.isNotEmpty() }?.let {
-                    PermissionChoicesRow(it)
-                }
-        }
-    }
-}
-
-@Composable
-private fun PermissionChoicesRow(choices: List<PermissionChoice>) {
-    Row(
-        Modifier.fillMaxWidth()
-            .padding(start = 21.dp, top = 4.dp, bottom = 4.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(DevEcoTheme.toolOutputBg)
-            .border(1.dp, DevEcoTheme.toolOutputBorder, RoundedCornerShape(6.dp))
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            MyMessageBundle.message("session.permission.title"),
-            color = DevEcoTheme.muted,
-            fontSize = 11.sp,
-        )
-        Spacer(Modifier.width(10.dp))
-        choices.forEach { choice ->
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(DevEcoTheme.linkAccent)
-                    .clickable { choice.select() }
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    choice.name,
-                    color = DevEcoTheme.onAccent,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-            Spacer(Modifier.width(6.dp))
         }
     }
 }

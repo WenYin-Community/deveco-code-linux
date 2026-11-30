@@ -1,5 +1,7 @@
 package org.deveco.code.session.model
 
+import org.deveco.code.session.model.configuration.ModelChoice
+
 /**
  * Pure resolver for stored model preferences, extracted so the matching rules
  * are unit-testable independent of the 3000-line session controller.

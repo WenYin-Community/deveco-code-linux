@@ -51,8 +51,9 @@ internal fun TokenUsageRing(
     borderColor: Color,
     composerBounds: IntRect,
 ) {
-    val used = controller.usedTokens
-    val threshold = controller.tokenThreshold
+    val tokenUsage = controller.conversationThread.tokenUsage
+    val used = tokenUsage.usedTokens
+    val threshold = tokenUsage.effectiveTotalTokens
 
     val ratio = (used.toFloat() / threshold.toFloat()).coerceIn(0f, 1f)
     val percentStr = String.format("%.1f", ratio * 100)

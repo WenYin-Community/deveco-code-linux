@@ -19,9 +19,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
-import org.deveco.code.session.model.CommandChoice
-import org.deveco.code.session.model.CommandKind
-import org.deveco.code.session.model.ModelChoice
+import org.deveco.code.session.model.configuration.ModelChoice
+import org.deveco.code.session.model.command.CommandChoice
+import org.deveco.code.session.model.command.CommandKind
 import org.jetbrains.jewel.ui.component.Text
 
 internal val COMPOSER_POPUP_MIN_WIDTH = 280.dp

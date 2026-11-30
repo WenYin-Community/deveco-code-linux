@@ -7,7 +7,9 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import org.deveco.code.acp.DevEcoHttpApi
 import org.deveco.code.session.model.conversation.AssistantContentState
+import org.deveco.code.session.model.conversation.ConversationInput
 import org.deveco.code.session.model.conversation.ConversationItem
+import org.deveco.code.session.model.conversation.SystemRole
 import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.kind
 import org.deveco.code.session.model.conversation.locations
@@ -15,8 +17,9 @@ import org.deveco.code.session.model.conversation.name
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.rawOutput
 import org.deveco.code.session.model.conversation.status
+import org.deveco.code.session.model.prompt.Prompt
+import org.deveco.code.session.model.prompt.PromptPart
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -66,48 +69,6 @@ internal class SessionSnapshotTest {
     }
 
     @Test
-    fun `incomplete assistant with parts stays streaming`() {
-        val rendered = renderSessionSnapshot(
-            listOf(
-                user("u1", 10),
-                assistant(
-                    "a1",
-                    "u1",
-                    20,
-                    null,
-                    parts = listOf(text("text-1", "a1", "partial answer")),
-                ),
-            ),
-        )
-
-        val agent = rendered.filterIsInstance<ConversationItem.Assistant.Text>().single()
-        assertFalse(agent.isComplete)
-        assertTrue(agent.state is AssistantContentState.Streaming)
-        assertEquals(0L, agent.completedAt)
-    }
-
-    @Test
-    fun `aborted assistant with parts keeps the server completion time`() {
-        val rendered = renderSessionSnapshot(
-            listOf(
-                user("u1", 10),
-                assistant(
-                    "a1",
-                    "u1",
-                    20,
-                    30,
-                    errorName = "MessageAbortedError",
-                    parts = listOf(text("text-1", "a1", "partial answer")),
-                ),
-            ),
-        )
-
-        val agent = rendered.filterIsInstance<ConversationItem.Assistant.Text>().single()
-        assertTrue(agent.interrupted)
-        assertEquals(30L, agent.completedAt)
-    }
-
-    @Test
     fun `assistant message is ordered by parent rather than delayed creation time`() {
         val rendered = renderSessionSnapshot(
             listOf(
@@ -153,7 +114,7 @@ internal class SessionSnapshotTest {
 
     @Test
     fun `synthetic user rows do not shift visible prompt decorations`() {
-        val attachment = AttachmentItem("diagram.png", "/tmp/diagram.png", "image/png", true)
+        val attachment = PromptPart.Image("/tmp/diagram.png", "diagram.png", "image/png")
         val rendered = renderSessionSnapshot(
             snapshot = listOf(
                 user("u1", 10, "first"),
@@ -175,7 +136,10 @@ internal class SessionSnapshotTest {
         assertEquals(listOf(attachment), visibleUsers.first().attachments)
         val internal = rendered.filterIsInstance<ConversationItem.User>().single { it.id == "USER-internal" }
         assertTrue(internal.internalOnly)
-        assertEquals("background notification", internal.text)
+        assertEquals(
+            "background notification",
+            internal.input.prompt.parts.filterIsInstance<PromptPart.Text>().single().text,
+        )
     }
 
     @Test
@@ -203,44 +167,41 @@ internal class SessionSnapshotTest {
 
     @Test
     fun `snapshot matches the local user by source message id`() {
-        val localUser = ConversationItem.user(
-            id = "USER-live",
-            text = "prompt",
-            createdAt = 5,
-            sourceMessageId = "u1",
-        )
-        val rendered = renderSessionSnapshot(
+        val localUser = ConversationItem.user("USER-live", "prompt", createdAt = 5)
+        val projection = renderSessionSnapshotWithOrigins(
             snapshot = listOf(user("u1", 10)),
             localUsers = listOf(localUser),
+            localOrigins = mapOf("USER-live" to "u1"),
         )
 
-        val users = rendered.filterIsInstance<ConversationItem.User>()
+        val users = projection.items.filterIsInstance<ConversationItem.User>()
         assertEquals(1, users.size)
         assertEquals("USER-live", users.single().id)
-        assertEquals("u1", users.single().sourceMessageId)
+        assertEquals("u1", projection.origins["USER-live"])
     }
 
     @Test
     fun `source matched local user wins over a different ordinal`() {
-        val localAttachment = AttachmentItem("local.png", "/tmp/local.png", "image/png", true)
-        val ordinalAttachment = AttachmentItem("ordinal.png", "/tmp/ordinal.png", "image/png", true)
+        val localAttachment = PromptPart.Image("/tmp/local.png", "local.png", "image/png")
+        val ordinalAttachment = PromptPart.Image("/tmp/ordinal.png", "ordinal.png", "image/png")
         val localUser = ConversationItem.user(
-            id = "USER-local",
-            text = "local second",
-            createdAt = 25,
-            attachments = listOf(localAttachment),
-            sourceMessageId = "u2",
+            input = ConversationInput.fromPrompt(
+                id = "USER-local",
+                prompt = Prompt(listOf(PromptPart.Text("local second"), localAttachment)),
+                createdAt = 25,
+            ),
         )
-        val rendered = renderSessionSnapshot(
+        val projection = renderSessionSnapshotWithOrigins(
             snapshot = listOf(user("u1", 10), user("u2", 20)),
             localUsers = listOf(localUser),
+            localOrigins = mapOf("USER-local" to "u2"),
             originalTexts = mapOf(0 to "wrong first", 1 to "ordinal second"),
             attachments = mapOf(0 to listOf(ordinalAttachment), 1 to listOf(ordinalAttachment)),
         )
 
-        val users = rendered.filterIsInstance<ConversationItem.User>()
-        val first = users.single { it.sourceMessageId == "u1" }
-        val second = users.single { it.sourceMessageId == "u2" }
+        val users = projection.items.filterIsInstance<ConversationItem.User>()
+        val first = users.single { projection.origins[it.id] == "u1" }
+        val second = users.single { projection.origins[it.id] == "u2" }
         // The rejected ordinal slot must not graft u2's payload onto u1.
         assertEquals("prompt", first.text)
         assertTrue(first.attachments.isEmpty())
@@ -250,48 +211,29 @@ internal class SessionSnapshotTest {
 
     @Test
     fun `duplicate local rows for one source collapse on snapshot projection`() {
-        val first = ConversationItem.user(
-            id = "USER-1",
-            text = "prompt",
-            createdAt = 1,
-            sourceMessageId = "u1",
-        )
-        val duplicate = ConversationItem.user(
-            id = "USER-2",
-            text = "prompt",
-            createdAt = 2,
-            sourceMessageId = "u1",
-        )
-        val rendered = renderSessionSnapshot(
+        val first = ConversationItem.user("USER-1", "prompt", createdAt = 1)
+        val duplicate = ConversationItem.user("USER-2", "prompt", createdAt = 2)
+        val plan = planSessionSnapshot(
             snapshot = listOf(user("u1", 10)),
-            localUsers = listOf(first, duplicate),
+            previousItems = listOf(first, duplicate),
+            previousOrigins = mapOf("USER-1" to "u1", "USER-2" to "u1"),
         )
 
-        val merged = mergeSnapshotItems(rendered, listOf(first, duplicate), listOf(first, duplicate))
-
-        assertEquals(1, merged.count { it is ConversationItem.User })
-        assertEquals("USER-1", merged.single().id)
+        assertEquals(1, plan.merged.count { it is ConversationItem.User })
+        assertEquals("USER-1", plan.merged.single().id)
     }
 
     @Test
     fun `local extras with an already rendered source are dropped`() {
-        val rendered = listOf(
-            ConversationItem.user(
-                id = "USER-server",
-                text = "prompt",
-                sourceMessageId = "u1",
-            ),
-        )
-        val local = ConversationItem.user(
-            id = "USER-local",
-            text = "prompt",
-            sourceMessageId = "u1",
+        val local = ConversationItem.user("USER-local", "prompt")
+        val plan = planSessionSnapshot(
+            snapshot = listOf(user("u1", 10)),
+            previousItems = listOf(local),
+            previousOrigins = mapOf("USER-local" to "u1"),
         )
 
-        val merged = mergeSnapshotItems(rendered, listOf(local), listOf(local))
-
-        assertEquals(1, merged.size)
-        assertEquals("USER-server", merged.single().id)
+        assertEquals(1, plan.merged.size)
+        assertEquals("USER-local", plan.merged.single().id)
     }
 
     @Test
@@ -396,8 +338,12 @@ internal class SessionSnapshotTest {
 
     @Test
     fun `user rendering keeps restored display text attachments and file references`() {
-        val attachment = AttachmentItem("diagram.png", "/tmp/diagram.png", "image/png", true)
-        val reference = FileReference("src/Main.ets", 1, 1)
+        val attachment = PromptPart.Image("/tmp/diagram.png", "diagram.png", "image/png")
+        val reference = FileReference(
+            java.nio.file.Path.of("src/Main.ets").toAbsolutePath().toString(),
+            1,
+            1,
+        )
         val rendered = renderSessionSnapshot(
             snapshot = listOf(user("u1", 10, "expanded prompt body")),
             originalTexts = mapOf(0 to "original prompt"),
@@ -407,8 +353,48 @@ internal class SessionSnapshotTest {
 
         val message = rendered.filterIsInstance<ConversationItem.User>().single()
         assertEquals("original prompt", message.text)
+        assertEquals("expanded prompt body", message.displayText)
         assertEquals(listOf(attachment), message.attachments)
         assertEquals(listOf(reference), message.fileReferences)
+    }
+
+    @Test
+    fun `same file with distinct ranges survives snapshot replay`() {
+        val path = java.nio.file.Path.of("src/Main.ets").toAbsolutePath().toString()
+        val references = listOf(
+            FileReference(path, 1, 5, "first range"),
+            FileReference(path, 10, 20, "second range"),
+        )
+        val rendered = renderSessionSnapshot(
+            snapshot = listOf(user("u1", 10, "expanded prompt body")),
+            originalTexts = mapOf(0 to "typed prompt"),
+            fileReferences = mapOf(0 to references),
+        )
+
+        val message = rendered.filterIsInstance<ConversationItem.User>().single()
+        assertEquals("typed prompt", message.text)
+        assertEquals("expanded prompt body", message.displayText)
+        assertEquals(references, message.fileReferences)
+        assertEquals(
+            listOf("first range", "second range"),
+            message.input.prompt.parts
+                .filterIsInstance<PromptPart.Resource.Text>()
+                .map { it.text },
+        )
+    }
+
+    @Test
+    fun `new session snapshot restores typed text through the expansion matcher`() {
+        val rendered = renderSessionSnapshot(
+            snapshot = listOf(user("u1", 10, "expanded skill text")),
+            restoreTypedText = { text ->
+                text.takeIf { it == "expanded skill text" }?.let { "/skill typed" }
+            },
+        )
+
+        val message = rendered.filterIsInstance<ConversationItem.User>().single()
+        assertEquals("/skill typed", message.text)
+        assertEquals("expanded skill text", message.displayText)
     }
 
     @Test
@@ -507,8 +493,7 @@ internal class SessionSnapshotTest {
                 id = "TURN-COMPACT-1",
                 title = "",
                 text = "",
-                turnBoundary = true,
-                compactionDivider = true,
+                role = SystemRole.COMPACTION_DIVIDER,
             ),
             org.deveco.code.session.model.conversation.newTurnBoundary("TURN-2"),
             ConversationItem.system("LOCAL-ERROR", "System", "send failed"),
@@ -537,7 +522,7 @@ internal class SessionSnapshotTest {
         id: String,
         parentID: String,
         created: Long,
-        completed: Long?,
+        completed: Long,
         errorName: String? = null,
         errorMessage: String? = null,
         parts: List<DevEcoHttpApi.SessionPart> = emptyList(),

@@ -30,8 +30,10 @@ import org.deveco.code.DevEcoIcons
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.SessionController
-import org.deveco.code.session.model.AttachmentItem
 import org.deveco.code.session.model.conversation.ConversationItem
+import org.deveco.code.session.model.prompt.PromptPart
+import org.deveco.code.session.model.prompt.promptName
+import org.deveco.code.session.model.prompt.promptPath
 import org.deveco.code.session.ui.composer.FileReferenceChipRow
 import org.deveco.code.session.ui.composer.ImageViewerPopup
 import org.deveco.code.session.ui.composer.decodeToImageBitmap
@@ -87,7 +89,7 @@ internal fun UserMessage(
                         vertical = DevEcoTheme.userBubblePaddingV.dp,
                     ),
             ) {
-                val hasTextAfter = item.text.isNotBlank()
+                val hasTextAfter = item.displayText.isNotBlank()
                 if (item.attachments.isNotEmpty()) {
                     UserAttachmentChips(item.attachments, controller)
                     if (item.fileReferences.isNotEmpty() || hasTextAfter) {
@@ -107,9 +109,9 @@ internal fun UserMessage(
                 }
                 // User bubble is deliberately plain text: no markdown rendering, so typed
                 // line breaks and log/path content show exactly as entered.
-                if (item.text.isNotBlank()) {
+                if (item.displayText.isNotBlank()) {
                     Text(
-                        text = item.text,
+                        text = item.displayText,
                         color = DevEcoTheme.foreground,
                         fontSize = 14.sp,
                         modifier = Modifier.wrapContentWidth(),
@@ -212,7 +214,7 @@ internal fun UserMessage(
                     Box(modifier = Modifier.hoverable(copyInteractionSource)) {
                         ActionButton(
                             onClick = {
-                                clipboardManager.setText(AnnotatedString(item.text))
+                                clipboardManager.setText(AnnotatedString(item.displayText))
                                 copied = true
                             },
                             tint = DevEcoTheme.muted.copy(alpha = DevEcoTheme.mutedActionAlpha),
@@ -250,9 +252,9 @@ internal fun UserMessage(
 }
 
 @Composable
-private fun UserAttachmentChips(attachments: List<AttachmentItem>, controller: SessionController?) {
-    val images = attachments.filter { it.isImage }
-    val files = attachments.filter { !it.isImage }
+private fun UserAttachmentChips(attachments: List<PromptPart>, controller: SessionController?) {
+    val images = attachments.filterIsInstance<PromptPart.Image>()
+    val files = attachments.filterNot { it is PromptPart.Image }
 
     if (images.isNotEmpty()) {
         FlowRow(
@@ -272,6 +274,7 @@ private fun UserAttachmentChips(attachments: List<AttachmentItem>, controller: S
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             files.forEach { att ->
+                val path = att.promptPath().orEmpty()
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
@@ -279,17 +282,17 @@ private fun UserAttachmentChips(attachments: List<AttachmentItem>, controller: S
                         .then(
                             if (controller != null)
                                 Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                    controller.openFileAtLine(att.path, 0)
+                                    controller.openFileAtLine(path, 0)
                                 }
                             else Modifier
                         )
                         .padding(horizontal = 8.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    FileIcon(filePath = att.path, modifier = Modifier.size(14.dp))
+                    FileIcon(filePath = path, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = att.name,
+                        text = att.promptName().orEmpty(),
                         color = DevEcoTheme.mutedGray,
                         fontSize = 12.sp,
                         fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
@@ -304,11 +307,14 @@ private fun UserAttachmentChips(attachments: List<AttachmentItem>, controller: S
 }
 
 @Composable
-private fun UserImageThumbnail(att: AttachmentItem) {
+private fun UserImageThumbnail(att: PromptPart.Image) {
+    val path = att.path.orEmpty()
     var imageBitmap by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
-    LaunchedEffect(att.path, att.thumbnail) {
+    LaunchedEffect(att.path, att.cachedBase64Content) {
         ApplicationManager.getApplication().executeOnPooledThread {
-            val source = att.thumbnail ?: runCatching { java.io.File(att.path).readBytes() }.getOrNull()
+            val source = att.cachedBase64Content?.let {
+                runCatching { java.util.Base64.getDecoder().decode(it) }.getOrNull()
+            } ?: runCatching { java.io.File(path).readBytes() }.getOrNull()
             val decoded = source?.let { decodeToImageBitmap(it) }
             ApplicationManager.getApplication().invokeLater { imageBitmap = decoded }
         }
@@ -325,7 +331,7 @@ private fun UserImageThumbnail(att: AttachmentItem) {
             ) {
                 if (previewBytes == null) {
                     ApplicationManager.getApplication().executeOnPooledThread {
-                        val bytes = runCatching { java.io.File(att.path).readBytes() }.getOrNull()
+                        val bytes = runCatching { java.io.File(path).readBytes() }.getOrNull()
                         ApplicationManager.getApplication().invokeLater { previewBytes = bytes }
                     }
                 }

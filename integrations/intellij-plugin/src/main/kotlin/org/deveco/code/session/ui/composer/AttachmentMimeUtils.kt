@@ -1,5 +1,7 @@
 package org.deveco.code.session.ui.composer
 
+import org.deveco.code.session.model.prompt.isTextLikeMimeType
+
 // Image formats that Java ImageIO can reliably decode and generate thumbnails for.
 // svg is intentionally excluded —it's a vector format that ImageIO cannot decode into a
 // raster image, so thumbnails would silently fail and the user would just see a file icon.
@@ -7,29 +9,6 @@ internal val SUPPORTED_IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "gif", "we
 
 internal fun isSupportedImageFile(name: String): Boolean =
     name.substringAfterLast('.', "").lowercase() in SUPPORTED_IMAGE_EXTENSIONS
-
-// MIME prefixes for application/* types that are actually text and can be safely inlined.
-private val TEXT_BASED_MIME_PREFIXES = listOf(
-    "application/json",
-    "application/json5",
-    "application/xml",
-    "application/javascript",
-    "application/typescript",
-    "application/sql",
-    "application/vnd.dart",
-    "application/toml",
-)
-
-// Exact-match MIME set for formats whose IANA type isn't covered by a prefix.
-private val TEXT_BASED_MIME_EXACT = setOf("application/yaml")
-
-// @return true iff the MIME type can be losslessly decoded as text.
-internal fun isTextLikeMimeType(mimeType: String): Boolean {
-    if (mimeType.isBlank()) return false
-    if (mimeType.startsWith("text/")) return true
-    if (mimeType in TEXT_BASED_MIME_EXACT) return true
-    return TEXT_BASED_MIME_PREFIXES.any { mimeType.startsWith(it) }
-}
 
 // @return true iff the file is a supported text/code attachment (non-image).
 internal fun isSupportedTextFile(name: String): Boolean =

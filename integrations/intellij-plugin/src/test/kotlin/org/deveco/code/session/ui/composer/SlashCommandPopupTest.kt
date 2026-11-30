@@ -1,9 +1,9 @@
 package org.deveco.code.session.ui.composer
 
 import org.deveco.code.MyMessageBundle
-import org.deveco.code.session.model.CommandChoice
-import org.deveco.code.session.model.CommandKind
-import org.deveco.code.session.model.ModelChoice
+import org.deveco.code.session.model.command.CommandChoice
+import org.deveco.code.session.model.command.CommandKind
+import org.deveco.code.session.model.configuration.ModelChoice
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test

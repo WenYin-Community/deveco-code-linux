@@ -57,7 +57,7 @@ import org.deveco.code.DevEcoIcons
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.SessionController
-import org.deveco.code.session.parseTodoDockItems
+import org.deveco.code.session.tool.parseTodoDockItems
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.MessageGroup
 import org.deveco.code.session.model.conversation.ToolItem
@@ -71,7 +71,7 @@ import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.status
 import org.deveco.code.session.model.conversation.turnFooterAnchors
 import org.deveco.code.util.hoverable
-import org.deveco.code.session.model.PermissionChoice
+import org.deveco.code.session.model.interaction.InteractionState
 import org.deveco.code.session.model.ToolFileLocation
 import org.deveco.code.session.ui.composer.SessionComposer
 import org.deveco.code.session.ui.composer.TodoDock
@@ -132,7 +132,7 @@ private fun SessionContent(
     onViewportChanged: (SessionViewportState) -> Unit,
     onDraftChanged: (String) -> Unit,
 ) {
-    val messages = controller.messages
+    val messages = controller.conversationThread.items()
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var followTail by remember { mutableStateOf(restoredState?.followTail ?: true) }
@@ -144,12 +144,12 @@ private fun SessionContent(
     // increment/decrement around their scroll; readers test for zero.
     val autoScrolling = remember { mutableIntStateOf(0) }
     var contentLayoutVersion by remember { mutableIntStateOf(0) }
-    // `controller.messages` returns a plain list snapshot, so it must be read inside the
+    // `conversationThread.items()` returns a plain list snapshot, so it must be read inside the
     // derived block: capturing the list above would freeze the transcript at the first
     // composition and never observe appended/removed messages.
     val anchorGroups by remember {
         derivedStateOf {
-            groupMessages(controller.messages)
+            groupMessages(controller.conversationThread.items())
                 // Server-injected model-facing messages (background task notifications)
                 // must not occupy a row at all, else their padding shows as a blank band.
                 .filter { group ->
@@ -197,7 +197,11 @@ private fun SessionContent(
     }
     // Turn boundaries participate in footer/status/copy grouping but are invisible;
     // the compaction divider is the one boundary that renders (TUI parity).
-    val anchors = remember(anchorGroups) { turnFooterAnchors(anchorGroups) }
+    val anchors by remember(anchorGroups) {
+        derivedStateOf {
+            turnFooterAnchors(anchorGroups) { controller.conversationThread.sourceMessageId(it) }
+        }
+    }
     val terminalAnchorIds = remember(anchors) {
         anchors.terminalStatusByAnchorId.keys
     }
@@ -362,7 +366,7 @@ private fun SessionContent(
                 // transition.
                 val welcomeMode = messages.isEmpty() && !controller.responding
                 val welcomeAnim = remember { Animatable(if (welcomeMode) 1f else 0f) }
-                // Only a real send animates: sendPrompt bumps sendTick in the same
+                // Only a real send animates: admitTurn bumps sendTick in the same
                 // synchronous step that flips welcomeMode, so a changed tick
                 // separates "user submitted" from "messages arrived in a load".
                 // History loads, tab switches, and new tabs snap both directions.
@@ -469,9 +473,12 @@ private fun SessionContent(
                             if (index >= 0) scope.launch { listState.animateScrollToItem(index) }
                         },
                     )
-                    controller.pendingElicitation.value?.let { elicitationItem ->
+                    controller.questionInteractions.values
+                        .firstOrNull { it.state == InteractionState.PENDING }
+                        ?.let { question ->
                         ElicitationDialog(
-                            item = elicitationItem,
+                            question = question,
+                            onSubmit = { answers -> controller.submitQuestion(question.id, answers) },
                             onDismiss = { controller.dismissElicitation() },
                         )
                     }
@@ -858,9 +865,6 @@ private fun MessageList(
                                     conversationBackground,
                                     controller.expandedThoughts,
                                     controller.expandedTools,
-                                    controller.permissionChoices,
-                                    controller.permissionResults,
-                                    controller.permissionDeniedIds,
                                     onOpenFile,
                                     preserveScroll,
                                     controller = controller,
@@ -884,9 +888,6 @@ private fun MessageList(
                                         conversationBackground,
                                         controller.expandedThoughts,
                                         controller.expandedTools,
-                                        controller.permissionChoices,
-                                        controller.permissionResults,
-                                        controller.permissionDeniedIds,
                                         onOpenFile,
                                         preserveScroll,
                                         controller = controller,
@@ -929,9 +930,6 @@ private fun MessageList(
                                                 conversationBackground = conversationBackground,
                                                 expandedThoughts = controller.expandedThoughts,
                                                 expandedTools = controller.expandedTools,
-                                                permissionChoices = controller.permissionChoices,
-                                                permissionResults = controller.permissionResults,
-                                                permissionDeniedIds = controller.permissionDeniedIds,
                                                 onOpenFile = onOpenFile,
                                                 preserveScroll = preserveScroll,
                                                 controller = controller,
@@ -950,9 +948,6 @@ private fun MessageList(
                                 conversationBackground,
                                 controller.expandedThoughts,
                                 controller.expandedTools,
-                                controller.permissionChoices,
-                                controller.permissionResults,
-                                controller.permissionDeniedIds,
                                 onOpenFile,
                                 preserveScroll,
                                 controller = controller,
@@ -1060,9 +1055,6 @@ private fun GroupedChildItem(
     conversationBackground: Color,
     expandedThoughts: MutableMap<String, Boolean>,
     expandedTools: MutableMap<String, Boolean>,
-    permissionChoices: Map<String, List<PermissionChoice>>,
-    permissionResults: Map<String, String> = emptyMap(),
-    permissionDeniedIds: Set<String> = emptySet(),
     onOpenFile: (ToolFileLocation) -> Unit,
     preserveScroll: ((() -> Unit) -> Unit),
     controller: SessionController? = null,
@@ -1086,9 +1078,6 @@ private fun GroupedChildItem(
                 conversationBackground,
                 expandedThoughts,
                 expandedTools,
-                permissionChoices,
-                permissionResults,
-                permissionDeniedIds,
                 onOpenFile,
                 preserveScroll,
                 controller = controller,
@@ -1113,9 +1102,6 @@ private fun GroupedChildItem(
                     conversationBackground,
                     expandedThoughts,
                     expandedTools,
-                    permissionChoices,
-                    permissionResults,
-                    permissionDeniedIds,
                     onOpenFile,
                     preserveScroll,
                     controller = controller,
@@ -1139,9 +1125,6 @@ private fun GroupedChildItem(
                 conversationBackground,
                 expandedThoughts,
                 expandedTools,
-                permissionChoices,
-                permissionResults,
-                permissionDeniedIds,
                 onOpenFile,
                 preserveScroll,
                 controller = controller,
