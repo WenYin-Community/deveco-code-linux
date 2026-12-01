@@ -125,16 +125,32 @@ internal class PromptRecovery(
     override fun onTurnEvent(event: TurnEvent) {
         if (!event.recoversDroppedPrompt()) return
         if (event.sessionId != context.sessionId) return
+        val settled = event as? TurnEvent.Settled ?: return
         val recovery = consume(event.activityId) ?: return
         context.sessionUpdateQueue.enqueue {
-            recallDroppedPrompt(recovery)
+            recallDroppedPrompt(recovery, removeFailedShells = settled.result is ActivityResult.Cancelled)
         }
     }
 
-    fun recallDroppedPrompt(recovery: Recovery) {
-        context.conversation.items()
-            .filter { it.id == recovery.userItemId || isAbortedAgentShell(it, recovery.turnStartMs) }
-            .forEach { context.conversation.removeMessage(it.id) }
+    fun recallDroppedPrompt(recovery: Recovery, removeFailedShells: Boolean = false) {
+        val items = context.conversation.items()
+        if (removeFailedShells) {
+            // A user-cancelled no-output turn is retracted as a whole. A durable
+            // snapshot may already have painted its canonical assistant or tool
+            // rows before this recall runs; removing only the local user row
+            // would leave an orphan answer behind.
+            droppedTurnRange(items, recovery.userItemId, recovery.turnStartMs)?.forEach { index ->
+                context.conversation.removeMessage(items[index].id)
+            }
+        } else {
+            items.filter { item ->
+                item.id == recovery.userItemId || isAbortedAgentShell(item, recovery.turnStartMs)
+            }.forEach { context.conversation.removeMessage(it.id) }
+        }
+        restoreComposer(recovery)
+    }
+
+    private fun restoreComposer(recovery: Recovery) {
         if (recovery.pendingRestore != null && chatSession.pendingPromptDraft == null) {
             chatSession.pendingPromptDraft = PromptDraft().apply { text = recovery.pendingRestore }
         }
@@ -154,6 +170,7 @@ internal class PromptRecovery(
                     log.warn("Retract: backend delete failed, sessionId=${context.sessionId}", it)
                     RetractionOutcome.FAILED
                 }
+            log.info("Retract: sessionId=${context.sessionId}, outcome=$outcome, notBeforeMs=$notBeforeMs")
             if (outcome == RetractionOutcome.DELETED && recovery.userMsgIndex != null &&
                 SessionStorage.isLegacyConversation(context.project, context.sessionId)
             ) {
@@ -178,14 +195,17 @@ internal class PromptRecovery(
                     recovery.userMsgIndex?.let {
                         SessionStorage.discardPromptArtifacts(context.project, context.sessionId, it)
                     }
-                    recallDroppedPrompt(recovery)
+                    recallDroppedPrompt(recovery, removeFailedShells = true)
                 } else if (outcome == RetractionOutcome.DELETED) {
-                    recallDroppedPrompt(recovery)
+                    recallDroppedPrompt(recovery, removeFailedShells = true)
                 } else {
                     recovery.userMsgIndex?.let {
                         SessionStorage.markInterrupted(context.project, context.sessionId, it)
                     }
                     markInterrupted(notBeforeMs)
+                    // Deleting the durable turn failed, so keep the transcript
+                    // rows, but never lose the prompt content the user stopped.
+                    restoreComposer(recovery)
                 }
                 chatSession.markSnapshotDirty()
             }
@@ -199,6 +219,11 @@ internal class PromptRecovery(
     }
 
     private fun deleteTurnMessagesFromLastUser(notBeforeMs: Long): RetractionOutcome {
+        // The backend can still be unwinding a cancelled tool call and persist
+        // its assistant message just after the terminal error. Give it a short
+        // grace period so the retraction deletes the whole turn, not only the
+        // user anchor and leaves an orphan reply behind.
+        Thread.sleep(300)
         repeat(2) { attempt ->
             if (attempt > 0) Thread.sleep(300)
             val messages = runCatching { context.acp.sessionMessages(context.sessionId) }
@@ -239,6 +264,20 @@ internal class PromptRecovery(
         }
         return RetractionOutcome.FAILED
     }
+}
+
+internal fun droppedTurnRange(items: List<ConversationItem>, userItemId: String, turnStartMs: Long): IntRange? {
+    val userIndex = items.indexOfFirst { it.id == userItemId }
+    val start = userIndex.takeIf { it >= 0 }
+        ?: items.indexOfFirst { it.createdAt >= turnStartMs }
+    if (start < 0) return null
+    val endExclusive = items.drop(start + 1)
+        .indexOfFirst {
+            (it is ConversationItem.User && !it.internalOnly) ||
+                (it is ConversationItem.System && (it.turnBoundary || it.compactionDivider))
+        }
+        .let { if (it < 0) items.size else start + 1 + it }
+    return start until endExclusive
 }
 
 // Only interrupted placeholders are shells from the dropped turn. A Failed placeholder is the

@@ -1,5 +1,7 @@
 package org.deveco.code.session.model
 
+import org.deveco.code.session.model.prompt.PromptPart
+
 internal data class SessionViewState(
     val anchorMessageId: String?,
     val firstVisibleItemIndex: Int,
@@ -12,6 +14,9 @@ internal data class SessionViewState(
     val previewOffset: Int?,
     val previewLimit: Int?,
     val previewProportion: Float,
+    val draft: String = "",
+    val promptParts: List<PromptPart> = emptyList(),
+    val textFollowsContext: Boolean = false,
 ) {
     companion object {
         fun initial() = SessionViewState(

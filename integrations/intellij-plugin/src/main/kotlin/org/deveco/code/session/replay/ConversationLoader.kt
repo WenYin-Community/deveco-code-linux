@@ -126,6 +126,10 @@ internal class ConversationLoader(
             baseInput?.prompt?.contextParts.orEmpty().forEach(::addContextPart)
             attachments.forEach(::addContextPart)
             fileRefs.forEach(::addFileReference)
+            val leadingPart = baseInput?.prompt?.userVisibleParts?.firstOrNull()
+            if (leadingPart != null && leadingPart !is PromptPart.Text) {
+                putTextAfterContext()
+            }
         }.snapshot(expandedTextSnapshot = expandedTextSnapshot)
             .let { if (internalOnly) it.withTextAudience(PromptAudience.ASSISTANT) else it }
         val input = (

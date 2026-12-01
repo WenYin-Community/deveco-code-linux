@@ -223,6 +223,16 @@ private fun renderUserSnapshot(
                 text = typedText
                 userFileReferences.forEach(::addFileReference)
                 userAttachments.forEach(::addContextPart)
+                val localLeadingPart = localUser?.input?.prompt?.userVisibleParts?.firstOrNull()
+                val contextBeforeText = if (localLeadingPart != null) {
+                    localLeadingPart !is PromptPart.Text
+                } else {
+                    message.parts.firstOrNull { !it.data.bool("ignored") }?.type
+                        ?.let { it != "text" } ?: false
+                }
+                if (contextBeforeText) {
+                    putTextAfterContext()
+                }
             }.snapshot(expandedTextSnapshot = expandedTextSnapshot)
                 .let { if (ordinal == null) it.withTextAudience(PromptAudience.ASSISTANT) else it },
             createdAt = message.createdAt,

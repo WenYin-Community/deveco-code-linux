@@ -169,6 +169,9 @@ internal class SessionController(
         restoredState?.let {
             expandedThoughts.putAll(it.expandedThoughts)
             expandedTools.putAll(it.expandedTools)
+            chatSession.draft.text = it.draft
+            it.promptParts.forEach(chatSession.draft::addContextPart)
+            chatSession.draft.restoreTextOrder(it.textFollowsContext)
         }
     }
 

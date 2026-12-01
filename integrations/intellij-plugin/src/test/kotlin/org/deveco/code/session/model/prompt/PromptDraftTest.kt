@@ -55,6 +55,17 @@ internal class PromptDraftTest {
     }
 
     @Test
+    fun `restore preserves context before text`() {
+        val source = PromptDraft().apply {
+            addFileAttachment("/tmp/notes.txt", "notes.txt")
+            text = "/compact"
+        }
+        val restored = PromptDraft().apply { restore(source.snapshot()) }
+
+        assertTrue(restored.snapshot().parts.first() is PromptPart.ResourceLink)
+    }
+
+    @Test
     fun `restore derives file references directly from submitted parts`() {
         val source = PromptDraft().apply {
             addFileAttachment("/tmp/notes.txt", "notes.txt")

@@ -1,6 +1,7 @@
 package org.deveco.code.session.turn
 
 import com.agentclientprotocol.model.ContentBlock
+import com.agentclientprotocol.model.ToolCallStatus
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
 import org.deveco.code.MyMessageBundle
@@ -69,15 +70,15 @@ internal class PromptTurn(
             chatSession.promptHistory.resetNavigation()
             return true
         }
-        val skipsReplayIndex = context.sessionCommands.skipsReplayIndex(promptText)
-        val internalOnly = context.sessionCommands.isInternalOnlyCommand(promptText)
-        val compactionDivider = context.sessionCommands.isCompactCommand(promptText)
+        val prompt = PromptDraft.promptOf(typedText, contextParts, expandedTextSnapshot = null)
+        val commandText = prompt.firstText
+        val skipsReplayIndex = context.sessionCommands.skipsReplayIndex(commandText)
+        val internalOnly = context.sessionCommands.isInternalOnlyCommand(commandText)
+        val compactionDivider = context.sessionCommands.isCompactCommand(commandText)
         val input = ConversationInput.fromPrompt(
             id = newPromptId(),
-            prompt = PromptDraft.promptOf(
-                typedText,
-                contextParts,
-                context.sessionCommands.expandedSlashEcho(promptText) ?: typedText,
+            prompt = prompt.copy(
+                expandedTextSnapshot = context.sessionCommands.expandedSlashEcho(commandText) ?: typedText,
             ),
             createdAt = System.currentTimeMillis(),
         )
@@ -101,7 +102,7 @@ internal class PromptTurn(
         )
         val turnStartMs = System.currentTimeMillis()
         chatSession.turnTiming.begin(turnStartMs)
-        context.sessionCommands.updateDebugMode(promptText)
+        context.sessionCommands.updateDebugMode(commandText)
         if (internalOnly) chatSession.markSnapshotDirty()
         val userItem = anchor ?: admittedUser
         context.promptRecovery.register(
@@ -115,7 +116,7 @@ internal class PromptTurn(
             turnStartMs = turnStartMs,
             skipsReplayIndex = skipsReplayIndex,
             promptText = promptText,
-            replayableSlashText = context.sessionCommands.savesReplayableSlashText(promptText),
+            replayableSlashText = context.sessionCommands.savesReplayableSlashText(commandText),
         )
         dispatchAccepted(
             turnId = turnId,
@@ -176,7 +177,12 @@ internal class PromptTurn(
      */
     fun failActiveTurn(message: String): Boolean {
         val complete = activeCompletion ?: return false
-        val settled = complete(ActivityResult.Failed(ActivityError(message = message)))
+        // A stop requested before the terminal error owns the outcome. The
+        // backend may still be unwinding a blocked tool call and report an
+        // error afterwards; surfacing that as Failed would skip the cancelled
+        // turn's prompt recall and leave the composer empty.
+        val completion = terminalErrorOutcome(conversation.stopRequested, message)
+        val settled = complete(completion)
         if (settled) {
             log.info(
                 "Prompt turn settled from terminal stream error: sessionId=${sessionId()}",
@@ -297,16 +303,37 @@ internal class PromptTurn(
         val turnWasCancelled = cancelled
 
         enqueueUi {
-            if (!conversation.isCurrentTurn(turnId)) {
-                context.promptRecovery.consume(turnId)
+            val turnHadOutput = effectiveTurnStart > 0 && conversation.items().any {
+                it.createdAt >= effectiveTurnStart && when (it) {
+                    is ConversationItem.Assistant.Text -> it.text.isNotBlank()
+                    is ConversationItem.Assistant.ToolItem -> it.native.status == ToolCallStatus.COMPLETED
+                    else -> false
+                }
+            }
+            val plan = planTurnCompletion(
+                promptDispatched = promptDispatched.get(),
+                cancelled = turnWasCancelled,
+                promptError = promptError,
+                turnHadOutput = turnHadOutput,
+                isCurrentTurn = conversation.isCurrentTurn(turnId),
+            )
+            // Prompt recall/retraction is turn-scoped. It must run before the
+            // current-turn guard: a pending snapshot can replace the active
+            // activity, and consuming the recovery there would lose the draft
+            // and attachments the user stopped.
+            if (plan.recoverDroppedPrompt) {
+                context.promptRecovery.consume(turnId)?.let {
+                    context.promptRecovery.recallDroppedPrompt(it, removeFailedShells = turnWasCancelled)
+                }
+            }
+            if (plan.retractCancelledTurn) {
+                context.promptRecovery.retractCancelledTurn(turnId, effectiveTurnStart)
+            }
+            if (!plan.settle) {
+                if (plan.consumeRecovery) context.promptRecovery.consume(turnId)
+                if (turnWasCancelled && !conversation.isPrompting) releaseStopping()
                 return@enqueueUi
             }
-            val turnHadOutput = effectiveTurnStart > 0 && conversation.items().any {
-                it.createdAt >= effectiveTurnStart &&
-                    it !is ConversationItem.User &&
-                    (it !is ConversationItem.Assistant.Text || it.text.isNotBlank())
-            }
-            val retracting = cancelled && promptDispatched.get() && !turnHadOutput
             val lastAgentText = conversation.items()
                 .lastOrNull { it is ConversationItem.Assistant.Text }
                 ?.text
@@ -328,7 +355,7 @@ internal class PromptTurn(
                 when {
                     !promptDispatched.get() -> Unit
 
-                    retracting -> context.promptRecovery.retractCancelledTurn(turnId, effectiveTurnStart)
+                    plan.retractCancelledTurn -> Unit
 
                     else -> {
                         if (!conversation.terminalErrorHandled) {
@@ -360,17 +387,7 @@ internal class PromptTurn(
                     }
                 }
             }
-            // A prompt that never reached the backend still owns a visible user
-            // bubble and the composer content captured at submit time. Recover it
-            // here instead of relying on the Settled listener: that listener runs
-            // after settlement and can be skipped when another path consumes the
-            // turn first, leaving the ghost bubble behind.
-            val recoveredBeforeDispatch = !promptDispatched.get() && (turnWasCancelled || promptError)
-            if (recoveredBeforeDispatch) {
-                context.promptRecovery.consume(turnId)?.let(context.promptRecovery::recallDroppedPrompt)
-            } else {
-                context.promptRecovery.consume(turnId)
-            }
+            if (plan.consumeRecovery) context.promptRecovery.consume(turnId)
             val result = when {
                 turnWasCancelled -> ActivityResult.Cancelled()
                 completion is ActivityResult.Incomplete -> completion
@@ -413,3 +430,33 @@ internal fun timeoutCompletionHandler(turnId: String, onDone: (ActivityResult) -
 
 internal fun claimCompletion(isCurrentTurn: Boolean, claimed: AtomicBoolean): Boolean =
     isCurrentTurn && claimed.compareAndSet(false, true)
+
+internal fun terminalErrorOutcome(stopRequested: Boolean, message: String): ActivityResult = if (stopRequested) {
+    ActivityResult.Cancelled(ActivityError(message = message))
+} else {
+    ActivityResult.Failed(ActivityError(message = message))
+}
+
+internal data class TurnCompletionPlan(
+    val recoverDroppedPrompt: Boolean,
+    val retractCancelledTurn: Boolean,
+    val consumeRecovery: Boolean,
+    val settle: Boolean,
+)
+
+internal fun planTurnCompletion(
+    promptDispatched: Boolean,
+    cancelled: Boolean,
+    promptError: Boolean,
+    turnHadOutput: Boolean,
+    isCurrentTurn: Boolean,
+): TurnCompletionPlan {
+    val recover = !promptDispatched && (cancelled || promptError)
+    val retract = cancelled && promptDispatched && !turnHadOutput
+    return TurnCompletionPlan(
+        recoverDroppedPrompt = recover,
+        retractCancelledTurn = retract,
+        consumeRecovery = !recover && !retract,
+        settle = isCurrentTurn,
+    )
+}

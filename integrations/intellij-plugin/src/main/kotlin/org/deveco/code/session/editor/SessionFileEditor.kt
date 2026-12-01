@@ -470,6 +470,9 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                 previewOffset = editorPreview.location?.offset,
                 previewLimit = editorPreview.location?.limit,
                 previewProportion = if (previewOpen) splitter.proportion else previewProportion,
+                draft = controller.chatSession.draft.text,
+                promptParts = controller.chatSession.draft.parts.toList(),
+                textFollowsContext = controller.chatSession.draft.textFollowsContext,
             )
         }
     }

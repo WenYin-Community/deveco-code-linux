@@ -21,13 +21,14 @@ private const val CODE_PREVIEW_THRESHOLD_LINES = 500
  * Context is stored directly as PromptPart. Attachment identity lives in the PromptPart;
  * only transient UI markers and thumbnails are kept separately.
  *
- * The text body is deliberately a separate field. Context order is preserved among contexts, but
- * the relative order of text and context is not: snapshot places the body first. This is an accepted
- * composer limitation, not an ordered-editing contract.
+ * The text body is deliberately a separate field. Context order is preserved among contexts.
+ * The composer also remembers whether the first context was added before any text, so slash
+ * commands stay literal when a file reference precedes them.
  */
 @Stable
 internal class PromptDraft {
     var text: String by mutableStateOf("")
+    private var contextBeforeText by mutableStateOf(false)
 
     val parts: SnapshotStateList<PromptPart> = mutableStateListOf()
     private val attachmentThumbnails = mutableStateMapOf<String, ByteArray>()
@@ -43,6 +44,9 @@ internal class PromptDraft {
 
     val hasContent: Boolean
         get() = text.isNotBlank() || parts.isNotEmpty()
+
+    val textFollowsContext: Boolean
+        get() = contextBeforeText
 
     /** Resource attachments whose MIME type the backend cannot inline as text. */
     fun unsupportedAttachmentNames(): List<String> = attachments.mapNotNull { part ->
@@ -89,6 +93,7 @@ internal class PromptDraft {
     }
 
     fun addContextPart(part: PromptPart) {
+        if (parts.isEmpty() && text.isBlank()) contextBeforeText = true
         mergeContextPart(part)
     }
 
@@ -206,6 +211,7 @@ internal class PromptDraft {
     fun clearContext() {
         parts.clear()
         attachmentThumbnails.clear()
+        contextBeforeText = false
     }
 
     fun clear() {
@@ -218,6 +224,7 @@ internal class PromptDraft {
         text = listOf(this@PromptDraft.text.trim(), other.text.trim())
             .filter { it.isNotEmpty() }
             .joinToString("\n\n")
+        contextBeforeText = this@PromptDraft.contextBeforeText || other.contextBeforeText
         parts.addAll(this@PromptDraft.parts)
         parts.addAll(other.parts)
     }
@@ -227,21 +234,39 @@ internal class PromptDraft {
         expandedTextSnapshot: String? = null,
     ): Prompt = Prompt(
         buildList {
-            // Composer text is canonicalized ahead of context; interleaved positions are unsupported.
             val cleanText = stripAtPathRefs(text, referencePaths)
-            if (cleanText.isNotEmpty()) add(PromptPart.Text(cleanText))
-            addAll(parts)
+            val cleanParts = parts.toList()
+            if (contextBeforeText) {
+                addAll(cleanParts)
+                if (cleanText.isNotEmpty()) add(PromptPart.Text(cleanText))
+            } else {
+                if (cleanText.isNotEmpty()) add(PromptPart.Text(cleanText))
+                addAll(cleanParts)
+            }
         },
         expandedTextSnapshot,
     )
 
     fun restore(prompt: Prompt) {
-        // Collapse all text parts into the body; only the order among restored contexts is retained.
+        // Collapse text parts into the body while retaining whether context led the prompt.
         val visiblePrompt = prompt.userVisible
         text = visiblePrompt.text
         parts.clear()
+        contextBeforeText = visiblePrompt.parts.indexOfFirst { it is PromptPart.Text }
+            .let { textIndex ->
+                val contextIndex = visiblePrompt.parts.indexOfFirst { it !is PromptPart.Text }
+                contextIndex >= 0 && (textIndex < 0 || contextIndex < textIndex)
+            }
         visiblePrompt.contextParts.forEach { mergeContextPart(it) }
         attachmentThumbnails.clear()
+    }
+
+    fun putTextAfterContext() {
+        contextBeforeText = parts.isNotEmpty()
+    }
+
+    fun restoreTextOrder(textFollowsContext: Boolean) {
+        contextBeforeText = textFollowsContext && parts.isNotEmpty()
     }
 
     private fun isAttachment(part: PromptPart): Boolean = when (part) {

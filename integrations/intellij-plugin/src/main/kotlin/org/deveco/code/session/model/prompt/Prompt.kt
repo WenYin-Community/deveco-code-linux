@@ -41,6 +41,10 @@ internal data class Prompt(val parts: List<PromptPart>, val expandedTextSnapshot
     val userVisible: Prompt
         get() = Prompt(userVisibleParts, expandedTextSnapshot)
 
+    /** The leading text block, when text is the first user-visible content sent to ACP. */
+    val firstText: String
+        get() = (userVisibleParts.firstOrNull() as? PromptPart.Text)?.text.orEmpty()
+
     val text: String
         get() = userVisibleParts
             .filterIsInstance<PromptPart.Text>()

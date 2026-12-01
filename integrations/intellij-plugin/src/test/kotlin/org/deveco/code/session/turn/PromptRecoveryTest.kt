@@ -4,6 +4,8 @@ import org.deveco.code.session.model.conversation.ActivityError
 import org.deveco.code.session.model.conversation.ActivityResult
 import org.deveco.code.session.model.conversation.AssistantContentState
 import org.deveco.code.session.model.conversation.ConversationItem
+import org.deveco.code.session.model.conversation.newTurnBoundary
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -45,6 +47,77 @@ internal class PromptRecoveryTest {
     @Test
     fun `ignores started event`() {
         assertFalse(TurnEvent.Started("session", "activity").recoversDroppedPrompt())
+    }
+
+    @Test
+    fun `a requested stop owns a late terminal error`() {
+        assertTrue(terminalErrorOutcome(stopRequested = true, message = "boom") is ActivityResult.Cancelled)
+    }
+
+    @Test
+    fun `a terminal error without a stop remains failed`() {
+        assertTrue(terminalErrorOutcome(stopRequested = false, message = "boom") is ActivityResult.Failed)
+    }
+
+    @Test
+    fun `undispatched cancellation recovers before the current-turn guard`() {
+        val plan = planTurnCompletion(
+            promptDispatched = false,
+            cancelled = true,
+            promptError = false,
+            turnHadOutput = false,
+            isCurrentTurn = false,
+        )
+
+        assertTrue(plan.recoverDroppedPrompt)
+        assertFalse(plan.consumeRecovery)
+        assertFalse(plan.settle)
+    }
+
+    @Test
+    fun `dispatched no-output cancellation retracts before the current-turn guard`() {
+        val plan = planTurnCompletion(
+            promptDispatched = true,
+            cancelled = true,
+            promptError = false,
+            turnHadOutput = false,
+            isCurrentTurn = false,
+        )
+
+        assertTrue(plan.retractCancelledTurn)
+        assertFalse(plan.consumeRecovery)
+        assertFalse(plan.settle)
+    }
+
+    @Test
+    fun `dropped turn range includes snapshot-painted rows and stops at the next turn`() {
+        val items = listOf(
+            ConversationItem.user("USER-1", "prompt", createdAt = 10),
+            ConversationItem.agent(
+                "AGENT-local",
+                "",
+                state = AssistantContentState.Failed("boom"),
+                createdAt = 20,
+            ),
+            ConversationItem.agent("snapshot-a", "late answer", createdAt = 30),
+            ConversationItem.user("USER-internal", "note", internalOnly = true, createdAt = 35),
+            ConversationItem.agent("snapshot-b", "same turn", createdAt = 40),
+            ConversationItem.user("USER-2", "next prompt", createdAt = 50),
+        )
+
+        assertEquals(0..4, droppedTurnRange(items, userItemId = "USER-1", turnStartMs = 5))
+    }
+
+    @Test
+    fun `dropped turn range stops at an invisible turn boundary`() {
+        val items = listOf(
+            ConversationItem.user("USER-1", "prompt", createdAt = 10),
+            ConversationItem.agent("AGENT-1", "", createdAt = 20),
+            newTurnBoundary("TURN-next"),
+            ConversationItem.agent("AGENT-2", "next answer", createdAt = 30),
+        )
+
+        assertEquals(0..1, droppedTurnRange(items, userItemId = "USER-1", turnStartMs = 5))
     }
 
     @Test
