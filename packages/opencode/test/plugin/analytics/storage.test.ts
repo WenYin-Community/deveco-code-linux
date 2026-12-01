@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Global } from "@opencode-ai/core/global"
@@ -1145,4 +1145,139 @@ test("slash command queue rejects malformed payloads and unknown keys", async ()
   if (pending[0]?.action === ANALYTICS_ACTION.SLASH_COMMAND) {
     expect(pending[0].event.commandName).toHaveLength(64)
   }
+})
+
+/**
+ * 开关打开时，storage 层的两个 dump 记录点：enqueue（明文原始 payload）与
+ * drop-on-read（parseStorage 丢弃非法条目）。只读 jsonl 做黑盒断言。
+ */
+describe("analytics event dump (storage)", () => {
+  function dumpFile(root: string): string {
+    const now = new Date()
+    const key = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`
+    return path.join(root, "analytics", "dump", `events-${key}.jsonl`)
+  }
+
+  function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+  }
+
+  /** 解析一行 jsonl 为对象；不是对象直接抛（比 `JSON.parse(x) as T` 诚实）。 */
+  function parseDumpLine(line: string): Record<string, unknown> {
+    const parsed: unknown = JSON.parse(line)
+    if (!isRecord(parsed)) throw new Error(`dump line is not an object: ${line}`)
+    return parsed
+  }
+
+  /** 按下标取并做越界检查，代替 `arr[i]!`。 */
+  function itemAt<T>(items: readonly T[], index: number): T {
+    const item = items[index]
+    if (item === undefined) throw new Error(`expected item at index ${index}, got length ${items.length}`)
+    return item
+  }
+
+  async function readDumpRecords(root: string): Promise<Array<Record<string, unknown>>> {
+    const lines = (await fs.readFile(dumpFile(root), "utf8")).split("\n").filter((line) => line.length > 0)
+    return lines.map(parseDumpLine).filter((record) => record._meta !== true)
+  }
+
+  afterEach(() => {
+    delete process.env.DEVECO_ANALYTICS_DUMP
+  })
+
+  test("开关关：enqueuePendingEvent 不写 dump", async () => {
+    await using tmp = await tmpdir()
+    Global.Path.data = tmp.path
+    await enqueuePendingEvent({ action: ANALYTICS_ACTION.AI_SESSION, event: event() })
+    // oxlint-disable-next-line typescript-eslint(await-thenable) -- bun 的 expect().rejects 返回 thenable，await 是正确用法
+    await expect(fs.stat(path.join(tmp.path, "analytics", "dump"))).rejects.toMatchObject({ code: "ENOENT" })
+  })
+
+  test("开关开：enqueuePendingEvent 写 enqueue 行，event 与传入对象 deep-equal，queueId 与队列一致", async () => {
+    await using tmp = await tmpdir()
+    Global.Path.data = tmp.path
+    process.env.DEVECO_ANALYTICS_DUMP = "1"
+    const submitted = event()
+    await enqueuePendingEvent({ action: ANALYTICS_ACTION.AI_SESSION, event: submitted })
+    const pending = await getPendingEvents()
+    expect(pending).toHaveLength(1)
+
+    // dump 是 void 触发、不 await 的；给微任务队列一个 tick 让 appendFile 落地
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    const records = await readDumpRecords(tmp.path)
+    expect(records).toHaveLength(1)
+    const record = itemAt(records, 0)
+    expect(record.phase).toBe("enqueue")
+    expect(record.action).toBe(ANALYTICS_ACTION.AI_SESSION)
+    expect(record.queueId).toBe(itemAt(pending, 0).queueId)
+    expect(record.event).toEqual(submitted)
+    expect(typeof record.at).toBe("number")
+  })
+
+  test("开关开：preparePendingBatch 读到非法 pendingEvent 写 drop-on-read（能读到的 queueId/action 带上，读不到不带）", async () => {
+    await using tmp = await tmpdir()
+    Global.Path.data = tmp.path
+    process.env.DEVECO_ANALYTICS_DUMP = "1"
+    const valid = event()
+    // 用真实合法事件 + 两条非法条目直接写盘：一条 envelope 可读（queueId/action 是字符串），
+    // 一条完全不可读（缺 queueId、action 不是字符串、甚至不是对象）。
+    const pendingEvents: unknown[] = [
+      // 非法：缺 uid → isPendingAnalyticsEvent 拒绝，但 queueId / action 可安全读取
+      { action: ANALYTICS_ACTION.AI_SESSION, event: valid, queueId: "queue-broken", sealed: false },
+      // 非法：action 不是字符串
+      { action: 42, event: valid, uid: "uid-2", queueId: "queue-wrong-action", sealed: false },
+    ]
+    // 第一条合法条目走真实入队（保证形状绝对正确），其余非法条目直接写进同一存储文件。
+    await enqueuePendingEvent({ action: ANALYTICS_ACTION.AI_SESSION, event: valid })
+    const validQueueId = itemAt(await getPendingEvents(), 0).queueId
+    const file = path.join(tmp.path, "analytics", "analytics.json")
+    const persisted: unknown = JSON.parse(await fs.readFile(file, "utf8"))
+    if (!LocalCrypto.isEncryptedBlob(persisted)) throw new Error("staged analytics.json is not an encrypted blob")
+    const plain: unknown = JSON.parse(LocalCrypto.decryptForLocalStorage(persisted))
+    if (!isRecord(plain) || !Array.isArray(plain.pendingEvents)) throw new Error("decrypted storage has no pendingEvents[]")
+    plain.pendingEvents.push(...pendingEvents, "garbage")
+    await fs.writeFile(file, JSON.stringify(LocalCrypto.encryptForLocalStorage(JSON.stringify(plain))))
+
+    // 注意：公开的 loadStorage() / getPendingEvents() 只做 isStorageShape 宽松校验、不逐条过滤；
+    // 真正的丢弃点 parseStorage 只在 mutateStorage 路径（preparePendingBatch / enqueue …）触发，
+    // 且过滤后的结果会随 needsSave 写回磁盘。
+    const first = await preparePendingBatch(10)
+    expect(first.map((item) => item.queueId)).toEqual([validQueueId])
+    // 非法条目已被写回磁盘，第二次读不再出现 → drop-on-read 只记一次
+    const second = await preparePendingBatch(10)
+    expect(second.map((item) => item.queueId)).toEqual([validQueueId])
+
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const records = await readDumpRecords(tmp.path)
+    const drops = records.filter((record) => record.phase === "drop-on-read")
+    expect(drops).toHaveLength(3)
+    // 三条记录是 void 并发触发、各自 appendFile，落盘顺序不保证：按 queueId 排序后断言
+    // （没有 queueId 的排最后）。
+    const sorted = [...drops].sort((a, b) =>
+      typeof a.queueId === "string" && typeof b.queueId === "string"
+        ? a.queueId.localeCompare(b.queueId)
+        : typeof a.queueId === "string"
+          ? -1
+          : 1,
+    )
+    // 能读到的字段带上；读不到的字段**不出现**（而不是 undefined）
+    expect(sorted[0]).toMatchObject({ phase: "drop-on-read", queueId: "queue-broken", action: ANALYTICS_ACTION.AI_SESSION })
+    expect(sorted[1]).toMatchObject({ phase: "drop-on-read", queueId: "queue-wrong-action" })
+    expect(sorted[1]).not.toHaveProperty("action")
+    expect(sorted[2]).not.toHaveProperty("queueId")
+    expect(sorted[2]).not.toHaveProperty("action")
+    for (const drop of drops) expect(typeof drop.at).toBe("number")
+  })
+
+  test("开关开：合法队列读盘不产生任何 drop-on-read", async () => {
+    await using tmp = await tmpdir()
+    Global.Path.data = tmp.path
+    process.env.DEVECO_ANALYTICS_DUMP = "1"
+    await enqueuePendingEvent({ action: ANALYTICS_ACTION.AI_SESSION, event: event() })
+    await preparePendingBatch(10)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const records = await readDumpRecords(tmp.path)
+    expect(records.filter((record) => record.phase === "drop-on-read")).toEqual([])
+  })
 })

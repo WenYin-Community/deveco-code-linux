@@ -5,6 +5,7 @@ import os from "os"
 import { Flock } from "@opencode-ai/core/util/flock"
 import { Global } from "@opencode-ai/core/global"
 import { LocalCrypto } from "@/security/local-crypto"
+import { dropOnReadRecord, dumpAnalyticsEvent } from "./event-dump"
 import type {
   AiCodeAttributionEvent,
   AiSessionEvent,
@@ -789,7 +790,15 @@ function parseStorage(value: unknown): { storage: AnalyticsStorage; needsSave: b
   }
 
   const source = Array.isArray(value.pendingEvents) ? value.pendingEvents : []
-  const pendingEvents = source.filter(isPendingAnalyticsEvent).slice(-ANALYTICS_MAX_PENDING_EVENTS)
+  const validPendingEvents = source.filter(isPendingAnalyticsEvent)
+  // 被 envelope 校验拒绝的条目在这里被永久丢弃（下方 needsSave 会把过滤后的结果写回磁盘）。
+  // 落一条 drop-on-read 让"为什么队列里少了一条"可追溯；只能安全读取 queueId / action，
+  // 拿不到就不带该字段。parseStorage 是同步函数，void 触发不 await。
+  for (const dropped of source) {
+    if (validPendingEvents.includes(dropped)) continue
+    void dumpAnalyticsEvent(dropOnReadRecord(dropped))
+  }
+  const pendingEvents = validPendingEvents.slice(-ANALYTICS_MAX_PENDING_EVENTS)
   const d2a = normalizeD2aRuns(value.d2aRuns)
   const d2aRequests = normalizeD2aRequests(value.d2aRequests)
   return {
@@ -848,7 +857,17 @@ async function mutateStorage<T>(fn: (storage: AnalyticsStorage) => T | Promise<T
 
 export async function enqueuePendingEvent(submission: AnalyticsQueueSubmission): Promise<number> {
   return mutateStorage((storage) => {
-    storage.pendingEvents.push(createPendingEvent(submission))
+    const pending = createPendingEvent(submission)
+    // 明文原始 payload 落盘（开发态开关）。queueId 在 createPendingEvent 里生成，
+    // 所以记录点必须在 push 之前这里。mutateStorage 回调是同步上下文：void 不 await。
+    void dumpAnalyticsEvent({
+      at: Date.now(),
+      phase: "enqueue",
+      action: pending.action,
+      queueId: pending.queueId,
+      event: pending.event,
+    })
+    storage.pendingEvents.push(pending)
     storage.pendingEvents = storage.pendingEvents.slice(-ANALYTICS_MAX_PENDING_EVENTS)
     return storage.pendingEvents.length
   })

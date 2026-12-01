@@ -6,6 +6,7 @@ import { Flock } from "@opencode-ai/core/util/flock"
 import { Global } from "@opencode-ai/core/global"
 import { isImprovementConsentGranted } from "../deveco/improvement-consent"
 import { LocalCrypto } from "@/security/local-crypto"
+import { dropOnReadRecord, dumpAnalyticsEvent } from "../analytics/event-dump"
 import { MAGPIE_ANALYTICS_ACTION } from "./types"
 import { isAnalyticsSourceType } from "../analytics/types"
 import type {
@@ -408,7 +409,15 @@ function parseStorage(value: unknown): { storage: MagpieAnalyticsStorage; needsS
     const event = migrateLegacyTokenFields(entry.event)
     return event === entry.event ? entry : { ...entry, event }
   })
-  const pendingEvents = migratedEvents.filter(isPendingEnvelope).slice(-MAGPIE_ANALYTICS_MAX_PENDING_EVENTS)
+  const validPendingEvents = migratedEvents.filter(isPendingEnvelope)
+  // 被 envelope 校验拒绝的条目在这里被永久丢弃（下方 needsSave 会把过滤后的结果写回磁盘）。
+  // 落一条 drop-on-read 让"为什么队列里少了一条"可追溯；只能安全读取 queueId / action，
+  // 拿不到就不带该字段。parseStorage 是同步函数，void 触发不 await。
+  for (const dropped of migratedEvents) {
+    if (validPendingEvents.includes(dropped)) continue
+    void dumpAnalyticsEvent(dropOnReadRecord(dropped))
+  }
+  const pendingEvents = validPendingEvents.slice(-MAGPIE_ANALYTICS_MAX_PENDING_EVENTS)
   const pathRedactionSalt =
     typeof value.pathRedactionSalt === "string" && /^[a-f0-9]{64}$/.test(value.pathRedactionSalt)
       ? value.pathRedactionSalt
@@ -477,6 +486,15 @@ export async function enqueuePendingEvent(
   if (!isMagpieAnalyticsEvent(event)) throw new Error("Invalid Magpie analytics event")
   return mutateStorage((storage) => {
     const queueId = randomUUID()
+    // 明文原始 payload 落盘（开发态开关）。magpie 的 action 恒为 MAGPIE_ANALYTICS_ACTION。
+    // mutateStorage 回调是同步上下文：void 不 await。
+    void dumpAnalyticsEvent({
+      at: Date.now(),
+      phase: "enqueue",
+      action: MAGPIE_ANALYTICS_ACTION,
+      queueId,
+      event,
+    })
     storage.pendingEvents.push({
       action: MAGPIE_ANALYTICS_ACTION,
       event,

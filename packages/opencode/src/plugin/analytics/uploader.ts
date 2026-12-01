@@ -4,6 +4,7 @@ import { Global } from "@opencode-ai/core/global"
 import { LocalCrypto } from "@/security/local-crypto"
 import { ACCESS_TOKEN_EXPIRES_MS, devecoAuth, saveAuthToDisk } from "../deveco"
 import { getAnalyticsDeviceId } from "./device-id"
+import { dumpAnalyticsEvent } from "./event-dump"
 import {
   ackPendingEvents,
   clearPendingEvents,
@@ -13,6 +14,7 @@ import {
 } from "./storage"
 import { DEFAULT_CONFIG } from "./types"
 import type { AnalyticsConfig, AnalyticsSubmission, HuaweiTracePayload, QueuedAnalyticsSubmission } from "./types"
+import type { PendingAnalyticsEvent } from "./storage"
 
 const ANALYTICS_DIR = path.join(Global.Path.data, "analytics", "log")
 const LOG_FILE = path.join(ANALYTICS_DIR, "analytics.log")
@@ -150,7 +152,18 @@ export class AnalyticsUploader {
   }
 
   async upload(submission: AnalyticsSubmission): Promise<boolean> {
-    if (!this.config.enabled) return false
+    if (!this.config.enabled) {
+      // 开关关闭时事件被直接拒绝、不落队列；记一条让"为什么没有这条事件"可区分
+      // 是 disabled 还是 enqueue 失败。
+      void dumpAnalyticsEvent({
+        at: Date.now(),
+        phase: "enqueue-rejected",
+        action: submission.action,
+        reason: "disabled",
+        event: submission.event,
+      })
+      return false
+    }
     try {
       this.queueLength = await enqueuePendingEvent(submission)
       await this.writeLog(`Analytics event queued: action=${submission.action}, count=${this.queueLength}`)
@@ -183,6 +196,11 @@ export class AnalyticsUploader {
     this.isUploading = true
     const epoch = this.queueEpoch
     let controller: AbortController | null = null
+    // 提升到 try 之外：catch 分支里也要能报出本轮涉及的 queueId。
+    let batch: PendingAnalyticsEvent[] = []
+    // fetch 之前还有 resolveAuth / preparePendingBatch / getAnalyticsDeviceId 等可能抛的步骤；
+    // catch 里要能区分「已发出请求后失败」和「发请求之前就失败」，后者 batch 虽非空但并未发送。
+    let sent = false
     try {
       this.queueLength = (await getPendingEvents()).length
       if (!this.queueLength) return { success: true }
@@ -195,7 +213,7 @@ export class AnalyticsUploader {
       }
       if (epoch !== this.queueEpoch) return { success: true }
 
-      const batch = await preparePendingBatch(this.config.batchSize)
+      batch = await preparePendingBatch(this.config.batchSize)
       if (epoch !== this.queueEpoch || batch.length === 0) return { success: true }
       await this.writeLog(`Uploading ${batch.length} event(s)`)
       controller = new AbortController()
@@ -204,6 +222,7 @@ export class AnalyticsUploader {
         controller.abort()
         return { success: true }
       }
+      sent = true
       const response = await fetch(this.config.endpoint, {
         method: "POST",
         headers: {
@@ -217,24 +236,67 @@ export class AnalyticsUploader {
       })
       if (epoch !== this.queueEpoch) return { success: true }
       if (!response.ok) {
+        // 在 recordFailure() 递增 retryCount **之前**取快照：首次失败才带完整 payload。
+        // 重试是同一批事件，重复写完整 payload 会让一个失败日写满数十 MB。
+        const firstFailure = this.retryCount === 0
         this.recordFailure()
         await this.writeLog(`Upload failed: HTTP ${response.status}, ${batch.length} event(s) retained`)
+        this.dumpUploadResult(batch, response.status, false, firstFailure)
         return { success: false, error: `HTTP ${response.status}` }
       }
 
       this.queueLength = await ackPendingEvents(batch)
       this.retryCount = 0
       await this.writeLog(`Upload succeeded: HTTP ${response.status}, ${batch.length} event(s)`)
+      this.dumpUploadResult(batch, response.status, true, true)
       return { success: true }
     } catch {
       if (epoch !== this.queueEpoch || controller?.signal.aborted) return { success: true }
       this.recordFailure()
       await this.writeLog("Upload failed: unexpected error, events retained")
+      // 异常出口：batch 已提升到 try 外，能拿到本轮已 sealed 的 queueId；sent 标明
+      // 请求是否已经发出（false = 发请求前就失败，batch 非空但未发送）。
+      this.dumpUploadFailure(batch, sent)
       return { success: false, error: "Upload failed" }
     } finally {
       if (this.activeUpload === controller) this.activeUpload = null
       this.isUploading = false
     }
+  }
+
+  /**
+   * 把一轮 HTTP flush 的结果写入本地 dump（DEVECO_ANALYTICS_DUMP 开关控制）。
+   * payload = 实际发到网关的 trace payload（toHuaweiTracePayload 输出，未加密），
+   * 用来核对 null→"null"、timestamp=uploadTime 等字段转换；失败分支带上它才能排查
+   * 「网关为什么拒收」，但重试轮只记 batch + status，避免文件膨胀。
+   */
+  private dumpUploadResult(
+    batch: readonly PendingAnalyticsEvent[],
+    status: number,
+    ok: boolean,
+    includePayload: boolean,
+  ): void {
+    void dumpAnalyticsEvent({
+      at: Date.now(),
+      phase: "upload",
+      batch: batch.map((pending) => pending.queueId),
+      ok,
+      status,
+      ...(includePayload ? { payload: batch.map((pending) => toHuaweiTracePayload(pending)) } : {}),
+    })
+  }
+
+  /** 异常出口：sent=false 表示请求发出前就失败，batch 非空但未发送。 */
+  private dumpUploadFailure(batch: readonly PendingAnalyticsEvent[], sent: boolean): void {
+    void dumpAnalyticsEvent({
+      at: Date.now(),
+      phase: "upload",
+      batch: batch.map((pending) => pending.queueId),
+      ok: false,
+      error: "unexpected",
+      sent,
+      queueLength: this.queueLength,
+    })
   }
 
   getQueueLength(): number {
