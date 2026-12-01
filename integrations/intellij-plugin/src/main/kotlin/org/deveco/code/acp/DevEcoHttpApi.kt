@@ -702,6 +702,16 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
     /** Runtime status of one MCP server, as returned by PUT/enabled/connect responses. */
     data class McpStatusInfo(val status: String, val error: String?)
 
+    /** Manual OAuth flow step 1 result (POST /mcp/:name/auth): the URL to
+     *  open in the browser, or null when the server connected directly with
+     *  existing credentials (they are shared per server name, so another
+     *  project's auth or a just-finished auto flow can satisfy this start)
+     *  — no new authorization is needed and the caller reruns the auto flow,
+     *  whose startAuth direct-connect branch stores the connection. The
+     *  response's oauthState is backend-internal (the callback validates it
+     *  against the stored flow); the plugin never needs it. */
+    data class McpAuthStartInfo(val authorizationUrl: String?)
+
     /** One row of GET /mcp/detail: global-side config + runtime status. */
     data class McpServerDetail(
         val name: String,
@@ -830,6 +840,71 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
     /** Manual reconnect (POST /mcp/:name/connect): forces enabled, waits for the result. */
     fun connectMcp(name: String, directory: String, timeoutSeconds: Long = 35) {
         postEmpty("mcp/${encode(name)}/connect?directory=${encQuery(directory)}", "MCP server connect", timeoutSeconds)
+    }
+
+    // ---- OAuth authentication (FR-8) ----
+
+    /** Manual flow step 1 (POST /mcp/:name/auth): the authorization URL to open in the browser. */
+    fun mcpAuthStart(name: String, directory: String, timeoutSeconds: Long = 30): McpAuthStartInfo {
+        val request = newRequest(
+            "mcp/${encode(name)}/auth?directory=${encQuery(directory)}",
+            Duration.ofSeconds(timeoutSeconds),
+        )
+            .POST(HttpRequest.BodyPublishers.noBody())
+        val response = client.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+        if (response.statusCode() !in 200..299) {
+            throw IOException(
+                "DevEco Code MCP auth start returned HTTP ${response.statusCode()}: ${issuesText(response.body())}",
+            )
+        }
+        val obj = runCatching { Json.parseToJsonElement(response.body() ?: "") }.getOrNull() as? JsonObject
+        // Absent or blank = the backend's direct-connect branch (existing
+        // shared credentials): no URL to open, reported as null for the
+        // coordinator's "no new authorization needed" path — not an error.
+        return McpAuthStartInfo(authorizationUrl = obj?.str("authorizationUrl"))
+    }
+
+    /** Manual flow step 2 (POST /mcp/:name/auth/callback): completes the flow with the user-pasted code;
+     *  finishAuth also creates and stores the connection, so the caller passes the connect-class budget. */
+    fun mcpAuthCallback(name: String, code: String, directory: String, timeoutSeconds: Long = 30): McpStatusInfo =
+        sendMcpStatus(
+            "mcp/${encode(name)}/auth/callback?directory=${encQuery(directory)}",
+            "POST",
+            buildJsonObject { put("code", code) },
+            "MCP auth callback",
+            timeoutSeconds,
+        )
+
+    /** Auto flow (POST /mcp/:name/auth/authenticate): the backend opens the system
+     *  browser and the call waits for the local callback. The HTTP timeout must
+     *  cover the FULL authorization window — the 30s default would abort while
+     *  the user is still signing in (FR-8: ≥5 minutes). */
+    fun mcpAuthenticate(
+        name: String,
+        directory: String,
+        timeoutSeconds: Long = OAUTH_AUTH_TIMEOUT_SECONDS,
+    ): McpStatusInfo {
+        val request = newRequest(
+            "mcp/${encode(name)}/auth/authenticate?directory=${encQuery(directory)}",
+            Duration.ofSeconds(timeoutSeconds),
+        ).POST(HttpRequest.BodyPublishers.noBody())
+        val response = client.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+        if (response.statusCode() !in 200..299) {
+            throw IOException(
+                "DevEco Code MCP authenticate returned HTTP ${response.statusCode()}: ${issuesText(response.body())}",
+            )
+        }
+        val obj = runCatching { Json.parseToJsonElement(response.body() ?: "") }.getOrNull() as? JsonObject
+        return McpStatusInfo(status = obj?.str("status") ?: "unknown", error = obj?.str("error"))
+    }
+
+    /** Cancel the pending authorization wait and clear saved credentials
+     *  (DELETE /mcp/:name/auth); safe no-op for unknown names (v1.14). */
+    fun mcpAuthRemove(name: String, directory: String) {
+        requireSuccess(
+            delete("mcp/${encode(name)}/auth?directory=${encQuery(directory)}"),
+            "MCP auth removal",
+        )
     }
 
     /** Like [sendJson] but surfaces the returned MCP status and 400 issue list. */
@@ -1574,6 +1649,15 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         private const val HEARTBEAT_GRACE_MS = 30_000L
         private const val RECONNECT_BASE_MS = 1_000L
         private const val RECONNECT_MAX_MS = 15_000L
+
+        /** FR-8: the authenticate call waits for the user to finish the browser
+         *  authorization. The backend's own callback window is 300s and only
+         *  starts after its startAuth round trip — which itself pays the
+         *  connect-class budget, and a custom entry timeout can push that
+         *  past 30s — so the client must stay the later clock with headroom
+         *  for all of it: 360s. */
+        private const val OAUTH_AUTH_TIMEOUT_SECONDS = 360L
+
         private const val EVENT_HEADERS_TIMEOUT_MS = 30_000L
         private const val SESSION_PAGE_LIMIT = 1000
         private const val TRANSCRIPT_MESSAGE_LIMIT = 200

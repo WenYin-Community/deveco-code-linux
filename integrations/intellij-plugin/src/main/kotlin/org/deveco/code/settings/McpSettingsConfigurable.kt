@@ -13,6 +13,7 @@ import com.intellij.util.Alarm
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.AcpClientService
 import org.deveco.code.acp.DevEcoHttpApi
+import org.deveco.code.settings.mcp.McpAuthCoordinator
 import org.deveco.code.settings.mcp.McpConfigDialog
 import org.deveco.code.settings.mcp.McpRow
 import org.deveco.code.settings.mcp.McpServerListPanel
@@ -40,6 +41,17 @@ class McpSettingsConfigurable(private val project: Project) : Configurable {
 
     private val state = McpSettingsState()
     private val searchField = SearchTextField(false)
+
+    /** FR-8 OAuth flow (auto + waiting/cancel + manual fallback); page-owned via
+     *  this coordinator so the configurable stays within the C4 file budget.
+     *  isActive binds its EDT callbacks to the open page: after
+     *  disposeUIResources its dialogs and refreshes are dropped, while a flow
+     *  still in flight keeps running on the backend. */
+    private val authCoordinator = McpAuthCoordinator(service, { mainPanel != null }, ::canStartAuth) {
+        listPanel?.refresh()
+        refreshDetailPanel()
+        reload()
+    }
 
     /** True once the backend connected at least once; separates the first
      *  connect (spinner) from a later drop (unreachable banner). */
@@ -79,6 +91,8 @@ class McpSettingsConfigurable(private val project: Project) : Configurable {
             onCheckConfig = { selectedName?.let { openEditDialog(it) } },
             onReconnect = { selectedName?.let { retry(it) } },
             onAdd = { openAddDialog() },
+            onAuthenticate = { selectedName?.let { authenticate(it) } },
+            onCancelAuthenticate = { selectedName?.let { authCoordinator.cancel(it) } },
         )
         // Opening state, model-page pattern: the constructor's "no selection"
         // placeholder would flash before the first reload lands — show the
@@ -188,6 +202,20 @@ class McpSettingsConfigurable(private val project: Project) : Configurable {
         listPanel = null
         toolPanel = null
         mainPanel = null
+        // The guarded edtRender drops any in-flight reload completion once
+        // the page is gone, so the one-at-a-time latch is released here —
+        // defensive teardown (the page is not reused after dispose today:
+        // pollParent is one-shot), nothing is left set either way.
+        reloading.set(false)
+        reloadPending.set(false)
+        // Same defensive disposal for the auth flows: isActive (mainPanel !=
+        // null) drops their EDT completions after dispose, so their
+        // waiting/cancelling bookkeeping is released here. The generation
+        // counter stays (see McpAuthFlowState.reset) so a pre-dispose
+        // completion can never collide with a later flow's stamp. The
+        // coordinator still needs no Disposable registration: an in-flight
+        // flow keeps running server-side so its credentials land.
+        authCoordinator.reset()
     }
 
     /**
@@ -254,6 +282,14 @@ class McpSettingsConfigurable(private val project: Project) : Configurable {
                     error = e.message ?: e.javaClass.simpleName
                 }
             }
+            // edtRender (ModalityState.any): the reload completion MUST run while
+            // the Settings dialog is open — a plain invokeLater from this pooled
+            // thread uses ModalityState.nonModal(), which is permanently queued
+            // once the auth coordinator's error dialog has opened (diagnostic
+            // logs: "MCP detail loaded" stops entirely after the first auth
+            // failure). Every downstream symptom — the connected status never
+            // appearing in the row, the 2-second poll going dead, the deleted
+            // server lingering — traces back to this single blocked callback.
             edtRender {
                 reloading.set(false)
                 if (epoch != snapshotEpoch) {
@@ -332,9 +368,24 @@ class McpSettingsConfigurable(private val project: Project) : Configurable {
         }
         when {
             row.connecting -> tools.showConnecting()
+
+            authCoordinator.isAuthenticating(row.name) -> tools.showAuthenticating()
+
+            // v1.12: an overridden row's actions are disabled — the marker
+            // text replaces the failed-state links (auth/config/retry) so
+            // nothing looks clickable behind the project-level override.
+            row.overridden && row.failedLike -> tools.showOverridden(row.statusError)
+
+            row.needsAuth -> tools.showNeedsAuth(row.statusError)
+
+            row.needsClientRegistration -> tools.showNeedsClientRegistration(row.statusError)
+
             !row.enabled -> tools.showNotEnabled()
+
             row.connected -> showToolsFor(row.name)
+
             row.failedLike -> tools.showFailed(row.statusError)
+
             else -> tools.showConnecting()
         }
     }
@@ -435,13 +486,13 @@ class McpSettingsConfigurable(private val project: Project) : Configurable {
         }
         override fun showEmptyAddPanel(): Boolean =
             !isInitialLoading() && !unreachable && loadError == null && state.globalRows().isEmpty()
+
         // Toolbar gating: the Add/Edit/Delete/Retry actions stay disabled
         // until the first detail round has actually landed (and after a load
         // error) — with no detail yet, the add dialog's duplicate check would
         // run against an EMPTY name set and an upsert could silently
         // overwrite an existing entry.
-        override fun canOperate(): Boolean =
-            !unreachable && !applyBusy && dataLoadedOnce && loadError == null
+        override fun canOperate(): Boolean = !unreachable && !applyBusy && dataLoadedOnce && loadError == null
         override fun hasPendingIntent(name: String): Boolean = state.hasPendingIntent(name)
     }
 
@@ -513,7 +564,12 @@ class McpSettingsConfigurable(private val project: Project) : Configurable {
         if (confirmed != Messages.YES) return
         ApplicationManager.getApplication().executeOnPooledThread {
             val deleted = runCatching { service.deleteMcp(name) }
+            // edtRender (ModalityState.any): the Settings dialog is modal, so a
+            // plain invokeLater from this pooled thread would queue behind it —
+            // the reload would only run after the page closed and the deleted
+            // row would linger on screen until then.
             edtRender {
+                log.info("MCP server delete finished: name=$name success=${deleted.isSuccess}")
                 if (deleted.isSuccess) {
                     // Deleting the row drops all its pending intents (§5).
                     state.stagedServerEnabled.remove(name)
@@ -551,12 +607,42 @@ class McpSettingsConfigurable(private val project: Project) : Configurable {
                         )
                     }
                 }
+            // edtRender: same modal-Settings reason as deleteServer — the
+            // completion must refresh the page while it is still open.
             edtRender {
                 state.connecting.remove(name)
                 state.toolCache.remove(name)
                 reload()
             }
         }
+    }
+
+    /** FR-8 auto flow entry: the same row gates as edit/retry — auth on an
+     *  overridden row would act on the effective project-level entry behind
+     *  the page's back (v1.12), and a click during an Apply batch must not
+     *  start a second backend flow alongside it. The click also drops the
+     *  cached tool list: an auth result must re-fetch it (Appendix B #26 —
+     *  token expiry means a stale entry from the pre-auth connection).
+     *  The coordinator re-validates via [canStartAuth] at real flow start —
+     *  the manual fallback and the empty-URL rerun fire minutes after this
+     *  click, when this gate result is stale. */
+    private fun authenticate(name: String) {
+        if (applyBusy) return
+        val row = findRow(name)
+        if (row == null || row.overridden) return
+        state.toolCache.remove(name)
+        authCoordinator.start(name)
+    }
+
+    /** The gate the coordinator re-checks at the moment a flow really
+     *  begins (manual fallback dialog, empty-URL auto rerun): an Apply batch
+     *  may have started while the flow's origin click was waiting, and a
+     *  same-name project override may have appeared — the origin click's
+     *  result is stale by then (review round 3). */
+    private fun canStartAuth(name: String): Boolean {
+        if (applyBusy) return false
+        val row = findRow(name)
+        return row != null && !row.overridden
     }
 
     companion object {

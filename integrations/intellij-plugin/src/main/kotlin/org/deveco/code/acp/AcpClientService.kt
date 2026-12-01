@@ -264,18 +264,50 @@ class AcpClientService(val project: Project) : Disposable {
         // the 30s default (a slower entry timeout would be misreported as a
         // failed toggle while the backend is still connecting). The batch
         // apply passes the already-loaded entry config so N toggles need no
-        // extra reveal=1 detail round-trip per server; masked config is fine
-        // — only the numeric timeout is read.
-        val timeout = mcpTimeoutSeconds(config ?: mcpDetail(reveal = true).firstOrNull { it.name == name }?.config)
+        // extra detail round-trip per server; the fallback fetch is masked
+        // too — only the numeric timeout is read (same as reconnectMcp), so
+        // no reveal pull ever happens here.
+        val timeout = mcpTimeoutSeconds(config ?: mcpDetail(reveal = false).firstOrNull { it.name == name }?.config)
         return requireHttpApi().setMcpEnabled(name, enabled, workingDirectory(), timeout)
     }
 
     internal fun deleteMcp(name: String): Boolean = requireHttpApi().deleteMcp(name, workingDirectory())
 
     internal fun reconnectMcp(name: String) {
-        val timeout = mcpTimeoutSeconds(mcpDetail(reveal = true).firstOrNull { it.name == name }?.config)
+        // Masked detail suffices — only the numeric timeout field is read (the
+        // mask replaces sensitive string values only); reveal would pull every
+        // server's secrets into memory for no reason. Edit prefill (FR-4)
+        // remains the only reveal consumer.
+        val timeout = mcpTimeoutSeconds(mcpDetail(reveal = false).firstOrNull { it.name == name }?.config)
         requireHttpApi().connectMcp(name, workingDirectory(), timeout)
     }
+
+    // ---- MCP OAuth authentication (FR-8): authenticate waits out the whole
+    // browser window on DevEcoHttpApi's OAUTH_AUTH_TIMEOUT default — never the
+    // 30s the other MCP calls use; the manual start/callback steps take the
+    // connect-class budget below because the callback also creates and stores
+    // the connection ----
+
+    internal fun mcpAuthStart(name: String): DevEcoHttpApi.McpAuthStartInfo =
+        requireHttpApi().mcpAuthStart(name, workingDirectory(), authFlowTimeout(name))
+
+    internal fun mcpAuthCallback(name: String, code: String): DevEcoHttpApi.McpStatusInfo =
+        requireHttpApi().mcpAuthCallback(name, code, workingDirectory(), authFlowTimeout(name))
+
+    internal fun mcpAuthenticate(name: String): DevEcoHttpApi.McpStatusInfo =
+        requireHttpApi().mcpAuthenticate(name, workingDirectory())
+
+    internal fun mcpAuthRemove(name: String) {
+        requireHttpApi().mcpAuthRemove(name, workingDirectory())
+    }
+
+    /** Connect-class HTTP budget for the manual OAuth steps (§13.2 formula on
+     *  the masked config — only the numeric timeout is read): finishAuth
+     *  exchanges the code and then createAndStores the connection, so a slow
+     *  server's connect must not be misreported as failure by the 30s default
+     *  while the backend still finishes it. */
+    private fun authFlowTimeout(name: String): Long =
+        mcpTimeoutSeconds(mcpDetail(reveal = false).firstOrNull { it.name == name }?.config)
 
     /** HTTP timeout for connect-class calls: max(35s, entry timeout + 5s),
      *  design doc §13.2. The config `timeout` is in MILLISECONDS (schema:

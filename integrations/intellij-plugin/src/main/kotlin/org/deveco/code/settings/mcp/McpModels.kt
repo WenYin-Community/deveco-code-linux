@@ -33,6 +33,12 @@ data class McpRow(
 ) {
     val connected: Boolean get() = status == McpStatuses.CONNECTED
 
+    /** FR-8: the server requires OAuth; the detail area shows the 「去认证」 guidance. */
+    val needsAuth: Boolean get() = status == McpStatuses.NEEDS_AUTH
+
+    /** FR-8: OAuth client registration (clientId) missing — config guidance, no browser flow. */
+    val needsClientRegistration: Boolean get() = status == McpStatuses.NEEDS_CLIENT_REGISTRATION
+
     /** failed / needs_auth / needs_client_registration all render the red state. */
     val failedLike: Boolean
         get() = status == McpStatuses.FAILED ||
@@ -50,6 +56,10 @@ data class McpRow(
         connected -> totalToolsCount?.let {
             MyMessageBundle.message("settings.mcp.status.connectedTools", it)
         } ?: MyMessageBundle.message("settings.mcp.status.connected")
+
+        needsAuth -> MyMessageBundle.message("settings.mcp.status.needsAuth")
+
+        needsClientRegistration -> MyMessageBundle.message("settings.mcp.status.needsClientRegistration")
 
         failedLike -> MyMessageBundle.message("settings.mcp.status.failed")
 

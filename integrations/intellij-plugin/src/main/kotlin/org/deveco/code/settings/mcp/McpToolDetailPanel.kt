@@ -7,6 +7,7 @@ import com.intellij.util.ui.JBUI
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.DevEcoHttpApi
 import java.awt.BorderLayout
+import java.awt.Component
 import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.Font
@@ -28,8 +29,8 @@ import javax.swing.border.EmptyBorder
  * expand/collapse, no descriptions, no separators, no row background, and
  * the icons align with the 「MCP 工具」 title's left edge) — or the guidance
  * states (「MCP暂未启用」 / connection-failed links / connecting /
- * unreachable). The 「MCP 工具」 title only shows in the tool-list state
- * (v1.10).
+ * unreachable / FR-8 needs-auth and authenticating links). The 「MCP 工具」
+ * title only shows in the tool-list state (v1.10).
  *
  * Every swap carries a state signature; a rebuild with the same signature is
  * skipped. The 2s poll calls these show* methods constantly, and rebuilding
@@ -39,6 +40,8 @@ internal class McpToolDetailPanel(
     private val onCheckConfig: () -> Unit,
     private val onReconnect: () -> Unit,
     private val onAdd: () -> Unit,
+    private val onAuthenticate: () -> Unit,
+    private val onCancelAuthenticate: () -> Unit,
 ) {
     private val root = JPanel(BorderLayout())
     private val centerHolder = JPanel(BorderLayout())
@@ -145,11 +148,64 @@ internal class McpToolDetailPanel(
         swap("failed:$error", centeredGuidance(*children.toTypedArray()))
     }
 
+    /** FR-8: the server requires OAuth — guidance with the 「去认证」 link. */
+    fun showNeedsAuth(error: String?) {
+        val children = mutableListOf<Component>(
+            guidanceSentence(
+                guidanceLabel(MyMessageBundle.message("settings.mcp.auth.needsAuth")),
+                linkLabel(MyMessageBundle.message("settings.mcp.auth.authenticate")) { onAuthenticate() },
+            ),
+        )
+        if (!error.isNullOrBlank()) {
+            children.add(errorDetailLabel(error))
+        }
+        swap("needs-auth:$error", centeredGuidance(*children.toTypedArray()))
+    }
+
+    /** FR-8: needs_client_registration — point at the config, no browser flow;
+     *  the backend's clientId error detail shows below (if present). */
+    fun showNeedsClientRegistration(error: String?) {
+        val children = mutableListOf<Component>(
+            guidanceSentence(
+                guidanceLabel(MyMessageBundle.message("settings.mcp.auth.needsClientRegistration")),
+                linkLabel(MyMessageBundle.message("settings.mcp.panel.failedEdit")) { onCheckConfig() },
+            ),
+        )
+        if (!error.isNullOrBlank()) {
+            children.add(errorDetailLabel(error))
+        }
+        swap("needs-client-registration:$error", centeredGuidance(*children.toTypedArray()))
+    }
+
+    /** v1.12: the global entry is shadowed by a same-name project entry — its
+     *  actions are disabled, so the marker text replaces the failed-state
+     *  links; the backend error detail shows below (if present). */
+    fun showOverridden(error: String?) {
+        val children = mutableListOf<Component>(
+            guidanceLabel(MyMessageBundle.message("settings.mcp.override.marker")),
+        )
+        if (!error.isNullOrBlank()) {
+            children.add(errorDetailLabel(error))
+        }
+        swap("overridden:$error", centeredGuidance(*children.toTypedArray()))
+    }
+
+    /** FR-8: the auto flow is waiting for the user to finish in the browser. */
+    fun showAuthenticating() = swap(
+        "authenticating",
+        centeredGuidance(
+            guidanceSentence(
+                guidanceLabel(MyMessageBundle.message("settings.mcp.auth.waiting")),
+                linkLabel(MyMessageBundle.message("settings.mcp.auth.cancel")) { onCancelAuthenticate() },
+            ),
+        ),
+    )
+
     fun showTools(serverName: String, tools: DevEcoHttpApi.McpToolsResponse) {
         val signature = toolsSignature(serverName, tools)
         if (signature == lastSignature) return
         if (tools.tools.isEmpty()) {
-            swap(signature, guidanceLabel(MyMessageBundle.message("settings.mcp.panel.noTools")))
+            swap(signature, centeredGuidance(guidanceLabel(MyMessageBundle.message("settings.mcp.panel.noTools"))))
             return
         }
         val listPanel = JPanel().apply {
