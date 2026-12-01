@@ -416,10 +416,9 @@ describe("session HttpApi", () => {
               status: "active",
               createdAt: now,
               updatedAt: now,
-              activeSince: now,
-              elapsedMilliseconds: 0,
               sourceMessageID: null,
               reason: null,
+              agent: "build",
             },
           },
         })
@@ -456,10 +455,9 @@ describe("session HttpApi", () => {
               status: "active",
               createdAt: now,
               updatedAt: now,
-              activeSince: now,
-              elapsedMilliseconds: 0,
               sourceMessageID: null,
               reason: null,
+              agent: "build",
             },
           },
         })
@@ -475,82 +473,6 @@ describe("session HttpApi", () => {
         })
       }),
     { git: true, config: { formatter: false, lsp: false } },
-  )
-
-  it.live(
-    "requires a larger token budget to resume an exhausted goal",
-    () =>
-      Effect.gen(function* () {
-        const llm = yield* TestLLMServer
-        const directory = yield* tmpdirScoped({
-          git: true,
-          config: { ...testProviderConfig(llm.url), model: "test/test-model" },
-        })
-        const headers = { "x-deveco-directory": directory, "content-type": "application/json" }
-        const now = Date.now()
-        const created = yield* createSession({
-          title: "goal budget exhausted",
-          metadata: {
-            deveco_goal: {
-              objective: "finish the feature",
-              status: "paused",
-              createdAt: now,
-              updatedAt: now,
-              activeSince: null,
-              elapsedMilliseconds: 1_000,
-              sourceMessageID: null,
-              reason: "token budget exhausted",
-              tokenBudget: 1_000,
-              budgetExhaustedAt: now,
-              usedTokens: 1_000,
-            },
-          },
-        }).pipe(provideInstanceEffect(directory))
-        const getSession = Session.use.get(created.id).pipe(provideInstanceEffect(directory))
-
-        const response = yield* request(pathFor(SessionPaths.goal, { sessionID: created.id }), {
-          headers,
-          method: "POST",
-          body: JSON.stringify({ action: "resume" }),
-        })
-        expect(response.status).toBe(400)
-        expect(yield* responseJson(response)).toMatchObject({
-          _tag: "InvalidRequestError",
-          kind: "goalBudgetExhausted",
-          message: "Goal budget exhausted. Increase it with /goal budget before resuming.",
-        })
-        expect(SessionGoal.fromMetadata((yield* getSession).metadata)).toMatchObject({
-          status: "paused",
-          budgetExhaustedAt: now,
-        })
-
-        yield* llm.text("partial progress", { usage: { input: 900, output: 100 } })
-        const resumed = yield* requestJson<{ goal: SessionGoal.Info; replaced: boolean }>(
-          pathFor(SessionPaths.goal, { sessionID: created.id }),
-          {
-            headers,
-            method: "POST",
-            body: JSON.stringify({ action: "resume", tokenBudget: 2_000 }),
-          },
-        )
-        expect(resumed).toMatchObject({
-          goal: { status: "active", tokenBudget: 2_000, budgetExhaustedAt: null, usedTokens: 1_000 },
-          replaced: false,
-        })
-        const exhaustedAgain = yield* pollWithTimeout(
-          getSession.pipe(
-            Effect.map((session) => {
-              const goal = SessionGoal.fromMetadata(session.metadata)
-              return goal?.status === "paused" ? goal : undefined
-            }),
-          ),
-          "resumed goal did not use the increased budget",
-          "10 seconds",
-        )
-        expect(exhaustedAgain).toMatchObject({ reason: "token budget exhausted", usedTokens: 2_000 })
-        expect(yield* llm.calls).toBe(1)
-      }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(CrossSpawnSpawner.defaultLayer)),
-    30_000,
   )
 
   it.live(

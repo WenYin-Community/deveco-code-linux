@@ -837,11 +837,11 @@ export const RunCommand = effectCmd({
               }
               await finish()
               // A command that ran a goal loop reports how the goal ended through the
-              // exit code, whatever the command is called: 0 complete, 1 paused,
-              // 2 budget exhausted. An interrupt is 130 either way.
+              // exit code, whatever the command is called: 0 complete, 1 paused.
+              // An interrupt is 130 either way.
               const goal = SessionGoal.fromMetadata((await client.session.get({ sessionID })).data?.metadata)
               if (goal && goal.createdAt >= started && goal.status !== "complete")
-                process.exitCode = goal.budgetExhaustedAt !== null ? 2 : 1
+                process.exitCode = 1
               if (interrupt.requested) process.exitCode = 130
               return
             }

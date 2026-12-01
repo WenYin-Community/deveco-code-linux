@@ -21,7 +21,7 @@ import {
   WorkspaceRoutingQuery,
   WorkspaceRoutingQueryFields,
 } from "../middleware/workspace-routing"
-import { ApiNotFoundError, InvalidRequestError, PermissionNotFoundError, SessionBusyError } from "../errors"
+import { ApiNotFoundError, PermissionNotFoundError, SessionBusyError } from "../errors"
 import { described } from "./metadata"
 import { QueryBoolean } from "./query"
 import { ProviderV2 } from "@opencode-ai/core/provider"
@@ -80,13 +80,12 @@ export const RevertPayload = Schema.Struct(Struct.omit(SessionRevert.RevertInput
 export const PermissionResponsePayload = Schema.Struct({
   response: PermissionV1.Reply,
 })
-const GoalTokenBudget = SessionGoal.TokenBudget
 // Manages the session's goal loop. A loop is started by running a command that
 // declares `loop`, not through this endpoint.
 export const GoalCommandPayload = Schema.Union([
   Schema.Struct({ action: Schema.Literal("stop") }),
   Schema.Struct({ action: Schema.Literal("clear") }),
-  Schema.Struct({ action: Schema.Literal("resume"), tokenBudget: Schema.optional(GoalTokenBudget) }),
+  Schema.Struct({ action: Schema.Literal("resume") }),
 ])
 export const GoalCommandResponse = Schema.Struct({
   goal: Schema.NullOr(SessionGoal.Info),
@@ -397,7 +396,7 @@ export const SessionApi = HttpApi.make("session")
           query: WorkspaceRoutingQuery,
           payload: GoalCommandPayload,
           success: described(GoalCommandResponse, "Updated goal state"),
-          error: [HttpApiError.BadRequest, InvalidRequestError, ApiNotFoundError],
+          error: [HttpApiError.BadRequest, ApiNotFoundError],
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "session.goal",

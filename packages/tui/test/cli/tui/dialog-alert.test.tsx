@@ -7,7 +7,6 @@ import { createSignal, onCleanup, onMount } from "solid-js"
 import { tmpdir } from "../../fixture/fixture"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
-import { formatGoalHelp } from "../../../src/prompt/goal"
 
 async function wait(fn: () => boolean) {
   const start = Date.now()
@@ -41,7 +40,7 @@ async function mountAlert(root: string, message: string | (() => string)) {
 
   function OpenAlert() {
     const dialog = useDialog()
-    onMount(() => void DialogAlert.show(dialog, "Goal mode", message))
+    onMount(() => void DialogAlert.show(dialog, "Alert title", message))
     return null
   }
 
@@ -74,34 +73,15 @@ async function mountAlert(root: string, message: string | (() => string)) {
   return testRender(() => <Harness />, { width: 100, height: 50, kittyKeyboard: true })
 }
 
-test("goal help refreshes used tokens while the alert stays open", async () => {
+test("a message function refreshes while the alert stays open", async () => {
   await using tmp = await tmpdir()
-  const [usedTokens, setUsedTokens] = createSignal(0)
-  const app = await mountAlert(tmp.path, () =>
-    formatGoalHelp({
-      budget: null,
-      goal: {
-        objective: "verify live usage",
-        status: "active",
-        createdAt: 1,
-        updatedAt: 1,
-        activeSince: 1,
-        elapsedMilliseconds: 0,
-        sourceMessageID: "msg_test",
-        reason: null,
-        tokenBudget: null,
-        budgetExhaustedAt: null,
-        usedTokens: 0,
-      },
-      duration: "0s",
-      usedTokens: usedTokens(),
-    }),
-  )
+  const [count, setCount] = createSignal(0)
+  const app = await mountAlert(tmp.path, () => `Count: ${count()}`)
   try {
-    await wait(() => app.captureCharFrame().includes("Used: 0 tokens"))
-    setUsedTokens(1500)
-    await wait(() => app.captureCharFrame().includes("Used: 1.5k tokens"))
-    expect(app.captureCharFrame()).not.toContain("Used: 0 tokens")
+    await wait(() => app.captureCharFrame().includes("Count: 0"))
+    setCount(1500)
+    await wait(() => app.captureCharFrame().includes("Count: 1500"))
+    expect(app.captureCharFrame()).not.toContain("Count: 0")
   } finally {
     app.renderer.destroy()
   }
@@ -112,7 +92,7 @@ test("alert still accepts a static message", async () => {
   const app = await mountAlert(tmp.path, "Static alert message")
   try {
     await wait(() => app.captureCharFrame().includes("Static alert message"))
-    expect(app.captureCharFrame()).toContain("Goal mode")
+    expect(app.captureCharFrame()).toContain("Alert title")
   } finally {
     app.renderer.destroy()
   }

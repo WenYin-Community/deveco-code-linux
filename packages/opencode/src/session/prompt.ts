@@ -1253,12 +1253,10 @@ export const layer = Layer.effect(
     })
 
     // Starts a goal loop session run by `input.prompt.agent`. The admitted prompt is
-    // bound before the first turn: usage accounting and update_goal ownership both
-    // start from it.
+    // bound before the first turn: update_goal is accepted from it on.
     const startLoop = Effect.fn("SessionPrompt.startLoop")(function* (input: LoopStartInput) {
       const sessionID = input.prompt.sessionID
-      // A subagent loop spends its owner's budget; charge it however the loop ends.
-      const run = loop({ sessionID }).pipe(Effect.ensuring(goals.charge(sessionID)))
+      const run = loop({ sessionID })
 
       const unfinished = input.resume ? yield* goals.get(sessionID) : null
       if (unfinished && unfinished.status !== "complete" && unfinished.agent === input.prompt.agent) {
@@ -1271,7 +1269,7 @@ export const layer = Layer.effect(
         if (resumed?.status === "active") return yield* run
       }
 
-      const started = yield* goals.start(sessionID, input.objective, input.tokenBudget, {
+      const started = yield* goals.start(sessionID, input.objective, {
         agent: input.prompt.agent,
         command: input.command,
         owner: input.owner,
@@ -1322,16 +1320,6 @@ export const layer = Layer.effect(
           const { user: lastUser, assistant: lastAssistant, finished: lastFinished, tasks } = MessageV2.latest(msgs)
 
           if (!lastUser) throw new Error("No user message found in stream. This should never happen.")
-
-          const budget = yield* goals.checkBudget(sessionID)
-          if (budget.exhausted) {
-            yield* Effect.logInfo("goal token budget exhausted", {
-              "session.id": sessionID,
-              usedTokens: budget.usedTokens,
-              tokenBudget: budget.goal?.tokenBudget,
-            })
-            break
-          }
 
           TurnRecovery.observe(recovery, lastUser, msgs)
           if (
@@ -1510,6 +1498,10 @@ export const layer = Layer.effect(
             const system = [...env, ...instructions, ...(skills ? [skills] : []), TURN_TAG_SYSTEM_NOTE]
             const goal = yield* goals.get(sessionID)
             if (goal?.status === "active") system.push(SessionGoal.systemPrompt(goal))
+            // Only the agent that runs the goal is offered update_goal, and a loop
+            // subagent resumes through the task tool, not from its own session.
+            if (goal?.status === "paused" && goal.agent === agent.name && !goal.owner)
+              system.push(SessionGoal.pausedPrompt())
             const format = lastUser.format ?? { type: "text" as const }
             if (format.type === "json_schema") system.push(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
             const turn = {
@@ -1539,7 +1531,7 @@ export const layer = Layer.effect(
               tools,
               model,
               toolChoice: format.type === "json_schema" ? "required" : undefined,
-            }).pipe(Effect.ensuring(goals.settleUsage({ sessionID, goal, messageID: handle.message.id })))
+            })
 
             const outcome = yield* TurnRecovery.settle({
               ...turn,
@@ -1731,7 +1723,6 @@ export const layer = Layer.effect(
         if (loopObjective !== undefined) {
           return yield* startLoop({
             objective: loopObjective,
-            tokenBudget: input.tokenBudget ?? SessionGoal.DEFAULT_TOKEN_BUDGET,
             command: input.command,
             prompt: {
               sessionID: input.sessionID,
@@ -1858,10 +1849,9 @@ export type PromptInput = Schema.Schema.Type<typeof PromptInput>
 export type LoopStartInput = {
   prompt: Omit<PromptInput, "noReply"> & { agent: string }
   objective: string
-  tokenBudget: number | null
   // The loop command that started the goal; omitted for loop agents run as subtasks.
   command?: string
-  // The goal whose token budget a subagent loop shares.
+  // The goal a subagent loop was started under.
   owner?: SessionGoal.Info["owner"]
   // Continue the session's unfinished loop, keeping its objective, instead of starting a new one.
   resume?: boolean
@@ -1888,8 +1878,6 @@ export const CommandInput = Schema.Struct({
   arguments: Schema.String,
   command: Schema.String,
   variant: Schema.optional(Schema.String),
-  // Token budget for a loop command; ignored by commands that do not declare `loop`.
-  tokenBudget: Schema.optional(SessionGoal.TokenBudget),
   // Inlined (no identifier annotation) to keep the original SDK output — the
   // PromptInput call site below references FilePartInput by ref via the
   // Schema export in message-v2.ts.

@@ -870,7 +870,7 @@
     "no_models": "Run {highlight}/connect{/highlight} to add an AI provider and start coding",
     "0": "Type {highlight}@{/highlight} followed by a filename to fuzzy search and attach files",
     "1": "Start a message with {highlight}!{/highlight} to run shell commands directly (e.g., {highlight}!ls -la{/highlight})",
-    "2": "to cycle through Build → Goal → Plan agents",
+    "2": "to cycle through Build → Plan agents",
     "3": "Use {highlight}/undo{/highlight} to revert the last message and file changes",
     "4": "Use {highlight}/redo{/highlight} to restore previously undone messages and file changes",
     "5": "Drag and drop images or PDFs into the terminal to add them as context",

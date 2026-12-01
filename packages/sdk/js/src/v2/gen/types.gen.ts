@@ -2916,21 +2916,14 @@ export type SessionGoal = {
   status: "active" | "paused" | "complete"
   createdAt: number
   updatedAt: number
-  activeSince: number | null
-  elapsedMilliseconds: number
   sourceMessageID: string | null
   reason: string | null
-  tokenBudget: number | null
-  budgetExhaustedAt: number | null
-  usedTokens: number
   agent: string
   command?: string
   owner?: {
     sessionID: string
     createdAt: number
   }
-  chargedTokens?: number
-  sharedTokens?: number
 }
 
 export type SessionBusyError = {
@@ -10230,7 +10223,6 @@ export type SessionCommandData = {
     arguments: string
     command: string
     variant?: string
-    tokenBudget?: number
     parts?: Array<{
       id?: string
       type: "file"
@@ -10293,7 +10285,6 @@ export type SessionGoalData = {
       }
     | {
         action: "resume"
-        tokenBudget?: number | null
       }
   path: {
     sessionID: string

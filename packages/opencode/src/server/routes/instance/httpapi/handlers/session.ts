@@ -40,7 +40,7 @@ import {
   SummarizePayload,
   UpdatePayload,
 } from "../groups/session"
-import { InvalidRequestError, PermissionNotFoundError } from "../errors"
+import { PermissionNotFoundError } from "../errors"
 import * as SessionError from "./session-errors"
 
 const tryParseJson = (text: string) =>
@@ -377,7 +377,6 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         return { goal: null, replaced: false }
       }
       const current = yield* goals.resume(ctx.params.sessionID, {
-        tokenBudget: ctx.payload.tokenBudget,
         admitPrompt: Effect.fnUntraced(function* (goal) {
           const lastLoopPrompt = yield* session
             .findMessage(
@@ -406,14 +405,6 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           return message.info.id
         }),
       })
-      if (current?.budgetExhaustedAt != null) {
-        return yield* Effect.fail(
-          new InvalidRequestError({
-            kind: "goalBudgetExhausted",
-            message: "Goal budget exhausted. Increase it with /goal budget before resuming.",
-          }),
-        )
-      }
       if (current?.status === "active") {
         yield* promptSvc.loop({ sessionID: ctx.params.sessionID }).pipe(
           Effect.catchCause((cause) => Effect.logError("goal resume failed", { cause })),

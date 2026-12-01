@@ -235,14 +235,13 @@ export const TaskTool = Tool.define(
           agent: next.name,
           parts: yield* ops.resolvePromptParts(params.prompt),
         }
-        // A subagent loop has no budget of its own: it spends the budget of the goal
-        // it was started under. A task_id continues that session's unfinished loop.
+        // A subagent loop records the goal it was started under.
+        // A task_id continues that session's unfinished loop.
         const parentGoal = SessionGoal.fromMetadata(parent.metadata)
         const result = next.loop
           ? yield* ops.startLoop({
               prompt: input,
               objective: params.prompt,
-              tokenBudget: null,
               resume: session !== undefined,
               owner:
                 parentGoal?.status === "active"

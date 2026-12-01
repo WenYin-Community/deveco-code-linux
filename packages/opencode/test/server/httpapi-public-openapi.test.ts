@@ -71,25 +71,17 @@ function isBuiltInEndpointError(name: string) {
 }
 
 describe("PublicApi OpenAPI v2 errors", () => {
-  test("preserves explicit Goal nulls for unlimited budgets and inactive state", () => {
+  test("preserves explicit Goal nulls for cleared and unset fields", () => {
     const spec = OpenApi.fromApi(PublicApi) as OpenApiSpec
     const goal = spec.components.schemas.SessionGoal
-    expect(goal.properties?.usedTokens?.type).toBe("integer")
-    for (const key of ["activeSince", "sourceMessageID", "reason", "tokenBudget", "budgetExhaustedAt"]) {
+    expect(goal.properties?.createdAt?.type).toBe("integer")
+    for (const key of ["sourceMessageID", "reason"]) {
       expect(goal.properties?.[key]?.anyOf).toContainEqual({ type: "null" })
     }
     const operation = spec.paths["/session/{sessionID}/goal"].post!
     expect(operation.responses?.["200"]?.content?.["application/json"]?.schema?.properties?.goal?.anyOf).toContainEqual(
       { type: "null" },
     )
-    const body = operation.requestBody?.content?.["application/json"]?.schema
-    const variants =
-      body?.anyOf?.flatMap((item) => (item.$ref ? [spec.components.schemas[componentName(item.$ref)]] : [item])) ?? []
-    // Only resume takes a budget here; a goal loop starts from a loop command.
-    expect(variants.filter((item) => item.properties?.tokenBudget).length).toBe(1)
-    for (const item of variants.filter((item) => item.properties?.tokenBudget)) {
-      expect(item.properties?.tokenBudget?.anyOf).toContainEqual({ type: "null" })
-    }
   })
 
   test("documents nested legacy global sync events", () => {

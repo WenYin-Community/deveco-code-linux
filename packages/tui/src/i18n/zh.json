@@ -871,7 +871,7 @@
     "no_models": "运行 {highlight}/connect{/highlight} 添加 AI 提供商并开始编码",
     "0": "输入 {highlight}@{/highlight} 加文件名可模糊搜索并添加文件",
     "1": "以 {highlight}!{/highlight} 开头的消息可直接运行 shell 命令（例如 {highlight}!ls -la{/highlight}）",
-    "2": "循环切换 Build → Goal → Plan 智能体",
+    "2": "循环切换 Build → Plan 智能体",
     "3": "使用 {highlight}/undo{/highlight} 撤销上一条消息和文件变更",
     "4": "使用 {highlight}/redo{/highlight} 恢复已撤销的消息和文件变更",
     "5": "拖拽图片或 PDF 到终端作为上下文",

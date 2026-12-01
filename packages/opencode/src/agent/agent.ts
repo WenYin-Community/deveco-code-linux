@@ -88,13 +88,12 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Ag
 
 export const use = serviceUse(Service)
 
-// goal arrives via the Harness plugin config hook and appends after the
-// native declarations, so the visible workflow order needs an explicit pin.
+// Agents from plugin config hooks append after the native declarations, so the
+// visible workflow order needs an explicit pin.
 const workflowRank = new Map([
   ["build", 0],
-  ["goal", 1],
-  ["plan", 2],
-  ["ask", 3],
+  ["plan", 1],
+  ["ask", 2],
 ])
 
 export const layer = Layer.effect(

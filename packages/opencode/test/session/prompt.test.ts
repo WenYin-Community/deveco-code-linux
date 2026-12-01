@@ -547,7 +547,7 @@ it.instance(
 
       const result = yield* prompt.loop({ sessionID: session.id })
       expect(yield* llm.calls).toBe(4)
-      expect(yield* goals.get(session.id)).toMatchObject({ status: "complete", usedTokens: 800 })
+      expect((yield* goals.get(session.id))?.status).toBe("complete")
       expect(JSON.stringify((yield* llm.inputs)[1])).toContain("previous response reached the output token limit")
       expect(result.parts.some((part) => part.type === "text" && part.text === "goal finished")).toBe(true)
 
@@ -642,8 +642,29 @@ it.instance(
   30_000,
 )
 
+function goalToolOutputs(messages: SessionV1.WithParts[]) {
+  return messages.flatMap((message) =>
+    message.parts.flatMap((part) =>
+      part.type === "tool" && part.tool === "update_goal" && part.state.status === "completed"
+        ? [part.state.output]
+        : [],
+    ),
+  )
+}
+
+const startBoundGoal = Effect.fn("test.startBoundGoal")(function* (
+  sessionID: SessionID,
+  objective: string,
+) {
+  const prompt = yield* SessionPrompt.Service
+  const goals = yield* SessionGoal.Service
+  const started = yield* goals.start(sessionID, objective)
+  const user = yield* prompt.prompt({ sessionID, agent: "build", noReply: true, parts: [{ type: "text", text: objective }] })
+  yield* goals.bindPrompt({ sessionID, createdAt: started.goal.createdAt, messageID: user.info.id })
+})
+
 it.instance(
-  "active goal stops before another provider turn when its token budget is exhausted",
+  "a paused goal resumes when the user asks to continue and update_goal reactivates it",
   () =>
     Effect.gen(function* () {
       const { llm } = yield* useServerConfig(providerCfg)
@@ -651,26 +672,154 @@ it.instance(
       const sessions = yield* Session.Service
       const goals = yield* SessionGoal.Service
       const session = yield* sessions.create({
-        title: "Budgeted goal",
+        title: "Goal resume",
         permission: [{ permission: "*", pattern: "*", action: "allow" }],
       })
-      const started = yield* goals.start(session.id, "bounded task", 1_000)
-      const user = yield* prompt.prompt({
+      yield* startBoundGoal(session.id, "finish the interrupted task")
+      yield* goals.pause(session.id, "interrupted by user")
+
+      yield* prompt.prompt({ sessionID: session.id, agent: "build", noReply: true, parts: [{ type: "text", text: "继续" }] })
+      yield* llm.push(reply().tool("update_goal", { status: "active" }).usage({ input: 300, output: 20 }))
+      yield* llm.text("made progress")
+      yield* llm.tool("update_goal", { status: "complete", reason: "verified" })
+      yield* llm.text("goal finished")
+
+      const result = yield* prompt.loop({ sessionID: session.id })
+      expect(yield* llm.calls).toBe(4)
+      expect((yield* goals.get(session.id))?.status).toBe("complete")
+      expect(result.parts.some((part) => part.type === "text" && part.text === "goal finished")).toBe(true)
+
+      const inputs = (yield* llm.inputs).map((input) => JSON.stringify(input))
+      expect(inputs[0]).toContain("This session has a paused DevEco goal.")
+      expect(inputs[0]).not.toContain("DevEco goal mode is active")
+      expect(inputs[1]).toContain("DevEco goal mode is active")
+      expect(inputs[1]).not.toContain("This session has a paused DevEco goal.")
+
+      const messages = yield* MessageV2.filterCompactedEffect(session.id)
+      expect(goalToolOutputs(messages)[0]).toContain("finish the interrupted task")
+      expect(
+        messages.some((message) =>
+          message.parts.some(
+            (part) => part.type === "text" && part.synthetic === true && part.text.includes("Continue working toward"),
+          ),
+        ),
+      ).toBe(true)
+    }),
+  30_000,
+)
+
+it.instance(
+  "update_goal does not reactivate a completed goal",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const goals = yield* SessionGoal.Service
+      const session = yield* sessions.create({
+        title: "Completed goal resume",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      yield* startBoundGoal(session.id, "finished task")
+      yield* goals.complete(session.id, "verified")
+
+      yield* prompt.prompt({ sessionID: session.id, agent: "build", noReply: true, parts: [{ type: "text", text: "继续" }] })
+      yield* llm.tool("update_goal", { status: "active" })
+      yield* llm.text("the goal is already done")
+
+      yield* prompt.loop({ sessionID: session.id })
+      expect(yield* llm.calls).toBe(2)
+      expect((yield* goals.get(session.id))?.status).toBe("complete")
+      expect(JSON.stringify((yield* llm.inputs)[0])).not.toContain("paused DevEco goal")
+      expect(goalToolOutputs(yield* MessageV2.filterCompactedEffect(session.id))[0]).toContain("already complete")
+    }),
+  30_000,
+)
+
+it.instance(
+  "update_goal clears a paused goal the user no longer wants",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const goals = yield* SessionGoal.Service
+      const session = yield* sessions.create({
+        title: "Clear paused goal",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      yield* startBoundGoal(session.id, "abandoned task")
+      yield* goals.pause(session.id, "interrupted by user")
+
+      yield* prompt.prompt({
         sessionID: session.id,
         agent: "build",
         noReply: true,
-        parts: [{ type: "text", text: started.goal.objective }],
+        parts: [{ type: "text", text: "不用继续了" }],
       })
-      yield* goals.bindPrompt({ sessionID: session.id, createdAt: started.goal.createdAt, messageID: user.info.id })
+      yield* llm.tool("update_goal", { status: "cleared" })
+      yield* llm.text("goal dropped")
+      yield* prompt.loop({ sessionID: session.id })
+      expect(yield* llm.calls).toBe(2)
+      expect(yield* goals.get(session.id)).toBeNull()
+      expect(goalToolOutputs(yield* MessageV2.filterCompactedEffect(session.id))[0]).toContain("discarded")
 
-      yield* llm.text("partial progress", { usage: { input: 700, output: 400 } })
+      // Once cleared, later turns no longer carry the paused goal prompt.
+      yield* prompt.prompt({ sessionID: session.id, agent: "build", noReply: true, parts: [{ type: "text", text: "hi" }] })
+      yield* llm.text("hello")
+      yield* prompt.loop({ sessionID: session.id })
+      expect(JSON.stringify((yield* llm.inputs)[0])).toContain("This session has a paused DevEco goal.")
+      expect(JSON.stringify((yield* llm.inputs)[2])).not.toContain("paused DevEco goal")
+    }),
+  30_000,
+)
+
+it.instance(
+  "update_goal clearing an active goal ends its loop",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const goals = yield* SessionGoal.Service
+      const session = yield* sessions.create({
+        title: "Clear active goal",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      yield* startBoundGoal(session.id, "task the user drops")
+
+      yield* llm.tool("update_goal", { status: "cleared" })
+      yield* llm.text("stopped working on it")
+      yield* prompt.loop({ sessionID: session.id })
+      // Without a goal there is no continuation turn after the reply.
+      expect(yield* llm.calls).toBe(2)
+      expect(yield* goals.get(session.id)).toBeNull()
+    }),
+  30_000,
+)
+
+it.instance(
+  "the paused goal prompt is only shown to the agent that runs the goal",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const goals = yield* SessionGoal.Service
+      const session = yield* sessions.create({
+        title: "Paused goal other agent",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      yield* startBoundGoal(session.id, "build-only task")
+      yield* goals.pause(session.id, "interrupted by user")
+
+      yield* prompt.prompt({ sessionID: session.id, agent: "plan", noReply: true, parts: [{ type: "text", text: "继续" }] })
+      yield* llm.text("planning instead")
 
       yield* prompt.loop({ sessionID: session.id })
       expect(yield* llm.calls).toBe(1)
-      expect(yield* goals.get(session.id)).toMatchObject({
-        status: "paused",
-        reason: "token budget exhausted",
-      })
+      expect(JSON.stringify((yield* llm.inputs)[0])).not.toContain("paused DevEco goal")
+      expect((yield* goals.get(session.id))?.status).toBe("paused")
     }),
   30_000,
 )
@@ -699,14 +848,12 @@ it.instance(
         sessionID: session.id,
         command: "task_demo",
         arguments: "ship the demo",
-        tokenBudget: 50_000,
       })
       expect(yield* llm.calls).toBe(3)
       expect(yield* goals.get(session.id)).toMatchObject({
         objective: "ship the demo",
         status: "complete",
         agent: "build",
-        tokenBudget: 50_000,
       })
       expect(JSON.stringify((yield* llm.inputs)[0])).toContain("Task: ship the demo")
       expect(result.parts.some((part) => part.type === "text" && part.text === "task finished")).toBe(true)
@@ -812,7 +959,6 @@ it.instance(
         objective: "build the widget",
         status: "complete",
         agent: "looper",
-        tokenBudget: null,
       })
       expect((yield* goals.get(child))?.command).toBeUndefined()
       expect(yield* goals.get(parent.id)).toBeNull()
@@ -825,58 +971,6 @@ it.instance(
       expect(childTurns.every((input) => JSON.stringify(input.tools).includes(`"update_goal"`))).toBe(true)
       expect(childTurns.some((input) => JSON.stringify(input).includes("<sdd_workflow>"))).toBe(false)
       expect(parentTurns.some((input) => JSON.stringify(input.tools).includes(`"update_goal"`))).toBe(false)
-    }),
-  30_000,
-)
-
-it.instance(
-  "a loop subagent spends the token budget of the goal it runs under",
-  () =>
-    Effect.gen(function* () {
-      const { llm } = yield* useServerConfig((url) => ({
-        ...providerCfg(url),
-        agent: { looper: { mode: "subagent", description: "Loops until done", loop: true } },
-      }))
-      const prompt = yield* SessionPrompt.Service
-      const sessions = yield* Session.Service
-      const goals = yield* SessionGoal.Service
-      const parent = yield* sessions.create({
-        title: "Shared budget",
-        permission: [{ permission: "*", pattern: "*", action: "allow" }],
-      })
-      const started = yield* goals.start(parent.id, "bounded task", 1_000)
-      const user = yield* prompt.prompt({
-        sessionID: parent.id,
-        agent: "build",
-        noReply: true,
-        parts: [{ type: "text", text: started.goal.objective }],
-      })
-      yield* goals.bindPrompt({ sessionID: parent.id, createdAt: started.goal.createdAt, messageID: user.info.id })
-
-      yield* llm.push(
-        reply()
-          .tool("task", { description: "Build widget", prompt: "build the widget", subagent_type: "looper" })
-          .usage({ input: 100, output: 100 }),
-      )
-      yield* llm.text("child progress", { usage: { input: 700, output: 400 } })
-
-      yield* prompt.loop({ sessionID: parent.id })
-      // The child stops before a second turn, and the parent before its next one.
-      expect(yield* llm.calls).toBe(2)
-      const [child] = yield* sessions.children(parent.id)
-      expect(yield* goals.get(child.id)).toMatchObject({
-        status: "paused",
-        reason: "token budget exhausted",
-        // The loop mirrors the budget it shares instead of showing none.
-        tokenBudget: 1_000,
-        chargedTokens: 1_100,
-        owner: { sessionID: parent.id, createdAt: started.goal.createdAt },
-      })
-      expect(yield* goals.get(parent.id)).toMatchObject({
-        status: "paused",
-        reason: "token budget exhausted",
-        usedTokens: 1_300,
-      })
     }),
   30_000,
 )
