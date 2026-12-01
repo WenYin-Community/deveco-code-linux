@@ -87,7 +87,10 @@ function cleanupStateIndex(oauthState: string) {
   }
 }
 
-function stopIfIdle() {
+// Manual auth flows (POST /mcp/:name/auth) hold no startup lease and register
+// no pending, so nothing else ends their listener: the index.ts finishAuth and
+// removeAuth terminals call this to close it when no flow still needs it.
+export function stopIfIdle() {
   if (pendingAuths.size > 0 || startupFlows > 0 || !server) return
 
   const closingServer = server
@@ -170,13 +173,18 @@ function handleRequest(req: import("http").IncomingMessage, res: import("http").
 // failed run must not poison the chain.
 let startupChain: Promise<void> = Promise.resolve()
 
-export function ensureRunning(redirectUri?: string): Promise<void> {
-  const run = startupChain.then(() => startCallbackServer(redirectUri))
+// heldLeases counts the leases the CALLER itself holds: an authenticate flow
+// acquires its lease before startAuth, so the raw startupFlows total would
+// always count the caller as an active conflict and it could never rebind
+// away from a listener the manual auth flow left behind (review finding). The
+// conflict check therefore only counts OTHER flows.
+export function ensureRunning(redirectUri?: string, heldLeases = 0): Promise<void> {
+  const run = startupChain.then(() => startCallbackServer(redirectUri, heldLeases))
   startupChain = run.catch(() => {})
   return run
 }
 
-async function startCallbackServer(redirectUri?: string): Promise<void> {
+async function startCallbackServer(redirectUri?: string, heldLeases = 0): Promise<void> {
   // Parse the redirect URI to get port and path (uses defaults if not provided)
   const { port, path } = parseRedirectUri(redirectUri)
 
@@ -185,7 +193,7 @@ async function startCallbackServer(redirectUri?: string): Promise<void> {
   // and silently stopping it would cancel the active flow's pending wait.
   // Reject explicitly so the caller can fail gracefully (review finding).
   if (server && (currentPort !== port || currentPath !== path)) {
-    if (pendingAuths.size > 0 || startupFlows > 0) {
+    if (pendingAuths.size > 0 || startupFlows > heldLeases) {
       throw new Error(
         `OAuth callback port conflict: another authentication is active on port ${currentPort} while this flow needs ${port}`,
       )
@@ -290,7 +298,11 @@ export async function stop(): Promise<void> {
   }
   pendingAuths.clear()
   mcpNameToState.clear()
-  startupFlows = 0
+  // Deliberately NOT resetting startupFlows: with heldLeases this runs while
+  // the caller still holds its own lease (rebinding a leftover listener), and
+  // zeroing would erase it — reopening the startAuth-to-waitForCallback
+  // window in which another flow could stop this flow's listener out from
+  // under it. Callers release their own leases through endAuthFlow.
 
   if (stopping) {
     // Same keep-alive reason as stopIfIdle: without dropping idle sockets the

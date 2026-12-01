@@ -1,7 +1,7 @@
-﻿import { expect, mock, beforeEach } from "bun:test"
+import { expect, mock, beforeEach } from "bun:test"
 import { EventEmitter } from "events"
 import { Effect, Fiber, Layer } from "effect"
-import { awaitWithTimeout, testEffect } from "../lib/effect"
+import { awaitWithTimeout, pollWithTimeout, testEffect } from "../lib/effect"
 
 // Track open() calls — a flow cancelled mid-startAuth must never reach it
 let openCalledWith: string | undefined
@@ -131,15 +131,6 @@ const mcpTest = testEffect(
   ),
 )
 
-const config = (name: string) => ({
-  mcp: {
-    [name]: {
-      type: "remote" as const,
-      url: "https://example.com/mcp",
-    },
-  },
-})
-
 const withCallbackStop = Effect.addFinalizer(() => Effect.promise(() => McpOAuthCallback.stop()).pipe(Effect.ignore))
 
 mcpTest.instance(
@@ -216,6 +207,88 @@ mcpTest.instance(
           )
           expect(result.status).toBe("failed")
           expect(result).toHaveProperty("error", "Authorization cancelled")
+        }),
+      )
+      return outcome
+    }),
+  { config: { mcp: {} } },
+)
+
+mcpTest.instance(
+  "the manual auth flow closes its callback listener at finishAuth",
+  () =>
+    Effect.gen(function* () {
+      yield* withCallbackStop
+
+      const outcome = yield* MCP.Service.use((mcp) =>
+        Effect.gen(function* () {
+          yield* mcp.add("manual-flow-server", {
+            type: "remote",
+            url: "https://example.com/mcp",
+            oauth: { callbackPort: 18014 },
+          })
+
+          // The manual flow (POST /mcp/:name/auth + callback): startAuth binds
+          // the listener but registers no pending and holds no lease.
+          const started = yield* mcp.startAuth("manual-flow-server")
+          expect(started.authorizationUrl).toContain("auth.example.com")
+          expect(McpOAuthCallback.isRunning()).toBe(true)
+
+          // Only the finishAuth terminal closes the leftover listener —
+          // without it the callback server outlives the flow (review finding).
+          const finished = yield* mcp.finishAuth("manual-flow-server", "code")
+          expect(finished.status).toBe("needs_auth")
+          expect(McpOAuthCallback.isRunning()).toBe(false)
+        }),
+      )
+      return outcome
+    }),
+  { config: { mcp: {} } },
+)
+
+mcpTest.instance(
+  "an authenticate flow rebinds a listener the manual auth flow left behind",
+  () =>
+    Effect.gen(function* () {
+      yield* withCallbackStop
+
+      const outcome = yield* MCP.Service.use((mcp) =>
+        Effect.gen(function* () {
+          // An abandoned manual flow on port 18014: its listener lingers with
+          // no pending and no lease.
+          yield* mcp.add("lingering-server", {
+            type: "remote",
+            url: "https://example.com/mcp",
+            oauth: { callbackPort: 18014 },
+          })
+          yield* mcp.startAuth("lingering-server")
+          expect(McpOAuthCallback.isRunning()).toBe(true)
+
+          // A different-port authenticate must not count its OWN startup lease
+          // as an active conflict: it stops the leftover listener, rebinds,
+          // and reaches the browser step instead of failing until process
+          // restart (review finding).
+          yield* mcp.add("rebind-server", {
+            type: "remote",
+            url: "https://example.com/mcp",
+            oauth: { callbackPort: 18015 },
+          })
+          const flow = yield* mcp.authenticate("rebind-server").pipe(Effect.forkChild)
+          yield* pollWithTimeout(
+            Effect.sync(() => (openCalledWith ? openCalledWith : undefined)),
+            "the rebind authenticate never opened the browser: the leftover manual listener blocked it",
+            "5 seconds",
+          )
+
+          yield* mcp.removeAuth("rebind-server")
+          const result = yield* awaitWithTimeout(
+            Fiber.join(flow),
+            "Timed out waiting for the cancelled authenticate",
+            "5 seconds",
+          )
+          expect(result.status).toBe("failed")
+          expect(result).toHaveProperty("error", "Authorization cancelled")
+          expect(McpOAuthCallback.isRunning()).toBe(false)
         }),
       )
       return outcome

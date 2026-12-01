@@ -34,11 +34,16 @@ let transportStarts = 0
 void mock.module("@modelcontextprotocol/sdk/client/streamableHttp.js", () => ({
   StreamableHTTPClientTransport: class MockStreamableHTTP {
     authProvider: { redirectToAuthorization?: (url: URL) => Promise<void> } | undefined
-    constructor(_url: URL, options?: { authProvider?: { redirectToAuthorization?: (url: URL) => Promise<void> } }) {
+    url: URL
+    constructor(url: URL, options?: { authProvider?: { redirectToAuthorization?: (url: URL) => Promise<void> } }) {
+      this.url = url
       this.authProvider = options?.authProvider
     }
     async start() {
       transportStarts++
+      // A plain connection failure (not an OAuth error): the background
+      // connect must still settle the name so settled readers converge.
+      if (this.url.hostname.startsWith("plain-fail")) throw new Error("connect ECONNREFUSED")
       const gate = startGate
       if (gate) {
         gate.signal()
@@ -209,5 +214,70 @@ describe("mcp init", () => {
         }),
       ),
     { config: config("gated-server") },
+  )
+
+  mcpTest.instance(
+    "getPrompt waits for the server's own bootstrap connect before reading the client",
+    () =>
+      MCP.Service.use((mcp) =>
+        Effect.gen(function* () {
+          armStartGate()
+
+          // Ensure the instance init forked the gated background connect.
+          yield* mcp.statusSnapshot()
+          yield* Effect.promise(() => startGate!.entered)
+
+          // Inside the connect window the read must block — the pre-async init
+          // never exposed this window to getPrompt/readResource (review
+          // finding), so an immediate undefined would be that regression.
+          const early = yield* mcp.getPrompt("gated-server", "prompt-x").pipe(
+            Effect.timeoutOrElse({
+              duration: "150 millis",
+              orElse: () => Effect.succeed("blocked" as const),
+            }),
+          )
+          expect(early).toBe("blocked")
+
+          // After the connect settles (needs_auth, no client) the read
+          // completes as a miss instead of hanging.
+          startGate!.release()
+          const settled = yield* mcp.getPrompt("gated-server", "prompt-x").pipe(
+            Effect.timeoutOrElse({
+              duration: "5 seconds",
+              orElse: () => Effect.succeed("still blocked" as const),
+            }),
+          )
+          expect(settled).toBeUndefined()
+        }),
+      ),
+    { config: config("gated-server") },
+  )
+
+  mcpTest.instance(
+    "a plain connection failure settles the name so settled reads converge",
+    () =>
+      MCP.Service.use((mcp) =>
+        Effect.gen(function* () {
+          // status() is the settled read model: it blocks on s.connecting, so
+          // reaching a terminal failed status proves the background connect
+          // released its settle promise instead of hanging every settled
+          // reader forever (review finding).
+          const status = yield* pollWithTimeout(
+            Effect.map(mcp.status(), (s) =>
+              s["plain-fail-server"]?.status === "failed" ? s["plain-fail-server"] : undefined,
+            ),
+            "the plain failure never settled the status",
+            "5 seconds",
+          )
+          expect(status?.status).toBe("failed")
+        }),
+      ),
+    {
+      config: {
+        mcp: {
+          "plain-fail-server": { type: "remote" as const, url: "https://plain-fail.example.com/mcp" },
+        },
+      },
+    },
   )
 })

@@ -116,4 +116,19 @@ describe("McpOAuthCallback.ensureRunning", () => {
     expect(response.status).toBe(200)
     expect(await callback).toBe("code")
   })
+
+  test("an authenticate flow's own lease does not block rebinding a leftover listener", async () => {
+    await McpOAuthCallback.ensureRunning("http://127.0.0.1:18012/first/callback")
+    McpOAuthCallback.beginAuthFlow()
+    // The authenticate path reports its own held lease so the conflict check
+    // counts only OTHER flows: rebinding a listener with no active flows must
+    // succeed instead of conflicting with the caller itself until process
+    // restart (review finding).
+    await McpOAuthCallback.ensureRunning("http://127.0.0.1:18013/second/callback", 1)
+    expect(McpOAuthCallback.isRunning()).toBe(true)
+
+    // endAuthFlow releases the lease: the rebound listener is idle now.
+    McpOAuthCallback.endAuthFlow()
+    expect(McpOAuthCallback.isRunning()).toBe(false)
+  })
 })

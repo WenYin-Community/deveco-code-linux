@@ -209,6 +209,11 @@ export const mcpHandlers = HttpApiBuilder.group(InstanceHttpApi, "mcp", (handler
       // The add above just settled THIS name synchronously: a single-name
       // read, so the response never waits for other servers' bootstrap
       // connects the way a full status() would.
+      // The disabled fallback also fires for entries the write did not settle
+      // (a shadowed global PUT skips the runtime apply; a still-connecting
+      // project entry has no status yet): a transient until the 2s poll
+      // converges — expressing "connecting" here would need the optional-status
+      // contract change this PR deliberately avoids.
       return (yield* mcp.statusOf(ctx.params.name)) ?? { status: "disabled" as const }
     })
 

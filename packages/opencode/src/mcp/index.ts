@@ -29,7 +29,7 @@ import { EventV2Bridge } from "@/event-v2-bridge"
 import { EventV2 } from "@opencode-ai/core/event"
 import { TuiEvent } from "@/server/tui-event"
 import open from "open"
-import { Cause, Effect, Exit, Layer, Option, Context, Schema, Scope, Stream } from "effect"
+import { Cause, Effect, Exit, Layer, Context, Schema, Scope, Stream } from "effect"
 import { EffectBridge } from "@/effect/bridge"
 import { InstanceState } from "@/effect/instance-state"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
@@ -993,6 +993,12 @@ export const layer = Layer.effect(
       meta?: Record<string, unknown>,
     ) {
       const s = yield* InstanceState.get(state)
+      // Same single-name settle as definitions: during this server's bootstrap
+      // connect the client does not exist yet, and before the async bootstrap
+      // these reads never observed that window (review finding). Bounded by
+      // the server's own connect timeout, not by the other servers'.
+      const pending = s.connecting.get(clientName)
+      if (pending) yield* Effect.promise(() => pending)
       const client = s.clients[clientName]
       if (!client) {
         yield* Effect.logWarning(`client not found for ${label}`, { clientName })
@@ -1052,7 +1058,13 @@ export const layer = Layer.effect(
       return mcpConfig
     })
 
-    const startAuth = Effect.fn("MCP.startAuth")(function* (mcpName: string) {
+    // holdsLease: the authenticate flow acquires the callback-server lease
+    // (beginAuthFlow) BEFORE calling this, so its ensureRunning must report the
+    // lease as its own — the port-conflict check then only counts OTHER flows.
+    // Without it the flow would always conflict with itself and could never
+    // rebind away from a listener the manual auth flow left behind (review
+    // finding). The manual route enters with the default false.
+    const startAuth = Effect.fn("MCP.startAuth")(function* (mcpName: string, holdsLease = false) {
       const mcpConfig = yield* requireMcpConfig(mcpName)
       if (mcpConfig.type !== "remote") throw new Error(`MCP server ${mcpName} is not a remote server`)
       if (mcpConfig.oauth === false) throw new Error(`MCP server ${mcpName} has OAuth explicitly disabled`)
@@ -1073,7 +1085,7 @@ export const layer = Layer.effect(
       // is either already ours (running) or was stopped by the previous
       // flow's cancelPending in removeAuth (DELETE auth), so ensureRunning
       // rebinds it.
-      yield* Effect.promise(() => McpOAuthCallback.ensureRunning(effectiveRedirectUri))
+      yield* Effect.promise(() => McpOAuthCallback.ensureRunning(effectiveRedirectUri, holdsLease ? 1 : 0))
 
       const oauthState = Array.from(crypto.getRandomValues(new Uint8Array(32)))
         .map((b) => b.toString(16).padStart(2, "0"))
@@ -1144,7 +1156,7 @@ export const layer = Layer.effect(
       )
     })
 
-    const authenticateInner = Effect.fn("MCP.authenticate")(function* (authKey: string, mcpName: string) {
+    const authenticateInner = Effect.fn("MCP.authenticateInner")(function* (authKey: string, mcpName: string) {
       // Hold the callback-server lease for the whole flow: pendingAuths alone
       // cannot keep the listener alive between ensureRunning and the wait
       // registration, and another flow completing in that gap would stop it
@@ -1153,7 +1165,9 @@ export const layer = Layer.effect(
       McpOAuthCallback.beginAuthFlow()
       return yield* Effect.gen(function* () {
         const generation = oauthGenerations.get(authKey) ?? 0
-        const started = yield* startAuth(mcpName).pipe(Effect.exit)
+        // The lease above is this flow's own: report it to startAuth so the
+        // port-conflict check counts only OTHER flows (see startAuth).
+        const started = yield* startAuth(mcpName, true).pipe(Effect.exit)
         if (Exit.isFailure(started)) {
           const error = Cause.squash(started.cause)
           // Unknown servers keep the typed 404; ensureRunning failures (a
@@ -1205,6 +1219,13 @@ export const layer = Layer.effect(
         // scoped), so cancelPending from this instance only targets this
         // instance's flow.
         const callbackPromise = McpOAuthCallback.waitForCallback(result.oauthState, authKey)
+        // The flow only attaches its rejection handler below, after the
+        // browser-open step: a cancel (or timeout, or stop()) landing inside
+        // that window would reject the pending with no handler yet attached —
+        // an unhandled promise rejection. This no-op handler marks the promise
+        // handled up front; the real handler below still receives the
+        // rejection (multiple handlers on one promise each fire).
+        void callbackPromise.catch(() => {})
 
         yield* Effect.tryPromise(() => open(result.authorizationUrl)).pipe(
           Effect.flatMap((subprocess) =>
@@ -1261,6 +1282,16 @@ export const layer = Layer.effect(
     })
 
     const finishAuth = Effect.fn("MCP.finishAuth")(function* (mcpName: string, authorizationCode: string) {
+      return yield* finishAuthFlow(mcpName, authorizationCode).pipe(
+        // Manual auth flows hold no startup lease and register no pending, so
+        // nothing else ends their listener: close it when no flow still needs
+        // it. The auto flow still holds its own lease at this point, making
+        // this a no-op until authenticateInner exits (review finding).
+        Effect.onExit(() => Effect.sync(() => McpOAuthCallback.stopIfIdle())),
+      )
+    })
+
+    const finishAuthFlow = Effect.fnUntraced(function* (mcpName: string, authorizationCode: string) {
       yield* requireMcpConfig(mcpName)
       const authKey = yield* authCoalesceKey(mcpName)
       // Snapshot the generation: a removeAuth landing DURING the token
@@ -1316,6 +1347,10 @@ export const layer = Layer.effect(
       yield* auth.remove(mcpName)
       McpOAuthCallback.cancelPending(authKey)
       pendingOAuthTransports.delete(authKey)
+      // Same manual-flow listener hygiene as finishAuth: cancelPending only
+      // stops when a pending existed, and the manual flow never registered
+      // one (review finding).
+      McpOAuthCallback.stopIfIdle()
     })
 
     const supportsOAuth = Effect.fn("MCP.supportsOAuth")(function* (mcpName: string) {
@@ -1376,4 +1411,3 @@ export const defaultLayer = layer.pipe(
 export const node = LayerNode.make(layer, [CrossSpawnSpawner.node, McpAuth.node, EventV2Bridge.node, Config.node])
 
 export * as MCP from "."
-
