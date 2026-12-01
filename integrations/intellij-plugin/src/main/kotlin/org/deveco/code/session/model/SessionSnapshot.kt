@@ -441,6 +441,7 @@ internal fun planSessionSnapshot(
         localOrigins = previousOrigins,
     )
     val canonical = projection.items
+    val canonicalErrorSources = canonicalErrorSources(canonical, projection.origins)
     // A local row whose durable source is already projected must not be kept
     // as an extra: it would render the same prompt twice under two ids.
     val localExtras = currentVisibleUsers.filter { user ->
@@ -452,7 +453,15 @@ internal fun planSessionSnapshot(
             source == null || source !in serverInternalUserIds
         } +
         snapshotLocalSystemRows(previousItems) +
-        snapshotLocalTerminalErrors(previousItems)
+        snapshotLocalTerminalErrors(previousItems).filterNot { error ->
+            val errorIndex = previousItems.indexOfFirst { it.id == error.id }
+            val user = previousItems.take(errorIndex)
+                .lastOrNull { it is ConversationItem.User && !it.internalOnly } as? ConversationItem.User
+            val source = user?.let {
+                previousOrigins[it.id] ?: projection.origins[it.id] ?: it.id.removePrefix("USER-")
+            }
+            source != null && source in canonicalErrorSources
+        }
     return SnapshotPlan(
         canonical = canonical,
         merged = mergeSnapshotItems(canonical, previousItems, localExtras),
@@ -643,6 +652,26 @@ internal fun snapshotLocalSystemRows(messages: List<ConversationItem>): List<Con
 internal fun snapshotLocalTerminalErrors(messages: List<ConversationItem>): List<ConversationItem> = messages.filter {
     it is ConversationItem.Assistant.Text &&
         it.state is org.deveco.code.session.model.conversation.AssistantContentState.Failed
+}
+
+private fun canonicalErrorSources(items: List<ConversationItem>, origins: Map<String, String>): Set<String> {
+    val sources = mutableSetOf<String>()
+    var currentUserSource: String? = null
+    items.forEach { item ->
+        when (item) {
+            is ConversationItem.User -> {
+                currentUserSource = origins[item.id] ?: item.id.removePrefix("USER-")
+            }
+
+            is ConversationItem.Assistant.Text -> {
+                val source = currentUserSource
+                if (source != null && item.errorText != null) sources += source
+            }
+
+            else -> Unit
+        }
+    }
+    return sources
 }
 
 internal fun toolKind(name: String): ToolKind = when (name.lowercase()) {

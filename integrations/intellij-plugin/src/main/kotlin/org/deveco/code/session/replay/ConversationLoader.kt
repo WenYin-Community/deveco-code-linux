@@ -245,6 +245,10 @@ internal class ConversationLoader(
         try {
             if (snapshotCoordinator.isStale(request, context.sessionId, isDisposed())) return
             if (snapshotCoordinator.isApplied(signature)) return
+            if (chatSession.snapshotDirtyToken() != dirtyToken) {
+                log.debug("Skipping snapshot invalidated by a newer transcript mutation ($reason)")
+                return
+            }
             if (chatSession.prompting) {
                 chatSession.markSnapshotDirty()
                 return

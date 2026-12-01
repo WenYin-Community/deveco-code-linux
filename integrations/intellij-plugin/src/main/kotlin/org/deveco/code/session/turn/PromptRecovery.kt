@@ -149,12 +149,12 @@ internal class PromptRecovery(
     fun retractCancelledTurn(turnId: String, notBeforeMs: Long) {
         val recovery = consume(turnId) ?: return
         ApplicationManager.getApplication().executeOnPooledThread {
-            val deleted = runCatching { deleteTurnMessagesFromLastUser(notBeforeMs) }
+            val outcome = runCatching { deleteTurnMessagesFromLastUser(notBeforeMs) }
                 .getOrElse {
                     log.warn("Retract: backend delete failed, sessionId=${context.sessionId}", it)
-                    false
+                    RetractionOutcome.FAILED
                 }
-            if (deleted && recovery.userMsgIndex != null &&
+            if (outcome == RetractionOutcome.DELETED && recovery.userMsgIndex != null &&
                 SessionStorage.isLegacyConversation(context.project, context.sessionId)
             ) {
                 runCatching {
@@ -174,7 +174,12 @@ internal class PromptRecovery(
             }
             context.sessionUpdateQueue.enqueue {
                 chatSession.status.recoverySettled(true)
-                if (deleted) {
+                if (outcome == RetractionOutcome.NO_DURABLE_TURN) {
+                    recovery.userMsgIndex?.let {
+                        SessionStorage.discardPromptArtifacts(context.project, context.sessionId, it)
+                    }
+                    recallDroppedPrompt(recovery)
+                } else if (outcome == RetractionOutcome.DELETED) {
                     recallDroppedPrompt(recovery)
                 } else {
                     recovery.userMsgIndex?.let {
@@ -187,25 +192,38 @@ internal class PromptRecovery(
         }
     }
 
-    private fun deleteTurnMessagesFromLastUser(notBeforeMs: Long): Boolean {
+    private enum class RetractionOutcome {
+        DELETED,
+        NO_DURABLE_TURN,
+        FAILED,
+    }
+
+    private fun deleteTurnMessagesFromLastUser(notBeforeMs: Long): RetractionOutcome {
         repeat(2) { attempt ->
             if (attempt > 0) Thread.sleep(300)
             val messages = runCatching { context.acp.sessionMessages(context.sessionId) }
                 .onFailure { log.warn("Retract: listing messages failed, sessionId=${context.sessionId}", it) }
                 .getOrNull() ?: return@repeat
+            if (messages.isEmpty()) {
+                if (attempt == 0) return@repeat
+                return RetractionOutcome.NO_DURABLE_TURN
+            }
             val users = messages.filter { it.hasVisibleUserParts() }.sortedBy { it.createdAt }
             val anchor = if (notBeforeMs > 0) {
                 users.firstOrNull { it.createdAt >= notBeforeMs }
             } else {
                 users.lastOrNull()
-            } ?: return false
-            if (users.count { it.createdAt == anchor.createdAt } != 1) return false
+            } ?: run {
+                if (attempt == 0) return@repeat
+                return RetractionOutcome.NO_DURABLE_TURN
+            }
+            if (users.count { it.createdAt == anchor.createdAt } != 1) return RetractionOutcome.FAILED
             val nextUserCreatedAt = users.firstOrNull { it.createdAt > anchor.createdAt }?.createdAt
             val scope = messages.filter {
                 it.createdAt >= anchor.createdAt &&
                     (nextUserCreatedAt == null || it.createdAt < nextUserCreatedAt)
             }
-            if (scope.count { it.hasVisibleUserParts() } != 1) return false
+            if (scope.count { it.hasVisibleUserParts() } != 1) return RetractionOutcome.FAILED
             val ok = scope
                 .sortedByDescending { it.createdAt }
                 .all { message ->
@@ -217,9 +235,9 @@ internal class PromptRecovery(
                         false
                     }
                 }
-            if (ok) return true
+            if (ok) return RetractionOutcome.DELETED
         }
-        return false
+        return RetractionOutcome.FAILED
     }
 }
 

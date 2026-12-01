@@ -39,11 +39,15 @@ internal class ConversationStream(
             debugState != null -> appendDebugStateMarker(debugState, text)
 
             error != null && !text.isNullOrEmpty() -> {
+                val firstTerminalError = !chatSession.conversation.terminalErrorHandled
                 if (messageId != null && !messageId.startsWith("error-")) {
                     chatSession.conversation.markAgentError(messageId, text)
                 } else {
                     chatSession.conversation.markLastAgentWithError(text)
                 }
+                // Invalidate any snapshot fetched before the live failure, then
+                // let the turn-dirty refresh reconcile it against durable state.
+                if (firstTerminalError) chatSession.markSnapshotDirty()
             }
 
             text != null -> appendAgent(messageId ?: "streaming-agent", text)

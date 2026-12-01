@@ -320,6 +320,32 @@ internal class SessionSnapshotTest {
     }
 
     @Test
+    fun `durable terminal error replaces a live error placeholder in the same turn`() {
+        val localUser = ConversationItem.user("USER-live", "prompt", createdAt = 10)
+        val liveError = ConversationItem.agent(
+            id = "AGENT-live",
+            text = "",
+            state = AssistantContentState.Failed("mock backend failure"),
+            createdAt = 30,
+            completedAt = 30,
+        )
+        val snapshot = listOf(
+            user("u1", 10),
+            assistant("a1", "u1", 20, 25, errorName = "APIError", errorMessage = "mock backend failure"),
+        )
+
+        val plan = planSessionSnapshot(
+            snapshot = snapshot,
+            previousItems = listOf(localUser, liveError),
+            previousOrigins = emptyMap(),
+        )
+        val errors = plan.merged.filterIsInstance<ConversationItem.Assistant.Text>()
+            .filter { it.errorText != null }
+        assertEquals(1, errors.size)
+        assertEquals("a1", errors.single().id)
+    }
+
+    @Test
     fun `failed tool keeps status error text and path from durable state`() {
         val state = buildJsonObject {
             put("status", "error")
