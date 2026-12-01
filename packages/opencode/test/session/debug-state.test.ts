@@ -73,6 +73,8 @@ const mcp = Layer.succeed(
   MCP.Service,
   MCP.Service.of({
     status: () => Effect.succeed({}),
+    statusSnapshot: () => Effect.succeed({}),
+    statusOf: () => Effect.succeed(undefined),
     clients: () => Effect.succeed({}),
     tools: () => Effect.succeed({}),
     prompts: () => Effect.succeed({}),

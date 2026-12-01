@@ -1,4 +1,4 @@
-import { expect, mock, beforeEach } from "bun:test"
+﻿import { expect, mock, beforeEach } from "bun:test"
 import { EventEmitter } from "events"
 import { Effect, Fiber, Layer } from "effect"
 import { awaitWithTimeout, testEffect } from "../lib/effect"
@@ -183,7 +183,7 @@ mcpTest.instance(
       )
       return outcome
     }),
-  { config: config("test-oauth-cancel") },
+  { config: { mcp: {} } },
 )
 
 mcpTest.instance(
@@ -220,5 +220,6 @@ mcpTest.instance(
       )
       return outcome
     }),
-  { config: config("test-oauth-finish") },
+  { config: { mcp: {} } },
 )
+

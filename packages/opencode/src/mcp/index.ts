@@ -29,7 +29,7 @@ import { EventV2Bridge } from "@/event-v2-bridge"
 import { EventV2 } from "@opencode-ai/core/event"
 import { TuiEvent } from "@/server/tui-event"
 import open from "open"
-import { Cause, Effect, Exit, Layer, Option, Context, Schema, Stream } from "effect"
+import { Cause, Effect, Exit, Layer, Option, Context, Schema, Scope, Stream } from "effect"
 import { EffectBridge } from "@/effect/bridge"
 import { InstanceState } from "@/effect/instance-state"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
@@ -162,10 +162,24 @@ interface State {
   status: Record<string, Status>
   clients: Record<string, MCPClient>
   defs: Record<string, MCPToolDef[]>
+  // Bootstrap connects still in flight, keyed by server name; the promise
+  // resolves on every exit of the background connect (settled, defect,
+  // interrupt). Kept module-internal on purpose: the transient state never
+  // enters the Status union, so the public contract (openapi/SDK/app/TUI)
+  // stays untouched. Any non-init path that settles a name (add, connect,
+  // authenticate's storeClient, disconnect) deletes its entry, which is the
+  // ownership signal the background connect's terminal write checks.
+  connecting: Map<string, Promise<void>>
 }
 
 export interface Interface {
   readonly status: () => Effect.Effect<Record<string, Status>>
+  // Settled-read variants: statusSnapshot returns immediately with only the
+  // servers whose bootstrap connect already finished (settings page, via
+  // GET /mcp/detail); statusOf reads one name without waiting (write-path
+  // responses after PUT/enabled just settled that name synchronously).
+  readonly statusSnapshot: () => Effect.Effect<Record<string, Status>>
+  readonly statusOf: (name: string) => Effect.Effect<Status | undefined>
   readonly clients: () => Effect.Effect<Record<string, MCPClient>>
   readonly tools: () => Effect.Effect<Record<string, Tool>>
   readonly prompts: () => Effect.Effect<Record<string, PromptInfo & { client: string }>>
@@ -510,16 +524,32 @@ export const layer = Layer.effect(
     const state = yield* InstanceState.make<State>(
       Effect.fn("MCP.state")(function* () {
         const cfg = yield* cfgSvc.get()
-        const bridge = yield* EffectBridge.make()
         const config = cfg.mcp ?? {}
         const directory = yield* InstanceState.directory
+        const entryScope = yield* Scope.Scope
         const s: State = {
           config: {},
           status: {},
           clients: {},
           defs: {},
+          connecting: new Map(),
         }
+        // Set when the entry's finalizer runs: a background connect that
+        // completes after dispose closes its client instead of storing it on
+        // the dead state.
+        let disposed = false
 
+        // The settings page loads as soon as the instance state exists — one
+        // slow or unreachable server must not block the whole page behind the
+        // bootstrap (observed as an endless 499 herd: the bootstrap outlasted
+        // the page's 35s read timeout, and every retried request re-paid the
+        // full bootstrap). Enabled servers therefore connect in fibers scoped
+        // to the cache entry and tracked in s.connecting. The settled read
+        // model (status/tools — CLI, TUI/app, the session tool loop) blocks on
+        // s.connecting, preserving the old synchronous-init behavior; only the
+        // settings page's snapshot reads (detail route) return immediately and
+        // converge through the 2s poll. A dispose interrupts the in-flight
+        // connects along with the rest of the entry.
         yield* Effect.forEach(
           Object.entries(config),
           ([key, mcp]) =>
@@ -534,19 +564,17 @@ export const layer = Layer.effect(
                 return
               }
 
-              const result = yield* create(key, mcp)
-              s.status[key] = result.status
-              if (result.mcpClient) {
-                s.clients[key] = result.mcpClient
-                s.defs[key] = result.defs!
-                watch(s, key, result.mcpClient, bridge, mcp.timeout)
-              }
+              let settle!: () => void
+              const settled = new Promise<void>((resolve) => (settle = resolve))
+              s.connecting.set(key, settled)
+              yield* Effect.forkIn(entryScope)(backgroundConnect(key, mcp, s, settled, settle, () => disposed))
             }),
           { concurrency: "unbounded" },
         )
 
         yield* Effect.addFinalizer(() =>
           Effect.gen(function* () {
+            disposed = true
             const clients = Object.values(s.clients)
             s.clients = {}
             s.defs = {}
@@ -600,28 +628,66 @@ export const layer = Layer.effect(
       s.status[name] = { status: "connected" }
       s.clients[name] = client
       s.defs[name] = listed
+      // Settling the name takes ownership away from a bootstrap connect still
+      // in flight for it: that connect's terminal write checks this map and
+      // discards its result instead of clobbering the newer one.
+      s.connecting.delete(name)
       watch(s, name, client, bridge, timeout)
       if (previous) yield* Effect.tryPromise(() => previous.close()).pipe(Effect.ignore)
       return s.status[name]
     })
 
-    const status = Effect.fn("MCP.status")(function* () {
+    // Settled read model: the CLI (mcp list), the TUI/app status queries and
+    // the session tool loop block until every bootstrap connect finished —
+    // the pre-async behavior where the first reader paid the full bootstrap.
+    const settledState = Effect.fnUntraced(function* () {
       const s = yield* InstanceState.get(state)
+      const pending = [...s.connecting.values()]
+      if (pending.length > 0) yield* Effect.promise(() => Promise.all(pending))
+      return s
+    })
 
-      const cfg = yield* cfgSvc.get()
-      const config = cfg.mcp ?? {}
+    // Entries still bootstrap-connecting are omitted: status() sees none left
+    // after settledState, while the settings page's statusSnapshot() keeps
+    // them out of the response (the detail contract's status field is
+    // optional and the plugin renders a null-status row as its connecting
+    // state). The ?? disabled fallback stays reserved for hand-edited config
+    // entries (the file-new/runtime-old case, design doc §15).
+    function statusMap(s: State, config: Record<string, McpEntry>) {
       const result: Record<string, Status> = {}
-
       for (const [key, mcp] of Object.entries(config)) {
         if (!isMcpConfigured(mcp)) continue
+        if (s.connecting.has(key)) continue
         result[key] = s.status[key] ?? { status: "disabled" }
       }
-
       for (const key of Object.keys(s.config)) {
+        if (s.connecting.has(key)) continue
         result[key] = s.status[key] ?? { status: "disabled" }
       }
-
       return result
+    }
+
+    const status = Effect.fn("MCP.status")(function* () {
+      const s = yield* settledState()
+      const cfg = yield* cfgSvc.get()
+      return statusMap(s, cfg.mcp ?? {})
+    })
+
+    // Snapshot read for the settings page (GET /mcp/detail): returns
+    // immediately with whatever already settled; the page's 2s poll converges
+    // per server as the bootstrap connects finish.
+    const statusSnapshot = Effect.fn("MCP.statusSnapshot")(function* () {
+      const s = yield* InstanceState.get(state)
+      const cfg = yield* cfgSvc.get()
+      return statusMap(s, cfg.mcp ?? {})
+    })
+
+    // Single-name settled read for write-path responses (PUT/enabled): the
+    // write itself just settled the name synchronously, so a full status()
+    // would needlessly wait for OTHER servers' bootstrap connects.
+    const statusOf = Effect.fn("MCP.statusOf")(function* (name: string) {
+      const s = yield* InstanceState.get(state)
+      return s.status[name]
     })
 
     const clients = Effect.fn("MCP.clients")(function* () {
@@ -634,6 +700,7 @@ export const layer = Layer.effect(
       const result = yield* create(name, mcp)
 
       s.status[name] = result.status
+      s.connecting.delete(name)
       if (!result.mcpClient) {
         yield* closeClient(s, name)
         delete s.clients[name]
@@ -669,6 +736,82 @@ export const layer = Layer.effect(
     const authCoalesceKey = Effect.fnUntraced(function* (name: string) {
       return authKeyFor(yield* InstanceState.directory, name)
     })
+
+    // Background bootstrap connect for one configured server, forked from the
+    // instance init (see the state initializer). Serialized with
+    // add/connect/disconnect/remove of the same name through the per-instance
+    // single-flight table (design doc §10.3): a PUT landing inside the
+    // bootstrap window queues behind this connect and then replaces the
+    // client, instead of racing a duplicate. The terminal write is
+    // ownership-checked against s.connecting — another path settling the name
+    // first (add, authenticate's storeClient, disconnect, remove) deletes the
+    // entry and this attempt then discards its result. The check and the
+    // writes are one synchronous step: authenticate runs in a separate
+    // single-flight namespace and may interleave at yield points.
+    const backgroundConnect = (
+      key: string,
+      mcp: ConfigMCPV1.Info,
+      s: State,
+      settled: Promise<void>,
+      settle: () => void,
+      isDisposed: () => boolean,
+    ) =>
+      Effect.gen(function* () {
+        // A non-init path settled this name before the fiber got scheduled
+        // (e.g. a PUT completed first): the queued connect is stale.
+        if (s.connecting.get(key) !== settled) return
+        const coKey = yield* coalesceKey(key)
+        const bridge = yield* EffectBridge.make()
+        const flight = yield* Effect.exit(
+          Effect.promise(() =>
+            McpCoalesce.singleFlight(coKey, JSON.stringify(mcp), () =>
+              bridge.promise(
+                Effect.gen(function* () {
+                  const result = yield* create(key, mcp)
+                  if (isDisposed() || s.connecting.get(key) !== settled) {
+                    yield* Effect.tryPromise(() => result.mcpClient?.close() ?? Promise.resolve()).pipe(Effect.ignore)
+                    return
+                  }
+                  if (!result.mcpClient) {
+                    s.status[key] = result.status
+                    delete s.clients[key]
+                    delete s.defs[key]
+                    s.connecting.delete(key)
+                    return
+                  }
+                  s.status[key] = { status: "connected" }
+                  s.clients[key] = result.mcpClient
+                  s.defs[key] = result.defs!
+                  s.connecting.delete(key)
+                  watch(s, key, result.mcpClient, bridge, mcp.timeout)
+                }),
+              ),
+            ),
+          ),
+        )
+        if (Exit.isFailure(flight)) {
+          // A defect would otherwise leave the name unsettled forever and
+          // hang the settled read model, which waits on s.connecting.
+          const error = Cause.squash(flight.cause)
+          if (!isDisposed() && s.connecting.get(key) === settled) {
+            s.status[key] = { status: "failed", error: error instanceof Error ? error.message : String(error) }
+          }
+          yield* Effect.logWarning("MCP background connect failed", {
+            key,
+            error: error instanceof Error ? error.message : String(error),
+          })
+        }
+      }).pipe(
+        // Every exit path (settled, defect, dispose-interrupt) releases the
+        // waiter and the in-flight entry, in that order: delete before
+        // resolve so a resumed reader never skips the just-settled name.
+        Effect.onExit(() =>
+          Effect.sync(() => {
+            if (s.connecting.get(key) === settled) s.connecting.delete(key)
+            settle()
+          }),
+        ),
+      )
 
     // Generation counter for the oauth flow, keyed by the instance-scoped auth
     // key: the layer itself is process-global, so a bare-name map would let one
@@ -733,6 +876,9 @@ export const layer = Layer.effect(
               // serves no tools (tools endpoint returns empty until reconnect).
               delete s.defs[name]
               s.status[name] = { status: "disabled" }
+              // Disabling settles the name: an in-flight bootstrap connect for
+              // it must not store a client afterwards.
+              s.connecting.delete(name)
             }),
           ),
         ),
@@ -755,6 +901,9 @@ export const layer = Layer.effect(
               delete s.defs[name]
               delete s.status[name]
               delete s.config[name]
+              // Removing the entry settles the name for any bootstrap connect
+              // still in flight: its ownership check discards the result.
+              s.connecting.delete(name)
             }),
           ),
         ),
@@ -768,7 +917,7 @@ export const layer = Layer.effect(
 
     const tools = Effect.fn("MCP.tools")(function* () {
       const result: Record<string, Tool> = {}
-      const s = yield* InstanceState.get(state)
+      const s = yield* settledState()
 
       const cfg = yield* cfgSvc.get()
       const config = cfg.mcp ?? {}
@@ -793,6 +942,11 @@ export const layer = Layer.effect(
 
     const definitions = Effect.fn("Mcp.definitions")(function* (name: string) {
       const s = yield* InstanceState.get(state)
+      // The tools endpoint is settings-page-facing: wait for THIS server's
+      // bootstrap connect only (bounded by its own connect timeout), not for
+      // every server's — a slow unrelated server must not hold the response.
+      const pending = s.connecting.get(name)
+      if (pending) yield* Effect.promise(() => pending)
       const status = s.status[name]
       const defs = s.defs[name]
       if (!status && !defs && !s.config[name]) {
@@ -825,11 +979,11 @@ export const layer = Layer.effect(
     }
 
     const prompts = Effect.fn("MCP.prompts")(function* () {
-      return yield* collectFromConnected(yield* InstanceState.get(state), McpCatalog.prompts, "prompts")
+      return yield* collectFromConnected(yield* settledState(), McpCatalog.prompts, "prompts")
     })
 
     const resources = Effect.fn("MCP.resources")(function* () {
-      return yield* collectFromConnected(yield* InstanceState.get(state), McpCatalog.resources, "resources")
+      return yield* collectFromConnected(yield* settledState(), McpCatalog.resources, "resources")
     })
 
     const withClient = Effect.fnUntraced(function* <A>(
@@ -1183,6 +1337,8 @@ export const layer = Layer.effect(
 
     return Service.of({
       status,
+      statusSnapshot,
+      statusOf,
       clients,
       tools,
       prompts,
@@ -1220,3 +1376,4 @@ export const defaultLayer = layer.pipe(
 export const node = LayerNode.make(layer, [CrossSpawnSpawner.node, McpAuth.node, EventV2Bridge.node, Config.node])
 
 export * as MCP from "."
+

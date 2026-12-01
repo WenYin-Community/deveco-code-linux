@@ -129,7 +129,11 @@ export const mcpHandlers = HttpApiBuilder.group(InstanceHttpApi, "mcp", (handler
         try: () => McpDetail.detail(entry, ctx.query.reveal === true),
         catch: mapConfigError,
       })
-      return McpDetail.withStatus(snapshot, yield* mcp.status())
+      // Snapshot read: the settings page polls this endpoint every 2s and must
+      // never block behind a bootstrap connect (the 499 herd root cause).
+      // Servers still connecting come back without a status — the contract
+      // field is optional and the plugin renders that as its connecting state.
+      return McpDetail.withStatus(snapshot, yield* mcp.statusSnapshot())
     })
 
     const put = Effect.fn("McpHttpApi.put")(function* (ctx: {
@@ -202,8 +206,10 @@ export const mcpHandlers = HttpApiBuilder.group(InstanceHttpApi, "mcp", (handler
         ),
       )
       yield* exit
-      const statuses = yield* mcp.status()
-      return statuses[ctx.params.name] ?? { status: "disabled" as const }
+      // The add above just settled THIS name synchronously: a single-name
+      // read, so the response never waits for other servers' bootstrap
+      // connects the way a full status() would.
+      return (yield* mcp.statusOf(ctx.params.name)) ?? { status: "disabled" as const }
     })
 
     const remove = Effect.fn("McpHttpApi.remove")(function* (ctx: {
@@ -296,9 +302,10 @@ export const mcpHandlers = HttpApiBuilder.group(InstanceHttpApi, "mcp", (handler
         ),
       )
       yield* exit
-      const statuses = yield* mcp.status()
+      // Same single-name read as put: the enable flip settled this name
+      // synchronously; never wait for other servers' bootstrap connects.
       return (
-        statuses[ctx.params.name] ??
+        (yield* mcp.statusOf(ctx.params.name)) ??
         (ctx.payload.enabled
           ? ({ status: "failed", error: "Server has no runnable config" } as const)
           : ({ status: "disabled" } as const))
