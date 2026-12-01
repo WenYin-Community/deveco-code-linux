@@ -54,13 +54,13 @@ internal class PromptRecovery(
         draft: String?,
         pendingRestore: String?,
         contextDraft: PromptDraft,
+        attachments: List<PromptPart>,
+        fileReferences: List<FileReference>,
         turnStartMs: Long,
         skipsReplayIndex: Boolean,
         promptText: String,
         replayableSlashText: Boolean,
     ) {
-        val attachments = contextDraft.attachments
-        val fileRefs = contextDraft.fileReferences
         val userMsgIndex = SessionStorage.legacyUserMsgIndex(
             context.project,
             context.sessionId,
@@ -74,7 +74,7 @@ internal class PromptRecovery(
                 originalText = contextDraft.text.trim(),
                 promptText = promptText,
                 attachments = attachments,
-                fileReferences = fileRefs,
+                fileReferences = fileReferences,
                 replayableSlashText = replayableSlashText,
             )
         }
@@ -85,7 +85,7 @@ internal class PromptRecovery(
                 draft = draft,
                 pendingRestore = pendingRestore,
                 attachments = attachments,
-                fileRefs = fileRefs,
+                fileRefs = fileReferences,
                 turnStartMs = turnStartMs,
                 userMsgIndex = userMsgIndex,
             ),

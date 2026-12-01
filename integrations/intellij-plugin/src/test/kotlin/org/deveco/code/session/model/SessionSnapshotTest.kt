@@ -292,6 +292,34 @@ internal class SessionSnapshotTest {
     }
 
     @Test
+    fun `local terminal error card survives an authoritative snapshot`() {
+        val snapshot = listOf(
+            user("u1", 10),
+            assistant("a1", "u1", 20, 30, parts = listOf(text("p1", "a1", "reply"))),
+        )
+        val failed = ConversationItem.agent(
+            id = "err-1",
+            text = "working ",
+            state = AssistantContentState.Failed("HTTP 500 after retries"),
+            createdAt = 20,
+            completedAt = 25,
+        )
+
+        val first = planSessionSnapshot(snapshot, previousItems = listOf(failed))
+        val errors = first.merged.filterIsInstance<ConversationItem.Assistant.Text>()
+            .filter { it.errorText != null }
+        assertEquals(1, errors.size)
+        assertEquals("err-1", errors.single().id)
+        assertEquals("HTTP 500 after retries", errors.single().errorText)
+
+        val second = planSessionSnapshot(snapshot, previousItems = first.merged)
+        assertEquals(
+            1,
+            second.merged.filterIsInstance<ConversationItem.Assistant.Text>().count { it.errorText != null },
+        )
+    }
+
+    @Test
     fun `failed tool keeps status error text and path from durable state`() {
         val state = buildJsonObject {
             put("status", "error")

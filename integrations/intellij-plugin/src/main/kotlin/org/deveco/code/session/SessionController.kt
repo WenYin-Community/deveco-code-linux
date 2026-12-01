@@ -483,6 +483,7 @@ internal class SessionController(
     internal fun markAttached() {
         val reattached = detached
         sessionLifecycle.attach()
+        completionNotifier?.clear(sessionId)
         // While headless we skipped SESSION_REFRESH_TOPIC refreshes and the global-model
         // preference write (no UI to show them, and they hit the backend for a session nobody
         // is viewing). Catch up now so the `/` list, model dropdown and model choice are current.
@@ -620,6 +621,9 @@ internal class SessionController(
         onToolEvent = toolCallProjection::onToolBusEvent,
         log = log,
     )
+    private val completionNotifier: SessionCompletionNotifier? by lazy {
+        project.getService(SessionCompletionNotifier::class.java)
+    }
     private val retryNoticeListener = RetryNoticeListener(
         chatSession = chatSession,
         runEdt = { action -> project.runInEdt { action() } },
@@ -664,6 +668,9 @@ internal class SessionController(
                     sessionOptions.flushDeferredRefresh()
                     sessionOptions.applyGlobalModelPreference()
                     if (event.result == ActivityResult.Completed) {
+                        if (chatSession.lifecycle.isHeadless) {
+                            completionNotifier?.notifyCompleted(sessionId, event.activityId)
+                        }
                         conversationThread.applyCanonicalTurnResult(
                             activityId = event.activityId,
                             result = event.result,

@@ -53,6 +53,8 @@ internal class PromptTurn(
         val promptText = contextDraft.transportText()
         val unsupportedAdvice = contextDraft.unsupportedAttachmentAdvice()
         val contextParts = contextDraft.parts.toList()
+        val contextAttachments = contextDraft.attachments.toList()
+        val contextFileRefs = contextDraft.fileReferences.toList()
         if (pending == null) {
             draft.clearContext()
         } else {
@@ -108,6 +110,8 @@ internal class PromptTurn(
             draft = if (pending == null) typedText else directText.takeIf { it.isNotBlank() },
             pendingRestore = pending?.text?.trim(),
             contextDraft = contextDraft,
+            attachments = contextAttachments,
+            fileReferences = contextFileRefs,
             turnStartMs = turnStartMs,
             skipsReplayIndex = skipsReplayIndex,
             promptText = promptText,
@@ -356,8 +360,17 @@ internal class PromptTurn(
                     }
                 }
             }
-            val recalledByRecovery = !promptDispatched.get() && (turnWasCancelled || promptError)
-            if (!recalledByRecovery) context.promptRecovery.consume(turnId)
+            // A prompt that never reached the backend still owns a visible user
+            // bubble and the composer content captured at submit time. Recover it
+            // here instead of relying on the Settled listener: that listener runs
+            // after settlement and can be skipped when another path consumes the
+            // turn first, leaving the ghost bubble behind.
+            val recoveredBeforeDispatch = !promptDispatched.get() && (turnWasCancelled || promptError)
+            if (recoveredBeforeDispatch) {
+                context.promptRecovery.consume(turnId)?.let(context.promptRecovery::recallDroppedPrompt)
+            } else {
+                context.promptRecovery.consume(turnId)
+            }
             val result = when {
                 turnWasCancelled -> ActivityResult.Cancelled()
                 completion is ActivityResult.Incomplete -> completion

@@ -451,7 +451,8 @@ internal fun planSessionSnapshot(
             val source = previousOrigins[user.id]
             source == null || source !in serverInternalUserIds
         } +
-        snapshotLocalSystemRows(previousItems)
+        snapshotLocalSystemRows(previousItems) +
+        snapshotLocalTerminalErrors(previousItems)
     return SnapshotPlan(
         canonical = canonical,
         merged = mergeSnapshotItems(canonical, previousItems, localExtras),
@@ -630,6 +631,18 @@ internal fun snapshotLocalSystemRows(messages: List<ConversationItem>): List<Con
         !it.compactionDivider &&
         !it.id.startsWith(SNAPSHOT_SYSTEM_ID_PREFIX) &&
         !it.id.startsWith(PROVISIONAL_ERROR_ID_PREFIX)
+}
+
+/**
+ * Keeps a terminal error card that the live stream rendered but the durable
+ * snapshot has not recorded yet. Without this, a snapshot that was already in
+ * flight when the stream failed replaces the transcript and drops the card.
+ * The id check in [mergeSnapshotItems] keeps the card single if a later
+ * snapshot does persist it under the same id.
+ */
+internal fun snapshotLocalTerminalErrors(messages: List<ConversationItem>): List<ConversationItem> = messages.filter {
+    it is ConversationItem.Assistant.Text &&
+        it.state is org.deveco.code.session.model.conversation.AssistantContentState.Failed
 }
 
 internal fun toolKind(name: String): ToolKind = when (name.lowercase()) {

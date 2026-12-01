@@ -151,6 +151,7 @@ internal class SessionControllerRegistry(private val project: Project) : Disposa
     fun evict(sessionId: String) {
         retention.remove(sessionId)
         attachCounts.remove(sessionId)
+        project.getService(SessionCompletionNotifier::class.java)?.clear(sessionId)
         controllers.remove(sessionId)?.dispose()
     }
 
