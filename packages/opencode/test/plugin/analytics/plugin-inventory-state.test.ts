@@ -140,6 +140,7 @@ describe("reportPluginInventory", () => {
           "os_version",
           "localCount",
           "pluginCount",
+          "pluginVersion",
           "plugins",
           "sourceType",
           "sourceVersion",

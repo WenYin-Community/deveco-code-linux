@@ -10,6 +10,7 @@ test("Huawei trace omits the local queue uid from the request payload", () => {
     event: {
       sourceType: "DevEco-Code-Cli",
       sourceVersion: "1.2.3",
+      pluginVersion: "",
       os_arch: "arm64",
       os_name: process.platform,
       os_version: "os-version",
@@ -65,6 +66,7 @@ test("code attribution sends the environment and session fields with the four fi
     event: {
       sourceType: "DevEco-Code-Cli",
       sourceVersion: "1.2.3",
+      pluginVersion: "",
       os_arch: "arm64",
       os_name: process.platform,
       os_version: "os-version",
@@ -87,6 +89,7 @@ test("code attribution sends the environment and session fields with the four fi
     "os_arch",
     "os_name",
     "os_version",
+    "pluginVersion",
     "projectId",
     "sessionid",
     "sourceType",

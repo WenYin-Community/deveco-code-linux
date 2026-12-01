@@ -14,7 +14,7 @@ Every classic event is a flat JSON object; `AnalyticsEnvironmentFields` is the c
 The queue stores `{ action, event, uid, queueId, sealed }`; the uploader sends
 `{ action, detail: JSON.stringify(event), timestamp: uploadTime }`.
 
-| action | event interface | env5 | timestamp | sessionid | projectId |
+| action | event interface | env6 | timestamp | sessionid | projectId |
 | --- | --- | --- | --- | --- | --- |
 | `DevEcoCodeSession` | `AiSessionEvent` | yes | no (wire upload time only) | yes | yes |
 | `DevEcoCodeSlash` | `DevEcoCodeSlashEvent` | yes | yes | yes | yes |
@@ -22,9 +22,14 @@ The queue stores `{ action, event, uid, queueId, sealed }`; the uploader sends
 | `DevEcoCodeBuild` | `BuildProjectAnalyticsEvent` | yes | no | yes | no |
 | UI verification | `UiVerificationAnalyticsEvent` | yes | no | yes | no |
 
-`env5` = `sourceType`, `sourceVersion`, `os_arch`, `os_name`, `os_version`.
+`env6` = `sourceType`, `sourceVersion`, `pluginVersion`, `os_arch`, `os_name`, `os_version`.
+`pluginVersion` is the IDE plugin version in deveco-studio mode and `""` on the CLI, from
+`Runtime.getAnalyticsSource()`. It is a required key on every action: events queued before the
+field existed are dropped on upgrade — a deliberate, accepted data-loss decision (the pending
+queue is small), not an oversight. The Magpie session event carries the same field under its own
+schema.
 
-Only `env5` is required on every event; the remaining columns record event-specific details of
+Only `env6` is required on every new event; the remaining columns record event-specific details of
 existing events.
 
 ## Rules
@@ -40,7 +45,7 @@ existing events.
    key list, the tests' key-set assertion, and the wire sample in the PR.
 3. **Keep older queued shapes readable.** A user upgrading the CLI must not lose the events the
    previous build already queued. When the shape changes, teach the validator both shapes (see
-   `isAiCodeAttributionEvent`, which accepts the legacy 5-key totals and the current 12-key
+   `isAiCodeAttributionEvent`, which accepts the legacy 5-key totals and the current 13-key
    event) rather than tightening it. Compatibility is one-directional: an old build reading a new
    event will drop it, so say so in the PR body.
 4. **Do not bump `ANALYTICS_SCHEMA_VERSION` casually.** `storage.ts` compares the version on

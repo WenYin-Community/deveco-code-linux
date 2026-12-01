@@ -232,6 +232,7 @@ const ANALYTICS_EVENT_REQUIRED_KEYS = [
   "pathRedactionMode",
   "sourceType",
   "sourceVersion",
+  "pluginVersion",
   "os_arch",
   "os_name",
   "os_version",
@@ -270,6 +271,7 @@ function hasValidAnalyticsMetadata(value: Record<string, unknown>): boolean {
     value.pathRedactionMode === "hmac-sha256-installation" &&
     isAnalyticsSourceType(value.sourceType) &&
     typeof value.sourceVersion === "string" &&
+    typeof value.pluginVersion === "string" &&
     typeof value.os_arch === "string" &&
     typeof value.os_name === "string" &&
     typeof value.os_version === "string" &&

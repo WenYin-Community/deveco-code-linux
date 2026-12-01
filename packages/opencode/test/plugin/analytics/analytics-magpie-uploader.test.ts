@@ -44,6 +44,7 @@ function magpieEvent(overrides: Partial<AnalyticsEvent> = {}): AnalyticsEvent {
     pathRedactionMode: "hmac-sha256-installation",
     sourceType: "DevEco-Code-Plugin",
     sourceVersion: "6.0.1.100",
+    pluginVersion: "26.0.0.222",
     os_arch: "arm64",
     os_name: process.platform,
     os_version: "os-version",

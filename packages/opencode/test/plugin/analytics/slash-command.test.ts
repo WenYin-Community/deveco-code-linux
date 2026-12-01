@@ -16,6 +16,7 @@ const PROJECT_ID = "550e8400-e29b-41d4-a716-446655440000"
 const EVENT_KEYS = [
   "sourceType",
   "sourceVersion",
+  "pluginVersion",
   "os_arch",
   "os_name",
   "os_version",
@@ -150,6 +151,7 @@ test("slash command emits exactly one DevEcoCodeSlash upload", async () => {
   expect(uploadedSlashEvent(harness)).toEqual({
     sourceType: "DevEco-Code-Cli",
     sourceVersion: "1.2.3",
+    pluginVersion: "",
     os_arch: os.arch(),
     os_name: process.platform,
     os_version: os.release(),

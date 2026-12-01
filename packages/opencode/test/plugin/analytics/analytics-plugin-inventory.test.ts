@@ -176,6 +176,7 @@ test("reports the plugin inventory when the instance config is delivered", async
       "os_version",
       "localCount",
       "pluginCount",
+      "pluginVersion",
       "plugins",
       "sourceType",
       "sourceVersion",

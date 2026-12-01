@@ -228,6 +228,7 @@ function isToolExecution(value: unknown): value is ToolExecution {
 // instead of one long &&-chain (the repository gate caps cyclomatic complexity at 20).
 const AI_SESSION_STRING_FIELDS = [
   "sourceVersion",
+  "pluginVersion",
   "os_arch",
   "os_name",
   "os_version",
@@ -332,6 +333,7 @@ function aiSessionEventKeys(value: Record<string, unknown>): string[] {
   return [
     "sourceType",
     "sourceVersion",
+    "pluginVersion",
     "os_arch",
     "os_name",
     "os_version",
@@ -414,7 +416,14 @@ const ATTRIBUTION_TOTAL_KEYS = [
 ] as const
 
 // Environment and session keys of the current full shape (sourceType is checked by its own guard).
-const ATTRIBUTION_ENV_STRING_FIELDS = ["sourceVersion", "os_arch", "os_name", "os_version", "sessionid"] as const
+const ATTRIBUTION_ENV_STRING_FIELDS = [
+  "sourceVersion",
+  "pluginVersion",
+  "os_arch",
+  "os_name",
+  "os_version",
+  "sessionid",
+] as const
 
 function hasValidAttributionTotals(value: Record<string, unknown>): boolean {
   return (
@@ -647,6 +656,7 @@ function isBuildProjectEvent(value: unknown): value is BuildProjectAnalyticsEven
     hasExactKeys(value, [
       "sourceType",
       "sourceVersion",
+      "pluginVersion",
       "os_arch",
       "os_name",
       "os_version",
@@ -656,6 +666,7 @@ function isBuildProjectEvent(value: unknown): value is BuildProjectAnalyticsEven
     ]) &&
     value.sourceType === "DevEco-Code-Cli" &&
     typeof value.sourceVersion === "string" &&
+    typeof value.pluginVersion === "string" &&
     typeof value.os_arch === "string" &&
     typeof value.os_name === "string" &&
     typeof value.os_version === "string" &&
@@ -669,6 +680,7 @@ function isBuildProjectEvent(value: unknown): value is BuildProjectAnalyticsEven
 
 const SLASH_COMMAND_STRING_FIELDS = [
   "sourceVersion",
+  "pluginVersion",
   "os_arch",
   "os_name",
   "os_version",
@@ -694,6 +706,7 @@ function isDevEcoCodeSlashEvent(value: unknown): value is DevEcoCodeSlashEvent {
     hasExactKeys(value, [
       "sourceType",
       "sourceVersion",
+      "pluginVersion",
       "os_arch",
       "os_name",
       "os_version",
@@ -713,7 +726,7 @@ function isDevEcoCodeSlashEvent(value: unknown): value is DevEcoCodeSlashEvent {
 // levels: an extra key anywhere in the payload (options content, an error string, a filesystem
 // path) rejects the whole event instead of being silently dropped, and the summary numbers have to
 // equal what the entries say.
-const PLUGIN_EVENT_STRING_FIELDS = ["sourceVersion", "os_arch", "os_name", "os_version"] as const
+const PLUGIN_EVENT_STRING_FIELDS = ["sourceVersion", "pluginVersion", "os_arch", "os_name", "os_version"] as const
 const PLUGIN_EVENT_COUNT_FIELDS = [
   "pluginCount",
   "installedCount",

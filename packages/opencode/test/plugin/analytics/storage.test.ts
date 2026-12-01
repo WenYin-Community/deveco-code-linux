@@ -40,6 +40,7 @@ function event(): AiSessionEvent {
   return {
     sourceType: "DevEco-Code-Cli",
     sourceVersion: "1.2.3",
+    pluginVersion: "",
     os_arch: "arm64",
     os_name: process.platform,
     os_version: "os-version",
@@ -76,6 +77,7 @@ function attributionEvent(): DevEcoCodeAttributionEvent {
   return {
     sourceType: "DevEco-Code-Cli",
     sourceVersion: "1.2.3",
+    pluginVersion: "",
     os_arch: "arm64",
     os_name: process.platform,
     os_version: "os-version",
@@ -95,6 +97,7 @@ function withoutSessionid(): Omit<DevEcoCodeAttributionEvent, "sessionid"> {
   return {
     sourceType: "DevEco-Code-Cli",
     sourceVersion: "1.2.3",
+    pluginVersion: "",
     os_arch: "arm64",
     os_name: process.platform,
     os_version: "os-version",
@@ -132,6 +135,7 @@ const FULL_ATTRIBUTION_KEYS = [
   "os_arch",
   "os_name",
   "os_version",
+  "pluginVersion",
   "sessionid",
   "sourceType",
   "sourceVersion",
@@ -186,6 +190,7 @@ test("queue accepts DevEco-Code-Plugin source metadata", async () => {
     ...event(),
     sourceType: "DevEco-Code-Plugin",
     sourceVersion: "6.0.1.100",
+    pluginVersion: "26.0.0.222",
   }
 
   await enqueuePendingEvent({ action: ANALYTICS_ACTION.AI_SESSION, event: studioEvent })
@@ -195,6 +200,7 @@ test("queue accepts DevEco-Code-Plugin source metadata", async () => {
   if (pending[0]?.action === ANALYTICS_ACTION.AI_SESSION) {
     expect(pending[0].event.sourceType).toBe("DevEco-Code-Plugin")
     expect(pending[0].event.sourceVersion).toBe("6.0.1.100")
+    expect(pending[0].event.pluginVersion).toBe("26.0.0.222")
   }
 })
 
@@ -207,6 +213,7 @@ test("Magpie queue validation accepts DevEco-Code-Plugin source metadata", () =>
       pathRedactionMode: "hmac-sha256-installation",
       sourceType: "DevEco-Code-Plugin",
       sourceVersion: "6.0.1.100",
+      pluginVersion: "26.0.0.222",
       os_arch: "arm64",
       os_name: process.platform,
       os_version: "os-version",
@@ -242,6 +249,7 @@ function magpieEvent(): Record<string, unknown> {
     pathRedactionMode: "hmac-sha256-installation",
     sourceType: "DevEco-Code-Plugin",
     sourceVersion: "6.0.1.100",
+    pluginVersion: "26.0.0.222",
     os_arch: "arm64",
     os_name: process.platform,
     os_version: "os-version",
@@ -540,7 +548,7 @@ test("current-schema queue rejects ai_session details with forbidden fields", as
   expect((await loadStorage()).pendingEvents).toEqual([])
 })
 
-test("ai code attribution queue round-trips the full eleven-field event", async () => {
+test("ai code attribution queue round-trips the full twelve-field event", async () => {
   await using tmp = await tmpdir()
   Global.Path.data = tmp.path
 
@@ -631,6 +639,7 @@ function buildProjectEvent(): BuildProjectAnalyticsEvent {
   return {
     sourceType: "DevEco-Code-Cli",
     sourceVersion: "1.2.3",
+    pluginVersion: "",
     os_arch: "arm64",
     os_name: process.platform,
     os_version: "os-version",
@@ -783,6 +792,10 @@ test("queue rejects malformed new fields while accepting the valid shape", async
   await using tmp = await tmpdir()
   Global.Path.data = tmp.path
   const operations = () => event().operations
+  // pluginVersion is a required key: events queued before it existed are deliberately dropped on
+  // upgrade (accepted data-loss decision), not tolerated like the older optional fields.
+  const missingPluginVersion: Record<string, unknown> = { ...event() }
+  delete missingPluginVersion.pluginVersion
   await stageEncryptedStorage(tmp.path, [
     { ...event(), taskType: 42 },
     { ...event(), uiReconstructionScore: "x" },
@@ -791,6 +804,8 @@ test("queue rejects malformed new fields while accepting the valid shape", async
     { ...event(), buildCount: 1.5 },
     { ...event(), buildCount: "2" },
     { ...event(), buildCount: null },
+    { ...event(), pluginVersion: 42 },
+    missingPluginVersion,
     { ...event(), operations: { ...operations(), devecoCliCommands: "invalid" } },
     { ...event(), operations: { ...operations(), devecoCliCommands: [{ name: "docs.search", count: "2" }] } },
     // Control: the same fields with their real types must still be accepted, otherwise the
@@ -800,7 +815,7 @@ test("queue rejects malformed new fields while accepting the valid shape", async
   ])
 
   const pending = await preparePendingBatch(10)
-  expect(pending.map((item) => item.queueId)).toEqual(["queue-9"])
+  expect(pending.map((item) => item.queueId)).toEqual(["queue-11"])
   expect(pending[0]?.event).toMatchObject({
     taskType: "default",
     uiReconstructionScore: -1,
@@ -850,6 +865,7 @@ function slashCommandEvent(): DevEcoCodeSlashEvent {
   return {
     sourceType: "DevEco-Code-Cli",
     sourceVersion: "1.2.3",
+    pluginVersion: "",
     os_arch: "arm64",
     os_name: process.platform,
     os_version: "os-version",
@@ -896,6 +912,7 @@ function pluginEvent(): DevEcoCodePluginEvent {
   return {
     sourceType: "DevEco-Code-Cli",
     sourceVersion: "1.2.3",
+    pluginVersion: "",
     os_arch: "arm64",
     os_name: process.platform,
     os_version: "os-version",
@@ -959,6 +976,7 @@ test("plugin inventory events round-trip through the encrypted pending queue", a
       "os_name",
       "os_version",
       "pluginCount",
+      "pluginVersion",
       "plugins",
       "sourceType",
       "sourceVersion",

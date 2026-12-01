@@ -25,6 +25,7 @@ import type {
 const builtEvent: AiSessionEvent = {
   sourceType: "DevEco-Code-Cli",
   sourceVersion: "1.2.3",
+  pluginVersion: "",
   os_arch: "arm64",
   os_name: process.platform,
   os_version: "os-version",

@@ -82,6 +82,8 @@ export const UI_RECONSTRUCTION_SCORE_UNAVAILABLE = -1
 export interface AnalyticsEnvironmentFields {
   sourceType: AnalyticsSourceType
   sourceVersion: string
+  // IDE plugin version in deveco-studio mode; "" on the CLI, which has no plugin to report.
+  pluginVersion: string
   os_arch: string
   os_name: NodeJS.Platform
   os_version: string

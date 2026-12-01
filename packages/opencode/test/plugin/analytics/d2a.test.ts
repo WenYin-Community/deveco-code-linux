@@ -144,6 +144,7 @@ function slashEvent() {
   return {
     sourceType: "DevEco-Code-Cli" as const,
     sourceVersion: "1.2.3",
+    pluginVersion: "",
     os_arch: "x64",
     os_name: process.platform,
     os_version: "os-version",

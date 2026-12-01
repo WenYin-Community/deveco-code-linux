@@ -2,6 +2,7 @@ import fs from "fs"
 import path from "path"
 import type { Hooks, Plugin } from "@opencode-ai/plugin"
 import { Global } from "@opencode-ai/core/global"
+import { Runtime } from "@opencode-ai/core/runtime"
 import { devecoAuth } from "../deveco"
 import { globalCollector, readBundleName, toolBucket } from "./collector"
 import type { SessionStart } from "./collector"
@@ -246,7 +247,11 @@ class AnalyticsRuntime {
     const isLoggedIn = await this.refreshIdentityEligibility()
     const analyticsEnabled = await this.dependencies.collector.analyticsEnabled()
     await this.updateAttributionEligibility(isLoggedIn && analyticsEnabled)
-    await this.log(`Plugin initialized, version: ${this.dependencies.version()}, logged in: ${isLoggedIn}`)
+    // IDE mode logs the plugin version; the bundled CLI build version is only meaningful on the CLI.
+    const source = Runtime.getAnalyticsSource(this.dependencies.version())
+    await this.log(
+      `Plugin initialized, version: ${source.sourceType === "DevEco-Code-Plugin" ? source.pluginVersion : source.sourceVersion}, logged in: ${isLoggedIn}`,
+    )
     await this.dependencies.uploader.restorePending()
     this.uploaderReady = true
     await this.updateUploaderEligibility(isLoggedIn && analyticsEnabled, analyticsEnabled)

@@ -2,6 +2,7 @@ import fs from "fs"
 import path from "path"
 import type { Hooks, Plugin } from "@opencode-ai/plugin"
 import { Global } from "@opencode-ai/core/global"
+import { Runtime } from "@opencode-ai/core/runtime"
 import { devecoAuth } from "../deveco"
 import { getCurrentImprovementConsent, loadUserIdFromDisk } from "../deveco/improvement-consent"
 import {
@@ -394,8 +395,10 @@ class AnalyticsMagpiePluginInstance {
         await this.dependencies.setCollectionEnabled(decision !== "declined")
       })
       const loggedIn = (await this.refreshIdentityEligibility()) ?? false
+      // IDE mode logs the plugin version; the bundled CLI build version is only meaningful on the CLI.
+      const source = Runtime.getAnalyticsSource(this.dependencies.version())
       await this.diagnostic(
-        `Magpie Analytics plugin initialized, version: ${this.dependencies.version()}, logged in: ${loggedIn}`,
+        `Magpie Analytics plugin initialized, version: ${source.sourceType === "DevEco-Code-Plugin" ? source.pluginVersion : source.sourceVersion}, logged in: ${loggedIn}`,
       )
       return this.hooks()
     } catch (error) {
