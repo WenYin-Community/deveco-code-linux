@@ -26,6 +26,8 @@ import org.jetbrains.jewel.ui.component.Text
 
 internal val COMPOSER_POPUP_MIN_WIDTH = 280.dp
 private val SLASH_POPUP_MAX_WIDTH = 400.dp
+// Mirrors the TUI autocomplete cap (packages/tui/src/component/prompt/autocomplete.tsx).
+private val SLASH_POPUP_MAX_ITEMS = 10
 
 // --- Slash command popup ---
 
@@ -91,23 +93,20 @@ internal fun computeSlashItems(
     return buildSubItems(commandName, rest.trim().lowercase(), models)
 }
 
+// Matching mirrors the TUI autocomplete (packages/tui/src/component/prompt/autocomplete.tsx):
+// options match on name and description, prefix hits outrank infix and description-only
+// hits (the TUI doubles the fuzzysort score of prefix hits), and the list is capped.
 private fun buildFilterItems(filter: String, commands: List<CommandChoice>): List<SlashItem> {
-    val clientCommands = CLIENT_COMMANDS.entries
-        .filter { it.key.startsWith(filter) }
-        .map { entry ->
-            SlashItem(
-                displayText = "/${entry.key}",
-                description = MyMessageBundle.message(entry.value),
-                kind = SlashItemKind.COMMAND,
-                payload = entry.key,
-            )
-        }
+    val clientCommands = CLIENT_COMMANDS.entries.map { entry ->
+        SlashItem(
+            displayText = "/${entry.key}",
+            description = MyMessageBundle.message(entry.value),
+            kind = SlashItemKind.COMMAND,
+            payload = entry.key,
+        )
+    }
     val serverCommands = commands
-        .filter { cmd ->
-            cmd.name.lowercase().let {
-                it.startsWith(filter) && it !in CLIENT_COMMANDS && it !in HIDDEN_COMMANDS
-            }
-        }
+        .filter { cmd -> cmd.name.lowercase().let { it !in CLIENT_COMMANDS && it !in HIDDEN_COMMANDS } }
         .sortedBy { it.kind.ordinal }
         .map { cmd ->
             SlashItem(
@@ -124,7 +123,25 @@ private fun buildFilterItems(filter: String, commands: List<CommandChoice>): Lis
                 },
             )
         }
-    return clientCommands + serverCommands
+    val candidates = clientCommands + serverCommands
+    if (filter.isEmpty()) return candidates
+    // sortedBy is stable, so every tier keeps the client-before-server and
+    // kind ordering the lists above established.
+    return candidates
+        .mapNotNull { item -> slashMatchRank(item, filter)?.let { it to item } }
+        .sortedBy { it.first }
+        .map { it.second }
+        .take(SLASH_POPUP_MAX_ITEMS)
+}
+
+private fun slashMatchRank(item: SlashItem, filter: String): Int? {
+    val name = item.displayText.removePrefix("/").lowercase()
+    if (name.startsWith(filter)) return 0
+    if (name.contains(filter)) return 1
+    // Single-character queries skip descriptions: prose matches on one letter
+    // ("c" in "Close this conversation...") are noise, not intent.
+    if (filter.length > 1 && item.description.lowercase().contains(filter)) return 2
+    return null
 }
 
 private fun buildSubItems(

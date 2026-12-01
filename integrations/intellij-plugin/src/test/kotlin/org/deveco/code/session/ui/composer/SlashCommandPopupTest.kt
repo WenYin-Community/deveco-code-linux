@@ -10,7 +10,7 @@ import org.junit.Test
 
 /**
  * Unit tests for the slash-command popup filtering of SlashCommandPopup.kt:
- * [computeSlashItems] client-command prefix filtering, server-command
+ * [computeSlashItems] client-command prefix and infix filtering, server-command
  * dedupe/sorting/tagging, description localization fallback, and the
  * "/models" sub-list (including the trailing-space rule: a trailing space
  * keeps command completions for every command except "models", where it
@@ -183,5 +183,74 @@ class SlashCommandPopupTest {
         val models = listOf(model("m1", "Claude"))
 
         assertTrue(computeSlashItems("/compact extra", models, noCommands).isEmpty())
+    }
+
+    // --- TUI-parity infix and description matching ---
+
+    private val skillCommands = listOf(
+        CommandChoice("hmos-arkui-develop-skill", "ArkUI development guide", CommandKind.SKILL),
+        CommandChoice("hmos-design-to-arkts", "Converts designs to ArkTS", CommandKind.SKILL),
+        CommandChoice("hmos-dfx-analyzer", "HarmonyOS fault diagnosis", CommandKind.SKILL),
+        CommandChoice("ui-verification-with-deeplink", "Deep link verification", CommandKind.SKILL),
+        CommandChoice("gallery-tools", "Imports Pixmo galleries", CommandKind.SKILL),
+        CommandChoice("goal", "Set a session goal", CommandKind.COMMAND),
+    )
+
+    @Test
+    fun testInfixQueryMatchesCommandNames() {
+        val items = computeSlashItems("/des", noModels, skillCommands)
+
+        assertTrue("/hmos-design-to-arkts" in items.map { it.displayText })
+    }
+
+    @Test
+    fun testPrefixHitsRankBeforeInfixHits() {
+        val displays = computeSlashItems("/h", noModels, skillCommands).map { it.displayText }
+
+        assertTrue(displays.indexOf("/hmos-dfx-analyzer") < displays.indexOf("/ui-verification-with-deeplink"))
+    }
+
+    @Test
+    fun testDescriptionMatchesWhenNameDoesNot() {
+        val items = computeSlashItems("/pixmo", noModels, skillCommands)
+
+        assertEquals(listOf("/gallery-tools"), items.map { it.displayText })
+    }
+
+    @Test
+    fun testHiddenCommandStaysHiddenUnderInfixMatching() {
+        assertTrue(computeSlashItems("/goa", noModels, skillCommands).isEmpty())
+    }
+
+    @Test
+    fun testBareSlashListsClientCommandsThenServerCommands() {
+        val items = computeSlashItems("/", noModels, skillCommands)
+
+        assertEquals(
+            listOf(
+                "/compact",
+                "/new",
+                "/hmos-arkui-develop-skill",
+                "/hmos-design-to-arkts",
+                "/hmos-dfx-analyzer",
+                "/ui-verification-with-deeplink",
+                "/gallery-tools",
+            ),
+            items.map { it.displayText },
+        )
+    }
+
+    @Test
+    fun testInfixFilterIsCaseInsensitive() {
+        val items = computeSlashItems("/DES", noModels, skillCommands)
+
+        assertTrue("/hmos-design-to-arkts" in items.map { it.displayText })
+    }
+
+    @Test
+    fun testFilteredListCapsAtTenItems() {
+        val many = (1..12).map { CommandChoice("cmdx$it", "desc $it", CommandKind.COMMAND) }
+
+        assertEquals(10, computeSlashItems("/x", noModels, many).size)
     }
 }
