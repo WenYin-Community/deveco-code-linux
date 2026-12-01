@@ -22,6 +22,8 @@ references/requirement-clarification.md
 references/design-doc-auto-recovery.md
 references/mcp-dependency.md
 references/repo-context.md
+# @note system-ui-decision.md 是系统栏与安全区的唯一解释点：D（设计稿是否含系统栏带）的判定三级与四条禁止、A（窗口是否沉浸）的四情况决策表 T1–T4、三条底线、system-ui-policy.json 的 6 个字段；其它文件只能引用章节号，不得复制决策表
+references/system-ui-decision.md
 # @note html-facts.md 是 others-html（HTML 设计源）的取证契约：layout-facts 结构、两个覆盖率（coverage / visibleCoverage）、参考集规则（禁 fullPage）、瘦身 visual-spec（禁写数值）、取值与修值口径（阶段 5 判据归主流评分，facts 用于定位与查修值）
 references/html-facts.md
 # @note device-screenshot.md 是 others 两源通用的设备截图契约：devecocli ui screenshot 出 PNG 的主路径、hdc PNG / 直评 JPEG 的回退矩阵、格式与 captureLog 规则、禁改名/禁几何变换

@@ -69,17 +69,17 @@ workflow.mjs --mode confirm --run-dir <designToArktsRunDir> --stage 2 --decision
 
 ## 原点与窗口决策（实现前必做）
 
-先读 `stage1/visual-spec.json.canvasIncludesSystemBar`（缺失时按 `layout-facts.json.render.statusBarVp > 0` 推导）、`layout-facts.json` 中首个前景内容的 `rect.y`（记为 Y）、`requirement-clarification.systemUiPreference.immersiveRequired`。令 D = 设计画板是否含系统栏带，A = 窗口是否沉浸，R = 运行时状态栏高（`window.getWindowAvoidArea(TYPE_SYSTEM)`）。按表实现：
+先读 `stage1/visual-spec.json.canvasIncludesSystemBar`（缺失时按 `layout-facts.json.render.statusBarVp > 0` 推导）、`layout-facts.json` 中首个前景内容的 `rect.y`（记为 Y）、`requirement-clarification.systemUiPreference.userOverrides.immersiveRequired`（**只认用户亲自回答过的值**——`immersiveRequired` 是带默认值的字段，不能当作用户要求）。令 D = 设计画板是否含系统栏带，A = 窗口是否沉浸，R = 运行时状态栏高（`window.getWindowAvoidArea(TYPE_SYSTEM)`）。按表实现：
 
 | D | A | 页面/前景原点 | top padding | 约束 |
 |---|---|---|---|---|
-| 1 | 1 | 屏幕 0 | `Y` | 窗口全屏 + 状态栏透明/亮色；背景层从 0 绘制；内容不得再叠 R |
+| 1 | 1 | 屏幕 0 | `Y` | 窗口全屏 + 状态栏透明；图标深浅按本页背景亮度取反色（`systemBarAppearance.statusBarIcons`，见 `references/system-ui-decision.md` §5），**不得固定亮色**；背景层从 0 绘制；内容不得再叠 R |
 | 1 | 0 | 安全区顶 | `Y − R` | 顶带不可复现：如实写 deviation 或 blocked，不得用背景层/纯色伪造 |
 | 0 | 0 | 安全区顶 | `Y` | 默认；不加假状态栏/dock |
 | 0 | 1 | 屏幕 0 | `R + Y` | 仅在用户明确要求全屏时；背景/系统栏按 requirement |
 
-- A 不是模型自选：D=1 且要求背景延伸/沉浸 → A=1；D=0 默认 A=0；D=1+A=0 只能 deviation/blocked。
-- 窗口级配置写在 `EntryAbility.onWindowStageCreate`：先 `setWindowLayoutFullScreen(true)`，再 `setWindowSystemBarProperties`（透明状态栏 + 与设计同侧的内容色）；保持 `loadContent('pages/Index')` 的路由值不变。
+- A 不是模型自选：D=1 默认 A=1（画板已经铺到系统栏）；D=0 默认 A=0，只有 `systemUiPreference.userOverrides.immersiveRequired === true`（用户亲自回答过）才能抬到 A=1；D=1+A=0 只能 deviation/blocked。
+- 窗口级配置写在 `EntryAbility.onWindowStageCreate`：先 `setWindowLayoutFullScreen(true)`，再 `setWindowSystemBarProperties`（透明状态栏 + 按本页背景亮度设置的 `statusBarContentColor`：浅底深图标、深底浅图标）；保持 `loadContent('pages/Index')` 的路由值不变。
 - 允许改宿主 `Index.ets` 的容器（保唯一 `@Entry`）让页面从屏幕原点布局；不得改默认展示页。
 - `expandSafeArea` 不移动子组件、只扩绘制；不得用它替代窗口全屏；只能用在背景层；若背景容器直接承载前景子组件，必须另加安全区消费层。
 - 若全屏后页面根仍从安全区起算，优先用 `ignoreLayoutSafeArea`（SDK 支持时）做布局；否则按 D=1+A=0 记 deviation，不得硬改。

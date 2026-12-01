@@ -430,8 +430,10 @@ Column() {
 
 ## 安全区规则
 
-- 背景层需要沉浸时，优先考虑 `expandSafeArea(...)`
-- 顶部/底部真实交互内容需要避让时，优先考虑 `safeAreaPadding(...)` 或明确 padding
+判定与执行统一见 `references/system-ui-decision.md`（§2 D 判定、§3 A 决策表 T1–T4），本文件不重复规则。落地提示三条：
+
+- `expandSafeArea` 只用于背景层扩展绘制；它不移动子组件，不能替代窗口沉浸
+- 前景层避让优先用 `safeAreaPadding(...)` 或统一入口的 padding，避让值运行时读取，禁止硬编码
 - 不要用假状态栏、假底部条去模拟系统安全区
 
 ## 资源规则

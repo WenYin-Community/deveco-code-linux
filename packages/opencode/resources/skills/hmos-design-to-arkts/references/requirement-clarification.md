@@ -36,7 +36,7 @@
   "systemUiPreference": {
     "drawStatusBar": false,
     "drawGestureBar": false,
-    "immersiveRequired": true,
+    "immersiveRequired": false,
     "userOverrides": {}
   },
   "startupPagePolicy": {
@@ -94,7 +94,7 @@
 | `systemUiPreference` | object | 见下 | 系统 UI 偏好 |
 | `systemUiPreference.drawStatusBar` | boolean | `false` | 是否绘制状态栏作为业务 UI |
 | `systemUiPreference.drawGestureBar` | boolean | `false` | 是否绘制手势条作为业务 UI |
-| `systemUiPreference.immersiveRequired` | boolean | `true` | 是否需要沉浸式 |
+| `systemUiPreference.immersiveRequired` | boolean | `false` | 是否需要沉浸式。**默认 `false`**：只有用户亲自回答才填 `true`，模型不得替用户推断；下游只有 `userOverrides.immersiveRequired === true` 才算"用户要求沉浸"（T4 的唯一凭据） |
 | `systemUiPreference.userOverrides` | object | `{}` | 用户指定的其它系统 UI 字段覆盖 |
 | `assetProvisionMode` | string | 按来源 | Pixso 默认为 `pixso-mcp-export`；Figma 固定为 `anchor-local-assets`；用户提供 Pixso资源时为 `developer-provided`。MasterGo 资源以其 input-contract 与资源 manifest 为准，不套用其他来源枚举；others-html 固定为 `html-bundled`（资源随设计源目录一起提供）；others-visual 无设计源资源目录，默认 `developer-provided`（素材按设计文档推导或复用工程现有资源）；蓝湖见下节（`lanhu-mcp-bundle`） |
 | `assetRootPath` | string | `""` | 开发者提供时的资源根目录 |

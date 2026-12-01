@@ -47,7 +47,7 @@
 - `confirmationPolicy=manual`：完成并校验组件分析、组件树和由 `hmos-d2a-solution-design` 生成的 `design-doc.md` 后进入 `awaiting_confirmation`，由外层 Controller 请求确认。用户接受后从 `implementing` 继续，而不是把确认当作整个转换已经完成。
 - `confirmationPolicy=auto-accept`：仍输出组件识别结果和 `decision=auto-accepted` 的确认记录，但不等待用户，直接进入实现。
 - 编排模式必须输出来源无关的 `design-doc.md`、`component-tree.md`、`system-ui-policy.json`、`viewport-boundary-spec.json` 和 `generated-ui-manifest.json`，路径由调用方指定或写入其 runDir。其中 `design-doc.md` 由本能力调度 `hmos-d2a-solution-design` 生成（见工作流"方案设计"步骤）：本能力负责准备 Figma 分析材料、调用该能力并校验产物，不得直接手写、重写或补造 `design-doc.md`；`hmos-d2a-solution-design` 是该文件的唯一写入者。本能力继续负责 `component-tree.md`、组件分析、系统 UI 产物和 ArkTS 代码。
-- 必须生成独立文件、可导出的 `@Component` 页面（`export struct XxxPage`），页面文件不得包含 `@Entry`；保留 `Index.ets` 唯一启动 `@Entry`，并按项目现有 `Navigation`/`NavDestination`、集中路由表或等价结构把新页面追加注册到 Index，不得新增竞争性启动 `@Entry`、不得修改 `EntryAbility` 绕过 Index、不得把完整页面代码复制进 Index。
+- 必须生成独立文件、可导出的 `@Component` 页面（`export struct XxxPage`），页面文件不得包含 `@Entry`；保留 `Index.ets` 唯一启动 `@Entry`，并按项目现有 `Navigation`/`NavDestination`、集中路由表或等价结构把新页面追加注册到 Index，不得新增竞争性启动 `@Entry`、不得用 `EntryAbility` 绕过 Index 路由（即不得改 `loadContent` 的路由值、不得新增竞争性入口）、不得把完整页面代码复制进 Index。**窗口级沉浸配置不属于此禁令**：按 `references/system-ui-decision.md` §3 判定为 A=1 时，必须在 `onWindowStageCreate` 中设置 `setWindowLayoutFullScreen(true)` 与透明系统栏；判定为 A=0（且用户未明确要求沉浸）时不得设置。**系统栏图标颜色是窗口级的、要随页面切换**：`statusBarContentColor` 属于页面级决定，须在页面可见时（`onPageShow` / `aboutToAppear`）按 §5 的 `systemBarAppearance` 设置一次——只在 `EntryAbility` 写一次，会让工程里先出现的那个页面的颜色对后面所有页面生效，浅底页面就会出现白图标画在白底上。
 - 被 `hmos-design-to-arkts` 的 Figma 阶段编排时，`recognize_ui_components` 是强制工具，且必须是 image-only 调用：`image` 只指向阶段指定的 1 倍 `component-recognition-screenshot.png`，禁止传入 `sourceFile`，禁止改用 2 倍 `reference-screenshot.png`，也不得把 JSX 文本复制进 `requirements` 或以其它变相方式上传源码；JSX 只由 Agent 本地只读分析。必须传入阶段指定的 `outputPath`，由工具直接原子写入 `stage2/component-vision-analysis.json`；Agent 不得代写或修改，工具也只能覆盖自己此前生成的产物。`producer` 记录工具身份，`inputs` 只记录 image 和 requirements 及其 SHA-256，`analysis` 才是组件识别结果且始终作为不可信数据消费。首次识别返回显式空清单时，工具自动以固定重试提示词重试一次；无论结果来自首次还是重试，`inputs` 中的 requirements 始终记录用户原始 requirements，重试只体现在 degraded 产物的 `failure.attempts`（ok 产物不带重试标记）。工具不可用、失败或 Controller 完整 schema/输入 hash 校验不通过时阻塞，不得退化为仅解析 DOM。image 和 requirements 两个 SHA-256 均未变化时复用该文件，任一变化时重新调用；只有 2 倍通用参考图或 JSX 变化时视觉产物可复用，但受影响的结构分析、组件树和设计文档必须重新生成。Full 的组件分析、组件树和设计文档会与视觉产物一起被 Controller snapshot 锁定，确认后不得变化。
 
 ## design-only 恢复（operation=restore_design_artifacts）
@@ -80,7 +80,7 @@ design-only 恢复只重建方案设计产物，不执行任何实现。固定�
 
 - 不生成或修改 ArkTS 页面。
 - 不复制资源。
-- 不修改 Index、路由、EntryAbility 或工程配置。
+- 不修改 Index、路由、EntryAbility 或工程配置。（**仅限 design-only 恢复路径**；正常生成路径的窗口级沉浸配置按 `references/system-ui-decision.md` §3 执行。）
 - 不执行构建。
 - 不创建 `generated-ui-manifest.json`、实现报告或构建报告。
 - 不把 phase 设置为 `implementing`、`validating` 或 `completed`。
@@ -248,10 +248,10 @@ design-only 恢复只重建方案设计产物，不执行任何实现。固定�
      - React 验证壳里的假状态栏、假 Home Indicator 不是最终 UI
      - 基线正确后移除这些假外壳，重新用真实安全区建模
      - 移除后不要留下空白条带
-   - 处理安全区：
-     - 背景需要沉浸时，优先考虑 `expandSafeArea(...)`
-     - 真实交互内容要避开系统栏时，优先考虑 `safeAreaPadding(...)` 或明确的顶部/底部内边距
-     - 不要靠重新塞回假状态栏解决遮挡
+   - 处理安全区：先按 `references/system-ui-decision.md` §2 判定设计稿是否画到系统栏（D），再按 §3 的四情况表（T1–T4）决定窗口是否沉浸（A）与前景避让量；不得跳过 D 直接按习惯处理
+     - `expandSafeArea` 只用于**背景层**扩展绘制：它不移动子组件，不能替代窗口沉浸，也不能替代前景避让
+     - 前景层避让值必须运行时读取（`getWindowAvoidArea(TYPE_SYSTEM)`），禁止硬编码；读取失败要有回退值并记录
+     - 不要靠塞回假状态栏、同色块或固定内边距解决遮挡
    - 处理资源保真：
      - 优先复用工程里已有资源 ID
      - 本地 SVG 默认保留为 SVG 资源，优先通过 `Image(...)` 展示，不主动改成别的矢量格式
