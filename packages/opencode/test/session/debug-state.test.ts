@@ -87,6 +87,7 @@ const mcp = Layer.succeed(
     getPrompt: () => Effect.succeed(undefined),
     readResource: () => Effect.succeed(undefined),
     startAuth: () => Effect.die("unexpected MCP auth in debug-state tests"),
+    authStart: () => Effect.die("unexpected MCP auth in debug-state tests"),
     authenticate: () => Effect.die("unexpected MCP auth in debug-state tests"),
     finishAuth: () => Effect.die("unexpected MCP auth in debug-state tests"),
     removeAuth: () => Effect.void,

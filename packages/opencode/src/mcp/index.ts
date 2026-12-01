@@ -203,6 +203,9 @@ export interface Interface {
   readonly startAuth: (
     mcpName: string,
   ) => Effect.Effect<{ authorizationUrl: string; oauthState: string }, NotFoundError>
+  readonly authStart: (
+    mcpName: string,
+  ) => Effect.Effect<{ authorizationUrl: string; oauthState: string }, NotFoundError>
   readonly authenticate: (mcpName: string) => Effect.Effect<Status, NotFoundError>
   readonly finishAuth: (mcpName: string, authorizationCode: string) => Effect.Effect<Status, NotFoundError>
   readonly removeAuth: (mcpName: string) => Effect.Effect<void>
@@ -1135,6 +1138,61 @@ export const layer = Layer.effect(
       )
     })
 
+    // Manual-flow entry for POST /mcp/:name/auth: startAuth plus the cleanups
+    // the raw result must not leak (PR #1784 review). startAuth itself serves
+    // the auto flow (authenticateInner), which owns its result — including the
+    // direct-connect client; the HTTP /auth response owns its own.
+    // - A removeAuth landing while startAuth is in flight has nothing
+    //   registered for cancelPending to reject yet — the generation bump is
+    //   the only record, so the flow aborts here instead of leaving the
+    //   cancelled flow's transport registration and oauthState behind.
+    // - The direct-connect branch (existing credentials satisfy the start —
+    //   they are shared per server name, so a just-finished flow or another
+    //   project's auth can do it) returns an empty authorizationUrl with an
+    //   unconsumed client: the client is closed (the plugin reruns
+    //   authenticate, whose own direct connect is the one that gets stored)
+    //   and the oauthState startAuth wrote for a flow that never needed one
+    //   is cleared.
+    // Both report authorizationUrl "" — the plugin treats that as "no new
+    // authorization needed"; a cancelled flow's result is already silent on
+    // its side.
+    //
+    // The whole start-with-cleanup unit serializes against the auto flow
+    // through the same per-authKey single-flight namespace: a different
+    // payload string WAITS for the in-flight entry and then runs its own work
+    // (see McpCoalesce.singleFlight) — only a same-payload duplicate would
+    // join. Without this, an authStart whose startAuth outlives its own
+    // removeAuth would land its transport registration and then its cleanup
+    // AFTER a restarted flow already wrote its oauthState and registered its
+    // transport — clobbering and then wiping the new flow's data, so its
+    // finishAuth dies with "No pending OAuth flow" (review finding). The
+    // payload is unique per call, so a restart after a cancel serializes
+    // behind the dying flow instead of joining it.
+    let authStartSeq = 0
+    const authStart = Effect.fn("MCP.authStart")(function* (mcpName: string) {
+      const authKey = yield* authCoalesceKey(mcpName)
+      const bridge = yield* EffectBridge.make()
+      return yield* Effect.tryPromise({
+        try: () => McpCoalesce.singleFlight(authKey, `authStart:${++authStartSeq}`, () => bridge.promise(authStartInner(mcpName))),
+        catch: (error) => (error instanceof NotFoundError ? error : new Error(String(error))),
+      }).pipe(
+        Effect.catch((error) => (error instanceof NotFoundError ? Effect.fail(error) : Effect.die(error))),
+      )
+    })
+
+    const authStartInner = Effect.fn("MCP.authStart")(function* (mcpName: string) {
+      const authKey = yield* authCoalesceKey(mcpName)
+      const generation = oauthGenerations.get(authKey) ?? 0
+      const result = yield* startAuth(mcpName)
+      const cancelled = (oauthGenerations.get(authKey) ?? 0) !== generation
+      if (result.authorizationUrl && !cancelled) return result
+      const client = "client" in result ? result.client : undefined
+      yield* Effect.tryPromise(() => client?.close() ?? Promise.resolve()).pipe(Effect.ignore)
+      yield* auth.clearOAuthState(mcpName)
+      if (cancelled) pendingOAuthTransports.delete(authKey)
+      return { authorizationUrl: "", oauthState: "" }
+    })
+
     const authenticate = Effect.fn("MCP.authenticate")(function* (mcpName: string) {
       // Single-flight per server name (design doc §10.3): a duplicate
       // authenticate while one is in flight joins the first result instead of
@@ -1386,6 +1444,7 @@ export const layer = Layer.effect(
       getPrompt,
       readResource,
       startAuth,
+      authStart,
       authenticate,
       finishAuth,
       removeAuth,

@@ -39,7 +39,12 @@ export const mcpHandlers = HttpApiBuilder.group(InstanceHttpApi, "mcp", (handler
         if (!(yield* mcp.supportsOAuth(ctx.params.name))) {
           return yield* new UnsupportedOAuthError({ error: `MCP server ${ctx.params.name} does not support OAuth` })
         }
-        return yield* mcp.startAuth(ctx.params.name)
+        // The guarded manual-flow entry, not the raw startAuth (which serves
+        // the auto flow's own bookkeeping): it aborts a flow cancelled
+        // mid-startAuth via the generation checkpoint and closes the
+        // unconsumed direct-connect client with its unused oauthState instead
+        // of leaking both through the /auth response (PR #1784 review).
+        return yield* mcp.authStart(ctx.params.name)
       }).pipe(
         Effect.catchTag("MCP.NotFoundError", (error) =>
           Effect.fail(new McpServerNotFoundError({ name: error.name, message: `MCP server not found: ${error.name}` })),

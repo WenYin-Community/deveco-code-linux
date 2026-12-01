@@ -42,8 +42,23 @@ function makeGate(): Gate {
 let startGate: Gate | undefined
 let finishGate: Gate | undefined
 
+// Direct-connect mode: when set, the transport's start() succeeds without
+// the OAuth dance — the startAuth direct-connect branch (existing
+// credentials satisfy the connect).
+let connectSucceeds = false
+
+// Clients closed by the flow-under-test's cleanup paths.
+const closedClients: object[] = []
+
 function armStartGate() {
   startGate = makeGate()
+}
+
+// Drop the gate after the parked flow captured it: later flows' start() sails
+// through, so the test can sequence "new flow fully settles, THEN the old
+// one returns" deterministically (review sequence).
+function disarmStartGate() {
+  startGate = undefined
 }
 
 function armFinishGate() {
@@ -63,6 +78,7 @@ void mock.module("@modelcontextprotocol/sdk/client/streamableHttp.js", () => ({
         gate.signal()
         await gate.released
       }
+      if (connectSucceeds) return
       // Simulate the SDK OAuth redirect dance, then the auth error
       if (this.authProvider?.redirectToAuthorization) {
         await this.authProvider.redirectToAuthorization(new URL("https://auth.example.com/authorize?client_id=test"))
@@ -96,6 +112,10 @@ void mock.module("@modelcontextprotocol/sdk/client/index.js", () => ({
       await transport.start()
     }
 
+    async close() {
+      closedClients.push(this)
+    }
+
     getServerCapabilities() {
       return { tools: {} }
     }
@@ -111,6 +131,8 @@ beforeEach(() => {
   openCalledWith = undefined
   startGate = undefined
   finishGate = undefined
+  connectSucceeds = false
+  closedClients.length = 0
 })
 
 // Import modules after mocking
@@ -239,6 +261,176 @@ mcpTest.instance(
           const finished = yield* mcp.finishAuth("manual-flow-server", "code")
           expect(finished.status).toBe("needs_auth")
           expect(McpOAuthCallback.isRunning()).toBe(false)
+        }),
+      )
+      return outcome
+    }),
+  { config: { mcp: {} } },
+)
+
+mcpTest.instance(
+  "removeAuth during the manual authStart aborts the flow without residue",
+  () =>
+    Effect.gen(function* () {
+      yield* withCallbackStop
+
+      const outcome = yield* MCP.Service.use((mcp) =>
+        Effect.gen(function* () {
+          yield* mcp.add("manual-cancel-server", {
+            type: "remote",
+            url: "https://example.com/mcp",
+            oauth: { callbackPort: 18016 },
+          })
+
+          // Park the manual start, then cancel mid-startAuth: removeAuth's
+          // generation bump is the only record — the parked start has not
+          // registered the flow's transport yet, so cancelPending has
+          // nothing to reject.
+          armStartGate()
+          const flow = yield* mcp.authStart("manual-cancel-server").pipe(Effect.forkChild)
+
+          yield* Effect.promise(() => startGate!.entered)
+          yield* mcp.removeAuth("manual-cancel-server")
+          startGate!.release()
+
+          const result = yield* awaitWithTimeout(
+            Fiber.join(flow),
+            "Timed out waiting for the cancelled manual authStart",
+            "5 seconds",
+          )
+          // The abort reports "no authorization needed", not the cancelled
+          // flow's URL — the plugin side is already silent for a cancelled
+          // flow, and its empty-URL path reruns the auto flow.
+          expect(result.authorizationUrl).toBe("")
+          expect(result.oauthState).toBe("")
+          // No residue: the cancelled flow's transport registration and
+          // oauthState are gone, so a late finishAuth is the graceful no-flow
+          // failure instead of picking up the stale flow.
+          const late = yield* mcp.finishAuth("manual-cancel-server", "code")
+          expect(late.status).toBe("failed")
+          expect(late).toHaveProperty("error", "No pending OAuth flow for MCP server: manual-cancel-server")
+          const state = yield* McpAuth.Service.use((a) => a.getOAuthState("manual-cancel-server")).pipe(
+            Effect.provide(McpAuth.defaultLayer),
+          )
+          expect(state).toBeUndefined()
+        }),
+      )
+      return outcome
+    }),
+  { config: { mcp: {} } },
+)
+
+mcpTest.instance(
+  "the manual authStart direct-connect branch closes its client and clears the oauthState",
+  () =>
+    Effect.gen(function* () {
+      yield* withCallbackStop
+
+      const outcome = yield* MCP.Service.use((mcp) =>
+        Effect.gen(function* () {
+          yield* mcp.add("manual-direct-server", {
+            type: "remote",
+            url: "https://example.com/mcp",
+            oauth: { callbackPort: 18017 },
+          })
+
+          // Existing credentials satisfy the start: the connect succeeds
+          // without the OAuth dance and startAuth returns the empty-URL
+          // direct-connect branch with an unconsumed client.
+          connectSucceeds = true
+          const result = yield* mcp.authStart("manual-direct-server")
+
+          expect(result.authorizationUrl).toBe("")
+          // The unconsumed direct-connect client was closed, not leaked
+          // through the HTTP response (the plugin reruns authenticate, whose
+          // own direct connect is the one that gets stored).
+          expect(closedClients).toHaveLength(1)
+          // The oauthState startAuth wrote for a flow that never needed one
+          // is cleared — asserted directly so removing the clear fails the
+          // test (review finding), not just the client close.
+          const state = yield* McpAuth.Service.use((a) => a.getOAuthState("manual-direct-server")).pipe(
+            Effect.provide(McpAuth.defaultLayer),
+          )
+          expect(state).toBeUndefined()
+        }),
+      )
+      return outcome
+    }),
+  { config: { mcp: {} } },
+)
+
+mcpTest.instance(
+  "a manual authStart restart after a cancel survives the late old start",
+  () =>
+    Effect.gen(function* () {
+      yield* withCallbackStop
+
+      const outcome = yield* MCP.Service.use((mcp) =>
+        Effect.gen(function* () {
+          yield* mcp.add("manual-race-server", {
+            type: "remote",
+            url: "https://example.com/mcp",
+            oauth: { callbackPort: 18018 },
+          })
+
+          // The old manual start parks inside its startAuth...
+          armStartGate()
+          const oldGate = startGate!
+          const oldFlow = yield* mcp.authStart("manual-race-server").pipe(Effect.forkChild)
+          yield* Effect.promise(() => oldGate.entered)
+          // The parked flow captured the gate; drop it so the restart below
+          // runs to completion instead of parking behind the same one.
+          disarmStartGate()
+
+          // ...the user cancels (removeAuth completes, the plugin may restart
+          // immediately) and DOES restart — the new manual start queues
+          // behind the still-parked old one through the shared single-flight
+          // serialization, so the old flow's late registration and cleanup
+          // cannot interleave after the new flow already settled.
+          yield* mcp.removeAuth("manual-race-server")
+          const newFlow = yield* mcp.authStart("manual-race-server").pipe(Effect.forkChild)
+
+          // Give the restart a beat to settle its own start: under the
+          // serialization it simply queues behind the old flow (which the
+          // release below then lets finish, cleanup included); without the
+          // serialization it completes — writing its oauthState and
+          // registering its transport — so the late old start's registration
+          // and cleanup land ON TOP of a settled new flow, exactly the review
+          // sequence.
+          yield* Effect.sleep("500 millis")
+
+          // The old start finally returns, landing its own registration and
+          // cleanup AFTER the restart — without the serialization it clobbered
+          // and then wiped the new flow's oauthState and transport (review
+          // finding).
+          oldGate.release()
+
+          const oldResult = yield* awaitWithTimeout(
+            Fiber.join(oldFlow),
+            "Timed out waiting for the old manual authStart",
+            "5 seconds",
+          )
+          expect(oldResult.authorizationUrl).toBe("")
+
+          // The restart ran only after the old flow fully settled: it owns a
+          // real flow with its own URL and stored state.
+          const newResult = yield* awaitWithTimeout(
+            Fiber.join(newFlow),
+            "Timed out waiting for the restarted manual authStart",
+            "5 seconds",
+          )
+          expect(newResult.authorizationUrl).toContain("auth.example.com")
+          const state = yield* McpAuth.Service.use((a) => a.getOAuthState("manual-race-server")).pipe(
+            Effect.provide(McpAuth.defaultLayer),
+          )
+          expect(state).toBe(newResult.oauthState)
+
+          // And its transport survived the old flow's late cleanup: a
+          // finishAuth reaches the exchange instead of "No pending OAuth
+          // flow" (the mock connect afterwards fails on its own terms —
+          // only the no-pending message is the residue signature).
+          const finished = yield* mcp.finishAuth("manual-race-server", "code")
+          expect("error" in finished ? String(finished.error) : "").not.toContain("No pending OAuth flow")
         }),
       )
       return outcome
