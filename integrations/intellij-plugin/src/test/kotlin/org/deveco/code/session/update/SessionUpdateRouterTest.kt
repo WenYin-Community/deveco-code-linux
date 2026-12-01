@@ -9,6 +9,9 @@ import com.agentclientprotocol.model.ToolCallId
 import com.agentclientprotocol.model.ToolCallStatus
 import com.agentclientprotocol.model.ToolKind
 import com.intellij.openapi.diagnostic.Logger
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import org.deveco.code.acp.AcpSessionUpdate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -184,6 +187,35 @@ internal class SessionUpdateRouterTest {
         assertEquals(listOf("live", "finish-thought", "agent:server"), fixture.events)
     }
 
+    @Test
+    fun `terminal error chunk renders the card and settles the turn`() {
+        val fixture = Fixture(prompting = true)
+        fixture.accept(errorUpdate("agent-1", "HTTP 500 after retries"))
+        fixture.drain()
+
+        assertEquals(listOf("live", "finish-thought", "agent:HTTP 500 after retries"), fixture.events)
+        assertEquals(listOf("HTTP 500 after retries"), fixture.terminalErrors)
+    }
+
+    @Test
+    fun `ordinary agent chunk keeps the turn running`() {
+        val fixture = Fixture(prompting = true)
+        fixture.accept(agentUpdate("agent-1", "working"))
+        fixture.drain()
+
+        assertTrue(fixture.terminalErrors.isEmpty())
+    }
+
+    @Test
+    fun `out-of-window error chunk does not settle the turn`() {
+        val fixture = Fixture()
+        fixture.accept(errorUpdate("agent-1", "late failure"))
+        fixture.drain()
+
+        assertTrue(fixture.terminalErrors.isEmpty())
+        assertEquals(1, fixture.outOfWindow)
+    }
+
     private class Fixture(
         var loading: Boolean = false,
         var prompting: Boolean = false,
@@ -191,6 +223,7 @@ internal class SessionUpdateRouterTest {
         var stopped: Boolean = false,
     ) {
         val events = mutableListOf<String>()
+        val terminalErrors = mutableListOf<String>()
         val routes = events
         val warnings = mutableListOf<String>()
         var outOfWindow = 0
@@ -213,6 +246,7 @@ internal class SessionUpdateRouterTest {
             onAgentMessage = {
                 events.add("agent:${(it.content as ContentBlock.Text).text}")
             },
+            onTerminalTurnError = { terminalErrors.add(it) },
             onUserMessage = {
                 events.add("user:${(it.content as ContentBlock.Text).text}")
             },
@@ -256,6 +290,17 @@ internal class SessionUpdateRouterTest {
     private fun agentUpdate(id: String, text: String) = SessionUpdate.AgentMessageChunk(
         content = ContentBlock.Text(text),
         messageId = MessageId(id),
+    )
+
+    private fun errorUpdate(id: String, text: String) = SessionUpdate.AgentMessageChunk(
+        content = ContentBlock.Text(text),
+        messageId = MessageId(id),
+        _meta = buildJsonObject {
+            putJsonObject("error") {
+                put("name", "APIError")
+                put("statusCode", 500)
+            }
+        },
     )
 
     private fun thoughtUpdate(id: String, text: String) = SessionUpdate.AgentThoughtChunk(

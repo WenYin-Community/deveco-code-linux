@@ -245,7 +245,7 @@ internal class SessionController(
         isDisposed = { disposed },
         reportFailure = { message, error -> log.error("$message, sessionId=$sessionId", error) },
     )
-    private val sessionContext by lazy {
+    private val sessionContext: SessionContext by lazy {
         SessionContext(
             chatSession = chatSession,
             project = project,
@@ -255,6 +255,8 @@ internal class SessionController(
             sessionUpdateQueue = sessionUpdateQueue,
             runOnUi = ::enqueueSessionUiUpdate,
             onPermissionToolCall = ::capturePermissionToolCall,
+            // Resolved lazily: the loader is created after this context.
+            onPromptSubmitting = { conversationLoader.advanceSnapshotEpoch() },
         )
     }
     /**
@@ -277,7 +279,8 @@ internal class SessionController(
      * connection, etc.); carries the human-readable message from the
      * structured `session.status` retry event. The composer shows a non-
      * blocking notice bar above the input while this is non-null.
-     * Cleared on idle transitions, prompt start/end, and session/update.
+     * Cleared on idle transitions, prompt start/end, and the first live update
+     * after the backend's scheduled retry attempt.
      */
     var retryNotice: String?
         get() = chatSession.status.retryNotice
@@ -706,6 +709,7 @@ internal class SessionController(
         finishThought = conversationStream::finishThought,
         resetAnonymousUserReplay = conversationLoader::resetAnonymousUserReplay,
         onAgentMessage = conversationStream::onAgentMessage,
+        onTerminalTurnError = promptTurn::failActiveTurn,
         onUserMessage = conversationLoader::handleUserMessage,
         onThought = conversationStream::onThought,
         onToolCall = toolCallProjection::apply,
@@ -758,9 +762,11 @@ internal class SessionController(
             ?.let(conversationThread::activity)
             ?.markActivity(System.currentTimeMillis())
         promptTurn.onLiveTurnEvent(isResponding = { responding })
-        // A live event means the backend resumed normal operation (queue
-        // resolved or 429 retry recovered), so stale notices no longer apply.
-        if (retryNotice != null) {
+        // Updates from the failed attempt can arrive after the retry status on
+        // the independent ACP stream. Keep the notice until the backend's
+        // advertised retry time; the first update after that is live output.
+        val next = chatSession.status.retryNextAt
+        if (retryNotice != null && next != null && System.currentTimeMillis() >= next) {
             retryNotice = null
         }
     }

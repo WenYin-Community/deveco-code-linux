@@ -25,6 +25,10 @@ internal class SessionStatus(initialStatusText: String) {
     var retryNotice by mutableStateOf<String?>(null)
         private set
 
+    @Volatile
+    var retryNextAt: Long? = null
+        private set
+
     fun loadStarted(statusText: String) {
         sessionLoading = true
         this.statusText = statusText
@@ -83,12 +87,14 @@ internal class SessionStatus(initialStatusText: String) {
         serverTurn = active
     }
 
-    fun retryNoticeChanged(value: String?) {
+    fun retryNoticeChanged(value: String?, next: Long? = null) {
         retryNotice = value
+        retryNextAt = next
     }
 
     fun clearRetryNotice() {
         retryNotice = null
+        retryNextAt = null
     }
 
     fun recoverySettled(readiness: Boolean) {
@@ -117,5 +123,6 @@ internal class SessionStatus(initialStatusText: String) {
 
     fun updateRetryNotice(value: String?) {
         retryNotice = value
+        if (value == null) retryNextAt = null
     }
 }

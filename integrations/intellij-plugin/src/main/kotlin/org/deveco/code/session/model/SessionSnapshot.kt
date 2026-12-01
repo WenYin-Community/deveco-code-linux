@@ -324,6 +324,10 @@ private fun renderAssistantSnapshot(
                             errorText,
                         )
 
+                        // A snapshot fetched mid-stream has no completedAt; keep the live streaming state.
+                        message.completedAt == null ->
+                            org.deveco.code.session.model.conversation.AssistantContentState.Streaming
+
                         else -> org.deveco.code.session.model.conversation.AssistantContentState.Completed
                     },
                 )
@@ -464,7 +468,7 @@ private fun renderToolPart(
     val callID = part.data.str("callID") ?: return null
     val toolName = part.data.str("tool").orEmpty()
     val state = part.data.obj("state") ?: return null
-    val status = when (state.str("status")) {
+    val incomingStatus = when (state.str("status")) {
         "pending" -> ToolCallStatus.PENDING
         "running" -> ToolCallStatus.IN_PROGRESS
         "completed" -> ToolCallStatus.COMPLETED
@@ -482,6 +486,13 @@ private fun renderToolPart(
     }
     val id = "tool-$callID"
     val previous = previousById[id]
+    // A stale snapshot can still report pending/running after the live stream
+    // finished the call; tool status only moves forward within one call.
+    val previousTool = previous as? ConversationItem.Assistant.ToolItem
+    if (previousTool != null && toolStatusRank(previousTool.native.status) > toolStatusRank(incomingStatus)) {
+        origins[previousTool.id] = sourceMessageId
+        return previousTool
+    }
     // Error/abort states drop the persisted title along with metadata; keep
     // whatever the live item already showed instead of regressing to the bare
     // tool name ("task") on the live-to-snapshot handover after a stop. Across
@@ -500,7 +511,7 @@ private fun renderToolPart(
         toolCallId = com.agentclientprotocol.model.ToolCallId(callID),
         title = title,
         kind = kind,
-        status = status,
+        status = incomingStatus,
         content = listOf(
             com.agentclientprotocol.model.ToolCallContent.Content(
                 com.agentclientprotocol.model.ContentBlock.Text(output),
@@ -532,6 +543,13 @@ private fun renderToolPart(
             backgroundMerged = (previous as? ConversationItem.Assistant.ToolItem)?.backgroundMerged == true,
         )
     }.also { origins[it.id] = sourceMessageId }
+}
+
+private fun toolStatusRank(status: ToolCallStatus?): Int = when (status) {
+    ToolCallStatus.PENDING -> 0
+    ToolCallStatus.IN_PROGRESS -> 1
+    ToolCallStatus.COMPLETED, ToolCallStatus.FAILED -> 2
+    null -> -1
 }
 
 private fun previousToolPath(tool: ToolItem): String? = AcpToolInputParser.readOutputPath(tool.rawOutput())

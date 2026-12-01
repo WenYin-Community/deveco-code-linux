@@ -49,12 +49,21 @@ internal class CanonicalResultHandler(
             sessionUpdateQueue.enqueue {
                 if (chatSession.conversation.activity(activityId) == null) return@enqueue
                 val result = canonicalActivityResult(canonicalMessage, acpFallback = fallback)
-                chatSession.conversation.applyCanonicalTurnResult(
+                val applied = chatSession.conversation.applyCanonicalTurnResult(
                     activityId = activityId,
                     result = result,
                     completedAt = canonicalMessage.completedAt,
                     serverMessageId = canonicalMessage.id,
                 )
+                // A terminal the transcript already showed rejected this read;
+                // publishing it would let listeners settle a turn the UI kept.
+                if (!applied) {
+                    log.debug(
+                        "Canonical result ignored: activity $activityId already settled, " +
+                            "result=$result, sessionId=${chatSession.id}",
+                    )
+                    return@enqueue
+                }
                 project.messageBus.publishTurnEvent(
                     TurnEvent.Settled(
                         sessionId = chatSession.id,

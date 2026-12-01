@@ -59,6 +59,7 @@ internal class ConversationLoader(
     @Volatile
     private var serverMessageCache: List<DevEcoHttpApi.SessionMessageTime> = emptyList()
     private val anonymousUserReplay = AnonymousUserReplay()
+    private val snapshotCoordinator = SnapshotRefreshCoordinator()
 
     fun loadSession() {
         loadFromBackend()
@@ -146,69 +147,144 @@ internal class ConversationLoader(
     fun onConversationCleared() {
         replay.markIncomplete()
         anonymousUserReplay.reset()
+        snapshotCoordinator.advanceEpoch()
+        snapshotCoordinator.forgetApplied()
     }
 
+    /** A prompt or load starts a new transcript lifecycle; older snapshots may no longer commit. */
+    fun advanceSnapshotEpoch() {
+        snapshotCoordinator.advanceEpoch()
+    }
+
+    /**
+     * HTTP is the authority for durable messages. ACP still drives live streaming, then this
+     * snapshot replaces all server-backed items at load/idle boundaries so a reopened session
+     * and a completed live turn project through the same error, tool and ordering rules.
+     *
+     * The pipeline is fetch (pooled) → capture UI state (EDT) → project/merge (pooled) →
+     * commit (EDT): hashing and rendering a full snapshot are O(session) and must not run on
+     * the EDT. [prefetched] reuses an already-fetched snapshot (the post-replay "load"
+     * reconciliation shares restoreReplayedMessageTimes' request) instead of fetching again.
+     */
     fun refreshSnapshot(reason: String, prefetched: List<DevEcoHttpApi.SessionMessageTime>? = null) {
-        val targetSession = context.sessionId
-        val wasDirty = chatSession.consumeSnapshotDirty()
+        val request = snapshotCoordinator.begin(context.sessionId)
+        if (request == null) {
+            log.debug("Coalescing session snapshot refresh ($reason): another refresh is in flight")
+            return
+        }
+        val dirtyToken = chatSession.snapshotDirtyToken()
         ApplicationManager.getApplication().executeOnPooledThread {
             val snapshot = prefetched
-                ?: runCatching { service.sessionMessages(targetSession) }
+                ?: runCatching { service.sessionMessages(request.sessionId) }
                     .onFailure { log.debug("Session snapshot refresh failed ($reason)", it) }
                     .getOrNull()
             if (snapshot.isNullOrEmpty()) {
-                if (wasDirty) chatSession.markSnapshotDirty()
+                finishSnapshot(request, reason)
                 return@executeOnPooledThread
             }
-            enqueueSessionUiUpdate {
-                if (isDisposed() || context.sessionId != targetSession) {
-                    if (wasDirty) chatSession.markSnapshotDirty()
-                    return@enqueueSessionUiUpdate
-                }
-                val previousItems = conversation.items().toList()
-                val previousOrigins = conversation.sourceOrigins()
-                ApplicationManager.getApplication().executeOnPooledThread {
-                    val plan = runCatching {
-                        planSessionSnapshot(
-                            snapshot = snapshot,
-                            previousItems = previousItems,
-                            originalTexts = replay.originalTexts,
-                            fileReferences = replay.fileReferences,
-                            attachments = replay.attachments,
-                            restoreTypedText = restoreSkillExpansion,
-                            previousOrigins = previousOrigins,
-                        )
-                    }.onFailure { log.warn("Session snapshot projection failed ($reason)", it) }
-                        .getOrNull()
-                    if (plan == null) {
-                        if (wasDirty) chatSession.markSnapshotDirty()
-                        return@executeOnPooledThread
-                    }
-                    enqueueSessionUiUpdate {
-                        if (isDisposed() || context.sessionId != targetSession) {
-                            if (wasDirty) chatSession.markSnapshotDirty()
-                            return@enqueueSessionUiUpdate
-                        }
-                        if (chatSession.prompting) {
-                            chatSession.markSnapshotDirty()
-                            return@enqueueSessionUiUpdate
-                        }
-                        conversation.writeTransaction {
-                            conversation.applySnapshot(plan.merged, plan.origins, snapshot)
-                            resetActiveStreamIds()
-                            applySnapshotUi(plan)
-                        }
-                        log.info(
-                            "Applied durable session snapshot ($reason): " +
-                                "messages=${snapshot.size}, sessionId=${context.sessionId}",
-                        )
-                    }
-                }
+            val signature = SnapshotRefreshCoordinator.Signature(
+                sessionId = request.sessionId,
+                messageCount = snapshot.size,
+                hash = snapshot.hashCode(),
+            )
+            if (snapshotCoordinator.isApplied(signature)) {
+                log.debug(
+                    "Skipping unchanged durable session snapshot ($reason): " +
+                        "messages=${snapshot.size}, sessionId=${request.sessionId}",
+                )
+                finishSnapshot(request, reason)
+                return@executeOnPooledThread
             }
+            enqueueSessionUiUpdate { captureSnapshot(request, reason, snapshot, signature, dirtyToken) }
         }
     }
 
+    private fun captureSnapshot(
+        request: SnapshotRefreshCoordinator.Request,
+        reason: String,
+        snapshot: List<DevEcoHttpApi.SessionMessageTime>,
+        signature: SnapshotRefreshCoordinator.Signature,
+        dirtyToken: Long,
+    ) {
+        if (snapshotCoordinator.isStale(request, context.sessionId, isDisposed())) {
+            finishSnapshot(request, reason)
+            return
+        }
+        // Only the mutable transcript is read on the EDT; projection runs pooled.
+        val previousItems = conversation.items().toList()
+        val previousOrigins = conversation.sourceOrigins()
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val plan = runCatching {
+                planSessionSnapshot(
+                    snapshot = snapshot,
+                    previousItems = previousItems,
+                    originalTexts = replay.originalTexts,
+                    fileReferences = replay.fileReferences,
+                    attachments = replay.attachments,
+                    restoreTypedText = restoreSkillExpansion,
+                    previousOrigins = previousOrigins,
+                )
+            }.onFailure { log.warn("Session snapshot projection failed ($reason)", it) }
+                .getOrNull()
+            if (plan == null) {
+                finishSnapshot(request, reason)
+                return@executeOnPooledThread
+            }
+            enqueueSessionUiUpdate { commitSnapshot(request, reason, snapshot, signature, dirtyToken, plan) }
+        }
+    }
+
+    private fun commitSnapshot(
+        request: SnapshotRefreshCoordinator.Request,
+        reason: String,
+        snapshot: List<DevEcoHttpApi.SessionMessageTime>,
+        signature: SnapshotRefreshCoordinator.Signature,
+        dirtyToken: Long,
+        plan: SnapshotPlan,
+    ) {
+        try {
+            if (snapshotCoordinator.isStale(request, context.sessionId, isDisposed())) return
+            if (snapshotCoordinator.isApplied(signature)) return
+            if (chatSession.prompting) {
+                chatSession.markSnapshotDirty()
+                return
+            }
+            val applied = conversation.writeTransaction {
+                if (!conversation.applySnapshot(plan.merged, plan.origins, snapshot)) return@writeTransaction false
+                resetActiveStreamIds()
+                applySnapshotUi(plan)
+                true
+            }
+            if (!applied) {
+                // The transcript refused the replace because a prompt was admitted
+                // between the check above and the commit.
+                chatSession.markSnapshotDirty()
+                return
+            }
+            snapshotCoordinator.markApplied(signature)
+            chatSession.clearSnapshotDirty(dirtyToken)
+            log.info(
+                "Applied durable session snapshot ($reason): " +
+                    "messages=${snapshot.size}, sessionId=${context.sessionId}",
+            )
+        } finally {
+            finishSnapshot(request, reason)
+        }
+    }
+
+    /** Every exit path releases the pipeline; a coalesced ask runs once, after this one. */
+    private fun finishSnapshot(request: SnapshotRefreshCoordinator.Request, reason: String) {
+        if (!snapshotCoordinator.finish(request)) return
+        refreshSnapshot("coalesced:$reason")
+    }
+
     private fun loadFromBackend() {
+        snapshotCoordinator.advanceEpoch()
+        snapshotCoordinator.forgetApplied()
+        // Everything this load applies is the transcript as of load start. A
+        // prompt admitted afterwards owns the transcript, and the queued load
+        // work must not reset or re-finish it.
+        val loadEpoch = snapshotCoordinator.currentEpoch()
         chatSession.status.loadStarted(MyMessageBundle.message("session.status.loading"))
         resetTurnState()
         val start = System.currentTimeMillis()
@@ -220,6 +296,7 @@ internal class ConversationLoader(
                 replay.reset(project, chatSession.id)
                 anonymousUserReplay.reset()
                 enqueueSessionUiUpdate {
+                    if (snapshotCoordinator.currentEpoch() != loadEpoch) return@enqueueSessionUiUpdate
                     conversation.restore(emptyList())
                     resetActiveMessage()
                 }
@@ -258,12 +335,19 @@ internal class ConversationLoader(
                         "loadRpc=${loadRpcAt - localReadsAt}ms sessionDiff=${diffAt - loadRpcAt}ms",
                 )
                 dispatchReadyCallbacks()
-                restoreReplayedMessageTimes(serverMessages)
-                enqueueSessionUiUpdate(::runReplaySafetyNet)
+                restoreReplayedMessageTimes(serverMessages, loadEpoch)
+                enqueueSessionUiUpdate {
+                    if (snapshotCoordinator.currentEpoch() == loadEpoch) runReplaySafetyNet()
+                }
                 enqueueSessionUiUpdate {
                     replay.clearRuntimeState()
                     if (!isNew) {
-                        refreshSnapshot("load", serverMessages)
+                        // A prompt started since the replay fetch means these rows predate
+                        // it; refetch instead of committing a pre-prompt transcript.
+                        refreshSnapshot(
+                            "load",
+                            serverMessages.takeIf { loadEpoch == snapshotCoordinator.currentEpoch() },
+                        )
                     }
                 }
                 ApplicationManager.getApplication().executeOnPooledThread {
@@ -299,9 +383,10 @@ internal class ConversationLoader(
         }
     }
 
-    private fun restoreReplayedMessageTimes(serverMessages: List<DevEcoHttpApi.SessionMessageTime>) {
+    private fun restoreReplayedMessageTimes(serverMessages: List<DevEcoHttpApi.SessionMessageTime>, loadEpoch: Long) {
         serverMessageCache = serverMessages
         enqueueSessionUiUpdate replayTimes@{
+            if (snapshotCoordinator.currentEpoch() != loadEpoch) return@replayTimes
             if (serverMessages.isEmpty()) {
                 conversation.writeTransaction {
                     conversation.applyReplayMetadata(emptyList())

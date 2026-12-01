@@ -35,6 +35,11 @@ internal class PromptTurn(
     @Volatile
     private var timeoutCompletion: ((String, String) -> Unit)? = null
 
+    // Completion of the turn whose prompt RPC is still open, so a terminal
+    // stream error settles through the same path instead of waiting for the RPC.
+    @Volatile
+    private var activeCompletion: ((ActivityResult) -> Boolean)? = null
+
     fun submit(draft: PromptDraft = chatSession.draft): Boolean = submit(draft, pending = null)
 
     fun submitPending(pending: PromptDraft, draft: PromptDraft = chatSession.draft): Boolean = submit(draft, pending)
@@ -74,6 +79,9 @@ internal class PromptTurn(
             ),
             createdAt = System.currentTimeMillis(),
         )
+        // A snapshot fetched before this turn describes the previous transcript.
+        // Invalidate it before the turn becomes active, not after.
+        context.onPromptSubmitting()
         val admission = chatSession.admitTurn(input, internalOnly) as? TurnAdmissionResult.Accepted ?: return false
         val admittedUser = conversation.message(input.id) as? ConversationItem.User ?: return false
         val anchor = when {
@@ -154,6 +162,25 @@ internal class PromptTurn(
         conversation.releaseStop()
     }
 
+    /**
+     * Settles the active turn from a terminal error the stream already rendered.
+     *
+     * The provider may hold the prompt RPC open while it retries, so waiting for
+     * the RPC's completion would leave the composer in "Generating" long after
+     * the error card appeared. The card is already in the transcript; this only
+     * closes the turn, and the late RPC result is ignored by the claim.
+     */
+    fun failActiveTurn(message: String): Boolean {
+        val complete = activeCompletion ?: return false
+        val settled = complete(ActivityResult.Failed(ActivityError(message = message)))
+        if (settled) {
+            log.info(
+                "Prompt turn settled from terminal stream error: sessionId=${sessionId()}",
+            )
+        }
+        return settled
+    }
+
     private fun dispatchAccepted(
         turnId: String,
         input: ConversationInput,
@@ -166,8 +193,9 @@ internal class PromptTurn(
     ) {
         val promptDispatched = AtomicBoolean(false)
         val completionClaimed = AtomicBoolean(false)
-        val onDone: (ActivityResult) -> Unit = { completion ->
+        val onDone: (ActivityResult) -> Boolean = { completion ->
             if (claimCompletion(conversation.isCurrentTurn(turnId), completionClaimed)) {
+                activeCompletion = null
                 timeoutCompletion = null
                 completeTurn(
                     turnId = turnId,
@@ -179,13 +207,17 @@ internal class PromptTurn(
                     onInterrupted = onInterrupted,
                     onCompleted = onCompleted,
                 )
+                true
+            } else {
+                false
             }
         }
-        timeoutCompletion = timeoutCompletionHandler(turnId, onDone)
+        activeCompletion = onDone
+        timeoutCompletion = timeoutCompletionHandler(turnId) { result -> onDone(result) }
         if (input.prompt.contextParts.isEmpty()) {
             promptDispatched.set(true)
             try {
-                service.prompt(sessionId(), input.prompt.text, onDone)
+                service.prompt(sessionId(), input.prompt.text) { result -> onDone(result) }
             } catch (error: Exception) {
                 onDone(promptActivityResult(error = error, stopReason = null))
             }
@@ -212,7 +244,7 @@ internal class PromptTurn(
                     )
                     return@runPooled
                 }
-                dispatchPrepared(turnId, blocks, promptDispatched, onDone)
+                dispatchPrepared(turnId, blocks, promptDispatched) { result -> onDone(result) }
             } catch (error: Exception) {
                 if (!promptDispatched.get()) discardPrepared()
                 onDone(promptActivityResult(error = error, stopReason = null))
@@ -303,22 +335,24 @@ internal class PromptTurn(
                 }
             } else {
                 if (direct) onCompleted()
-                if (turnInterrupted) {
-                    if (!conversation.terminalErrorHandled) {
+                // A terminal stream error already wrote the failure card; only
+                // settle the turn here so the card is not appended twice.
+                if (!conversation.terminalErrorHandled) {
+                    if (turnInterrupted) {
                         conversation.markLastAgentInterrupted(effectiveTurnStart)
                         onInterrupted()
-                    }
-                } else {
-                    val completed = conversation.completeLastAgentMessage(
-                        durationMs = duration ?: 0,
-                        appendPlaceholder = !promptError,
-                    )
-                    if (!completed && promptError) {
-                        conversation.markLastAgentWithError(
-                            failureMessage ?: MyMessageBundle.message("session.error.failed"),
-                            appendPlaceholder = true,
-                            preserveInterrupted = true,
+                    } else {
+                        val completed = conversation.completeLastAgentMessage(
+                            durationMs = duration ?: 0,
+                            appendPlaceholder = !promptError,
                         )
+                        if (!completed && promptError) {
+                            conversation.markLastAgentWithError(
+                                failureMessage ?: MyMessageBundle.message("session.error.failed"),
+                                appendPlaceholder = true,
+                                preserveInterrupted = true,
+                            )
+                        }
                     }
                 }
             }

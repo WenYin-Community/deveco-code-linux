@@ -26,6 +26,8 @@ internal class SessionContext(
     val sessionUpdateQueue: SessionUpdateQueue,
     private val runOnUi: (() -> Unit) -> Unit,
     private val onPermissionToolCall: (RequestPermissionRequest) -> Unit,
+    /** Runs before a prompt becomes the active turn, so older snapshots can no longer commit. */
+    val onPromptSubmitting: () -> Unit = {},
 ) : UserDataHolderBase(),
     SessionInteractionHost {
     override val log: Logger = Logger.getInstance(SessionContext::class.java)

@@ -34,7 +34,7 @@ internal class RetryNoticeListener(
                 runEdt {
                     if (!chatSession.conversation.isPrompting) return@runEdt
                     when (status.type) {
-                        "retry" -> chatSession.status.retryNoticeChanged(localize(status.message))
+                        "retry" -> chatSession.status.retryNoticeChanged(localize(status.message), status.next)
                         "busy" -> Unit
                         else -> chatSession.status.clearRetryNotice()
                     }

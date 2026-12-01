@@ -69,6 +69,44 @@ internal class SessionSnapshotTest {
     }
 
     @Test
+    fun `mid-stream assistant snapshot stays streaming`() {
+        val rendered = renderSessionSnapshot(
+            listOf(
+                user("u1", 10),
+                assistant(
+                    id = "a1",
+                    parentID = "u1",
+                    created = 20,
+                    completed = null,
+                    parts = listOf(text("p1", "a1", "still streaming")),
+                ),
+            ),
+        )
+
+        val agent = rendered.filterIsInstance<ConversationItem.Assistant.Text>().single()
+        assertEquals(AssistantContentState.Streaming, agent.state)
+        assertEquals(0L, agent.completedAt)
+        println("EVIDENCE PR1811-V2-SNAP-04 state=${agent.state} completedAt=${agent.completedAt}")
+    }
+
+    @Test
+    fun `a stale snapshot cannot regress a finished tool call`() {
+        val completed = planSessionSnapshot(toolSnapshot("completed"), previousItems = emptyList())
+        val stale = planSessionSnapshot(toolSnapshot("pending"), previousItems = completed.merged)
+
+        val afterCompleted = completed.merged.filterIsInstance<ToolItem>().single()
+        val afterStale = stale.merged.filterIsInstance<ToolItem>().single()
+
+        assertEquals(ToolCallStatus.COMPLETED, afterCompleted.native.status)
+        assertEquals(
+            "a late pending snapshot must not reopen a finished call",
+            ToolCallStatus.COMPLETED,
+            afterStale.native.status,
+        )
+        println("EVIDENCE PR1811-V2-SNAP-15 status=${afterStale.native.status}")
+    }
+
+    @Test
     fun `assistant message is ordered by parent rather than delayed creation time`() {
         val rendered = renderSessionSnapshot(
             listOf(
@@ -522,7 +560,7 @@ internal class SessionSnapshotTest {
         id: String,
         parentID: String,
         created: Long,
-        completed: Long,
+        completed: Long?,
         errorName: String? = null,
         errorMessage: String? = null,
         parts: List<DevEcoHttpApi.SessionPart> = emptyList(),
@@ -584,5 +622,32 @@ internal class SessionSnapshotTest {
             put("type", "debug-state")
             put("state", "status")
         },
+    )
+
+    private fun toolSnapshot(status: String): List<DevEcoHttpApi.SessionMessageTime> = listOf(
+        user("u1", 10),
+        DevEcoHttpApi.SessionMessageTime(
+            id = "a1",
+            role = "assistant",
+            createdAt = 11,
+            completedAt = 12,
+            parentID = "u1",
+            parts = listOf(
+                DevEcoHttpApi.SessionPart(
+                    id = "tool-part",
+                    messageID = "a1",
+                    type = "tool",
+                    data = buildJsonObject {
+                        put("type", "tool")
+                        put("callID", "call-1")
+                        put("tool", "read")
+                        putJsonObject("state") {
+                            put("status", status)
+                            put("title", "Read Main.ets")
+                        }
+                    },
+                ),
+            ),
+        ),
     )
 }

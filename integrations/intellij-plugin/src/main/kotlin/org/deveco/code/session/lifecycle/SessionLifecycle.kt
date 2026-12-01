@@ -6,6 +6,7 @@ import com.intellij.util.messages.Topic
 import org.deveco.code.session.SessionContext
 import org.deveco.code.session.model.SessionLifecycleState
 import org.deveco.code.session.model.SessionPhase
+import org.deveco.code.session.model.claimIdleCallback
 import org.deveco.code.session.model.conversation.TOOL_BUS_TOPIC
 import org.deveco.code.session.model.conversation.ToolBusEvent
 import org.deveco.code.session.model.conversation.ToolBusListener
@@ -155,7 +156,14 @@ internal class SessionLifecycle(
 
     /** 接收当前会话普通 turn 已完成的通知，并在 headless 状态下执行延迟的空闲回调。 */
     fun onTurnSettled() {
-        lifecycle.onIdle?.invoke()
+        var callback: (() -> Unit)? = null
+        updateState { state ->
+            val claim = state.claimIdleCallback()
+            callback = claim.callback
+            claim.state
+        }
+        // Run outside the lifecycle lock: the callback may dispose this controller.
+        callback?.invoke()
     }
 
     /** 接收会话加载结果，将运行阶段切换为就绪或失败；销毁后的结果会被忽略。 */
@@ -187,7 +195,7 @@ internal class SessionLifecycle(
     /** 最终销毁会话生命周期：广播销毁事件并断开本对象的订阅。 */
     fun dispose() {
         val disposed = updateState {
-            if (it.isDisposed) it else it.copy(phase = SessionPhase.DISPOSED)
+            if (it.isDisposed) it else it.copy(phase = SessionPhase.DISPOSED, onIdle = null)
         } ?: return
         publish(
             Event.Disposed(

@@ -38,6 +38,7 @@ import org.deveco.code.session.replay.borrowedUserCreatedAt
 import org.deveco.code.session.replay.canonicalActivityResult
 import org.deveco.code.session.replay.lastCompleteAgentToMove
 import org.deveco.code.session.replay.latestAssistantMessage
+import org.deveco.code.session.replay.mayBeRefinedBy
 import org.deveco.code.session.replay.parentIdsByLocalItem
 import org.deveco.code.session.replay.terminalAssistantMessage
 import org.deveco.code.session.replay.visibleServerUserMessages
@@ -345,30 +346,32 @@ internal class ConversationThread(
         ready: Boolean,
         memoryLimitReached: Boolean,
         internalOnly: Boolean = false,
-    ): TurnAdmissionResult = inTransaction {
-        if (!ready) {
-            return@inTransaction TurnAdmissionResult.Rejected(TurnRejectionReason.SESSION_NOT_READY)
-        }
-        if (memoryLimitReached) {
-            return@inTransaction TurnAdmissionResult.Rejected(TurnRejectionReason.CONTEXT_LIMIT_REACHED)
-        }
-        if (activeTurnId != null) {
-            return@inTransaction TurnAdmissionResult.Rejected(TurnRejectionReason.TURN_IN_PROGRESS)
-        }
+    ): TurnAdmissionResult = synchronized(turnAdmissionLock) {
+        inTransaction {
+            if (!ready) {
+                return@inTransaction TurnAdmissionResult.Rejected(TurnRejectionReason.SESSION_NOT_READY)
+            }
+            if (memoryLimitReached) {
+                return@inTransaction TurnAdmissionResult.Rejected(TurnRejectionReason.CONTEXT_LIMIT_REACHED)
+            }
+            if (activeTurnId != null) {
+                return@inTransaction TurnAdmissionResult.Rejected(TurnRejectionReason.TURN_IN_PROGRESS)
+            }
 
-        finishThought()
-        appendInternal(ConversationItem.user(input, internalOnly), forceNewActivity = true)
-        val activityId = activeActivityId ?: error("Admitted turn has no activity")
-        activeTurnId = activityId
-        sendTick++
-        lastTurnId = activityId
-        stopRequested = false
-        isStopped = false
-        terminalErrorHandled = false
-        TurnAdmissionResult.Accepted(
-            activityId = activityId,
-            visibleUserTurnOrdinal = visibleUserTurnOrdinal(activityId),
-        )
+            finishThought()
+            appendInternal(ConversationItem.user(input, internalOnly), forceNewActivity = true)
+            val activityId = activeActivityId ?: error("Admitted turn has no activity")
+            activeTurnId = activityId
+            sendTick++
+            lastTurnId = activityId
+            stopRequested = false
+            isStopped = false
+            terminalErrorHandled = false
+            TurnAdmissionResult.Accepted(
+                activityId = activityId,
+                visibleUserTurnOrdinal = visibleUserTurnOrdinal(activityId),
+            )
+        }
     }
 
     fun beginTurn(activityId: String) {
@@ -418,13 +421,15 @@ internal class ConversationThread(
         result: ActivityResult,
         stopped: Boolean,
         completedAt: Long = System.currentTimeMillis(),
-    ): Boolean = inTransaction {
-        if (!isCurrentTurn(activityId)) return@inTransaction false
-        activity(activityId)?.finish(result, completedAt)
-        activeTurnId = null
-        stopRequested = false
-        isStopped = stopped
-        true
+    ): Boolean = synchronized(turnAdmissionLock) {
+        inTransaction {
+            if (!isCurrentTurn(activityId)) return@inTransaction false
+            activity(activityId)?.finish(result, completedAt)
+            activeTurnId = null
+            stopRequested = false
+            isStopped = stopped
+            true
+        }
     }
 
     fun resetTurnState() {
@@ -658,13 +663,8 @@ internal class ConversationThread(
                 }
                 return@inTransaction true
             }
-            activeActivityId?.let { activityId ->
-                finishActivity(
-                    activityId,
-                    ActivityResult.Failed(ActivityError(message = errorText)),
-                    completedAt = System.currentTimeMillis(),
-                )
-            }
+            // Settling the turn finishes its activity; finishing it here would
+            // leave activeTurnId pointing at a terminal activity.
             false
         }
     }
@@ -730,9 +730,16 @@ internal class ConversationThread(
         result: ActivityResult,
         completedAt: Long?,
         serverMessageId: String? = null,
+        allowTerminalChange: Boolean = false,
     ): Boolean = inTransaction {
         if (result is ActivityResult.Unknown || result is ActivityResult.Running) return@inTransaction false
         val activity = activities.firstOrNull { it.id == activityId } ?: return@inTransaction false
+        // A late canonical read must not rewrite a terminal the transcript
+        // already showed; only a full durable rebuild may replace it.
+        val shown = (activity.state as? ActivityState.Finished)?.result
+        if (!allowTerminalChange && shown != null && !shown.mayBeRefinedBy(result)) {
+            return@inTransaction false
+        }
         val agent = serverMessageId
             ?.let { id -> activity.items.firstOrNull { it is ConversationItem.Assistant.Text && it.id == id } }
             .let { it as? ConversationItem.Assistant.Text }
@@ -917,6 +924,7 @@ internal class ConversationThread(
                     result = result,
                     completedAt = serverMessage?.completedAt,
                     serverMessageId = serverMessage?.id,
+                    allowTerminalChange = true,
                 )
             }
         }
@@ -1006,6 +1014,7 @@ internal class ConversationThread(
     ) {
         val restored = groupActivities(messages)
         val restoredIds = messages.mapTo(mutableSetOf()) { it.id }
+        val restoredActivityIds = restored.mapTo(mutableSetOf()) { it.id }
         val nextOrigins = (origins ?: itemOrigins).filterKeys { it in restoredIds }
         inTransaction {
             activities.clear()
@@ -1013,9 +1022,16 @@ internal class ConversationThread(
             itemOrigins.clear()
             itemOrigins.putAll(nextOrigins)
             rebuildIndexes()
-            activeActivityId = restored.lastOrNull()?.id
-            activeTurnId = null
-            lastTurnId = null
+            // A snapshot may land while a turn streams. Dropping the id here would
+            // orphan that turn: its ACP completion settles by id and would be
+            // rejected, leaving the composer stuck in "responding". Keep the live
+            // turn when the rebuild still contains its activity.
+            val keepTurn = activeTurnId in restoredActivityIds
+            activeActivityId = if (keepTurn) activeTurnId else restored.lastOrNull()?.id
+            if (!keepTurn) {
+                activeTurnId = null
+                lastTurnId = null
+            }
             stopRequested = false
             isStopped = false
             if (clearMetadata) {
@@ -1032,13 +1048,19 @@ internal class ConversationThread(
         origins: Map<String, String> = emptyMap(),
         replayMessages: List<DevEcoHttpApi.SessionMessageTime> = emptyList(),
         finalize: Boolean = !isPrompting,
-    ) = inTransaction {
-        val itemIds = messages.mapTo(mutableSetOf()) { it.id }
-        val existingOrigins = itemOrigins.filterKeys { id -> id in itemIds && id !in origins }
-        restore(messages, origins = origins + existingOrigins)
-        if (finalize && replayMessages.isNotEmpty()) {
-            applyReplayMetadata(replayMessages)
-            finishReplay(replayMessages)
+    ): Boolean = synchronized(turnAdmissionLock) {
+        inTransaction {
+            // A prompt may be admitted on another thread while this snapshot was
+            // in flight; that turn owns the transcript and must not be replaced.
+            if (isPrompting) return@inTransaction false
+            val itemIds = messages.mapTo(mutableSetOf()) { it.id }
+            val existingOrigins = itemOrigins.filterKeys { id -> id in itemIds && id !in origins }
+            restore(messages, origins = origins + existingOrigins)
+            if (finalize && replayMessages.isNotEmpty()) {
+                applyReplayMetadata(replayMessages)
+                finishReplay(replayMessages)
+            }
+            true
         }
     }
 
@@ -1135,6 +1157,11 @@ internal class ConversationThread(
     }
 
     private val transactionDepth = ThreadLocal.withInitial { 0 }
+
+    // Prompt admission and durable-snapshot application both own the active-turn
+    // pointer and the transcript. Serializing them keeps a snapshot committed from
+    // another thread from orphaning a turn admitted concurrently with it.
+    private val turnAdmissionLock = Any()
 
     /**
      * All writes from one logical update share a single mutable snapshot. Nested

@@ -20,6 +20,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.put
 import org.deveco.code.acp.DevEcoHttpApi
+import org.deveco.code.session.model.planSessionSnapshot
 import org.deveco.code.session.model.interaction.InteractionState
 import org.deveco.code.session.model.interaction.PermissionInteraction
 import org.deveco.code.session.model.interaction.QuestionInteraction
@@ -985,6 +986,148 @@ internal class ConversationThreadTest {
         assertEquals(1, second.visibleUserTurnOrdinal)
         assertFalse(thread.isCurrentTurn(first.activityId))
         assertTrue(thread.isCurrentTurn(second.activityId))
+    }
+
+    @Test
+    fun `a late canonical completion cannot revive a cancelled turn`() {
+        val thread = ConversationThread("session-1")
+        val admitted = thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "stop me", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        ) as TurnAdmissionResult.Accepted
+        thread.append(agent("AGENT-1", "partial", AssistantContentState.Interrupted()))
+        assertTrue(
+            thread.settleTurn(admitted.activityId, ActivityResult.Cancelled(), stopped = true),
+        )
+
+        val applied = thread.applyCanonicalTurnResult(
+            activityId = admitted.activityId,
+            result = ActivityResult.Completed,
+            completedAt = 9,
+        )
+
+        assertFalse("canonical must not revive a cancelled turn", applied)
+        val activity = requireNotNull(thread.activity(admitted.activityId))
+        assertEquals(ActivityState.Finished(ActivityResult.Cancelled()), activity.state)
+        val item = thread.items().single { it.id == "AGENT-1" } as ConversationItem.Assistant.Text
+        assertTrue(item.interrupted)
+    }
+
+    @Test
+    fun `a late canonical failure cannot overwrite a completed turn`() {
+        val thread = ConversationThread("session-1")
+        val admitted = thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        ) as TurnAdmissionResult.Accepted
+        thread.append(agent("AGENT-1", "answer"))
+        assertTrue(
+            thread.settleTurn(admitted.activityId, ActivityResult.Completed, stopped = false),
+        )
+
+        val applied = thread.applyCanonicalTurnResult(
+            activityId = admitted.activityId,
+            result = ActivityResult.Failed(ActivityError(name = "APIError")),
+            completedAt = 9,
+        )
+
+        assertFalse("a delivered reply must not become a late error", applied)
+        val activity = requireNotNull(thread.activity(admitted.activityId))
+        assertEquals(ActivityState.Finished(ActivityResult.Completed), activity.state)
+        val item = thread.items().single { it.id == "AGENT-1" } as ConversationItem.Assistant.Text
+        assertEquals(AssistantContentState.Completed, item.state)
+    }
+
+    @Test
+    fun `a durable rebuild may replace the terminal the transcript showed`() {
+        val thread = ConversationThread("session-1")
+        val admitted = thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        ) as TurnAdmissionResult.Accepted
+        thread.append(agent("AGENT-1", "answer"))
+        thread.settleTurn(admitted.activityId, ActivityResult.Cancelled(), stopped = true)
+
+        val applied = thread.applyCanonicalTurnResult(
+            activityId = admitted.activityId,
+            result = ActivityResult.Completed,
+            completedAt = 9,
+            allowTerminalChange = true,
+        )
+
+        assertTrue(applied)
+        val activity = requireNotNull(thread.activity(admitted.activityId))
+        assertEquals(ActivityState.Finished(ActivityResult.Completed), activity.state)
+    }
+
+    @Test
+    fun `a snapshot fetched before a prompt cannot replace the live turn`() {
+        val thread = ConversationThread("session-1")
+        val previous = listOf<ConversationItem>()
+        val plan = planSessionSnapshot(
+            snapshot = listOf(serverUser("server-old", created = 1)),
+            previousItems = previous,
+        )
+        val admitted = thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        ) as TurnAdmissionResult.Accepted
+        thread.append(agent("AGENT-1", "partial", AssistantContentState.Streaming))
+
+        // The load snapshot lands after the prompt started; it predates the turn.
+        val applied = thread.applySnapshot(
+            messages = plan.merged,
+            origins = plan.origins,
+            finalize = false,
+        )
+
+        assertFalse("a pre-prompt snapshot must not replace the live turn", applied)
+        assertTrue("a snapshot must not orphan the active turn", thread.isCurrentTurn(admitted.activityId))
+        assertEquals(admitted.activityId, thread.activeActivityId)
+        val streaming = thread.items().single { it.id == "AGENT-1" } as ConversationItem.Assistant.Text
+        assertTrue(streaming.state is AssistantContentState.Streaming)
+        assertTrue(
+            thread.settleTurn(admitted.activityId, ActivityResult.Completed, stopped = false),
+        )
+        assertFalse(thread.isPrompting)
+
+        // Once the turn settles the same reconciliation is allowed through.
+        assertTrue(thread.applySnapshot(messages = plan.merged, origins = plan.origins, finalize = false))
+    }
+
+    @Test
+    fun `a direct restore keeps the active turn when its activity survives`() {
+        val thread = ConversationThread("session-1")
+        val admitted = thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        ) as TurnAdmissionResult.Accepted
+        thread.append(agent("AGENT-1", "partial", AssistantContentState.Streaming))
+
+        thread.restore(thread.items())
+
+        assertTrue(thread.isCurrentTurn(admitted.activityId))
+        assertEquals(admitted.activityId, thread.activeActivityId)
+        assertTrue(thread.settleTurn(admitted.activityId, ActivityResult.Completed, stopped = false))
+    }
+
+    @Test
+    fun `a direct restore clears a turn the rebuild dropped`() {
+        val thread = ConversationThread("session-1")
+        thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        )
+
+        thread.restore(emptyList())
+
+        assertFalse(thread.isPrompting)
     }
 
     @Test

@@ -16,7 +16,7 @@ import org.deveco.code.session.model.view.ConversationView
 import org.deveco.code.session.status.SessionStatus
 import org.deveco.code.session.tool.TodoDockItem
 import org.deveco.code.session.usage.TurnTiming
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /** Complete state for one IDE chat session. */
 @Stable
@@ -51,17 +51,25 @@ internal class ChatSession(
     var todoDockItems by mutableStateOf<List<TodoDockItem>>(emptyList())
         internal set
 
-    // Refresh bookkeeping, not duplicate conversation state: set when a full durable
+    // Refresh bookkeeping, not duplicate conversation state: bumped when a full durable
     // snapshot must be re-applied (recovery, subtask/compact/debug, or a skipped commit).
-    private val snapshotDirtyFlag = AtomicBoolean(false)
-    val snapshotDirty: Boolean get() = snapshotDirtyFlag.get()
+    // A version, not a flag: a refresh confirms only the version it started from, so a
+    // mark raised while it was fetching keeps the session dirty for the next refresh.
+    private val snapshotDirtyVersion = AtomicLong(0L)
+    val snapshotDirty: Boolean get() = snapshotDirtyVersion.get() != 0L
 
     fun markSnapshotDirty() {
-        snapshotDirtyFlag.set(true)
+        snapshotDirtyVersion.incrementAndGet()
     }
 
-    /** Atomically reads and clears the dirty flag so a concurrent mark is not lost. */
-    fun consumeSnapshotDirty(): Boolean = snapshotDirtyFlag.getAndSet(false)
+    /** The dirty version a snapshot refresh must confirm after it commits, 0 when clean. */
+    fun snapshotDirtyToken(): Long = snapshotDirtyVersion.get()
+
+    /** Clears dirty only when no newer mark landed since [token] was read. */
+    fun clearSnapshotDirty(token: Long) {
+        if (token == 0L) return
+        snapshotDirtyVersion.compareAndSet(token, 0L)
+    }
 
     fun admitTurn(input: ConversationInput, internalOnly: Boolean = false): TurnAdmissionResult =
         conversation.admitTurn(
