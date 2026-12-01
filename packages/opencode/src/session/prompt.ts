@@ -142,6 +142,7 @@ export const layer = Layer.effect(
         cancel: (sessionID: SessionID) => cancel(sessionID),
         resolvePromptParts: (template: string) => resolvePromptParts(template),
         prompt: (input: PromptInput) => prompt(input).pipe(Effect.catch(Effect.die)),
+        startLoop: (input: LoopStartInput) => startLoop(input).pipe(Effect.catch(Effect.die)),
         deliverBackground: (input: TaskBackgroundDelivery) => deliverBackground(input),
       } satisfies TaskPromptOps
     })
@@ -1251,6 +1252,37 @@ export const layer = Layer.effect(
       return yield* promptImpl(routed.input)
     })
 
+    // Starts a goal loop session run by `input.prompt.agent`. The admitted prompt is
+    // bound before the first turn: usage accounting and update_goal ownership both
+    // start from it.
+    const startLoop = Effect.fn("SessionPrompt.startLoop")(function* (input: LoopStartInput) {
+      const sessionID = input.prompt.sessionID
+      // A subagent loop spends its owner's budget; charge it however the loop ends.
+      const run = loop({ sessionID }).pipe(Effect.ensuring(goals.charge(sessionID)))
+
+      const unfinished = input.resume ? yield* goals.get(sessionID) : null
+      if (unfinished && unfinished.status !== "complete" && unfinished.agent === input.prompt.agent) {
+        // A process that died mid-loop leaves the goal marked active with nothing running.
+        if (unfinished.status === "active") yield* goals.pause(sessionID, "interrupted")
+        const resumed = yield* goals.resume(sessionID, {
+          admitPrompt: () =>
+            promptImpl({ ...input.prompt, noReply: true }).pipe(Effect.map((message) => message.info.id)),
+        })
+        if (resumed?.status === "active") return yield* run
+      }
+
+      const started = yield* goals.start(sessionID, input.objective, input.tokenBudget, {
+        agent: input.prompt.agent,
+        command: input.command,
+        owner: input.owner,
+      })
+      const message = yield* promptImpl({ ...input.prompt, noReply: true }).pipe(
+        Effect.onError(() => goals.pause(sessionID, "failed to start goal execution").pipe(Effect.ignore)),
+      )
+      yield* goals.bindPrompt({ sessionID, createdAt: started.goal.createdAt, messageID: message.info.id })
+      return yield* run
+    })
+
     const lastAssistant = Effect.fnUntraced(function* (sessionID: SessionID) {
       const match = yield* sessions.findMessage(sessionID, (m) => m.info.role !== "user").pipe(Effect.orDie)
       if (Option.isSome(match)) return match.value
@@ -1550,10 +1582,22 @@ export const layer = Layer.effect(
               ),
             ),
         ),
+        // An interrupted loop must not stay active: a later prompt (or a resumed
+        // task_id for a subagent loop) would otherwise silently keep continuing it.
+        // A goal the caller already paused keeps the caller's reason.
         Effect.onError((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.void
-            : goals.pause(input.sessionID, "goal execution failed unexpectedly").pipe(Effect.ignore),
+          goals.get(input.sessionID).pipe(
+            Effect.flatMap((goal) =>
+              goal?.status === "active"
+                ? goals.pause(
+                    input.sessionID,
+                    Cause.hasInterruptsOnly(cause) ? "interrupted" : "goal execution failed unexpectedly",
+                  )
+                : Effect.void,
+            ),
+            Effect.ignore,
+            Effect.uninterruptible,
+          ),
         ),
       )
       return yield* state.ensureRunning(input.sessionID, lastAssistant(input.sessionID), work)
@@ -1669,6 +1713,14 @@ export const layer = Layer.effect(
           : yield* currentModel(input.sessionID)
         : taskModel
 
+      // A loop command starts a goal loop session whose objective is the command arguments.
+      const loopObjective = cmd.loop && !isSubtask && !isDebugCommand ? input.arguments.trim() : undefined
+      if (loopObjective === "") {
+        const error = new NamedError.Unknown({ message: `/${input.command} requires an objective.` })
+        yield* events.publish(Session.Event.Error, { sessionID: input.sessionID, error: error.toObject() })
+        throw error
+      }
+
       yield* plugin.trigger(
         "command.execute.before",
         { command: input.command, sessionID: input.sessionID, arguments: input.arguments },
@@ -1676,6 +1728,21 @@ export const layer = Layer.effect(
       )
 
       const result = yield* Effect.gen(function* () {
+        if (loopObjective !== undefined) {
+          return yield* startLoop({
+            objective: loopObjective,
+            tokenBudget: input.tokenBudget ?? SessionGoal.DEFAULT_TOKEN_BUDGET,
+            command: input.command,
+            prompt: {
+              sessionID: input.sessionID,
+              messageID: input.messageID,
+              model: userModel,
+              agent: agent.name,
+              parts,
+              variant: input.variant,
+            },
+          })
+        }
         if (!isDebugCommand)
           return yield* promptImpl({
             sessionID: input.sessionID,
@@ -1788,6 +1855,18 @@ export const PromptInput = Schema.Struct({
 })
 export type PromptInput = Schema.Schema.Type<typeof PromptInput>
 
+export type LoopStartInput = {
+  prompt: Omit<PromptInput, "noReply"> & { agent: string }
+  objective: string
+  tokenBudget: number | null
+  // The loop command that started the goal; omitted for loop agents run as subtasks.
+  command?: string
+  // The goal whose token budget a subagent loop shares.
+  owner?: SessionGoal.Info["owner"]
+  // Continue the session's unfinished loop, keeping its objective, instead of starting a new one.
+  resume?: boolean
+}
+
 export class LoopInput extends Schema.Class<LoopInput>("SessionPrompt.LoopInput")({
   sessionID: SessionID,
 }) {}
@@ -1809,6 +1888,8 @@ export const CommandInput = Schema.Struct({
   arguments: Schema.String,
   command: Schema.String,
   variant: Schema.optional(Schema.String),
+  // Token budget for a loop command; ignored by commands that do not declare `loop`.
+  tokenBudget: Schema.optional(SessionGoal.TokenBudget),
   // Inlined (no identifier annotation) to keep the original SDK output — the
   // PromptInput call site below references FilePartInput by ref via the
   // Schema export in message-v2.ts.

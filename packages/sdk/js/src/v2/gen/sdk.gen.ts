@@ -4751,6 +4751,7 @@ export class Session2 extends HeyApiClient {
       arguments?: string
       command?: string
       variant?: string
+      tokenBudget?: number
       parts?: Array<{
         id?: string
         type: "file"
@@ -4776,6 +4777,7 @@ export class Session2 extends HeyApiClient {
             { in: "body", key: "arguments" },
             { in: "body", key: "command" },
             { in: "body", key: "variant" },
+            { in: "body", key: "tokenBudget" },
             { in: "body", key: "parts" },
           ],
         },
@@ -4796,7 +4798,7 @@ export class Session2 extends HeyApiClient {
   /**
    * Control goal mode
    *
-   * Start, replace, stop, clear, or resume the long-running goal for a session. Starting a goal is limited to the build agent.
+   * Stop, clear, or resume the goal loop of a session. A goal loop is started by running a command that declares `loop`.
    */
   public goal<ThrowOnError extends boolean = false>(
     parameters: {
@@ -4804,18 +4806,6 @@ export class Session2 extends HeyApiClient {
       directory?: string
       workspace?: string
       body?:
-        | {
-            action: "start"
-            objective: string
-            tokenBudget?: number | null
-            agent?: string
-            model?: {
-              providerID: string
-              modelID: string
-            }
-            variant?: string
-            parts?: Array<TextPartInput | FilePartInput | AgentPartInput | SubtaskPartInput>
-          }
         | {
             action: "stop"
           }

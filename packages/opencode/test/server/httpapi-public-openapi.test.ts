@@ -85,7 +85,8 @@ describe("PublicApi OpenAPI v2 errors", () => {
     const body = operation.requestBody?.content?.["application/json"]?.schema
     const variants =
       body?.anyOf?.flatMap((item) => (item.$ref ? [spec.components.schemas[componentName(item.$ref)]] : [item])) ?? []
-    expect(variants.filter((item) => item.properties?.tokenBudget).length).toBe(2)
+    // Only resume takes a budget here; a goal loop starts from a loop command.
+    expect(variants.filter((item) => item.properties?.tokenBudget).length).toBe(1)
     for (const item of variants.filter((item) => item.properties?.tokenBudget)) {
       expect(item.properties?.tokenBudget?.anyOf).toContainEqual({ type: "null" })
     }

@@ -1922,6 +1922,7 @@ export type AgentConfig = {
   steps?: number
   maxSteps?: number
   permission?: PermissionConfig
+  loop?: boolean
   [key: string]:
     | unknown
     | string
@@ -2108,6 +2109,7 @@ export type Config = {
       model?: string
       variant?: string
       subtask?: boolean
+      loop?: boolean
     }
   }
   skills?: {
@@ -2588,6 +2590,7 @@ export type Command = {
   source?: "command" | "mcp" | "skill"
   template: string
   subtask?: boolean
+  loop?: boolean
   hints: Array<string>
 }
 
@@ -2611,6 +2614,7 @@ export type Agent = {
     [key: string]: unknown
   }
   steps?: number
+  loop?: boolean
   sandbox?: ConfigV2SandboxSandboxConfig
 }
 
@@ -2919,6 +2923,14 @@ export type SessionGoal = {
   tokenBudget: number | null
   budgetExhaustedAt: number | null
   usedTokens: number
+  agent: string
+  command?: string
+  owner?: {
+    sessionID: string
+    createdAt: number
+  }
+  chargedTokens?: number
+  sharedTokens?: number
 }
 
 export type SessionBusyError = {
@@ -10218,6 +10230,7 @@ export type SessionCommandData = {
     arguments: string
     command: string
     variant?: string
+    tokenBudget?: number
     parts?: Array<{
       id?: string
       type: "file"
@@ -10272,18 +10285,6 @@ export type SessionCommandResponse = SessionCommandResponses[keyof SessionComman
 
 export type SessionGoalData = {
   body?:
-    | {
-        action: "start"
-        objective: string
-        tokenBudget?: number | null
-        agent?: string
-        model?: {
-          providerID: string
-          modelID: string
-        }
-        variant?: string
-        parts?: Array<TextPartInput | FilePartInput | AgentPartInput | SubtaskPartInput>
-      }
     | {
         action: "stop"
       }

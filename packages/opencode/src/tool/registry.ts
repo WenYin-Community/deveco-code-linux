@@ -81,6 +81,7 @@ export interface Interface {
     providerID: ProviderV2.ID
     modelID: ModelV2.ID
     agent: Agent.Info
+    goal?: SessionGoal.Info | null
   }) => Effect.Effect<Tool.Def[]>
 }
 
@@ -286,7 +287,8 @@ export const layer = Layer.effect(
     const tools: Interface["tools"] = Effect.fn("ToolRegistry.tools")(function* (input) {
       const filtered = (yield* all()).filter((tool) => {
         if (tool.id === DebugExitTool.id) return input.agent.name === "debug"
-        if (tool.id === UpdateGoalTool.id) return input.agent.name === SessionGoal.AGENT
+        // Only the agent running the session's goal loop may report its outcome.
+        if (tool.id === UpdateGoalTool.id) return input.goal?.agent === input.agent.name
 
         if (tool.id === WebSearchTool.id) {
           return webSearchEnabled(input.providerID, { exa: flags.enableExa, parallel: flags.enableParallel })

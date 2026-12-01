@@ -170,6 +170,15 @@ function getForkedTitle(title: string): string {
   return `${title} (fork #1)`
 }
 
+// A fork must not inherit the goal loop: both sessions would keep running the same
+// objective. The key mirrors SessionGoal's metadata key; goal.ts imports this module.
+function forkMetadata(metadata: Record<string, unknown> | undefined) {
+  if (!metadata) return metadata
+  const cloned = structuredClone(metadata)
+  delete cloned["deveco_goal"]
+  return cloned
+}
+
 function sessionPath(worktree: string, cwd: string) {
   return path.relative(path.resolve(worktree), cwd).replaceAll("\\", "/")
 }
@@ -763,7 +772,7 @@ export const layer: Layer.Layer<
         path: sessionPath(ctx.worktree, ctx.directory),
         workspaceID: original.workspaceID,
         title,
-        metadata: structuredClone(original.metadata),
+        metadata: forkMetadata(original.metadata),
       })
       const msgs = yield* messages({ sessionID: input.sessionID })
       const idMap = new Map<string, MessageID>()

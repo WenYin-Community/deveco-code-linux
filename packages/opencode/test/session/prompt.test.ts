@@ -675,6 +675,364 @@ it.instance(
   30_000,
 )
 
+it.instance(
+  "a command that declares loop starts a goal loop session until update_goal completes it",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig((url) => ({
+        ...providerCfg(url),
+        command: { task_demo: { template: "Task: $ARGUMENTS", agent: "build", loop: true } },
+      }))
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const goals = yield* SessionGoal.Service
+      const session = yield* sessions.create({
+        title: "Loop command",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+
+      yield* llm.text("partial progress")
+      yield* llm.tool("update_goal", { status: "complete", reason: "verified" })
+      yield* llm.text("task finished")
+
+      const result = yield* prompt.command({
+        sessionID: session.id,
+        command: "task_demo",
+        arguments: "ship the demo",
+        tokenBudget: 50_000,
+      })
+      expect(yield* llm.calls).toBe(3)
+      expect(yield* goals.get(session.id)).toMatchObject({
+        objective: "ship the demo",
+        status: "complete",
+        agent: "build",
+        tokenBudget: 50_000,
+      })
+      expect(JSON.stringify((yield* llm.inputs)[0])).toContain("Task: ship the demo")
+      expect(result.parts.some((part) => part.type === "text" && part.text === "task finished")).toBe(true)
+
+      const messages = yield* MessageV2.filterCompactedEffect(session.id)
+      expect(
+        messages.some((message) =>
+          message.parts.some(
+            (part) => part.type === "text" && part.synthetic === true && part.text.includes("Continue working toward"),
+          ),
+        ),
+      ).toBe(true)
+    }),
+  30_000,
+)
+
+it.instance(
+  "a loop command without an objective is rejected before a goal starts",
+  () =>
+    Effect.gen(function* () {
+      yield* useServerConfig((url) => ({
+        ...providerCfg(url),
+        command: { task_demo: { template: "Task: $ARGUMENTS", agent: "build", loop: true } },
+      }))
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const goals = yield* SessionGoal.Service
+      const session = yield* sessions.create({ title: "Empty loop command" })
+
+      const exit = yield* prompt
+        .command({ sessionID: session.id, command: "task_demo", arguments: "  " })
+        .pipe(Effect.exit)
+      expect(Exit.isFailure(exit)).toBe(true)
+      expect(yield* goals.get(session.id)).toBeNull()
+    }),
+  30_000,
+)
+
+it.instance(
+  "update_goal is offered only while the session has a goal loop",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const session = yield* sessions.create({
+        title: "No goal",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "hello" }],
+      })
+      yield* llm.text("hi")
+
+      yield* prompt.loop({ sessionID: session.id })
+      const input = JSON.stringify((yield* llm.inputs)[0])
+      expect(input).toContain("glob")
+      expect(input).not.toContain("update_goal")
+    }),
+  30_000,
+)
+
+it.instance(
+  "a loop subagent run through the task tool keeps its own goal loop until update_goal completes it",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig((url) => ({
+        ...providerCfg(url),
+        agent: {
+          // An allowlist-style permission set must still leave the loop its exit.
+          looper: { mode: "subagent", description: "Loops until done", loop: true, permission: { "*": "deny" } },
+        },
+      }))
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const goals = yield* SessionGoal.Service
+      const parent = yield* sessions.create({
+        title: "Loop subagent",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+
+      yield* llm.tool("task", { description: "Build widget", prompt: "build the widget", subagent_type: "looper" })
+      yield* llm.text("child progress")
+      yield* llm.tool("update_goal", { status: "complete", reason: "widget verified" })
+      yield* llm.text("child done")
+      yield* llm.text("parent done")
+
+      yield* prompt.prompt({ sessionID: parent.id, agent: "build", parts: [{ type: "text", text: "delegate it" }] })
+      expect(yield* llm.calls).toBe(5)
+
+      const task = (yield* MessageV2.filterCompactedEffect(parent.id))
+        .flatMap((message) => message.parts)
+        .find((part) => part.type === "tool" && part.tool === "task")
+      if (task?.type !== "tool" || task.state.status !== "completed") throw new Error("task tool did not complete")
+      expect(task.state.output).toContain("child done")
+      expect(task.state.output).toContain(`<goal status="complete">\nwidget verified\n</goal>`)
+
+      const child = SessionID.make(String(task.state.metadata.sessionId))
+      expect(yield* goals.get(child)).toMatchObject({
+        objective: "build the widget",
+        status: "complete",
+        agent: "looper",
+        tokenBudget: null,
+      })
+      expect((yield* goals.get(child))?.command).toBeUndefined()
+      expect(yield* goals.get(parent.id)).toBeNull()
+
+      const inputs = yield* llm.inputs
+      const parentTurns = inputs.filter((input) => JSON.stringify(input.messages).includes("delegate it"))
+      const childTurns = inputs.filter((input) => !parentTurns.includes(input))
+      expect(parentTurns).toHaveLength(2)
+      expect(childTurns).toHaveLength(3)
+      expect(childTurns.every((input) => JSON.stringify(input.tools).includes(`"update_goal"`))).toBe(true)
+      expect(childTurns.some((input) => JSON.stringify(input).includes("<sdd_workflow>"))).toBe(false)
+      expect(parentTurns.some((input) => JSON.stringify(input.tools).includes(`"update_goal"`))).toBe(false)
+    }),
+  30_000,
+)
+
+it.instance(
+  "a loop subagent spends the token budget of the goal it runs under",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig((url) => ({
+        ...providerCfg(url),
+        agent: { looper: { mode: "subagent", description: "Loops until done", loop: true } },
+      }))
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const goals = yield* SessionGoal.Service
+      const parent = yield* sessions.create({
+        title: "Shared budget",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      const started = yield* goals.start(parent.id, "bounded task", 1_000)
+      const user = yield* prompt.prompt({
+        sessionID: parent.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: started.goal.objective }],
+      })
+      yield* goals.bindPrompt({ sessionID: parent.id, createdAt: started.goal.createdAt, messageID: user.info.id })
+
+      yield* llm.push(
+        reply()
+          .tool("task", { description: "Build widget", prompt: "build the widget", subagent_type: "looper" })
+          .usage({ input: 100, output: 100 }),
+      )
+      yield* llm.text("child progress", { usage: { input: 700, output: 400 } })
+
+      yield* prompt.loop({ sessionID: parent.id })
+      // The child stops before a second turn, and the parent before its next one.
+      expect(yield* llm.calls).toBe(2)
+      const [child] = yield* sessions.children(parent.id)
+      expect(yield* goals.get(child.id)).toMatchObject({
+        status: "paused",
+        reason: "token budget exhausted",
+        // The loop mirrors the budget it shares instead of showing none.
+        tokenBudget: 1_000,
+        chargedTokens: 1_100,
+        owner: { sessionID: parent.id, createdAt: started.goal.createdAt },
+      })
+      expect(yield* goals.get(parent.id)).toMatchObject({
+        status: "paused",
+        reason: "token budget exhausted",
+        usedTokens: 1_300,
+      })
+    }),
+  30_000,
+)
+
+it.instance(
+  "a resumed goal re-enters its interrupted loop subagent through its task_id",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig((url) => ({
+        ...providerCfg(url),
+        agent: { looper: { mode: "subagent", description: "Loops until done", loop: true } },
+        command: { task_demo: { template: "Task: $ARGUMENTS", agent: "build", loop: true } },
+      }))
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const goals = yield* SessionGoal.Service
+      const parent = yield* sessions.create({
+        title: "Resume loop subagent",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+
+      yield* llm.tool("task", { description: "Build widget", prompt: "build the widget", subagent_type: "looper" })
+      yield* llm.hang
+      const fiber = yield* prompt
+        .command({ sessionID: parent.id, command: "task_demo", arguments: "ship the demo" })
+        .pipe(Effect.forkChild)
+      yield* llm.wait(2)
+      yield* goals.pause(parent.id, "stopped by user")
+      yield* prompt.cancel(parent.id)
+      yield* Fiber.await(fiber)
+
+      const [child] = yield* sessions.children(parent.id)
+      expect((yield* goals.get(child.id))?.status).toBe("paused")
+      const interrupted = yield* goals.interrupted(parent.id)
+      expect(interrupted).toEqual([{ sessionID: child.id, agent: "looper", objective: "build the widget" }])
+
+      yield* goals.resume(parent.id, {
+        admitPrompt: (goal) =>
+          prompt
+            .prompt({
+              sessionID: parent.id,
+              agent: goal.agent,
+              noReply: true,
+              parts: [{ type: "text", text: SessionGoal.continuationPrompt(goal, interrupted), synthetic: true }],
+            })
+            .pipe(Effect.map((message) => message.info.id)),
+      })
+      yield* llm.tool("task", {
+        description: "Resume widget",
+        prompt: "continue",
+        subagent_type: "looper",
+        task_id: child.id,
+      })
+      yield* llm.tool("update_goal", { status: "complete", reason: "widget verified" })
+      yield* llm.text("child done")
+      yield* llm.tool("update_goal", { status: "complete", reason: "demo shipped" })
+      yield* llm.text("parent done")
+
+      yield* prompt.loop({ sessionID: parent.id })
+      expect(JSON.stringify(yield* llm.inputs)).toContain(`task_id: ${child.id}, subagent_type: looper`)
+      // The resumed loop keeps its objective; the new prompt is only a message.
+      expect(yield* goals.get(child.id)).toMatchObject({ objective: "build the widget", status: "complete" })
+      expect(yield* sessions.children(parent.id)).toHaveLength(1)
+      expect((yield* goals.get(parent.id))?.status).toBe("complete")
+      expect(yield* goals.interrupted(parent.id)).toEqual([])
+    }),
+  30_000,
+)
+
+it.instance(
+  "a loop subagent cannot run in the background",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig((url) => ({
+        ...providerCfg(url),
+        agent: { looper: { mode: "subagent", description: "Loops until done", loop: true } },
+      }))
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const parent = yield* sessions.create({
+        title: "Background loop subagent",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+
+      yield* llm.tool("task", {
+        description: "Build widget",
+        prompt: "build the widget",
+        subagent_type: "looper",
+        background: true,
+      })
+      yield* llm.text("parent done")
+
+      yield* prompt.prompt({ sessionID: parent.id, agent: "build", parts: [{ type: "text", text: "delegate it" }] })
+      const task = (yield* MessageV2.filterCompactedEffect(parent.id))
+        .flatMap((message) => message.parts)
+        .find((part) => part.type === "tool" && part.tool === "task")
+      expect(task?.type === "tool" && task.state.status === "error").toBe(true)
+      expect(yield* llm.calls).toBe(2)
+    }),
+  30_000,
+)
+
+it.instance(
+  "a cancelled goal loop is paused instead of left active",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig((url) => ({
+        ...providerCfg(url),
+        command: { task_demo: { template: "Task: $ARGUMENTS", agent: "build", loop: true } },
+      }))
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const goals = yield* SessionGoal.Service
+      const session = yield* sessions.create({ title: "Cancelled loop" })
+      yield* llm.hang
+
+      const fiber = yield* prompt
+        .command({ sessionID: session.id, command: "task_demo", arguments: "never finishes" })
+        .pipe(Effect.forkChild)
+      yield* llm.wait(1)
+      yield* prompt.cancel(session.id)
+      yield* Fiber.await(fiber)
+      expect((yield* goals.get(session.id))?.status).toBe("paused")
+    }),
+  30_000,
+)
+
+it.instance(
+  "the loop kernel adds its own rules and no workflow, whatever the command is called",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig((url) => ({
+        ...providerCfg(url),
+        command: { goal: { template: "$ARGUMENTS", agent: "build", loop: true } },
+      }))
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const goals = yield* SessionGoal.Service
+      const session = yield* sessions.create({
+        title: "Kernel prompt",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+
+      yield* llm.tool("update_goal", { status: "complete", reason: "done" })
+      yield* llm.text("goal finished")
+
+      yield* prompt.command({ sessionID: session.id, command: "goal", arguments: "goal objective" })
+      // The command name is recorded so the plugin that owns it can add its workflow.
+      expect(yield* goals.get(session.id)).toMatchObject({ status: "complete", command: "goal" })
+      const input = JSON.stringify((yield* llm.inputs)[0])
+      expect(input).toContain("DevEco goal mode is active.")
+      expect(input).not.toContain("<sdd_workflow>")
+    }),
+  30_000,
+)
+
 it.instance("glob tool keeps instance context during prompt runs", () =>
   Effect.gen(function* () {
     const { dir, llm } = yield* useServerConfig(providerCfg)

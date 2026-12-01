@@ -28,7 +28,7 @@ import { InstanceRef } from "@/effect/instance-ref"
 import { FormatError, FormatUnknownError } from "../error"
 import { INTERACTIVE_INPUT_ERROR, resolveInteractiveStdin } from "./run/runtime.stdin"
 import { trustPrompt } from "@/cli/trust"
-import { parseGoalBudget } from "@opencode-ai/core/util/goal-budget"
+import { SessionGoal } from "@/session/goal"
 
 const runtimeTask = import("./run/runtime")
 const ATTACH_FILE_MAX_BYTES = 10 * 1024 * 1024
@@ -145,13 +145,8 @@ export const RunCommand = effectCmd({
         default: [],
       })
       .option("command", {
-        describe: "the command to run, use message for args (goal starts a local Goal loop)",
+        describe: "the command to run, use message for args",
         type: "string",
-      })
-      .option("token-budget", {
-        describe: "token budget for --command goal (e.g., 200k, 1.5m; omitted: unlimited)",
-        type: "string",
-        requiresArg: true,
       })
       .option("continue", {
         alias: ["c"],
@@ -260,20 +255,6 @@ export const RunCommand = effectCmd({
         type: "boolean",
         default: false,
         describe: "enable direct interactive demo slash commands; pass one as the message to run it immediately",
-      })
-      .check((args) => {
-        if (args["token-budget"] !== undefined) {
-          if (args.command !== "goal") throw new CliError({ message: "--token-budget requires --command goal" })
-          if (!args["token-budget"]) throw new CliError({ message: "--token-budget must not be empty" })
-          const budget = parseGoalBudget(args["token-budget"])
-          if (!budget.valid) throw new CliError({ message: `Invalid --token-budget: ${budget.message}` })
-        }
-        if (args.command !== "goal") return true
-        if (args.attach !== undefined) throw new CliError({ message: "--command goal does not support --attach yet" })
-        if (args.interactive) throw new CliError({ message: "--interactive cannot be used with --command" })
-        if (args.agent !== undefined && args.agent !== "build")
-          throw new CliError({ message: "--command goal requires the build agent" })
-        return true
       }),
   handler: Effect.fn("Cli.run")(function* (args) {
     const agentSvc = yield* Agent.Service
@@ -407,10 +388,6 @@ export const RunCommand = effectCmd({
       const piped = process.stdin.isTTY ? undefined : await Bun.stdin.text()
       message = resolveRunInput(message, piped) ?? ""
       const initialInput = resolveRunInput(rawMessage, piped)
-
-      if (args.command === "goal" && !initialInput?.trim()) {
-        die("--command goal requires a non-empty objective (message or stdin)")
-      }
 
       if (message.trim().length === 0 && !args.command && !args.interactive) {
         UI.error("You must provide a message or a command")
@@ -783,8 +760,7 @@ export const RunCommand = effectCmd({
             if (
               event.type === "session.status" &&
               event.properties.sessionID === sessionID &&
-              event.properties.status.type === "idle" &&
-              args.command !== "goal"
+              event.properties.status.type === "idle"
             ) {
               break
             }
@@ -822,57 +798,6 @@ export const RunCommand = effectCmd({
         await share(client, sessionID)
 
         if (!args.interactive) {
-          if (args.command === "goal") {
-            const { runGoal } = await import("./run/goal")
-            const budget = parseGoalBudget(args["token-budget"] ?? "")
-            if (!budget.valid) return die(budget.message)
-            const controller = new AbortController()
-            const interrupt = () => controller.abort()
-            process.on("SIGINT", interrupt)
-            try {
-              const result = await runGoal({
-                client,
-                sessionID,
-                body: {
-                  action: "start",
-                  objective: initialInput!,
-                  tokenBudget: budget.value,
-                  model: pick(args.model),
-                  variant: args.variant,
-                  parts: files,
-                },
-                signal: controller.signal,
-                consume: (events) => loop(client, events),
-              }).catch((error: unknown) => {
-                const message = formatRunError(error)
-                if (!emit("error", { error: { message } })) UI.error(message)
-                process.exitCode = 1
-              })
-              if (!result) return
-              process.exitCode = result.exitCode
-              const summary = {
-                status: result.goal?.status ?? "paused",
-                objective: result.goal?.objective ?? initialInput!,
-                usedTokens: result.goal?.usedTokens ?? 0,
-                tokenBudget: result.goal?.tokenBudget ?? budget.value,
-                reason: result.goal?.reason ?? (result.exitCode === 130 ? "interrupted by user" : null),
-                budgetExhaustedAt: result.goal?.budgetExhaustedAt ?? null,
-                exitCode: result.exitCode,
-              }
-              if (!emit("goal_result", summary)) {
-                process.stdout.write(
-                  `Goal · ${summary.status} · ${summary.usedTokens} / ${summary.tokenBudget ?? "unlimited"} tokens` +
-                    EOL +
-                    `Session: ${sessionID}` +
-                    EOL +
-                    (summary.reason ? `Reason: ${summary.reason}${EOL}` : ""),
-                )
-              }
-            } finally {
-              process.removeListener("SIGINT", interrupt)
-            }
-            return
-          }
           const events = await client.event.subscribe()
           const completed = loop(client, events).catch((e) => {
             console.error(e)
@@ -884,39 +809,62 @@ export const RunCommand = effectCmd({
             if (error) process.exitCode = 1
           }
 
-          if (args.command) {
-            const result = await client.session.command({
+          // Ctrl+C stops the session instead of killing the process mid-turn, so the
+          // server can settle its state: a goal loop pauses itself when its session
+          // is aborted. A second Ctrl+C exits without waiting.
+          const interrupt = { requested: false }
+          const onInterrupt = () => {
+            if (interrupt.requested) process.exit(130)
+            interrupt.requested = true
+            void client.session.abort({ sessionID }).catch(() => {})
+          }
+          process.on("SIGINT", onInterrupt)
+          try {
+            if (args.command) {
+              const started = Date.now()
+              const result = await client.session.command({
+                sessionID,
+                agent,
+                model: args.model,
+                command: args.command,
+                arguments: message,
+                variant: args.variant,
+              })
+              if (result.error && !interrupt.requested) {
+                if (!emit("error", { error: result.error })) UI.error(formatRunError(result.error))
+                process.exitCode = 1
+                return
+              }
+              await finish()
+              // A command that ran a goal loop reports how the goal ended through the
+              // exit code, whatever the command is called: 0 complete, 1 paused,
+              // 2 budget exhausted. An interrupt is 130 either way.
+              const goal = SessionGoal.fromMetadata((await client.session.get({ sessionID })).data?.metadata)
+              if (goal && goal.createdAt >= started && goal.status !== "complete")
+                process.exitCode = goal.budgetExhaustedAt !== null ? 2 : 1
+              if (interrupt.requested) process.exitCode = 130
+              return
+            }
+
+            const model = pick(args.model)
+            const result = await client.session.prompt({
               sessionID,
               agent,
-              model: args.model,
-              command: args.command,
-              arguments: message,
+              model,
               variant: args.variant,
+              parts: [...files, { type: "text", text: message }],
             })
-            if (result.error) {
+            if (result.error && !interrupt.requested) {
               if (!emit("error", { error: result.error })) UI.error(formatRunError(result.error))
               process.exitCode = 1
               return
             }
             await finish()
+            if (interrupt.requested) process.exitCode = 130
             return
+          } finally {
+            process.off("SIGINT", onInterrupt)
           }
-
-          const model = pick(args.model)
-          const result = await client.session.prompt({
-            sessionID,
-            agent,
-            model,
-            variant: args.variant,
-            parts: [...files, { type: "text", text: message }],
-          })
-          if (result.error) {
-            if (!emit("error", { error: result.error })) UI.error(formatRunError(result.error))
-            process.exitCode = 1
-            return
-          }
-          await finish()
-          return
         }
 
         const model = pick(args.model)

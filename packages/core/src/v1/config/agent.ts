@@ -36,6 +36,9 @@ const AgentSchema = Schema.StructWithRest(
     }),
     maxSteps: Schema.optional(PositiveInt).annotate({ description: "@deprecated Use 'steps' field instead." }),
     permission: Schema.optional(ConfigPermissionV1.Info),
+    // DevEco extension: a subagent run through the task tool runs as a goal loop
+    // session. Hosts without a loop kernel drop the field and run the agent once.
+    loop: Schema.optional(Schema.Boolean),
   }),
   [Schema.Record(Schema.String, Schema.Any)],
 )
@@ -57,6 +60,7 @@ const KNOWN_KEYS = new Set([
   "permission",
   "disable",
   "tools",
+  "loop",
 ])
 
 const normalize = (agent: Schema.Schema.Type<typeof AgentSchema>): Schema.Schema.Type<typeof AgentSchema> => {

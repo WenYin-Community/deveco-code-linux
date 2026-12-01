@@ -26,7 +26,6 @@ import { useI18n } from "../../i18n"
 import {
   GOAL_COMPLETIONS,
   goalSubcommandQuery,
-  isGoalCommandAgent,
   isGoalLifecyclePrefix,
   matchesSelectedGoalCommand,
 } from "../../prompt/goal"
@@ -450,11 +449,8 @@ export function Autocomplete(props: {
       ),
   )
 
-  const goalCommandsEnabled = createMemo(() => isGoalCommandAgent(local.agent.current()?.name))
-
   const commands = createMemo((): AutocompleteOption[] => {
     if (store.index === "/goal".length) {
-      if (!goalCommandsEnabled()) return []
       const width = Math.max(...GOAL_COMPLETIONS.map((item) => item.command.length)) + 2
       return GOAL_COMPLETIONS.map((item) => ({
         display: item.command.padEnd(width),
@@ -487,7 +483,6 @@ export function Autocomplete(props: {
 
     for (const serverCommand of sync.data.command) {
       if (serverCommand.source === "skill") continue
-      if (serverCommand.name === "goal" && !goalCommandsEnabled()) continue
       const label = serverCommand.source === "mcp" ? ":mcp" : ""
       if (localCommands.has("/" + serverCommand.name + label)) continue
       results.push({
@@ -734,7 +729,7 @@ export function Autocomplete(props: {
         if (store.visible) {
           if (store.visible === "/") {
             const beforeCursor = value.slice(0, props.input().cursorOffset)
-            const query = goalCommandsEnabled() ? goalSubcommandQuery(value, props.input().cursorOffset) : null
+            const query = goalSubcommandQuery(value, props.input().cursorOffset)
             if (query !== null) {
               if (!query || isGoalLifecyclePrefix(query)) {
                 setStore("index", "/goal".length)
@@ -769,7 +764,7 @@ export function Autocomplete(props: {
         const offset = props.input().cursorOffset
         if (offset === 0) return
 
-        const query = goalCommandsEnabled() ? goalSubcommandQuery(value, offset) : null
+        const query = goalSubcommandQuery(value, offset)
         if (query !== null) {
           if (!query || isGoalLifecyclePrefix(query)) {
             show("/")

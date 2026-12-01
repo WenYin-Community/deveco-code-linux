@@ -14,7 +14,6 @@ import {
   formatGoalHelp,
   formatGoalStatus,
   formatGoalTokenCount,
-  isGoalCommandAgent,
 } from "../../src/prompt/goal"
 
 describe("goal slash command", () => {
@@ -23,29 +22,21 @@ describe("goal slash command", () => {
     expect(parseGoalCommand("/goal   ")).toEqual({ action: "help" })
   })
 
-  test("is exclusive to the build agent", () => {
-    expect(isGoalCommandAgent("build")).toBe(true)
-    expect(isGoalCommandAgent("plan")).toBe(false)
-    expect(isGoalCommandAgent("goal")).toBe(false)
-    expect(isGoalCommandAgent(undefined)).toBe(false)
-  })
-
   test("strictly matches lifecycle subcommands", () => {
     expect(parseGoalCommand("/goal stop")).toEqual({ action: "stop" })
     expect(parseGoalCommand("/goal clear")).toEqual({ action: "clear" })
     expect(parseGoalCommand("/goal resume")).toEqual({ action: "resume" })
     expect(parseGoalCommand("/goal budget")).toEqual({ action: "open_budget" })
     expect(parseGoalCommand("/goal budget 100k ignored")).toEqual({ action: "open_budget" })
-    expect(parseGoalCommand("/goal stop now")).toEqual({ action: "start", objective: "stop now" })
-    expect(parseGoalCommand("/goal STOP")).toEqual({ action: "start", objective: "STOP" })
     expect(parseGoalCommand("/goalkeeper stop")).toBeNull()
   })
 
-  test("uses all remaining input as the objective", () => {
-    expect(parseGoalCommand("/goal implement the feature\nand verify it")).toEqual({
-      action: "start",
-      objective: "implement the feature\nand verify it",
-    })
+  test("leaves an objective to the ordinary slash command path", () => {
+    // Anything that is not a management subcommand is an objective for the loop
+    // command registered as `goal`, including text that only resembles one.
+    expect(parseGoalCommand("/goal stop now")).toBeNull()
+    expect(parseGoalCommand("/goal STOP")).toBeNull()
+    expect(parseGoalCommand("/goal implement the feature\nand verify it")).toBeNull()
   })
 
   test("offers lifecycle completions after /goal space", () => {
@@ -241,6 +232,13 @@ describe("goal sidebar state", () => {
         { role: "assistant", parentID: "msg_004", tokens: tokens(200) },
       ]),
     ).toBe(50)
+  })
+
+  test("a subagent loop reports usage against the budget it shares", () => {
+    const tokens = { input: 10, output: 2, reasoning: 3, cache: { read: 4, write: 1 } }
+    const current = { ...goal, sourceMessageID: "msg_002", sharedTokens: 200 }
+    expect(goalTokenUsage(current, [{ role: "assistant", parentID: "msg_002", tokens }])).toBe(220)
+    expect(goalTokenUsage({ ...current, status: "paused", usedTokens: 50, sourceMessageID: null }, [])).toBe(250)
   })
 })
 

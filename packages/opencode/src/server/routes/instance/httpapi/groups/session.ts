@@ -80,23 +80,10 @@ export const RevertPayload = Schema.Struct(Struct.omit(SessionRevert.RevertInput
 export const PermissionResponsePayload = Schema.Struct({
   response: PermissionV1.Reply,
 })
-const GoalTokenBudget = Schema.NullOr(
-  Schema.Int.check(
-    Schema.isGreaterThanOrEqualTo(SessionGoal.MIN_TOKEN_BUDGET),
-    Schema.isLessThanOrEqualTo(SessionGoal.MAX_TOKEN_BUDGET),
-  ),
-)
-const GoalStartPayload = Schema.Struct({
-  action: Schema.Literal("start"),
-  objective: Schema.Trim.pipe(Schema.check(Schema.isNonEmpty())),
-  tokenBudget: Schema.optional(GoalTokenBudget),
-  agent: Schema.optional(Schema.String),
-  model: Schema.optional(SessionPrompt.PromptInput.fields.model),
-  variant: Schema.optional(Schema.String),
-  parts: Schema.optional(SessionPrompt.PromptInput.fields.parts),
-})
+const GoalTokenBudget = SessionGoal.TokenBudget
+// Manages the session's goal loop. A loop is started by running a command that
+// declares `loop`, not through this endpoint.
 export const GoalCommandPayload = Schema.Union([
-  GoalStartPayload,
   Schema.Struct({ action: Schema.Literal("stop") }),
   Schema.Struct({ action: Schema.Literal("clear") }),
   Schema.Struct({ action: Schema.Literal("resume"), tokenBudget: Schema.optional(GoalTokenBudget) }),
@@ -415,7 +402,8 @@ export const SessionApi = HttpApi.make("session")
           OpenApi.annotations({
             identifier: "session.goal",
             summary: "Control goal mode",
-            description: "Start, replace, stop, clear, or resume the long-running goal for a session. Starting a goal is limited to the build agent.",
+            description:
+              "Stop, clear, or resume the goal loop of a session. A goal loop is started by running a command that declares `loop`.",
           }),
         ),
         HttpApiEndpoint.post("shell", SessionPaths.shell, {

@@ -123,7 +123,6 @@ export type RunOpts = SpawnOpts & {
   readonly agent?: string
   readonly format?: "default" | "json"
   readonly command?: string
-  readonly tokenBudget?: string
   readonly printLogs?: boolean
   readonly extraArgs?: string[]
 }
@@ -313,7 +312,6 @@ export function withCliFixture<A, E>(
       if (opts?.agent) argv.push("--agent", opts.agent)
       if (opts?.format) argv.push("--format", opts.format)
       if (opts?.command) argv.push("--command", opts.command)
-      if (opts?.tokenBudget !== undefined) argv.push("--token-budget", opts.tokenBudget)
       if (opts?.extraArgs) argv.push(...opts.extraArgs)
       argv.push(message)
       return spawn(argv, opts)

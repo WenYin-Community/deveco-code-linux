@@ -51,6 +51,8 @@ export const Info = Schema.Struct({
   prompt: Schema.optional(Schema.String),
   options: Schema.Record(Schema.String, Schema.Unknown),
   steps: Schema.optional(Schema.Finite),
+  // Run as a goal loop session when invoked through the task tool.
+  loop: Schema.optional(Schema.Boolean),
   // FR-CFG-008: per-agent sandbox profile override
   sandbox: ConfigSandbox.SandboxConfig.pipe(Schema.optional),
 }).annotate({ identifier: "Agent" })
@@ -392,6 +394,7 @@ export const layer = Layer.effect(
           item.hidden = value.hidden ?? item.hidden
           item.name = value.name ?? item.name
           item.steps = value.steps ?? item.steps
+          item.loop = value.loop ?? item.loop
           item.options = mergeDeep(item.options, value.options ?? {})
           item.permission = Permission.merge(item.permission, Permission.fromConfig(value.permission ?? {}))
           // S28: validate shape before assigning; cast needed because

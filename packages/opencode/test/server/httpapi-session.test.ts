@@ -553,35 +553,19 @@ describe("session HttpApi", () => {
     30_000,
   )
 
-  it.instance(
-    "rejects starting a goal with a non-build agent",
-    () =>
-      Effect.gen(function* () {
-        const test = yield* TestInstance
-        const created = yield* createSession({ title: "goal agent gate" })
-
-        const response = yield* request(pathFor(SessionPaths.goal, { sessionID: created.id }), {
-          headers: { "x-deveco-directory": test.directory, "content-type": "application/json" },
-          method: "POST",
-          body: JSON.stringify({ action: "start", objective: "finish the feature", agent: "plan" }),
-        })
-        expect(response.status).toBe(400)
-        expect(yield* responseJson(response)).toMatchObject({
-          _tag: "InvalidRequestError",
-          kind: "goalAgentRequired",
-          message: "/goal is only available in the build agent.",
-        })
-        expect((yield* Session.use.get(created.id)).metadata?.deveco_goal).toBeUndefined()
-      }),
-    { git: true, config: { formatter: false, lsp: false } },
-  )
-
   it.live(
     "resumes a goal after stop or abort interrupts its model request",
     () =>
       Effect.gen(function* () {
         const llm = yield* TestLLMServer
-        const directory = yield* tmpdirScoped({ git: true, config: testProviderConfig(llm.url) })
+        const directory = yield* tmpdirScoped({
+          git: true,
+          // A goal loop starts from a command that declares `loop`.
+          config: {
+            ...testProviderConfig(llm.url),
+            command: { task_demo: { template: "$ARGUMENTS", agent: "build", loop: true } },
+          },
+        })
         const headers = { "x-deveco-directory": directory, "content-type": "application/json" }
         const objective = "finish the interrupted task"
 
@@ -597,12 +581,19 @@ describe("session HttpApi", () => {
             requestJson<{ goal: SessionGoal.Info }>(goalPath, { headers, method: "POST", body: JSON.stringify(body) })
 
           yield* llm.hang
-          const started = yield* goalCommand({
-            action: "start",
-            objective,
-            model: { providerID: "test", modelID: "test-model" },
-          })
+          // The command request stays open until the loop ends, so it runs alongside the test.
+          yield* request(pathFor(SessionPaths.command, { sessionID: session.id }), {
+            headers,
+            method: "POST",
+            body: JSON.stringify({ command: "task_demo", arguments: objective, model: "test/test-model" }),
+          }).pipe(Effect.ignore, Effect.forkChild)
           yield* awaitWithTimeout(llm.wait(callsBefore + 1), "goal did not start a model request", "10 seconds")
+          const started = {
+            goal: SessionGoal.fromMetadata(
+              (yield* Session.use.get(session.id).pipe(provideInstanceEffect(directory))).metadata,
+            )!,
+          }
+          expect(started.goal).toMatchObject({ status: "active", objective, command: "task_demo" })
 
           if (action === "stop") yield* goalCommand({ action: "stop" })
           if (action === "abort") {

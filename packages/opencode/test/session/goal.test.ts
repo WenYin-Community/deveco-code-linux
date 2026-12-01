@@ -86,6 +86,59 @@ describe("session goal", () => {
     }),
   )
 
+  it.instance("a forked session does not inherit the goal loop", () =>
+    Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const goals = yield* SessionGoal.Service
+      const session = yield* sessions.create({ metadata: { retained: true } })
+      yield* goals.start(session.id, "goal A")
+
+      const forked = yield* sessions.fork({ sessionID: session.id })
+      expect(yield* goals.get(forked.id)).toBeNull()
+      expect(forked.metadata?.retained).toBe(true)
+      expect((yield* goals.get(session.id))?.status).toBe("active")
+    }),
+  )
+
+  it.instance("a subagent loop mirrors the budget of the goal it runs under", () =>
+    Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const goals = yield* SessionGoal.Service
+      const parent = yield* sessions.create({})
+      const child = yield* sessions.create({ parentID: parent.id })
+      const owner = (yield* goals.start(parent.id, "bounded goal", 1_000)).goal
+
+      const started = yield* goals.start(child.id, "sub goal", null, {
+        agent: "looper",
+        owner: { sessionID: parent.id, createdAt: owner.createdAt },
+      })
+      expect(started.goal).toMatchObject({ tokenBudget: 1_000, sharedTokens: 0 })
+      expect(yield* goals.interrupted(parent.id)).toEqual([
+        { sessionID: child.id, agent: "looper", objective: "sub goal" },
+      ])
+
+      // A replaced owner goal no longer lends its budget.
+      yield* goals.start(parent.id, "another goal", 5_000)
+      const orphan = yield* goals.start(child.id, "sub goal", null, {
+        agent: "looper",
+        owner: { sessionID: parent.id, createdAt: owner.createdAt },
+      })
+      expect(orphan.goal.tokenBudget).toBeNull()
+      expect(orphan.goal.sharedTokens).toBeUndefined()
+    }),
+  )
+
+  it.instance("migrates pre-loop goals to the built-in goal command", () =>
+    Effect.gen(function* () {
+      const legacy = { objective: "old goal", status: "paused", createdAt: 1, updatedAt: 1, activeSince: null }
+      expect(
+        SessionGoal.fromMetadata({
+          deveco_goal: { ...legacy, elapsedMilliseconds: 0, sourceMessageID: null, reason: null },
+        }),
+      ).toMatchObject({ agent: "build", command: "goal" })
+    }),
+  )
+
   it.instance("pauses an active goal when its token budget is exhausted", () =>
     Effect.gen(function* () {
       const sessions = yield* Session.Service

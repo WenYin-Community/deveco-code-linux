@@ -376,93 +376,51 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         yield* promptSvc.cancel(ctx.params.sessionID)
         return { goal: null, replaced: false }
       }
-      if (ctx.payload.action === "resume") {
-        const current = yield* goals.resume(ctx.params.sessionID, {
-          tokenBudget: ctx.payload.tokenBudget,
-          admitPrompt: Effect.fnUntraced(function* (goal) {
-            const lastBuildPrompt = yield* session
-              .findMessage(
-                ctx.params.sessionID,
-                (message) => message.info.role === "user" && message.info.agent === SessionGoal.AGENT,
-              )
-              .pipe(Effect.orDie)
-            const previous = Option.getOrUndefined(lastBuildPrompt)?.info
-            const model = previous?.role === "user" ? previous.model : undefined
-            const message = yield* promptSvc
-              .prompt({
-                sessionID: ctx.params.sessionID,
-                agent: SessionGoal.AGENT,
-                model,
-                variant: model?.variant,
-                noReply: true,
-                parts: [{ type: "text", text: SessionGoal.continuationPrompt(goal), synthetic: true }],
-              })
-              .pipe(Effect.mapError(() => new HttpApiError.BadRequest({})))
-            return message.info.id
-          }),
-        })
-        if (current?.budgetExhaustedAt != null) {
-          return yield* Effect.fail(
-            new InvalidRequestError({
-              kind: "goalBudgetExhausted",
-              message: "Goal budget exhausted. Increase it with /goal budget before resuming.",
-            }),
-          )
-        }
-        if (current?.status === "active") {
-          yield* promptSvc.loop({ sessionID: ctx.params.sessionID }).pipe(
-            Effect.catchCause((cause) => Effect.logError("goal resume failed", { cause })),
-            Effect.forkIn(scope, { startImmediately: true }),
-          )
-        }
-        return { goal: current, replaced: false }
-      }
-
-      const agent = ctx.payload.agent ?? SessionGoal.AGENT
-      if (agent !== SessionGoal.AGENT) {
+      const current = yield* goals.resume(ctx.params.sessionID, {
+        tokenBudget: ctx.payload.tokenBudget,
+        admitPrompt: Effect.fnUntraced(function* (goal) {
+          const lastLoopPrompt = yield* session
+            .findMessage(
+              ctx.params.sessionID,
+              (message) => message.info.role === "user" && message.info.agent === goal.agent,
+            )
+            .pipe(Effect.orDie)
+          const previous = Option.getOrUndefined(lastLoopPrompt)?.info
+          const model = previous?.role === "user" ? previous.model : undefined
+          const message = yield* promptSvc
+            .prompt({
+              sessionID: ctx.params.sessionID,
+              agent: goal.agent,
+              model,
+              variant: model?.variant,
+              noReply: true,
+              parts: [
+                {
+                  type: "text",
+                  text: SessionGoal.continuationPrompt(goal, yield* goals.interrupted(ctx.params.sessionID)),
+                  synthetic: true,
+                },
+              ],
+            })
+            .pipe(Effect.mapError(() => new HttpApiError.BadRequest({})))
+          return message.info.id
+        }),
+      })
+      if (current?.budgetExhaustedAt != null) {
         return yield* Effect.fail(
           new InvalidRequestError({
-            kind: "goalAgentRequired",
-            message: `/goal is only available in the ${SessionGoal.AGENT} agent.`,
+            kind: "goalBudgetExhausted",
+            message: "Goal budget exhausted. Increase it with /goal budget before resuming.",
           }),
         )
       }
-
-      const started = yield* goals.start(
-        ctx.params.sessionID,
-        ctx.payload.objective,
-        ctx.payload.tokenBudget ?? SessionGoal.DEFAULT_TOKEN_BUDGET,
-      )
-      const message = yield* promptSvc
-        .prompt({
-          sessionID: ctx.params.sessionID,
-          agent: SessionGoal.AGENT,
-          model: ctx.payload.model,
-          variant: ctx.payload.variant,
-          noReply: true,
-          parts: [
-            {
-              type: "text",
-              text: started.replaced ? `目标已更新 → ${started.goal.objective}` : started.goal.objective,
-              synthetic: started.replaced,
-            },
-            ...(ctx.payload.parts ?? []),
-          ],
-        })
-        .pipe(
-          Effect.onError(() => goals.pause(ctx.params.sessionID, "failed to start goal execution").pipe(Effect.ignore)),
-          Effect.mapError(() => new HttpApiError.BadRequest({})),
+      if (current?.status === "active") {
+        yield* promptSvc.loop({ sessionID: ctx.params.sessionID }).pipe(
+          Effect.catchCause((cause) => Effect.logError("goal resume failed", { cause })),
+          Effect.forkIn(scope, { startImmediately: true }),
         )
-      const current = yield* goals.bindPrompt({
-        sessionID: ctx.params.sessionID,
-        createdAt: started.goal.createdAt,
-        messageID: message.info.id,
-      })
-      yield* promptSvc.loop({ sessionID: ctx.params.sessionID }).pipe(
-        Effect.catchCause((cause) => Effect.logError("goal start failed", { cause })),
-        Effect.forkIn(scope, { startImmediately: true }),
-      )
-      return { goal: current, replaced: started.replaced }
+      }
+      return { goal: current, replaced: false }
     })
 
     const shell = Effect.fn("SessionHttpApi.shell")(function* (ctx: {

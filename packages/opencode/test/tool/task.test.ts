@@ -103,6 +103,7 @@ function stubOps(opts?: {
         opts?.onPrompt?.(input)
         return reply(input, opts?.text ?? "done", opts?.error)
       }),
+    startLoop: () => Effect.die(new Error("startLoop is not used by this test")),
     deliverBackground: (input) =>
       Effect.sync(() => {
         opts?.onDeliver?.(input)
@@ -410,6 +411,7 @@ it.instance("execute keeps a partial answer when the errored turn produced text"
             ready.resolve(input)
             return cancelled.promise
           }).pipe(Effect.as(reply(input, "cancelled"))),
+        startLoop: () => Effect.die(new Error("startLoop is not used by this test")),
         deliverBackground: () => Effect.void,
       }
 
@@ -668,6 +670,7 @@ it.instance("execute keeps a partial answer when the errored turn produced text"
             yield* Deferred.await(done)
             return reply(input, "background done")
           }),
+        startLoop: () => Effect.die(new Error("startLoop is not used by this test")),
         deliverBackground: (input) => Deferred.succeed(injected, input),
       }
 
@@ -771,6 +774,7 @@ it.instance("execute keeps a partial answer when the errored turn produced text"
           updated.resolve(input)
           return Effect.promise(() => second.promise).pipe(Effect.as(reply(input, "second done")))
         },
+        startLoop: () => Effect.die(new Error("startLoop is not used by this test")),
         deliverBackground: (input) =>
           Effect.sync(() => {
             injected.resolve(input)
@@ -963,6 +967,7 @@ it.instance("execute keeps a partial answer when the errored turn produced text"
                 started.resolve()
                 return Effect.never
               },
+              startLoop: () => Effect.die(new Error("startLoop is not used by this test")),
               deliverBackground: (input) =>
                 Effect.sync(() => {
                   injected.resolve(input)

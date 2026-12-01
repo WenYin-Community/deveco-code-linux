@@ -17,6 +17,8 @@ export type GoalInfo = {
   tokenBudget: number | null
   budgetExhaustedAt: number | null
   usedTokens: number
+  // Set on a subagent loop: usage of the goal it shares a budget with, outside this loop.
+  sharedTokens?: number
 }
 
 export type GoalCommand =
@@ -25,9 +27,6 @@ export type GoalCommand =
   | { action: "clear" }
   | { action: "resume" }
   | { action: "open_budget" }
-  | { action: "start"; objective: string }
-
-export const GOAL_AGENT = "build"
 
 export const GOAL_HELP = `/goal <objective>  Start or replace a goal
 /goal stop         Pause the active goal
@@ -35,13 +34,9 @@ export const GOAL_HELP = `/goal <objective>  Start or replace a goal
 /goal resume       Resume the paused goal
 /goal budget       Configure the Goal token budget`
 
-export function isGoalCommandAgent(name: string | undefined) {
-  return name === GOAL_AGENT
-}
-
-// /goal is executed by the prompt submit path, never by SessionPrompt.command, so the client
-// reports it itself. One submit can pass several branches (agent rejection, budget, help,
-// stop/clear/resume, start), so the report must fire exactly once per submit.
+// /goal lifecycle subcommands are executed by the prompt submit path, never by
+// SessionPrompt.command, so the client reports them itself. One submit can pass several
+// branches (budget, help, stop/clear/resume), so the report must fire exactly once per submit.
 export function createGoalCommandReport(report: (sessionID?: string) => void): (sessionID?: string) => void {
   let reported = false
   return (sessionID) => {
@@ -77,6 +72,8 @@ type GoalUsageMessage = {
   }
 }
 
+// Recognises the goal loop's management subcommands only. `/goal <objective>` is an
+// ordinary slash command: whichever loop command is registered as `goal` starts the loop.
 export function parseGoalCommand(input: string): GoalCommand | null {
   if (input !== "/goal" && !input.startsWith("/goal ") && !input.startsWith("/goal\n")) return null
   const arguments_ = input.slice("/goal".length).trim()
@@ -85,7 +82,7 @@ export function parseGoalCommand(input: string): GoalCommand | null {
   if (arguments_ === "clear") return { action: "clear" }
   if (arguments_ === "resume") return { action: "resume" }
   if (arguments_.split(/\s+/, 1)[0] === "budget") return { action: "open_budget" }
-  return { action: "start", objective: arguments_ }
+  return null
 }
 
 export function goalSubcommandQuery(input: string, cursorOffset = input.length) {
@@ -190,7 +187,8 @@ export function goalElapsedSeconds(goal: GoalInfo, now = Date.now()) {
 }
 
 export function goalTokenUsage(goal: GoalInfo, messages: readonly GoalUsageMessage[]) {
-  if (goal.status !== "active" || !goal.sourceMessageID) return goal.usedTokens
+  const settled = goal.usedTokens + (goal.sharedTokens ?? 0)
+  if (goal.status !== "active" || !goal.sourceMessageID) return settled
   return messages.reduce((total, message) => {
     if (message.role !== "assistant" || !message.tokens || !message.parentID) return total
     if (message.parentID < goal.sourceMessageID!) return total
@@ -202,5 +200,5 @@ export function goalTokenUsage(goal: GoalInfo, messages: readonly GoalUsageMessa
       message.tokens.cache.read +
       message.tokens.cache.write
     )
-  }, goal.usedTokens)
+  }, settled)
 }

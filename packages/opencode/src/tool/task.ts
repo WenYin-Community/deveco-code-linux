@@ -4,6 +4,7 @@ import { ToolJsonSchema } from "./json-schema"
 import { AbortedError, SessionV1 } from "@opencode-ai/core/v1/session"
 import { BackgroundJob } from "@/background/job"
 import { Session } from "@/session/session"
+import { SessionGoal } from "@/session/goal"
 import { SessionID, MessageID } from "../session/schema"
 import { MessageV2 } from "../session/message-v2"
 import { Agent } from "../agent/agent"
@@ -26,6 +27,7 @@ export interface TaskPromptOps {
   cancel(sessionID: SessionID): Effect.Effect<void>
   resolvePromptParts(template: string): Effect.Effect<SessionPrompt.PromptInput["parts"]>
   prompt(input: SessionPrompt.PromptInput): Effect.Effect<SessionV1.WithParts>
+  startLoop(input: SessionPrompt.LoopStartInput): Effect.Effect<SessionV1.WithParts>
   deliverBackground(input: TaskBackgroundDelivery): Effect.Effect<void>
 }
 
@@ -97,6 +99,13 @@ function renderOutput(input: {
   ].join("\n")
 }
 
+// Tells the parent whether a loop subagent finished or stopped short, so a
+// paused loop is not mistaken for a completed task.
+function renderGoal(goal: SessionGoal.Info | null) {
+  if (!goal) return `<goal status="missing" />`
+  return [`<goal status="${goal.status}">`, ...(goal.reason ? [goal.reason] : []), "</goal>"].join("\n")
+}
+
 export const TaskTool = Tool.define(
   id,
   Effect.gen(function* () {
@@ -123,6 +132,13 @@ export const TaskTool = Tool.define(
       const next = yield* agent.get(params.subagent_type)
       if (!next) {
         return yield* Effect.fail(new Error(`Unknown agent type: ${params.subagent_type} is not a valid agent type`))
+      }
+      // A loop agent runs until it reports its goal outcome; keep it in the
+      // foreground so it cannot outlive the parent turn that is waiting on it.
+      if (next.loop && runInBackground) {
+        return yield* Effect.fail(
+          new Error(`Agent type "${next.name}" runs as a goal loop and cannot run in the background.`),
+        )
       }
       if (next.name === "debug" && !ctx.extra?.bypassAgentCheck) {
         return yield* Effect.fail(
@@ -208,8 +224,7 @@ export const TaskTool = Tool.define(
       if (!ops) return yield* Effect.fail(new Error("TaskTool requires promptOps in ctx.extra"))
 
       const runTask = Effect.fn("TaskTool.runTask")(function* () {
-        const parts = yield* ops.resolvePromptParts(params.prompt)
-        const result = yield* ops.prompt({
+        const input = {
           messageID: MessageID.ascending(),
           sessionID: nextSession.id,
           model: {
@@ -218,8 +233,23 @@ export const TaskTool = Tool.define(
           },
           variant: next.model ? undefined : variant,
           agent: next.name,
-          parts,
-        })
+          parts: yield* ops.resolvePromptParts(params.prompt),
+        }
+        // A subagent loop has no budget of its own: it spends the budget of the goal
+        // it was started under. A task_id continues that session's unfinished loop.
+        const parentGoal = SessionGoal.fromMetadata(parent.metadata)
+        const result = next.loop
+          ? yield* ops.startLoop({
+              prompt: input,
+              objective: params.prompt,
+              tokenBudget: null,
+              resume: session !== undefined,
+              owner:
+                parentGoal?.status === "active"
+                  ? (parentGoal.owner ?? { sessionID: ctx.sessionID, createdAt: parentGoal.createdAt })
+                  : undefined,
+            })
+          : yield* ops.prompt(input)
         // A subagent turn that ends with an error recorded on its final
         // message (provider rate limit, API failure) still resolves prompt()
         // normally, with the error only on the message info. Without this
@@ -236,7 +266,9 @@ export const TaskTool = Tool.define(
           const detail = typeof data.message === "string" && data.message ? data.message : childError.name
           return yield* Effect.fail(new Error(detail))
         }
-        return childText
+        if (!next.loop) return childText
+        const goal = SessionGoal.fromMetadata((yield* sessions.get(nextSession.id)).metadata)
+        return [childText, renderGoal(goal)].join("\n\n")
       })
 
       const inject = Effect.fn("TaskTool.injectBackgroundResult")(function* (job: BackgroundJob.Info | undefined) {

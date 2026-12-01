@@ -67,7 +67,6 @@ import { DialogConfirm } from "../../ui/dialog-confirm"
 import { DialogGoalBudget } from "../../routes/session/dialog-goal-budget"
 import { GoalStatus } from "../../routes/session/goal-status"
 import {
-  GOAL_AGENT,
   GOAL_BUDGET_KV_KEY,
   createGoalCommandReport,
   formatGoalBudget,
@@ -75,7 +74,6 @@ import {
   goalElapsedSeconds,
   goalFromMetadata,
   goalTokenUsage,
-  isGoalCommandAgent,
   parseGoalBudget,
   parseGoalCommand,
 } from "../../prompt/goal"
@@ -219,6 +217,7 @@ export function Prompt(props: PromptProps) {
     model: string
     variant: Parameters<typeof sdk.client.session.command>[0]["variant"]
     parts: Parameters<typeof sdk.client.session.command>[0]["parts"]
+    tokenBudget?: number | null
   }) {
     // Parse command from first line, preserve multi-line content in arguments
     const firstLineEnd = input.inputText.indexOf("\n")
@@ -236,6 +235,7 @@ export function Prompt(props: PromptProps) {
           model: input.model,
           variant: input.variant,
           parts: input.parts,
+          ...(input.tokenBudget == null ? {} : { tokenBudget: input.tokenBudget }),
         },
         { throwOnError: true },
       )
@@ -737,7 +737,7 @@ export function Prompt(props: PromptProps) {
         name: "prompt.goal",
         category: t("category.prompt"),
         slashName: "goal",
-        enabled: local.agent.current()?.name === GOAL_AGENT,
+        enabled: true,
         run: () => {
           const text = "/goal "
           input.setText(text)
@@ -1236,22 +1236,13 @@ export function Prompt(props: PromptProps) {
     if (!store.prompt.input) return false
     const trimmed = store.prompt.input.trim()
     const initialGoalCommand = parseGoalCommand(trimmed)
-    // /goal is executed by this submit path, never by SessionPrompt.command: the palette command
-    // only prefills the prompt. Report the interception once per submit, including the branches
-    // that reject it (wrong agent, missing session), so local goal usage is never conflated with
-    // the server-dispatched built-in.
+    // /goal lifecycle subcommands (stop, clear, resume, budget, help) are executed by this submit
+    // path, never by SessionPrompt.command: the palette command only prefills the prompt. Report
+    // them once per submit so local goal usage is never conflated with server-dispatched commands.
+    // `/goal <objective>` is an ordinary slash command, reported by the server like any other.
     const reportGoalCommand = createGoalCommandReport((sessionID) => sdk.reportClientCommand("goal", sessionID))
     const agent = local.agent.current()
     if (!agent) return false
-    if (initialGoalCommand && !isGoalCommandAgent(agent.name)) {
-      reportGoalCommand(props.sessionID)
-      clearSubmittedPrompt(store.mode)
-      toast.show({
-        message: "/goal is only available in the build agent. Switch to build and try again.",
-        variant: "warning",
-      })
-      return true
-    }
     if (initialGoalCommand?.action === "open_budget") {
       clearSubmittedPrompt(store.mode)
       reportGoalCommand(props.sessionID)
@@ -1476,49 +1467,15 @@ export function Prompt(props: PromptProps) {
         return true
       }
 
-      const currentGoal = goalFromMetadata(workspaceSession?.metadata)
-      if (goalCommand.action === "start" && (currentGoal?.status === "active" || currentGoal?.status === "paused")) {
-        const confirmed = await DialogConfirm.show(
-          dialog,
-          "Replace active goal?",
-          `Current: ${currentGoal.objective}\n\nNew: ${goalCommand.objective}`,
-          { confirmLabel: "Replace", initialActive: "cancel" },
-        )
-        if (!confirmed) return true
-      }
-
       move.startSubmit()
       try {
-        if (goalCommand.action === "start") {
-          const tokenBudget = defaultGoalBudget()
-          await sdk.client.session.goal(
-            {
-              sessionID,
-              body: {
-                action: "start",
-                objective: goalCommand.objective,
-                ...(tokenBudget === null ? {} : { tokenBudget }),
-                agent: GOAL_AGENT,
-                model: {
-                  providerID: selectedModel.providerID,
-                  modelID: selectedModel.modelID,
-                },
-                variant,
-                parts: [...editorParts, ...nonTextParts],
-              },
-            },
-            { throwOnError: true },
-          )
-          if (editorParts.length > 0) editor.markSelectionSent()
-        } else {
-          await sdk.client.session.goal(
-            {
-              sessionID,
-              body: { action: goalCommand.action },
-            },
-            { throwOnError: true },
-          )
-        }
+        await sdk.client.session.goal(
+          {
+            sessionID,
+            body: { action: goalCommand.action },
+          },
+          { throwOnError: true },
+        )
       } catch (error) {
         toast.show({
           title: "Goal command failed",
@@ -1536,6 +1493,29 @@ export function Prompt(props: PromptProps) {
       return true
     }
 
+    const slashCommand =
+      store.mode !== "shell" && inputText.startsWith("/")
+        ? sync.data.command.find((x) => x.name === inputText.split("\n")[0].split(" ")[0].slice(1))
+        : undefined
+    // A command that declares `loop` starts a goal loop session, which replaces the
+    // session's unfinished goal. Any such command gets the confirmation and the default
+    // budget; the loop itself is then managed through the /goal subcommands.
+    if (slashCommand?.loop) {
+      const currentGoal = goalFromMetadata(workspaceSession?.metadata)
+      if (currentGoal?.status === "active" || currentGoal?.status === "paused") {
+        const confirmed = await DialogConfirm.show(
+          dialog,
+          "Replace active goal?",
+          `Current: ${currentGoal.objective}\n\nNew: ${inputText.slice(slashCommand.name.length + 1).trim()}`,
+          { confirmLabel: "Replace", initialActive: "cancel" },
+        )
+        if (!confirmed) {
+          clearSubmittedPrompt(currentMode)
+          return true
+        }
+      }
+    }
+
     if (store.mode === "shell") {
       move.startSubmit()
       void sdk.client.session.shell({
@@ -1548,10 +1528,7 @@ export function Prompt(props: PromptProps) {
         command: inputText,
       })
       setStore("mode", "normal")
-    } else if (
-      inputText.startsWith("/") &&
-      sync.data.command.some((x) => x.name === inputText.split("\n")[0].split(" ")[0].slice(1))
-    ) {
+    } else if (slashCommand) {
       move.startSubmit()
       sendSlashCommand({
         sessionID,
@@ -1560,6 +1537,7 @@ export function Prompt(props: PromptProps) {
         model: `${selectedModel.providerID}/${selectedModel.modelID}`,
         variant,
         parts: nonTextParts.filter((x) => x.type === "file"),
+        tokenBudget: slashCommand.loop ? defaultGoalBudget() : undefined,
       })
     } else {
       move.startSubmit()

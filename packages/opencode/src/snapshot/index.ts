@@ -134,14 +134,18 @@ export const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Serv
 
         const drop = Effect.fnUntraced(function* (files: string[]) {
           if (!files.length) return true
+          // `files` are relative to the session directory. git rm run from a
+          // subdirectory of the work tree treats that directory as a pathspec and
+          // then rejects --pathspec-from-file, so run it from the work tree root.
+          const prefix = path.relative(state.worktree, state.directory).replaceAll("\\", "/")
           const result = yield* git(
             [
               ...cfg,
               ...args(["rm", "--cached", "-r", "-f", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"]),
             ],
             {
-              cwd: state.directory,
-              stdin: feed(files),
+              cwd: state.worktree,
+              stdin: feed(prefix ? files.map((file) => `${prefix}/${file}`) : files),
             },
           )
           if (result.code === 0) return true
@@ -252,7 +256,9 @@ export const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Serv
           }
           const [diff, other] = yield* Effect.all(
             [
-              git([...quote, ...args(["diff-files", "--name-only", "-z", "--", "."])], {
+              // --relative: like ls-files below, name paths from the session directory,
+              // which is how they are staged.
+              git([...quote, ...args(["diff-files", "--relative", "--name-only", "-z", "--", "."])], {
                 cwd: state.directory,
               }),
               git([...quote, ...args(["ls-files", "--others", "--exclude-standard", "-z", "--", "."])], {

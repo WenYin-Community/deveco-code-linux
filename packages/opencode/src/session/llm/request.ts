@@ -240,8 +240,16 @@ function resolveTools(input: Pick<PrepareInput, "tools" | "agent" | "permission"
     Object.keys(input.tools),
     Permission.merge(input.agent.permission, input.permission ?? []),
   )
-  return Record.filter(input.tools, (_, k) => input.user.tools?.[k] !== false && !disabled.has(k))
+  return Record.filter(
+    input.tools,
+    // update_goal is the loop kernel's own exit: the registry only offers it to the
+    // agent running the session's goal, so an allowlist-style permission set must
+    // not leave a loop with no way to finish.
+    (_, k) => k === UPDATE_GOAL_TOOL || (input.user.tools?.[k] !== false && !disabled.has(k)),
+  )
 }
+
+const UPDATE_GOAL_TOOL = "update_goal"
 
 export function hasToolCalls(messages: ModelMessage[]): boolean {
   for (const msg of messages) {
