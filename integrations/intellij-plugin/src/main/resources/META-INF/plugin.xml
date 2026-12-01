@@ -47,6 +47,7 @@
     <postStartupActivity implementation="org.deveco.code.announcement.AnnouncementStartup" />
     <notificationGroup id="DevEco Code Announcements" displayType="STICKY_BALLOON" />
     <applicationService serviceImplementation="org.deveco.code.skill.GlobalSkillStateService" />
+    <applicationService serviceImplementation="org.deveco.code.acp.ConversationExitGuard" />
     <projectService serviceImplementation="org.deveco.code.acp.AcpClientService" />
     <projectService serviceImplementation="org.deveco.code.session.SessionControllerRegistry" />
     <projectService serviceImplementation="org.deveco.code.session.editor.SessionEditorRegistry" />
@@ -65,6 +66,9 @@
     <postStartupActivity implementation="org.deveco.code.action.NewSessionToolbarRegistrar" />
     <!-- Backstop only; the preload itself normally starts at app creation. -->
     <postStartupActivity implementation="org.deveco.code.toolwindow.ToolWindowPreloadRegistrar" />
+    <!-- Instantiates the exit guard and registers it for each opening project;
+         its veto listeners are joined programmatically, not via bus topics. -->
+    <postStartupActivity implementation="org.deveco.code.acp.ConversationExitGuardRegistrar" />
   </extensions>
 
   <applicationListeners>

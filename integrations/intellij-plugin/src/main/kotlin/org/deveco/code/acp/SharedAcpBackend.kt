@@ -156,6 +156,13 @@ class SharedAcpBackend : Disposable {
     }
 
     /**
+     * Facades with a live attachment — projects that actually connected to the
+     * backend. Lets the exit guard count running conversations without creating
+     * project services as a side effect.
+     */
+    internal fun attachedFacades(): List<AcpClientService> = synchronized(this) { attachments.keys.toList() }
+
+    /**
      * Detaches [facade]: its sessions are cancelled and closed synchronously —
      * project close blocks until done, so no agent work survives the dispose.
      * The process dies only when the last facade detaches.

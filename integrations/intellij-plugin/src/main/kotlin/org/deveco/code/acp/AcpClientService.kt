@@ -38,7 +38,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * service declarations there for the dynamic-reload rationale.
  */
 @OptIn(UnstableApi::class)
-class AcpClientService(private val project: Project) : Disposable {
+class AcpClientService(val project: Project) : Disposable {
 
     companion object {
         private val log = Logger.getInstance(AcpClientService::class.java)
@@ -106,6 +106,9 @@ class AcpClientService(private val project: Project) : Disposable {
     fun startedAt(sessionId: String): Long? = sessionStatusTracker.startedAt(sessionId)
 
     fun runningSnapshot(): Map<String, Long> = sessionStatusTracker.snapshot()
+
+    /** Distinct conversations with work in flight in this project. */
+    fun runningConversationCount(): Int = runningSessionsCount(runningSnapshot().keys, extraRunningIds())
 
     fun lastDurationSnapshot(): Map<String, Long> = sessionStatusTracker.lastDurationSnapshot()
 
@@ -855,3 +858,11 @@ class AcpClientService(private val project: Project) : Disposable {
         // Children (attachment, IDE MCP session) are disposed by the tree first.
     }
 }
+
+/**
+ * Headless-testable core of [AcpClientService.runningConversationCount]: a
+ * session in both sets (e.g. a root with a prompt in flight and a background
+ * subagent) counts once.
+ */
+internal fun runningSessionsCount(runningKeys: Collection<String>, extraRunning: Set<String>): Int =
+    (runningKeys + extraRunning).toSet().size
