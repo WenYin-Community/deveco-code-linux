@@ -630,6 +630,21 @@ export const RunCommand = effectCmd({
         return name
       }
 
+      // Like --interactive, a message that starts with a known command's "/name"
+      // runs that command with the rest of the message as its arguments.
+      async function slashCommand(sdk: OpencodeClient) {
+        if (args.command || args.interactive) return undefined
+        // The unquoted input: `message` quotes arguments that contain spaces.
+        const head = initialInput?.match(/^\/(\S+)(?:\s+([\s\S]*))?$/)
+        if (!head) return undefined
+        const commands = await sdk.command
+          .list(undefined, { throwOnError: true })
+          .then((x) => x.data ?? [])
+          .catch(() => [])
+        if (!commands.some((c) => c.name === head[1])) return undefined
+        return { name: head[1], arguments: head[2] ?? "" }
+      }
+
       async function pickAgent(sdk: OpencodeClient) {
         if (!args.agent) return undefined
         if (args.attach) {
@@ -819,15 +834,17 @@ export const RunCommand = effectCmd({
             void client.session.abort({ sessionID }).catch(() => {})
           }
           process.on("SIGINT", onInterrupt)
+          const slash = await slashCommand(client)
+          const command = args.command ?? slash?.name
           try {
-            if (args.command) {
+            if (command) {
               const started = Date.now()
               const result = await client.session.command({
                 sessionID,
                 agent,
                 model: args.model,
-                command: args.command,
-                arguments: message,
+                command,
+                arguments: slash ? slash.arguments : message,
                 variant: args.variant,
               })
               if (result.error && !interrupt.requested) {

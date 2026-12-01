@@ -74,6 +74,46 @@ describe("deveco run --command <loop command>", () => {
     180_000,
   )
 
+  // Callers that script `run "/goal ..."` like an interactive prompt get the command,
+  // not a message that merely starts with a slash.
+  cliIt.live(
+    "runs a known command written as a leading slash in the message",
+    ({ llm, opencode }) =>
+      Effect.gen(function* () {
+        yield* llm.tool("update_goal", { status: "paused", reason: "model cannot continue" })
+        yield* llm.text("stopping")
+        const paused = yield* opencode.run("/task_demo implement snake", {
+          env: loopEnv(llm.url),
+          agent: "build",
+          timeoutMs: 60_000,
+        })
+        // The goal loop ran: its paused outcome is the exit code.
+        opencode.expectExit(paused, 1)
+        const loopTurn = JSON.stringify((yield* llm.inputs).find((input) => Array.isArray(input.tools) && input.tools.length > 0))
+        expect(loopTurn).toContain("DevEco goal mode is active.")
+        expect(loopTurn).toContain("Task: implement snake")
+        expect(loopTurn).not.toContain("/task_demo")
+      }),
+    120_000,
+  )
+
+  cliIt.live(
+    "sends a message whose leading slash names no command as a prompt",
+    ({ llm, opencode }) =>
+      Effect.gen(function* () {
+        yield* llm.text("plain reply")
+        const result = yield* opencode.run("/usr/bin is on my PATH", {
+          env: loopEnv(llm.url),
+          timeoutMs: 60_000,
+        })
+        opencode.expectExit(result, 0)
+        const turn = JSON.stringify((yield* llm.inputs).find((input) => Array.isArray(input.tools) && input.tools.length > 0))
+        expect(turn).toContain("/usr/bin is on my PATH")
+        expect(turn).not.toContain("DevEco goal mode is active.")
+      }),
+    120_000,
+  )
+
   cliIt.live(
     "runs the /goal that the built-in harness plugin registers, with its SDD workflow",
     ({ llm, opencode }) =>
