@@ -12,6 +12,7 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -619,18 +620,20 @@ private fun MessageActionsMenu(muted: Color, onFork: () -> Unit) {
                     dismissOnClickOutside = true,
                 ),
             ) {
-                Column(
-                    Modifier
-                        .width(IntrinsicSize.Max)
-                        .widthIn(min = 132.dp, max = 240.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(DevEcoTheme.popupBackground)
-                        .border(1.dp, DevEcoTheme.popupBorder, RoundedCornerShape(8.dp))
-                        .padding(vertical = 4.dp),
-                ) {
-                    MenuEntry(MyMessageBundle.message("message.menu.fork"), muted) {
-                        closeMenu()
-                        pendingFork = true
+                DisableSelection {
+                    Column(
+                        Modifier
+                            .width(IntrinsicSize.Max)
+                            .widthIn(min = 132.dp, max = 240.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(DevEcoTheme.popupBackground)
+                            .border(1.dp, DevEcoTheme.popupBorder, RoundedCornerShape(8.dp))
+                            .padding(vertical = 4.dp),
+                    ) {
+                        MenuEntry(MyMessageBundle.message("message.menu.fork"), muted) {
+                            closeMenu()
+                            pendingFork = true
+                        }
                     }
                 }
             }
