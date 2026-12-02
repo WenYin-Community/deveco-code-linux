@@ -232,4 +232,3 @@ test("credit usage label and the details link sit above the credit bar", async (
     panel.cleanup()
   }
 })
-

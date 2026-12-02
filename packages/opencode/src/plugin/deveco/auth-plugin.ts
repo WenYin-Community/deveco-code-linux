@@ -83,10 +83,7 @@ export async function DevEcoAuthPlugin(input: PluginInput): Promise<Hooks> {
               try {
                 await requireDevEcoAccess(agreement)
               } catch (error) {
-                return Response.json(
-                  { error: error instanceof Error ? error.message : "HUAWEI authentication required" },
-                  { status: 403 },
-                )
+                return Response.json({ error: error instanceof Error ? error.message : "HUAWEI authentication required" }, { status: 403 })
               }
             }
 

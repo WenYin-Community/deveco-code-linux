@@ -77,6 +77,10 @@ export type Event =
   | EventQuestionRejected
   | EventSessionStatus
   | EventSessionIdle
+  | EventSessionCompacted
+  | EventSessionSnipped
+  | EventLspUpdated
+  | EventSessionDebugState
   | EventBtwStart
   | EventBtwDelta
   | EventBtwComplete
@@ -87,10 +91,6 @@ export type Event =
   | EventTuiSessionSelect2
   | EventMcpToolsChanged
   | EventMcpBrowserOpenFailed
-  | EventSessionCompacted
-  | EventSessionSnipped
-  | EventLspUpdated
-  | EventSessionDebugState
   | EventCommandExecuted
   | EventProjectUpdated
   | EventVcsBranchUpdated
@@ -1587,6 +1587,43 @@ export type GlobalEvent = {
       }
     | {
         id: string
+        type: "session.compacted"
+        properties: {
+          sessionID: string
+        }
+      }
+    | {
+        id: string
+        type: "session.snipped"
+        properties: {
+          sessionID: string
+          executed: boolean
+          snippedCount: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+          replacedCount: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+          tokensFreed: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+          snippedTurnIds: Array<string>
+        }
+      }
+    | {
+        id: string
+        type: "lsp.updated"
+        properties: {
+          [key: string]: unknown
+        }
+      }
+    | {
+        id: string
+        type: "session.debug-state"
+        properties: {
+          sessionID: string
+          state: "set" | "cleared"
+          condition: string
+          agent: string
+          mode?: string
+        }
+      }
+    | {
+        id: string
         type: "btw.start"
         properties: {
           asideID: string
@@ -1683,43 +1720,6 @@ export type GlobalEvent = {
         properties: {
           mcpName: string
           url: string
-        }
-      }
-    | {
-        id: string
-        type: "session.compacted"
-        properties: {
-          sessionID: string
-        }
-      }
-    | {
-        id: string
-        type: "session.snipped"
-        properties: {
-          sessionID: string
-          executed: boolean
-          snippedCount: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
-          replacedCount: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
-          tokensFreed: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
-          snippedTurnIds: Array<string>
-        }
-      }
-    | {
-        id: string
-        type: "lsp.updated"
-        properties: {
-          [key: string]: unknown
-        }
-      }
-    | {
-        id: string
-        type: "session.debug-state"
-        properties: {
-          sessionID: string
-          state: "set" | "cleared"
-          condition: string
-          agent: string
-          mode?: string
         }
       }
     | {
@@ -5532,6 +5532,47 @@ export type EventSessionIdle = {
   }
 }
 
+export type EventSessionCompacted = {
+  id: string
+  type: "session.compacted"
+  properties: {
+    sessionID: string
+  }
+}
+
+export type EventSessionSnipped = {
+  id: string
+  type: "session.snipped"
+  properties: {
+    sessionID: string
+    executed: boolean
+    snippedCount: number | "NaN" | "Infinity" | "-Infinity"
+    replacedCount: number | "NaN" | "Infinity" | "-Infinity"
+    tokensFreed: number | "NaN" | "Infinity" | "-Infinity"
+    snippedTurnIds: Array<string>
+  }
+}
+
+export type EventLspUpdated = {
+  id: string
+  type: "lsp.updated"
+  properties: {
+    [key: string]: unknown
+  }
+}
+
+export type EventSessionDebugState = {
+  id: string
+  type: "session.debug-state"
+  properties: {
+    sessionID: string
+    state: "set" | "cleared"
+    condition: string
+    agent: string
+    mode?: string
+  }
+}
+
 export type EventBtwStart = {
   id: string
   type: "btw.start"
@@ -5584,47 +5625,6 @@ export type EventMcpBrowserOpenFailed = {
   properties: {
     mcpName: string
     url: string
-  }
-}
-
-export type EventSessionCompacted = {
-  id: string
-  type: "session.compacted"
-  properties: {
-    sessionID: string
-  }
-}
-
-export type EventSessionSnipped = {
-  id: string
-  type: "session.snipped"
-  properties: {
-    sessionID: string
-    executed: boolean
-    snippedCount: number | "NaN" | "Infinity" | "-Infinity"
-    replacedCount: number | "NaN" | "Infinity" | "-Infinity"
-    tokensFreed: number | "NaN" | "Infinity" | "-Infinity"
-    snippedTurnIds: Array<string>
-  }
-}
-
-export type EventLspUpdated = {
-  id: string
-  type: "lsp.updated"
-  properties: {
-    [key: string]: unknown
-  }
-}
-
-export type EventSessionDebugState = {
-  id: string
-  type: "session.debug-state"
-  properties: {
-    sessionID: string
-    state: "set" | "cleared"
-    condition: string
-    agent: string
-    mode?: string
   }
 }
 
