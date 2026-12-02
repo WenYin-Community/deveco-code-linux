@@ -2,6 +2,7 @@ package org.deveco.code.session.interaction
 
 import com.agentclientprotocol.model.RequestPermissionRequest
 import com.intellij.openapi.diagnostic.Logger
+import com.intellij.util.messages.MessageBus
 import org.deveco.code.acp.DevEcoHttpApi
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.ConversationThread
@@ -13,6 +14,8 @@ internal interface SessionInteractionHost {
     val disposed: Boolean
     val detached: Boolean
     val conversation: ConversationThread
+
+    val messageBus: MessageBus
 
     fun updateUi(action: () -> Unit)
 

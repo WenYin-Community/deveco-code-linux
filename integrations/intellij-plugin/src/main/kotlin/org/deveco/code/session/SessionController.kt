@@ -165,6 +165,17 @@ internal class SessionController(
     fun selectPermissionOption(messageId: String, optionId: String) = enqueueSessionUiUpdate {
         permissionRequests.select(messageId, optionId)
     }
+
+    /**
+     * Answers a permission prompt from a desktop toast. Returns false when the
+     * request is gone or the option is not one of its choices, so the caller can
+     * fall back to opening the session instead of cancelling the request.
+     */
+    fun answerPermission(messageId: String, optionId: String): Boolean {
+        if (!permissionRequests.hasPendingOption(messageId, optionId)) return false
+        selectPermissionOption(messageId, optionId)
+        return true
+    }
     fun submitQuestion(interactionId: String, answers: Map<String, List<String>>?) =
         enqueueSessionUiUpdate { elicitationQuestions.submit(interactionId, answers) }
 
@@ -1183,3 +1194,5 @@ internal class SessionController(
     }
 
 }
+
+

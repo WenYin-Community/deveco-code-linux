@@ -45,12 +45,16 @@
          lookup (cross-classloader cast). -->
     <applicationService serviceImplementation="org.deveco.code.acp.SharedAcpBackend" />
     <applicationService serviceImplementation="org.deveco.code.announcement.AnnouncementService" />
+    <applicationService serviceImplementation="org.deveco.code.attention.AttentionSettings" />
+    <applicationService serviceImplementation="org.deveco.code.attention.DesktopNotifierService" />
     <postStartupActivity implementation="org.deveco.code.announcement.AnnouncementStartup" />
+    <postStartupActivity implementation="org.deveco.code.attention.SessionAttentionStartup" />
     <notificationGroup id="DevEco Code Announcements" displayType="STICKY_BALLOON" />
     <notificationGroup id="DevEco Code Sessions" displayType="BALLOON" />
     <applicationService serviceImplementation="org.deveco.code.skill.GlobalSkillStateService" />
     <applicationService serviceImplementation="org.deveco.code.acp.ConversationExitGuard" />
     <projectService serviceImplementation="org.deveco.code.acp.AcpClientService" />
+    <projectService serviceImplementation="org.deveco.code.attention.SessionAttentionService" />
     <projectService serviceImplementation="org.deveco.code.session.SessionControllerRegistry" />
     <projectService serviceImplementation="org.deveco.code.session.editor.SessionEditorRegistry" />
     <projectService serviceImplementation="org.deveco.code.action.DevEcoSessionActions" />

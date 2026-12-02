@@ -315,6 +315,63 @@ tasks.matching { it.name in setOf("spotlessKotlin", "spotlessJava", "spotlessXml
 sourceSets.main { resources.exclude("cli/**") }
 val repositoryLicensePaths = listOf("LICENSE", "LICENSING.md", "NOTICE", "LICENSES/MIT.txt")
 val repositoryLicenseFiles = repositoryLicensePaths.map { layout.projectDirectory.file("../../$it").asFile }
+// native/notify/prebuilt is committed and packaged as-is, so verify it against
+// SHA256SUMS: a shim rebuilt nowhere (source edited, artifact left alone) or a
+// hand-replaced binary must fail the build instead of shipping silently.
+abstract class VerifyNativeShimTask : DefaultTask() {
+    @get:InputDirectory
+    abstract val prebuilt: DirectoryProperty
+
+    @TaskAction
+    fun verify() {
+        val dir = prebuilt.get().asFile
+        val sums = dir.resolve("SHA256SUMS")
+        check(sums.isFile) { "Missing ${sums.absolutePath}" }
+        val listed = mutableSetOf<String>()
+        val problems =
+            sums.readLines().filter { it.isNotBlank() }.mapNotNull { line ->
+                val parts = line.trim().split(Regex("\\s+"), limit = 2)
+                if (parts.size != 2) return@mapNotNull "malformed line: $line"
+                val relative = parts[1].trim()
+                listed += relative
+                val file = dir.resolve(relative)
+                if (!file.isFile) return@mapNotNull "missing $relative"
+                val actual =
+                    MessageDigest
+                        .getInstance("SHA-256")
+                        .digest(file.readBytes())
+                        .joinToString("") { "%02x".format(it) }
+                if (!actual.equals(parts[0], ignoreCase = true)) {
+                    "hash mismatch for $relative: expected ${parts[0]}, actual $actual"
+                } else {
+                    null
+                }
+            } + dir
+                .walkTopDown()
+                .filter { it.isFile && it != sums }
+                .map { it.relativeTo(dir).invariantSeparatorsPath }
+                // Everything under prebuilt/ is packaged (processResources
+                // copies the tree), so an unlisted file ships unverified.
+                .filter { it !in listed }
+                .map { "unlisted file: $it (add it to SHA256SUMS or remove it)" }
+                .toList()
+        check(problems.isEmpty()) {
+            "native notify shim does not match SHA256SUMS (run native/notify/win32/build.cmd on Windows or native/notify/darwin/build.sh on macOS):\n" +
+                problems.joinToString("\n")
+        }
+    }
+}
+
+val verifyNativeShim =
+    tasks.register<VerifyNativeShimTask>("verifyNativeShim") {
+        group = "verification"
+        description = "Verifies native/notify/prebuilt against SHA256SUMS."
+        // This build is a single-project build rooted at integrations/intellij-plugin.
+        prebuilt.set(layout.projectDirectory.dir("../../native/notify/prebuilt"))
+    }
+
+tasks.matching { it.name == "processResources" }.configureEach { dependsOn(verifyNativeShim) }
+
 tasks.named<ProcessResources>("processResources") {
     // Capture plain files instead of the build script in the configuration-cache action.
     val licensingFiles = repositoryLicenseFiles
@@ -323,6 +380,14 @@ tasks.named<ProcessResources>("processResources") {
         licensingFiles.forEach { require(it.isFile) { "Required licensing file is missing: $it" } }
     }
     from(tasks.named<BuildLocalCliTask>("bundleLocalCli").flatMap { it.cliResourceDir }) { into("cli") }
+    // Shared in-process notification shims (Windows DLL, macOS dylib). The
+    // source of truth and the build scripts live in native/notify so the CLI
+    // packaging pipeline ships the exact same binaries.
+    from(rootProject.file("../../native/notify/prebuilt")) {
+        into("native")
+        // Provenance file for the dist directory, not a runtime resource.
+        exclude("SHA256SUMS")
+    }
     from(rootProject.file("../..")) {
         include(repositoryLicensePaths)
         into("META-INF/deveco")
@@ -699,6 +764,12 @@ if (legacyPlatform) {
 
 dependencies {
     testImplementation(libs.junit)
+    testImplementation(libs.jna)
+    // The IDE ships a working, pre-initialized JNA (lib/util-8.jar + lib/jna/<arch>).
+    // Bundling our own copy shadows it in the plugin classloader and then fails to
+    // load the dispatch library because the IDE runs with -Djna.nosys=true and
+    // -Djna.noclasspath=true. Compile against JNA, use the platform's at runtime.
+    compileOnly(libs.jna)
     if (legacyPlatform) {
         implementation(libs.jewel.bridge)
         implementation(libs.jewel.markdown.styling)
