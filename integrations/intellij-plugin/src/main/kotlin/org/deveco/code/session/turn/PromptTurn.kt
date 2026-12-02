@@ -78,7 +78,7 @@ internal class PromptTurn(
         val input = ConversationInput.fromPrompt(
             id = newPromptId(),
             prompt = prompt.copy(
-                expandedTextSnapshot = context.sessionCommands.expandedSlashEcho(commandText) ?: typedText,
+                expandedTextSnapshot = context.sessionCommands.expandedSlashEcho(commandText),
             ),
             createdAt = System.currentTimeMillis(),
         )

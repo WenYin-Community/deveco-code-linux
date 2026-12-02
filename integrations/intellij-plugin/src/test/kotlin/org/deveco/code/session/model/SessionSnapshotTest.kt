@@ -20,6 +20,7 @@ import org.deveco.code.session.model.conversation.status
 import org.deveco.code.session.model.prompt.Prompt
 import org.deveco.code.session.model.prompt.PromptPart
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -486,7 +487,35 @@ internal class SessionSnapshotTest {
 
         val message = rendered.filterIsInstance<ConversationItem.User>().single()
         assertEquals("/skill typed", message.text)
-        assertEquals("expanded skill text", message.displayText)
+        assertEquals("/skill typed", message.displayText)
+        assertNull(message.input.prompt.expandedTextSnapshot)
+    }
+
+    @Test
+    fun `snapshot keeps a local skill prompt compact when skill text matches`() {
+        val rendered = renderSessionSnapshot(
+            snapshot = listOf(user("u1", 10, "expanded skill text")),
+            localUsers = listOf(ConversationItem.user("USER-live", "/skill typed", createdAt = 10)),
+            restoreTypedText = { text ->
+                text.takeIf { it == "expanded skill text" }?.let { "/skill typed" }
+            },
+        )
+
+        val message = rendered.filterIsInstance<ConversationItem.User>().single()
+        assertEquals("/skill typed", message.text)
+        assertEquals("/skill typed", message.displayText)
+        assertNull(message.input.prompt.expandedTextSnapshot)
+    }
+
+    @Test
+    fun `new session snapshot keeps command expansion when no skill matches`() {
+        val rendered = renderSessionSnapshot(
+            snapshot = listOf(user("u1", 10, "expanded init text")),
+        )
+
+        val message = rendered.filterIsInstance<ConversationItem.User>().single()
+        assertEquals("expanded init text", message.text)
+        assertEquals("expanded init text", message.displayText)
     }
 
     @Test

@@ -207,7 +207,7 @@ internal class SessionCommands(
                                     part
                                 }
                             },
-                            expandedTextSnapshot = expandedText,
+                            expandedTextSnapshot = null,
                         ),
                     ),
                 ),

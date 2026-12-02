@@ -201,16 +201,23 @@ private fun renderUserSnapshot(
     } else {
         ""
     }
-    val typedText = if (ordinal == null) {
-        restoreTypedText(internalText) ?: internalText
+    val originalText = if (ordinal == null) {
+        null
     } else {
         localUser?.text?.takeIf { it.isNotBlank() }
             ?: originalTexts.takeIf { ordinalPayloadAllowed }?.get(ordinal)
-            ?: restoreTypedText(visibleText)
-            ?: visibleText
+    }
+    val restoredSkillText = if (ordinal == null) null else restoreTypedText(visibleText)
+    val typedText = when {
+        ordinal == null -> restoreTypedText(internalText) ?: internalText
+        originalText != null -> originalText
+        restoredSkillText != null -> restoredSkillText
+        else -> visibleText
     }
     val expandedTextSnapshot = ordinal?.let {
-        visibleText.takeIf { value -> value.isNotBlank() && value != typedText }
+        visibleText.takeIf { value ->
+            restoredSkillText == null && value.isNotBlank() && value != typedText
+        }
     }
     val userAttachments = localUser?.attachments?.takeIf { it.isNotEmpty() }
         ?: (if (ordinalPayloadAllowed) ordinal?.let { attachments[it] }.orEmpty() else emptyList())

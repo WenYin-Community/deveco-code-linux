@@ -94,13 +94,16 @@ internal class ConversationLoader(
         }
         val (originalText, fileRefs, attachments) = replay.decorations(index)
         val serverText = replayed.input.prompt.text
+        val restoredSkillText = restoreSkillExpansion(serverText)
         val typedText = originalText
-            ?: restoreSkillExpansion(serverText)
+            ?: restoredSkillText
             ?: serverText
         val item = appendUserMessage(
             baseInput = replayed.input,
             typedText = typedText,
-            expandedTextSnapshot = serverText.takeIf { it.isNotBlank() && it != typedText },
+            expandedTextSnapshot = serverText.takeIf {
+                restoredSkillText == null && it.isNotBlank() && it != typedText
+            },
             attachments = attachments,
             fileRefs = fileRefs,
             internalOnly = internalOnly,
