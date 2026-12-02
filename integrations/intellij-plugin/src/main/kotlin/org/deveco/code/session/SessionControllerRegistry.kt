@@ -91,6 +91,12 @@ internal class SessionControllerRegistry(private val project: Project) : Disposa
     }
 
     /**
+     * Live controller for [sessionId], or null when neither a tab nor the cache
+     * holds it. EDT-only.
+     */
+    fun find(sessionId: String): SessionController? = controllers[sessionId]
+
+    /**
      * Returns the live controller for [sessionId], re-attaching a headless one,
      * creating it via [factory] when absent. The caller must call
      * [start][SessionController.start] (idempotent).

@@ -2,10 +2,12 @@
 junit = "4.13.2"
 jewel-243 = "0.27.0"
 acp-kotlin-sdk = "0.25.0"
+jna = "5.17.0"
 
 [libraries]
 sqlite-jdbc = { module = "org.xerial:sqlite-jdbc", version = "3.51.1.0" }
 junit = { module = "junit:junit", version.ref = "junit" }
+jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
 acp-kotlin = { module = "com.agentclientprotocol:acp-jvm", version.ref = "acp-kotlin-sdk" }
 
 jewel-bridge = { module = "org.jetbrains.jewel:jewel-ide-laf-bridge-243", version.ref = "jewel-243" }

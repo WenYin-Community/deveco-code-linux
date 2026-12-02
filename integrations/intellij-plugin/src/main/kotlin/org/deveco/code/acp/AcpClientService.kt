@@ -118,6 +118,8 @@ class AcpClientService(val project: Project) : Disposable {
     // setter let the last-composed window steal updates and freeze the others.
     private val runningChangedListeners = CopyOnWriteArrayList<() -> Unit>()
     private val sessionDoneListeners = CopyOnWriteArrayList<(String) -> Unit>()
+    private val promptOutcomeListeners = CopyOnWriteArrayList<(String, ActivityResult) -> Unit>()
+    private val serverTurnDoneListeners = CopyOnWriteArrayList<(String) -> Unit>()
     private val abnormalChangedListeners = CopyOnWriteArrayList<(String) -> Unit>()
 
     init {
@@ -139,6 +141,33 @@ class AcpClientService(val project: Project) : Disposable {
 
     fun removeOnSessionDone(callback: (String) -> Unit) {
         sessionDoneListeners.remove(callback)
+    }
+
+    /**
+     * Reports the terminal domain result of a client-initiated prompt as the
+     * same [ActivityResult] the session UI consumes. Turns whose session was
+     * closed mid-prompt are not reported: upstream classifies them as
+     * [ActivityResult.Completed], and a desktop toast for a gone session is
+     * noise.
+     */
+    internal fun addPromptOutcomeListener(listener: (String, ActivityResult) -> Unit) {
+        promptOutcomeListeners.add(listener)
+    }
+
+    internal fun removePromptOutcomeListener(listener: (String, ActivityResult) -> Unit) {
+        promptOutcomeListeners.remove(listener)
+    }
+
+    /**
+     * A server-driven root turn (no client prompt RPC) settled. Such turns have
+     * no prompt outcome, so the notifier needs this separate signal.
+     */
+    fun addServerTurnDoneListener(listener: (String) -> Unit) {
+        serverTurnDoneListeners.add(listener)
+    }
+
+    fun removeServerTurnDoneListener(listener: (String) -> Unit) {
+        serverTurnDoneListeners.remove(listener)
     }
 
     fun addOnAbnormalChanged(callback: (String) -> Unit) {
@@ -635,18 +664,33 @@ class AcpClientService(val project: Project) : Disposable {
     }
 
     /** Sends a prompt and reports the terminal ACP outcome as a domain result; never blocks. */
-    internal fun prompt(sessionId: String, text: String, onDone: (ActivityResult) -> Unit) {
-        promptTracked(sessionId, onDone) { connection, done -> connection.prompt(sessionId, text, done) }
+    internal fun prompt(
+        sessionId: String,
+        text: String,
+        notifyOutcome: Boolean = true,
+        onDone: (ActivityResult) -> Unit,
+    ) {
+        promptTracked(sessionId, onDone, notifyOutcome) { connection, done ->
+            connection.prompt(sessionId, text, done)
+        }
     }
 
     /** Overload of [prompt] for prompts with prebuilt content blocks (attachments). */
-    internal fun prompt(sessionId: String, blocks: List<ContentBlock>, onDone: (ActivityResult) -> Unit) {
-        promptTracked(sessionId, onDone) { connection, done -> connection.prompt(sessionId, blocks, done) }
+    internal fun prompt(
+        sessionId: String,
+        blocks: List<ContentBlock>,
+        notifyOutcome: Boolean = true,
+        onDone: (ActivityResult) -> Unit,
+    ) {
+        promptTracked(sessionId, onDone, notifyOutcome) { connection, done ->
+            connection.prompt(sessionId, blocks, done)
+        }
     }
 
     private fun promptTracked(
         sessionId: String,
         onDone: (ActivityResult) -> Unit,
+        notifyOutcome: Boolean,
         invoke: (AcpClientConnection, (Throwable?, StopReason?) -> Unit) -> Unit,
     ) {
         // Backend-down failures are reported through onDone (callers are on
@@ -654,15 +698,16 @@ class AcpClientService(val project: Project) : Disposable {
         val connection = try {
             requireClient()
         } catch (e: Throwable) {
-            trackPrompt(sessionId, onDone) { done -> done(e, null) }
+            trackPrompt(sessionId, onDone, notifyOutcome) { done -> done(e, null) }
             return
         }
-        trackPrompt(sessionId, onDone) { done -> invoke(connection, done) }
+        trackPrompt(sessionId, onDone, notifyOutcome) { done -> invoke(connection, done) }
     }
 
     private fun trackPrompt(
         sessionId: String,
         onDone: (ActivityResult) -> Unit,
+        notifyOutcome: Boolean,
         invoke: ((Throwable?, StopReason?) -> Unit) -> Unit,
     ) {
         sessionStatusTracker.markRunning(sessionId)
@@ -706,6 +751,18 @@ class AcpClientService(val project: Project) : Disposable {
 
                 else -> log.warn("Failed to send prompt, sessionId=$sessionId", error)
             }
+            // Maintenance prompts (/compact) must not raise a desktop notification.
+            // sessionClosed rounds are skipped: upstream reports them as Completed,
+            // but the session they would open no longer exists.
+            if (notifyOutcome && !sessionClosed) {
+                for (listener in promptOutcomeListeners) {
+                    try {
+                        listener(sessionId, result)
+                    } catch (e: RuntimeException) {
+                        log.warn("Prompt outcome listener failed", e)
+                    }
+                }
+            }
             onDone(result)
         }
     }
@@ -746,7 +803,19 @@ class AcpClientService(val project: Project) : Disposable {
             // A root executing a server-side turn no client RPC tracks, i.e. the
             // re-prompt a background completion notice triggers; our own turns
             // are already covered by the prompt tracker.
-            if (!sessionStatusTracker.isPromptInFlight(sessionId)) sessionStatusTracker.setServerTurn(sessionId, active)
+            if (!sessionStatusTracker.isPromptInFlight(sessionId)) {
+                val wasServerTurn = sessionStatusTracker.hasServerTurn(sessionId)
+                sessionStatusTracker.setServerTurn(sessionId, active)
+                if (!active && wasServerTurn) {
+                    for (listener in serverTurnDoneListeners) {
+                        try {
+                            listener(sessionId)
+                        } catch (e: RuntimeException) {
+                            log.warn("Server turn listener failed", e)
+                        }
+                    }
+                }
+            }
             return
         }
         if (active) {
@@ -915,6 +984,10 @@ class AcpClientService(val project: Project) : Disposable {
 
     /** True while a server-side turn (a background notice re-prompt) runs for the session. */
     fun hasServerTurn(sessionId: String): Boolean = sessionStatusTracker.hasServerTurn(sessionId)
+
+    /** The project this facade belongs to; the shared backend uses it for routing. */
+    internal val owningProject: Project
+        get() = project
 
     /**
      * Null-safe [workingDirectory] for routing stream events. Canonicalized once:

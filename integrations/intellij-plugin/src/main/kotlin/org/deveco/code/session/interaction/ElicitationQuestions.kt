@@ -7,6 +7,10 @@ import org.deveco.code.acp.DevEcoHttpApi
 import org.deveco.code.acp.ElicitationField
 import org.deveco.code.acp.ElicitationRequest
 import org.deveco.code.acp.ElicitationResponse
+import org.deveco.code.attention.AttentionEvent
+import org.deveco.code.attention.AttentionRequest
+import org.deveco.code.attention.SESSION_ATTENTION_CLEARED_TOPIC
+import org.deveco.code.attention.SESSION_ATTENTION_TOPIC
 import org.deveco.code.session.model.interaction.ElicitationFieldItem
 import org.deveco.code.session.model.interaction.ElicitationOptionItem
 import org.deveco.code.session.model.interaction.InteractionState
@@ -56,6 +60,16 @@ internal class ElicitationQuestions(private val host: SessionInteractionHost) {
                 ),
             )
         }
+        // A question toast cannot be answered inline: it only reopens the
+        // session, and the desktop copy is closed once the card is resolved.
+        host.messageBus.syncPublisher(SESSION_ATTENTION_TOPIC).onAttention(
+            AttentionRequest(
+                AttentionEvent.QUESTION,
+                host.sessionId,
+                detail = elicitationNotificationDetail(request),
+                requestId = interactionId,
+            ),
+        )
         return try {
             result.awaitCancellable()
         } catch (cancelled: CancellationException) {
@@ -64,6 +78,9 @@ internal class ElicitationQuestions(private val host: SessionInteractionHost) {
         } finally {
             unregister()
             if (pendingResult === result) pendingResult = null
+            // Covers every resolution path: the in-IDE card, the HTTP completer
+            // (registerQuestionCompleter) and cancellation.
+            host.messageBus.syncPublisher(SESSION_ATTENTION_CLEARED_TOPIC).onCleared(interactionId)
         }
     }
 
@@ -77,7 +94,10 @@ internal class ElicitationQuestions(private val host: SessionInteractionHost) {
     }
 
     fun cancelPending() {
-        activeInteractionId?.let { updateInteractionState(it, InteractionState.CANCELLED) }
+        activeInteractionId?.let { id ->
+            updateInteractionState(id, InteractionState.CANCELLED)
+            host.messageBus.syncPublisher(SESSION_ATTENTION_CLEARED_TOPIC).onCleared(id)
+        }
         activeInteractionId = null
         activeSubmit = null
         pendingResult?.complete(cancelledElicitationResponse())
@@ -219,6 +239,19 @@ internal fun orderedPendingAnswers(
     answers: Map<String, List<String>>?,
 ): List<List<String>>? = answers?.let { selected ->
     question.fields.indices.map { index -> selected["question_$index"].orEmpty() }
+}
+
+/**
+ * Body for a question toast: the asked questions, one joined line. The title is
+ * only a fallback when every field is blank.
+ */
+internal fun elicitationNotificationDetail(request: ElicitationRequest): String? {
+    val questions = request.fields.mapNotNull { field ->
+        field.question.trim().takeIf { it.isNotEmpty() }
+            ?: field.title.trim().takeIf { it.isNotEmpty() }
+    }.distinct()
+    if (questions.isNotEmpty()) return questions.joinToString(" / ")
+    return request.title.takeIf { it.isNotBlank() }
 }
 
 private suspend fun <T> CompletableFuture<T>.awaitCancellable(): T = suspendCancellableCoroutine { continuation ->

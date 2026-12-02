@@ -22,6 +22,11 @@ class SessionStatusTracker {
     fun markRunning(sessionId: String?) {
         if (sessionId != null) {
             running[sessionId] = System.currentTimeMillis()
+            // A client prompt supersedes a server turn. Without this, a server turn
+            // that overlapped the prompt leaves its flag behind, and the prompt's
+            // own idle later fires a stale serverTurnDone on top of the prompt
+            // outcome (ERROR followed by DONE when the prompt failed).
+            serverTurns.remove(sessionId)
             onChanged?.invoke()
         }
     }

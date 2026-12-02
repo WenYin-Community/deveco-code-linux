@@ -42,7 +42,7 @@ internal class SessionContext(
     val status get() = chatSession.status
     val configuration get() = chatSession.configuration
     val lifecycle get() = chatSession.lifecycle
-    val messageBus get() = project.messageBus
+    override val messageBus get() = project.messageBus
     val selectedModelId get() = sessionOptions.selectedModel?.id
     val isReady get() = status.ready
     val isPrompting get() = conversation.isPrompting

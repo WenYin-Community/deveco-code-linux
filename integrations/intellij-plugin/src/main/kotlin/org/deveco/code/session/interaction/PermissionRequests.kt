@@ -10,6 +10,12 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.attention.AttentionEvent
+import org.deveco.code.attention.AttentionRequest
+import org.deveco.code.attention.SESSION_ATTENTION_CLEARED_TOPIC
+import org.deveco.code.attention.SESSION_ATTENTION_TOPIC
+import org.deveco.code.attention.permissionAttentionChoices
+import org.deveco.code.attention.permissionToastDetail
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.interaction.InteractionState
 import org.deveco.code.session.model.interaction.PermissionInteraction
@@ -44,6 +50,7 @@ internal class PermissionRequests(private val host: SessionInteractionHost) {
                 it.copy(state = InteractionState.CANCELLED)
             }
             entry.response.complete(cancelledPermission())
+            host.messageBus.syncPublisher(SESSION_ATTENTION_CLEARED_TOPIC).onCleared(entry.messageId)
         }
     }
 
@@ -123,6 +130,17 @@ internal class PermissionRequests(private val host: SessionInteractionHost) {
                 ),
             )
         }
+        // The toast carries the same options as the in-IDE card; the rule title
+        // stays the headline and the concrete target renders under it.
+        host.messageBus.syncPublisher(SESSION_ATTENTION_TOPIC).onAttention(
+            AttentionRequest(
+                AttentionEvent.PERMISSION,
+                host.sessionId,
+                detail = permissionToastDetail(requestTitle, detail),
+                requestId = messageId,
+                choices = permissionAttentionChoices(request.options) { translatePermissionOption(it) },
+            ),
+        )
         return try {
             result.awaitCancellable()
         } finally {
@@ -132,8 +150,17 @@ internal class PermissionRequests(private val host: SessionInteractionHost) {
                 }
             }
             synchronized(pending) { pending.removeAll { it.response === result } }
+            // Answered, cancelled or superseded: the toast must stop offering
+            // buttons for a request that can no longer be answered.
+            host.messageBus.syncPublisher(SESSION_ATTENTION_CLEARED_TOPIC).onCleared(messageId)
         }
     }
+
+    /** True when [messageId] is still pending and [optionId] is one of its choices. */
+    fun hasPendingOption(messageId: String, optionId: String): Boolean =
+        synchronized(pending) {
+            pending.any { it.messageId == messageId && it.options.containsKey(optionId) }
+        }
 
     fun select(messageId: String, optionId: String) {
         val entry = synchronized(pending) {

@@ -72,6 +72,7 @@
         <!--filteritem type="filepath" name="abcdefg/.*.uvwxyz" desc="Describe the reason for filtering scan results"/-->
         <!--filteritem type="filepath" name="projectroot/[a-zA-Z0-9]{20,}.sh" desc="Temp files"/-->
         <filteritem type="filename" name="*.jpg|*.png|*.gif|*.pdf|*.xlsm|*.zip" desc="already checked"/>
+        <filteritem type="filename" name="*.dll|*.dylib" desc="prebuilt notification shims; integrity covered by native/notify/prebuilt/SHA256SUMS"/>
 
         <!--新增跳过 OAT.1二进制文件检查-->
         <filteritem type="filename" name="*.aac|*.wav|*.bmp|*.mdx|*.ets|*.ico|*.woff2|*.icns|*.mp3|*.ttf" desc="already checked"/>

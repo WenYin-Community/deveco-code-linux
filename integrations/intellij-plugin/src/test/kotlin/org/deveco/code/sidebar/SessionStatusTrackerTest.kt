@@ -61,6 +61,22 @@ class SessionStatusTrackerTest {
     }
 
     @Test
+    fun testMarkRunningClearsAStaleServerTurn() {
+        val tracker = SessionStatusTracker()
+
+        tracker.setServerTurn("s1", true)
+        assertTrue(tracker.hasServerTurn("s1"))
+        assertTrue(tracker.extraRunningIds().contains("s1"))
+
+        tracker.markRunning("s1")
+
+        // The prompt's own idle must not fire a second "server turn done" on top
+        // of the prompt outcome.
+        assertFalse(tracker.hasServerTurn("s1"))
+        assertTrue(tracker.isPromptInFlight("s1"))
+    }
+
+    @Test
     fun testNullSessionIdsAreIgnored() {
         val tracker = SessionStatusTracker()
         val changes = AtomicInteger()
