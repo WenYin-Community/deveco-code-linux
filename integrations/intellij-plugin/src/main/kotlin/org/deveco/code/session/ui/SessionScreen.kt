@@ -75,6 +75,8 @@ import org.deveco.code.session.model.interaction.InteractionState
 import org.deveco.code.session.model.ToolFileLocation
 import org.deveco.code.session.ui.composer.SessionComposer
 import org.deveco.code.session.ui.composer.TodoDock
+import org.deveco.code.session.ui.composer.ImageViewerPopup
+import org.deveco.code.session.ui.composer.LocalImagePreview
 import org.deveco.code.session.ui.messages.ElicitationDialog
 import org.deveco.code.session.ui.messages.SubagentsGroup
 import org.deveco.code.session.ui.messages.SubagentState
@@ -117,8 +119,16 @@ internal fun SessionScreen(
     // the rebuilt session resume from the live viewport captured before the
     // switch; remember {} keeps it fixed for the lifetime of one composition.
     val restoredState = remember { restoredStateProvider() }
+    var previewImageBytes by remember { mutableStateOf<ByteArray?>(null) }
     SessionMarkdownTheme(project) {
-        SessionContent(project, controller, restoredState, currentDraft, onOpenFile, onViewportChanged, onDraftChanged)
+        CompositionLocalProvider(
+            LocalImagePreview provides { bytes -> previewImageBytes = bytes },
+        ) {
+            SessionContent(project, controller, restoredState, currentDraft, onOpenFile, onViewportChanged, onDraftChanged)
+            previewImageBytes?.let { bytes ->
+                ImageViewerPopup(imageBytes = bytes, onDismiss = { previewImageBytes = null })
+            }
+        }
     }
 }
 

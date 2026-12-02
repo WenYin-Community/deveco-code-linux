@@ -35,7 +35,7 @@ import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.model.prompt.promptName
 import org.deveco.code.session.model.prompt.promptPath
 import org.deveco.code.session.ui.composer.FileReferenceChipRow
-import org.deveco.code.session.ui.composer.ImageViewerPopup
+import org.deveco.code.session.ui.composer.LocalImagePreview
 import org.deveco.code.session.ui.composer.decodeToImageBitmap
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
@@ -308,18 +308,14 @@ private fun UserAttachmentChips(attachments: List<PromptPart>, controller: Sessi
 
 @Composable
 private fun UserImageThumbnail(att: PromptPart.Image) {
-    val path = att.path.orEmpty()
+    val onPreviewImage = LocalImagePreview.current
     var imageBitmap by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     LaunchedEffect(att.path, att.cachedBase64Content) {
         ApplicationManager.getApplication().executeOnPooledThread {
-            val source = att.cachedBase64Content?.let {
-                runCatching { java.util.Base64.getDecoder().decode(it) }.getOrNull()
-            } ?: runCatching { java.io.File(path).readBytes() }.getOrNull()
-            val decoded = source?.let { decodeToImageBitmap(it) }
+            val decoded = imageSourceBytes(att)?.let { decodeToImageBitmap(it) }
             ApplicationManager.getApplication().invokeLater { imageBitmap = decoded }
         }
     }
-    var previewBytes by remember { mutableStateOf<ByteArray?>(null) }
     Box(
         modifier = Modifier.size(48.dp)
             .clip(RoundedCornerShape(6.dp))
@@ -329,11 +325,9 @@ private fun UserImageThumbnail(att: PromptPart.Image) {
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
             ) {
-                if (previewBytes == null) {
-                    ApplicationManager.getApplication().executeOnPooledThread {
-                        val bytes = runCatching { java.io.File(path).readBytes() }.getOrNull()
-                        ApplicationManager.getApplication().invokeLater { previewBytes = bytes }
-                    }
+                ApplicationManager.getApplication().executeOnPooledThread {
+                    val bytes = imageSourceBytes(att) ?: return@executeOnPooledThread
+                    ApplicationManager.getApplication().invokeLater { onPreviewImage(bytes) }
                 }
             },
     ) {
@@ -352,7 +346,9 @@ private fun UserImageThumbnail(att: PromptPart.Image) {
             )
         }
     }
-    if (previewBytes != null) {
-        ImageViewerPopup(imageBytes = previewBytes!!, onDismiss = { previewBytes = null })
-    }
 }
+
+private fun imageSourceBytes(att: PromptPart.Image): ByteArray? =
+    att.cachedBase64Content?.let {
+        runCatching { java.util.Base64.getDecoder().decode(it) }.getOrNull()
+    } ?: runCatching { java.io.File(att.path.orEmpty()).readBytes() }.getOrNull()

@@ -60,7 +60,7 @@ import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.action.DevEcoSessionActions
 import org.deveco.code.session.SessionController
-import org.deveco.code.session.Thumbnailer
+import org.deveco.code.session.media.Thumbnailer
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.session.model.prompt.Prompt
 import org.deveco.code.session.model.prompt.toFileReferences

@@ -62,6 +62,13 @@ internal fun decodeToImageBitmap(imageBytes: ByteArray): androidx.compose.ui.gra
     return skiaImage.toComposeImageBitmap()
 }
 
+internal fun imageBytesForPreview(image: PromptPart.Image, path: String, thumbnail: ByteArray?): ByteArray? =
+    thumbnail?.takeIf { it.isNotEmpty() }
+        ?: image.cachedBase64Content?.let {
+            runCatching { java.util.Base64.getDecoder().decode(it) }.getOrNull()
+        }
+        ?: runCatching { java.io.File(path).readBytes() }.getOrNull()
+
 @Composable
 internal fun ComposerAttachments(
     attachments: List<PromptPart>,
@@ -90,11 +97,7 @@ internal fun ComposerAttachments(
                         onRemove = { onRemove(indexed.index) },
                         onPreview = {
                             ApplicationManager.getApplication().executeOnPooledThread {
-                                val bytes = thumbnailFor(path)
-                                    ?: image.cachedBase64Content?.let {
-                                        runCatching { java.util.Base64.getDecoder().decode(it) }.getOrNull()
-                                    }
-                                    ?: runCatching { java.io.File(path).readBytes() }.getOrNull()
+                                val bytes = imageBytesForPreview(image, path, thumbnailFor(path))
                                 bytes?.let { value ->
                                     ApplicationManager.getApplication().invokeLater { onPreview(value) }
                                 }
@@ -138,10 +141,7 @@ private fun ImageThumbnail(
     var imageBitmap by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     LaunchedEffect(path, thumbnail) {
         ApplicationManager.getApplication().executeOnPooledThread {
-            val source = thumbnail
-                ?: image.cachedBase64Content?.let { runCatching { java.util.Base64.getDecoder().decode(it) }.getOrNull() }
-                ?: runCatching { java.io.File(path).readBytes() }.getOrNull()
-            val decoded = source?.let { decodeToImageBitmap(it) }
+            val decoded = imageBytesForPreview(image, path, thumbnail)?.let { decodeToImageBitmap(it) }
             ApplicationManager.getApplication().invokeLater { imageBitmap = decoded }
         }
     }
