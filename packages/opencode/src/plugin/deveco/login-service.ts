@@ -309,7 +309,7 @@ export class LoginService {
     return userInfo
   }
 
-  private async checkJwtToken(jwtToken: string, refresh = false): Promise<TokenCheckResponse> {
+  async checkJwtToken(jwtToken: string, refresh = false): Promise<TokenCheckResponse> {
     const headers = {
       refresh: refresh ? "true" : "false",
       jwtToken: jwtToken,

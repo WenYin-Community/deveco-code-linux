@@ -27845,6 +27845,38 @@
         "required": ["enabled"],
         "additionalProperties": false
       },
+      "StatsCredits": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": ["ok", "disabled", "unauthenticated", "unavailable", "not_deployed"]
+          },
+          "message": {
+            "type": "string"
+          },
+          "balance": {
+            "type": "number"
+          },
+          "used": {
+            "type": "number"
+          },
+          "total": {
+            "type": "number"
+          },
+          "precision": {
+            "type": "number"
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "expireTime": {
+            "type": "string"
+          }
+        },
+        "required": ["status"],
+        "additionalProperties": false
+      },
       "StatsQuota": {
         "type": "object",
         "properties": {
@@ -27856,6 +27888,9 @@
           },
           "monthly": {
             "$ref": "#/components/schemas/StatsQuotaWindow"
+          },
+          "credits": {
+            "$ref": "#/components/schemas/StatsCredits"
           }
         },
         "additionalProperties": false

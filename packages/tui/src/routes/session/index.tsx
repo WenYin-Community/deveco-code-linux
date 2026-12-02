@@ -1804,7 +1804,11 @@ function AssistantMessage(props: { message: AssistantMessage; parts: Part[]; las
           </text>
         </box>
       </Show>
-      <SessionError error={props.message.error} onCreate={(element) => alwaysSeparate.add(element)} />
+      <SessionError
+        error={props.message.error}
+        providerID={props.message.providerID}
+        onCreate={(element) => alwaysSeparate.add(element)}
+      />
       {(() => {
         const queueMsg = createMemo(() => {
           if (!props.last) return undefined

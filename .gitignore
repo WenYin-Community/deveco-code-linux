@@ -28,6 +28,7 @@ target
 .scripts
 .direnv/
 .sisyphus/
+**/.homegraph/
 
 .playwright-mcp/
 

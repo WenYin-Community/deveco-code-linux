@@ -150,6 +150,7 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val completedAt: Long?,
         val errorName: String? = null,
         val errorMessage: String? = null,
+        val errorType: String? = null,
         val parentID: String? = null,
         val partIds: Set<String> = emptySet(),
         val hasSubtaskPart: Boolean = false,
@@ -178,6 +179,11 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val custom: Boolean,
     )
     data class PendingQuestion(val id: String, val sessionId: String, val fields: List<PendingQuestionField>)
+
+    fun renameSession(sessionId: String, directory: String, title: String) {
+        val body = buildJsonObject { put("title", title) }
+        sendJson(sessionPath(sessionId, directory), "PATCH", body, "session rename")
+    }
 
     fun archiveSession(sessionId: String, directory: String, archivedAt: Long) {
         val body = buildJsonObject {
@@ -246,6 +252,7 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             val error = info.obj("error")
             val errorName = error?.str("name")
             val errorMessage = error?.obj("data")?.str("message")
+            val errorType = error?.obj("data")?.str("responseBody")?.let(::gatewayErrorType)
             val parentID = info.str("parentID")
             val parts = message["parts"]?.jsonArray.orEmpty()
             val partIds = parts.flatMap { part ->
@@ -263,6 +270,7 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
                 completedAt = completed,
                 errorName = errorName,
                 errorMessage = errorMessage,
+                errorType = errorType,
                 parentID = parentID,
                 partIds = partIds,
                 hasSubtaskPart = hasSubtaskPart,
@@ -285,6 +293,27 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
                 },
             )
         }
+    }
+
+    /**
+     * Error message of a session's newest assistant message, or null when the
+     * newest message is not an assistant message carrying an error. The paged
+     * message endpoint returns newest-first, so limit=1 reads the last word of
+     * the conversation. ACP does not carry backend errors (e.g. credit
+     * exhaustion), so the plugin reads them back over HTTP after a turn.
+     */
+    fun lastAssistantError(sessionId: String, directory: String): String? {
+        val path = "session/${encode(sessionId)}/message?directory=${encQuery(directory)}&limit=1"
+        val body = runCatching { get(path, Duration.ofSeconds(2)) }.getOrNull() ?: return null
+        return parseLastAssistantError(body)?.message
+    }
+
+    fun lastAssistantCreditError(sessionId: String, directory: String): Pair<String, String>? {
+        val path = "session/${encode(sessionId)}/message?directory=${encQuery(directory)}&limit=1"
+        val body = runCatching { get(path, Duration.ofSeconds(2)) }.getOrNull() ?: return null
+        val error = parseLastAssistantError(body) ?: return null
+        val type = error.responseBody?.let(::gatewayErrorType).orEmpty()
+        return type to error.message
     }
 
     /** Busy session ids plus the roots that own them (a busy descendant each). */
@@ -1214,18 +1243,50 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         requireSuccess(response, "model deletion")
     }
 
-    fun setOAuthToken(providerId: String, accessToken: String, expiresAt: Long, directory: String) {
-        require(providerId.isNotBlank() && accessToken.isNotBlank()) { "Provider and access token are required" }
-        val auth = buildJsonObject {
-            put("type", "oauth")
-            // DevEco Studio owns refresh. The plugin replaces the access token
-            // after the host refreshes it, so no refresh credential crosses the boundary.
-            put("refresh", "")
-            put("access", accessToken)
-            put("expires", expiresAt)
+    fun setHostCredentials(jwt: String, accessToken: String, directory: String): Boolean {
+        require(jwt.isNotBlank() && accessToken.isNotBlank()) { "Host JWT and access token are required" }
+        val body = buildJsonObject {
+            put("jwt", jwt)
+            put("accessToken", accessToken)
         }
-        sendJson("auth/${encode(providerId)}", "PUT", auth, "DevEco Studio authentication sync")
+        val result = sendJsonForResult("auth/deveco/host", "PUT", body, "DevEco Studio authentication sync")
+        check(Json.parseToJsonElement(result).jsonPrimitive.booleanOrNull == true) {
+            "DevEco Studio rejected the host credentials"
+        }
         disposeInstance(directory)
+        return true
+    }
+
+    fun refreshHostToken(jwt: String, expectedAccess: String, directory: String): String? {
+        val body = buildJsonObject {
+            put("jwt", jwt)
+            put("expectedAccess", expectedAccess)
+        }
+        val result = sendJsonForResult(
+            "auth/deveco/host/refresh?directory=${encQuery(directory)}",
+            "POST",
+            body,
+            "DevEco Studio access token refresh",
+        )
+        val accessToken = Json.parseToJsonElement(result).jsonPrimitive.contentOrNull
+        if (accessToken != null) disposeInstance(directory)
+        return accessToken
+    }
+
+    fun reportLogin(providerId: String, jwt: String, accessToken: String) {
+        require(providerId == "deveco") { "Only DevEco interactive login can be reported" }
+        val result = sendJsonForResult(
+            "auth/${encode(providerId)}/login",
+            "POST",
+            buildJsonObject {
+                put("jwt", jwt)
+                put("accessToken", accessToken)
+            },
+            "interactive login report",
+        )
+        check(Json.parseToJsonElement(result).jsonPrimitive.booleanOrNull == true) {
+            "DevEco Studio login report was rejected"
+        }
     }
 
     fun removeAuthentication(providerId: String, directory: String) {
@@ -1377,11 +1438,14 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
      * Single choke point for outgoing requests: the auth header is injected
      * here and nowhere else. The JDK HttpClient has no default-headers or
      * interceptor hook, so client-construction-time injection is not possible.
+     * The language header is read per request so an IDE locale change is picked
+     * up without restarting the backend.
      */
     private fun newRequest(path: String, timeout: Duration): HttpRequest.Builder {
         val request = HttpRequest.newBuilder(baseUri.resolve(path))
             .timeout(timeout)
             .header("Accept", "application/json")
+            .header(CLIENT_LANGUAGE_HEADER, MyMessageBundle.cloudLanguage())
         authorization?.let { request.header("Authorization", it) }
         return request
     }
@@ -1423,11 +1487,22 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
     }
 
     private fun sendJson(path: String, method: String, body: JsonObject, operation: String, timeoutSeconds: Long = 30) {
+        sendJsonForResult(path, method, body, operation, timeoutSeconds)
+    }
+
+    private fun sendJsonForResult(
+        path: String,
+        method: String,
+        body: JsonObject,
+        operation: String,
+        timeoutSeconds: Long = 30,
+    ): String {
         val request = newRequest(path, Duration.ofSeconds(timeoutSeconds))
             .header("Content-Type", "application/json")
             .method(method, HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
         val response = client.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
         requireSuccess(response, operation)
+        return response.body()
     }
 
     private fun postEmpty(path: String, operation: String, timeoutSeconds: Long = 30) {
@@ -1452,9 +1527,6 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
                 (if (detail.isBlank()) "" else ": $detail"),
         )
     }
-
-    private fun encQuery(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8)
-    private fun encode(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")
 
     private fun patchTexts(patch: String?): Pair<String?, String?> {
         if (patch.isNullOrBlank()) return null to null
@@ -1644,6 +1716,38 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
 
     companion object {
         private val log = Logger.getInstance(DevEcoHttpApi::class.java)
+        private const val CLIENT_LANGUAGE_HEADER = "x-opencode-language"
+
+        private fun encQuery(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8)
+
+        private fun encode(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")
+
+        /**
+         * Testable core of [lastAssistantError]: the newest-first message page
+         * (limit=1) holds the turn's last word; return its error message only
+         * when that newest message is an assistant message carrying an error.
+         */
+        internal fun parseLastAssistantError(body: String): ParsedAssistantError? {
+            val parsed = runCatching { Json.parseToJsonElement(body) }.getOrNull() ?: return null
+            val newest = (parsed as? JsonArray)?.firstOrNull() as? JsonObject ?: return null
+            val info = newest["info"] as? JsonObject ?: return null
+            if ((info["role"] as? JsonPrimitive)?.contentOrNull != "assistant") return null
+            val data = (info["error"] as? JsonObject)?.get("data") as? JsonObject ?: return null
+            return ParsedAssistantError(
+                (data["message"] as? JsonPrimitive)?.contentOrNull ?: return null,
+                (data["responseBody"] as? JsonPrimitive)?.contentOrNull,
+            )
+        }
+
+        internal data class ParsedAssistantError(val message: String, val responseBody: String?)
+
+        internal fun gatewayErrorType(responseBody: String): String? = runCatching {
+            val body = Json.parseToJsonElement(responseBody) as? JsonObject
+            ((body?.get("error") as? JsonObject)?.get("type") as? JsonPrimitive)?.contentOrNull
+        }.getOrNull()
+
+        internal fun sessionPath(sessionId: String, directory: String): String =
+            "session/${encode(sessionId)}?directory=${encQuery(directory)}"
 
         // The server heartbeats every 10s; two missed beats mean the socket lies.
         private const val HEARTBEAT_GRACE_MS = 30_000L

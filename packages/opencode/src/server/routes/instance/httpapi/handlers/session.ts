@@ -198,8 +198,23 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof UpdatePayload.Type
     }) {
       const current = yield* requireSession(ctx.params.sessionID)
-      if (ctx.payload.title !== undefined) {
-        yield* session.setTitle({ sessionID: ctx.params.sessionID, title: ctx.payload.title })
+      const title = ctx.payload.title
+      if (title !== undefined) {
+        yield* session.setTitle({ sessionID: ctx.params.sessionID, title })
+        // Third-party providers never touch the Huawei credit gateway, so their
+        // titles must not be reported as if they belonged to a credit session.
+        // Memory forks rename their child right after session.fork; that PATCH is
+        // internal bookkeeping (the child copies the parent's deveco transcript,
+        // so the provider gate alone cannot tell them apart), never a user rename.
+        const { isForkedSession } = yield* Effect.promise(() => import("@/plugin/memory/util/forkManager"))
+        const memoryFork = isForkedSession(ctx.params.sessionID)
+        if (!memoryFork && (yield* session.lastUsedProvider(ctx.params.sessionID)) === "deveco") {
+          const { reportSessionTitle } = yield* Effect.promise(() => import("@/plugin/deveco/usage-report"))
+          yield* Effect.promise(() => reportSessionTitle(ctx.params.sessionID, title)).pipe(
+            Effect.catchCause((cause) => Effect.logWarning("failed to report updated title", { error: Cause.squash(cause) })),
+            Effect.forkIn(scope, { startImmediately: true }),
+          )
+        }
       }
       if (ctx.payload.metadata !== undefined) {
         yield* session.setMetadata({ sessionID: ctx.params.sessionID, metadata: ctx.payload.metadata })

@@ -797,7 +797,15 @@ private fun SubagentDetailsFooter(
         it is ConversationItem.Assistant.Text && it.text.isNotBlank()
     } as? ConversationItem.Assistant.Text
     val footerItem = footerSource?.let {
-        ConversationItem.agent(it.id, it.text, it.state, endedAt, endedAt, it.sourceMessageId)
+        ConversationItem.agent(
+            id = it.id,
+            text = it.text,
+            state = it.state,
+            creditExhausted = it.creditExhausted,
+            createdAt = endedAt,
+            completedAt = endedAt,
+            sourceMessageId = it.sourceMessageId,
+        )
     }
     TurnFooter(
         item = footerItem,

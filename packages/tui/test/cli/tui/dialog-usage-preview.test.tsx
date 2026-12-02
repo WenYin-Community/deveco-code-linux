@@ -201,20 +201,16 @@ maybe("usage preview dumps ansi frames", async () => {
   console.log(`[usage-preview] view with: cat ${outDir}/<scenario>-<tab>.ansi`)
 })
 
-// Quota bar states a healthy real account never shows (its cloud quota always
-// renders 100%/99.9%): warning threshold, exhausted, overspend, and the
-// degraded no-total row. Real quota data comes from the cloud OAuth API, so
-// synthetic fixtures are the only way to eyeball these states.
+// Credit bar states a healthy real account never shows: warning threshold,
+// exhausted, overspend, and the degraded no-total row. Real credit data comes
+// from the cloud OAuth API, so synthetic fixtures are the only way to eyeball
+// these states.
 const quotaStates = {
-  hourly: { enabled: true, total: 50_000_000, used: 41_500_000, nextResetTime: "2026-09-28 20:00" },
-  weekly: { enabled: true, total: 50_000_000, used: 31_250_000, nextResetTime: "2026-10-01 08:00" },
-  monthly: { enabled: true, total: 50_000_000, used: 84_300_000, nextResetTime: "2026-10-01 08:00" },
+  credits: { status: "ok", balance: 8300, used: 1700, total: 10000 },
 }
 
 const quotaEdges = {
-  hourly: { enabled: true, total: 50_000_000, used: 50_000_000, nextResetTime: "2026-09-28 20:00" },
-  weekly: { enabled: true, total: 50_000_000, used: 0, nextResetTime: "2026-10-01 08:00" },
-  monthly: { enabled: true, total: 0, used: 123, nextResetTime: "2026-10-01 08:00" },
+  credits: { status: "ok", balance: 8000, used: 2000, total: 10000 },
 }
 
 maybe("quota preview dumps ansi frames", async () => {
@@ -227,7 +223,7 @@ maybe("quota preview dumps ansi frames", async () => {
   ]) {
     const panel = await mountUsagePanel({ initialTab: "usage", statsFixture, quotaFixture, width: 100, height: 64 })
     try {
-      await panel.frameWith("Quota")
+      await panel.frameWith("Credits:")
       await Bun.write(path.join(outDir, `${name}.ansi`), spansToAnsi(captureFrameRef(panel.setup)))
       console.log(`[usage-preview] ${name} written`)
     } finally {

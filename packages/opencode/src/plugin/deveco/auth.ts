@@ -2,7 +2,8 @@ import { logInfo, logWarn } from "./log"
 import { countryRegionFileIsUsable, saveCountryRegion } from "./country-region"
 import { loginService } from "./login-service"
 import { tokenStorage } from "./token-storage"
-import { loadAccessTokenFromDisk, loadIsRealNameFromDisk, saveAuthToDisk } from "./storage"
+import { loadAccessTokenFromDisk, loadDevecoAuthEntry, loadIsRealNameFromDisk, saveAuthToDisk } from "./storage"
+import { HostCredentials } from "./host-credentials"
 import type { AccountRegionStatus, DevEcoSession, LoginResult } from "./types"
 import { ACCESS_TOKEN_EXPIRES_MS } from "./types"
 import { MAINLAND_CHINA_ONLY_MESSAGE, regionPolicy } from "./region-policy"
@@ -241,6 +242,10 @@ export class DevEcoAuth {
       const result = await loginService.checkRealNameWithToken(jwtToken)
       if (await tokenStorage.loadToken() !== jwtToken) return null
       if (result.verified) {
+        if (HostCredentials.configured(loadDevecoAuthEntry() ?? {})) {
+          await saveAuthToDisk("deveco", { isRealName: true }, expectedAccess)
+          return true
+        }
         await saveAuthToDisk("deveco", {
           type: "oauth",
           access: result.accessToken,

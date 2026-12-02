@@ -1,0 +1,235 @@
+import { expect, test } from "bun:test"
+import { mountUsagePanel } from "../../fixture/usage-panel"
+
+const todayMs = Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate())
+const dayIso = (offset: number) => new Date(todayMs - offset * 86_400_000).toISOString().slice(0, 10)
+const tokens = { input: 192_900, output: 3_300, reasoning: 0, cache: { read: 92_900, write: 0 } }
+const statsFixture = {
+  directory: undefined,
+  total: { sessions: 1, messages: 1, cost: 0, longestDuration: 0, tokens },
+  models: [{ providerID: "deveco", modelID: "GLM-5.1", messages: 1, cost: 0, tokens, daily: [] }],
+  session: {
+    sessionID: "ses_credit_fixture",
+    title: "Credit fixture session",
+    model: { providerID: "deveco", modelID: "GLM-5.1" },
+    messages: 1,
+    cost: 0,
+    durationApi: 0,
+    durationWall: 0,
+    additions: 0,
+    deletions: 0,
+    tokens,
+  },
+  daily: [{ date: dayIso(0), messages: 1, tokens: 100_000 }],
+}
+// The retired token windows may still be present in a stale response; they
+// must never leak into the quota area.
+const hourly = { enabled: true, nextResetTime: "2026-11-13 10:00:00", total: 10, used: 4 }
+
+test("credit bar is the only quota row", async () => {
+  const panel = await mountUsagePanel({
+    initialTab: "usage",
+    statsFixture,
+    quotaFixture: { hourly, credits: { status: "ok", balance: 1680, used: 320, total: 2000 } },
+  })
+  try {
+    const frame = await panel.frameWith("84.0% left (320 / 2.0k)")
+    expect(frame).toContain("Credits:")
+    expect(frame).not.toContain("Quota Reset Time")
+    expect(frame).not.toContain("4 / 10")
+  } finally {
+    panel.cleanup()
+  }
+})
+
+test("missing credit usage never falls back to the retired token windows", async () => {
+  const panel = await mountUsagePanel({
+    initialTab: "usage",
+    statsFixture,
+    quotaFixture: {
+      hourly,
+      monthly: { enabled: true, total: 100, used: 50 },
+      credits: { status: "ok", balance: 1680 },
+    },
+  })
+  try {
+    const frame = await panel.frameWith("Credits:")
+    expect(frame).toContain("Credits:")
+    expect(frame).not.toContain("4 / 10")
+    expect(frame).not.toContain("50.0% left")
+    expect(frame).not.toContain("Monthly Quota")
+  } finally {
+    panel.cleanup()
+  }
+})
+
+test("unavailable / unauthenticated render no quota row, no made-up numbers and no stale token windows", async () => {
+  for (const [status, loginPrompts] of [
+    ["unavailable", 0],
+    ["unauthenticated", 1],
+  ] as const) {
+    const panel = await mountUsagePanel({
+      initialTab: "usage",
+      statsFixture,
+      // Stale token windows may still be in the response; they must never leak.
+      quotaFixture: { hourly, monthly: { enabled: true, total: 100, used: 50 }, credits: { status } },
+    })
+    try {
+      const frame = await panel.frameWith("Current User")
+      expect(frame).not.toContain("Quota Reset Time")
+      expect(frame).not.toContain("Monthly Quota")
+      expect(frame).not.toMatch(/[( ]4 \/ 10\)/)
+      expect(frame).not.toMatch(/[( ]0 \/ 10\)/)
+      expect(frame).not.toContain("% left")
+      expect(frame).not.toContain("Credits:")
+      // "Credit usage" and "View details" stay even without a balance.
+      expect(frame).toContain("Credit usage")
+      expect(frame).toContain("View details")
+      expect(frame.match(/Log in to view your quota/g)?.length ?? 0).toBe(loginPrompts)
+      // Only blank separator rows between the link row and the session block:
+      // no empty line where a message or a bar would be.
+      const lines = frame.split("\n")
+      const usageIdx = lines.findIndex((line) => line.includes("Credit usage"))
+      const sessionIdx = lines.findIndex((line) => line.includes("Current Session"))
+      expect(lines.slice(usageIdx + 1, sessionIdx).every((line) => line.trim() === "")).toBe(true)
+    } finally {
+      panel.cleanup()
+    }
+  }
+})
+
+test("409 CreditDisabled and not_deployed (credit route missing) both render the pre-credit token page with no credit surface", async () => {
+  for (const status of ["disabled", "not_deployed"] as const) {
+    const panel = await mountUsagePanel({
+      initialTab: "usage",
+      statsFixture,
+      quotaFixture: {
+        hourly: { enabled: true, nextResetTime: "2026-11-30 10:00:00", total: 10, used: 4 },
+        monthly: { enabled: true, nextResetTime: "2026-12-01 00:00:00", total: 100, used: 50 },
+        weekly: { enabled: true, total: 999, used: 1 },
+        credits: { status },
+      },
+    })
+    try {
+      const frame = await panel.frameWith("Monthly Quota:")
+      expect(frame).toContain("Quota Reset Time:")
+      expect(frame).toContain("60.0% left (4 / 10)")
+      expect(frame).toContain("Weekly Quota:")
+      expect(frame).toContain("99.9% left (1 / 999)")
+      expect(frame).toContain("Monthly Quota:")
+      expect(frame).toContain("50.0% left (50 / 100)")
+      // The whole credit surface is hidden: no bar, no label, no details link,
+      // and the token page's own login signal stays off while windows are present.
+      expect(frame).not.toContain("Credits:")
+      expect(frame).not.toContain("Credit usage")
+      expect(frame).not.toContain("View details")
+      expect(frame).not.toContain("Log in to view your quota")
+    } finally {
+      panel.cleanup()
+    }
+  }
+})
+
+test("409 CreditDisabled without legacy windows shows the token page's own login prompt and no credit surface", async () => {
+  const panel = await mountUsagePanel({
+    initialTab: "usage",
+    statsFixture,
+    quotaFixture: { credits: { status: "disabled" } },
+  })
+  try {
+    const frame = await panel.frameWith("Current User")
+    expect(frame).not.toContain("Quota Reset Time")
+    expect(frame).not.toContain("Weekly Quota")
+    expect(frame).not.toContain("Monthly Quota")
+    expect(frame).not.toContain("Credits:")
+    expect(frame).not.toContain("Credit usage")
+    expect(frame).not.toContain("View details")
+    // Pre-credit behaviour: an empty token quota body is the signed-out signal.
+    expect(frame.match(/Log in to view your quota/g)?.length ?? 0).toBe(1)
+  } finally {
+    panel.cleanup()
+  }
+})
+
+test("403 / 503 cloud messages are shown verbatim so the user knows what to do", async () => {
+  for (const message of [
+    "当前账号尚未开通AI积分权益或已注销，请先领取积分或联系管理员",
+    "当前账号的AI积分权益不可用，请联系管理员处理",
+    "您的AI积分余额不足，请领取积分或联系管理员后再试",
+    "AI积分权益服务暂不可用，请稍后重试",
+  ]) {
+    const panel = await mountUsagePanel({
+      initialTab: "usage",
+      statsFixture,
+      quotaFixture: { credits: { status: "unavailable", message } },
+    })
+    try {
+      const frame = await panel.frameWith(message)
+      expect(frame).toContain(message)
+      expect(frame).toContain("Credit usage")
+      expect(frame).toContain("View details")
+      // No balance row and no login prompt while the cloud explains the failure.
+      expect(frame).not.toContain("Credits:")
+      expect(frame).not.toContain("Log in to view your quota")
+    } finally {
+      panel.cleanup()
+    }
+  }
+})
+
+test("transport failure on a quota refresh keeps the last credit bar", async () => {
+  let quotaCalls = 0
+  const panel = await mountUsagePanel({
+    initialTab: "usage",
+    statsFixture,
+    quotaFixture: () => {
+      quotaCalls++
+      if (quotaCalls === 1) return { hourly, credits: { status: "ok", balance: 1680, used: 320, total: 2000 } }
+      throw new Error("transport disconnected")
+    },
+  })
+  try {
+    await panel.frameWith("84.0% left (320 / 2.0k)")
+    panel.setup.mockInput.pressKey("ARROW_RIGHT")
+    panel.setup.mockInput.pressKey("ARROW_LEFT")
+    const frame = await panel.frameWith("84.0% left (320 / 2.0k)")
+    expect(quotaCalls).toBeGreaterThan(1)
+    expect(frame).toContain("84.0% left (320 / 2.0k)")
+  } finally {
+    panel.cleanup()
+  }
+})
+
+test("credit usage label and the details link sit above the credit bar", async () => {
+  const panel = await mountUsagePanel({
+    initialTab: "usage",
+    statsFixture,
+    quotaFixture: { credits: { status: "ok", balance: 1680, used: 320, total: 2000 } },
+  })
+  try {
+    const frame = await panel.frameWith("84.0% left (320 / 2.0k)")
+    const lines = frame.split("\n")
+    const usageIdx = lines.findIndex((line) => line.includes("Credit usage"))
+    const linkIdx = lines.findIndex((line) => line.includes("View details"))
+    const barIdx = lines.findIndex((line) => line.includes("Credits:"))
+    expect(usageIdx).toBeGreaterThanOrEqual(0)
+    expect(linkIdx).toBe(usageIdx)
+    expect(barIdx).toBeGreaterThan(usageIdx)
+
+    // Both labels share one row, separated by a visible gap rather than touching.
+    const row = lines[usageIdx]
+    const usageEnd = row.indexOf("Credit usage") + "Credit usage".length
+    const linkStart = row.indexOf("View details")
+    expect(linkStart - usageEnd).toBeGreaterThanOrEqual(2)
+
+    // The link is rendered in the hyperlink blue, the plain label is not.
+    const spans = panel.setup.captureSpans().lines.flatMap((line) => line.spans)
+    const linkSpan = spans.find((span) => span.text.includes("View details"))
+    const usageSpan = spans.find((span) => span.text.includes("Credit usage"))
+    expect(linkSpan?.fg.toInts().slice(0, 3)).toEqual([96, 165, 250])
+    expect(usageSpan?.fg.toInts().slice(0, 3)).not.toEqual([96, 165, 250])
+  } finally {
+    panel.cleanup()
+  }
+})
+

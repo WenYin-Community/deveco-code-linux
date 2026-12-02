@@ -161,88 +161,112 @@ test("dialog usage renders session block on usage tab", async () => {
   }
 })
 
-// /stats/quota fixture: one window per state — healthy, warning, overspent.
+// /stats/quota fixture: the retired hourly/weekly/monthly token windows are
+// still accepted by the transport stub but must never be rendered.
 const quotaFixture = {
   weekly: { enabled: true, total: 50_000_000, used: 31_250_000 },
   hourly: { enabled: true, total: 50_000_000, used: 41_500_000 },
   monthly: { enabled: true, total: 50_000_000, used: 84_300_000 },
+  credits: { status: "ok", balance: 1_680, used: 320, total: 2_000, precision: 0, updatedAt: "2026-11-13 09:00:00" },
 }
 
-test("usage tab asks the user to log in when quota is unavailable", async () => {
-  const panel = await mountUsagePanel({ initialTab: "usage", statsFixture })
-  try {
-    const frame = await panel.frameWith("Current User")
-    expect(frame).toContain("Log in to view your quota.")
-  } finally {
-    panel.cleanup()
-  }
-})
-
-test("usage tab hides the login prompt when quota windows are present", async () => {
-  const panel = await mountUsagePanel({ initialTab: "usage", statsFixture, quotaFixture })
-  try {
-    const frame = await panel.frameWith("Weekly Quota:")
-    expect(frame).not.toContain("Log in to view your quota.")
-  } finally {
-    panel.cleanup()
-  }
-})
-
-test("quota rows show remaining percentage, warning threshold and overspend text", async () => {
-  const panel = await mountUsagePanel({ initialTab: "usage", statsFixture, quotaFixture })
-  try {
-    const frame = await panel.frameWith("37.5% left")
-    expect(frame).toContain("Weekly Quota:")
-    expect(frame).toContain("37.5% left (31.3m / 50.0m)")
-    // 37.5% of 32 cells left = 12 solid, 20 hollow.
-    expect(frame).toContain(`${"█".repeat(12)}${"░".repeat(20)}`)
-    expect(frame).toContain("17.0% left (41.5m / 50.0m)")
-    // 17% of 32 cells = 5 solid.
-    expect(frame).toContain(`${"█".repeat(5)}${"░".repeat(27)}`)
-    // Overspent window drops the percentage for the absolute overshoot.
-    expect(frame).toContain("Exceeded 34.3m (84.3m / 50.0m)")
-    expect(frame).not.toContain("% left (84.3m")
-    // 0 remaining = a fully hollow bar.
-    expect(frame).toContain("░".repeat(32))
-    // Tier coloring is invisible to char frames, so assert the real span
-    // foregrounds (dark-theme RGB: warning/accent/error/muted).
-    const spans = panel.setup.captureSpans().lines.flatMap((line) => line.spans)
-    const fgOf = (predicate: (span: { text: string }) => boolean) => spans.find(predicate)?.fg.toInts().slice(0, 3)
-    expect(fgOf((span) => span.text.includes("17.0% left"))).toEqual([245, 167, 66])
-    expect(fgOf((span) => span.text.includes("37.5% left"))).toEqual([128, 128, 128])
-    expect(fgOf((span) => span.text.includes("Exceeded 34.3m"))).toEqual([224, 108, 117])
-    expect(fgOf((span) => span.text === "█".repeat(5))).toEqual([245, 167, 66])
-    expect(fgOf((span) => span.text === "█".repeat(12))).toEqual([157, 124, 216])
-  } finally {
-    panel.cleanup()
-  }
-})
-
-test("quota row without a total degrades to the label only", async () => {
+test("usage tab asks the user to log in when the credit query is unauthenticated", async () => {
   const panel = await mountUsagePanel({
     initialTab: "usage",
     statsFixture,
-    quotaFixture: { weekly: { enabled: true, total: 0, used: 123 } },
+    quotaFixture: { credits: { status: "unauthenticated" } },
   })
   try {
-    const frame = await panel.frameWith("Weekly Quota:")
-    expect(frame).toContain("Weekly Quota:")
-    expect(frame).not.toContain("% left")
-    expect(frame).not.toContain("Quota Reset Time:")
+    const frame = await panel.frameWith("Current User")
+    expect(frame.match(/Log in to view your quota/g)).toHaveLength(1)
+    expect(frame).not.toContain("Quota Reset Time")
   } finally {
     panel.cleanup()
   }
 })
 
-test("quota row reports 0.0% left when exhausted and 100.0% left when untouched", async () => {
+test("usage tab hides the login prompt for a signed-in account", async () => {
+  const panel = await mountUsagePanel({ initialTab: "usage", statsFixture, quotaFixture })
+  try {
+    const frame = await panel.frameWith("Credits:")
+    expect(frame).not.toContain("Log in to view your quota")
+  } finally {
+    panel.cleanup()
+  }
+})
+
+test("a signed-in account without credit data is not asked to log in", async () => {
+  const panel = await mountUsagePanel({ initialTab: "usage", statsFixture, quotaFixture: {} })
+  try {
+    const frame = await panel.frameWith("Current User")
+    expect(frame).not.toContain("Log in to view your quota")
+    expect(frame).not.toContain("% left")
+  } finally {
+    panel.cleanup()
+  }
+})
+
+test("the retired token windows and reset time are never rendered", async () => {
+  const panel = await mountUsagePanel({
+    initialTab: "usage",
+    statsFixture,
+    quotaFixture: {
+      hourly: { enabled: false, nextResetTime: "2026-11-13 10:00:00", total: 10, used: 4 },
+      credits: { status: "ok", balance: 1680, used: 320, total: 2000 },
+    },
+  })
+  try {
+    const frame = await panel.frameWith("84.0% left (320 / 2.0k)")
+    expect(frame).not.toContain("Quota Reset Time")
+    expect(frame).not.toContain("4 / 10")
+  } finally {
+    panel.cleanup()
+  }
+})
+
+test("only the credit row is rendered in the quota area", async () => {
+  const panel = await mountUsagePanel({ initialTab: "usage", statsFixture, quotaFixture })
+  try {
+    const frame = await panel.frameWith("84.0% left (320 / 2.0k)")
+    expect(frame).toContain("Credits:")
+    expect(frame).toContain("84.0% left (320 / 2.0k)")
+    expect(frame).not.toContain("Quota Reset Time")
+    expect(frame).not.toContain("Weekly Quota:")
+    expect(frame).not.toContain("Monthly Quota:")
+    expect(frame).not.toContain("41.5m / 50.0m")
+    expect(frame).not.toContain("84.3m / 50.0m")
+    const spans = panel.setup.captureSpans().lines.flatMap((line) => line.spans)
+    const fgOf = (predicate: (span: { text: string }) => boolean) => spans.find(predicate)?.fg.toInts().slice(0, 3)
+    expect(fgOf((span) => span.text.includes("84.0% left"))).toEqual([128, 128, 128])
+  } finally {
+    panel.cleanup()
+  }
+})
+
+test("credit row without a total degrades to the label only", async () => {
+  const panel = await mountUsagePanel({
+    initialTab: "usage",
+    statsFixture,
+    quotaFixture: { credits: { status: "ok", balance: 1680 } },
+  })
+  try {
+    const frame = await panel.frameWith("Credits:")
+    expect(frame).toContain("Credits:")
+    expect(frame).not.toContain("% left")
+  } finally {
+    panel.cleanup()
+  }
+})
+
+test("credit row reports 0.0% left when exhausted and 100.0% left when untouched", async () => {
   const exhausted = await mountUsagePanel({
     initialTab: "usage",
     statsFixture,
-    quotaFixture: { weekly: { enabled: true, total: 50_000_000, used: 50_000_000 } },
+    quotaFixture: { credits: { status: "ok", balance: 0, total: 2000, used: 2000 } },
   })
   try {
     const frame = await exhausted.frameWith("0.0% left")
-    expect(frame).toContain("0.0% left (50.0m / 50.0m)")
+    expect(frame).toContain("0.0% left (2.0k / 2.0k)")
     expect(frame).not.toContain("█")
   } finally {
     exhausted.cleanup()
@@ -251,28 +275,28 @@ test("quota row reports 0.0% left when exhausted and 100.0% left when untouched"
   const untouched = await mountUsagePanel({
     initialTab: "usage",
     statsFixture,
-    quotaFixture: { weekly: { enabled: true, total: 50_000_000, used: 0 } },
+    quotaFixture: { credits: { status: "ok", balance: 2000, total: 2000, used: 0 } },
   })
   try {
     const frame = await untouched.frameWith("100.0% left")
-    expect(frame).toContain("100.0% left (0 / 50.0m)")
+    expect(frame).toContain("100.0% left (0 / 2.0k)")
     expect(frame).toContain("█".repeat(32))
   } finally {
     untouched.cleanup()
   }
 })
 
-test("quota row boundaries: 20% tier flip, 99.9 cap, half-cell rounding", async () => {
+test("credit row boundaries: 20% tier flip, 99.9 cap, half-cell rounding", async () => {
   // Exactly 20% remaining enters the warning tier; one token fewer stays in
   // accent — both render "20.0% left (40.0m / 50.0m)", only the color differs.
   const atThreshold = await mountUsagePanel({
     initialTab: "usage",
     statsFixture,
-    quotaFixture: { weekly: { enabled: true, total: 50_000_000, used: 40_000_000 } },
+    quotaFixture: { credits: { status: "ok", total: 2000, used: 1600 } },
   })
   try {
     const frame = await atThreshold.frameWith("20.0% left")
-    expect(frame).toContain("20.0% left (40.0m / 50.0m)")
+    expect(frame).toContain("20.0% left (1.6k / 2.0k)")
     const spans = atThreshold.setup.captureSpans().lines.flatMap((line) => line.spans)
     expect(spans.find((span) => span.text.includes("20.0% left"))?.fg.toInts().slice(0, 3)).toEqual([245, 167, 66])
   } finally {
@@ -282,13 +306,13 @@ test("quota row boundaries: 20% tier flip, 99.9 cap, half-cell rounding", async 
   const belowThreshold = await mountUsagePanel({
     initialTab: "usage",
     statsFixture,
-    quotaFixture: { weekly: { enabled: true, total: 50_000_000, used: 39_999_999 } },
+    quotaFixture: { credits: { status: "ok", total: 2000, used: 1599 } },
   })
   try {
-    const frame = await belowThreshold.frameWith("20.0% left")
-    expect(frame).toContain("20.0% left (40.0m / 50.0m)")
+    const frame = await belowThreshold.frameWith("20.1% left")
+    expect(frame).toContain("20.1% left (1.6k / 2.0k)")
     const spans = belowThreshold.setup.captureSpans().lines.flatMap((line) => line.spans)
-    expect(spans.find((span) => span.text.includes("20.0% left"))?.fg.toInts().slice(0, 3)).toEqual([128, 128, 128])
+    expect(spans.find((span) => span.text.includes("20.1% left"))?.fg.toInts().slice(0, 3)).toEqual([128, 128, 128])
   } finally {
     belowThreshold.cleanup()
   }
@@ -297,25 +321,56 @@ test("quota row boundaries: 20% tier flip, 99.9 cap, half-cell rounding", async 
   const capped = await mountUsagePanel({
     initialTab: "usage",
     statsFixture,
-    quotaFixture: { weekly: { enabled: true, total: 50_000_000, used: 1 } },
+    quotaFixture: { credits: { status: "ok", total: 2000, used: 1 } },
   })
   try {
     const frame = await capped.frameWith("99.9% left")
-    expect(frame).toContain("99.9% left (1 / 50.0m)")
+    expect(frame).toContain("99.9% left (1 / 2.0k)")
   } finally {
     capped.cleanup()
   }
 
-  // remainingRatio×32 = 0.5 rounds up to exactly one solid cell.
+  // remainingRatio×32 = 0.512 rounds up to exactly one solid cell.
   const halfCell = await mountUsagePanel({
     initialTab: "usage",
     statsFixture,
-    quotaFixture: { weekly: { enabled: true, total: 50_000_000, used: 49_218_750 } },
+    quotaFixture: { credits: { status: "ok", total: 2000, used: 1968 } },
   })
   try {
     const frame = await halfCell.frameWith("1.6% left")
     expect(frame).toContain(`█${"░".repeat(31)}`)
   } finally {
     halfCell.cleanup()
+  }
+
+  // 1.5% of 32 rounds to 0: the account still has credits, so the bar must
+  // keep one solid cell in the warning colour instead of going fully hollow.
+  const tinyBalance = await mountUsagePanel({
+    initialTab: "usage",
+    statsFixture,
+    quotaFixture: { credits: { status: "ok", total: 2000, used: 1970 } },
+  })
+  try {
+    const frame = await tinyBalance.frameWith("1.5% left")
+    expect(frame).toContain("1.5% left (2.0k / 2.0k)")
+    expect(frame).toContain(`█${"░".repeat(31)}`)
+    const spans = tinyBalance.setup.captureSpans().lines.flatMap((line) => line.spans)
+    expect(spans.find((span) => span.text.includes("1.5% left"))?.fg.toInts().slice(0, 3)).toEqual([245, 167, 66])
+  } finally {
+    tinyBalance.cleanup()
+  }
+
+  // A truly empty balance stays fully hollow — no phantom cell for 0.
+  const emptyBalance = await mountUsagePanel({
+    initialTab: "usage",
+    statsFixture,
+    quotaFixture: { credits: { status: "ok", total: 2000, used: 2000 } },
+  })
+  try {
+    const frame = await emptyBalance.frameWith("0.0% left")
+    expect(frame).toContain("░".repeat(32))
+    expect(frame).not.toContain("█")
+  } finally {
+    emptyBalance.cleanup()
   }
 })

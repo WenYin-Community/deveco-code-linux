@@ -107,6 +107,31 @@ export function parseStreamError(input: unknown): ParsedStreamError | undefined 
   const responseBody = JSON.stringify(body)
   if (body.type !== "error") return
 
+  switch (body?.error?.type) {
+    case "CreditInsufficient":
+      return {
+        type: "api_error",
+        message: typeof body.error?.message === "string" ? body.error.message : "Credits exhausted",
+        isRetryable: false,
+        responseBody,
+      }
+    case "CreditAccountNotFound":
+    case "CreditAccountUnavailable":
+      return {
+        type: "api_error",
+        message: typeof body.error?.message === "string" ? body.error.message : "AI credits are unavailable",
+        isRetryable: false,
+        responseBody,
+      }
+    case "CreditServiceUnavailable":
+      return {
+        type: "api_error",
+        message: typeof body.error?.message === "string" ? body.error.message : "AI credit service is unavailable",
+        isRetryable: true,
+        responseBody,
+      }
+  }
+
   switch (body?.error?.code) {
     case "context_length_exceeded":
       return {
@@ -118,6 +143,14 @@ export function parseStreamError(input: unknown): ParsedStreamError | undefined 
       return {
         type: "api_error",
         message: "Quota exceeded. Check your plan and billing details.",
+        isRetryable: false,
+        responseBody,
+      }
+    case "insufficient_credit":
+    case "CreditExhausted":
+      return {
+        type: "api_error",
+        message: typeof body.error?.message === "string" ? body.error.message : "Credits exhausted",
         isRetryable: false,
         responseBody,
       }
@@ -174,6 +207,28 @@ export function parseAPICallError(input: { providerID: ProviderV2.ID; error: API
   }
 
   const metadata = input.error.url ? { url: input.error.url } : undefined
+  if (body?.error?.type === "CreditServiceUnavailable") {
+    return {
+      type: "api_error",
+      message: typeof body.error.message === "string" ? body.error.message : "AI credit service is unavailable",
+      statusCode: input.error.statusCode,
+      isRetryable: true,
+      responseHeaders: input.error.responseHeaders,
+      responseBody: input.error.responseBody,
+      metadata,
+    }
+  }
+  if (body?.error?.type === "CreditInsufficient" || body?.error?.type === "CreditAccountNotFound" || body?.error?.type === "CreditAccountUnavailable") {
+    return {
+      type: "api_error",
+      message: typeof body.error.message === "string" ? body.error.message : "AI credits are unavailable",
+      statusCode: input.error.statusCode,
+      isRetryable: false,
+      responseHeaders: input.error.responseHeaders,
+      responseBody: input.error.responseBody,
+      metadata,
+    }
+  }
   return {
     type: "api_error",
     message: m,

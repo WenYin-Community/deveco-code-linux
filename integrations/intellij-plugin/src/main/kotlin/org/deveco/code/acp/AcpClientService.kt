@@ -188,6 +188,19 @@ class AcpClientService(val project: Project) : Disposable {
 
     fun connectionState(): SharedAcpBackend.ConnectionState = shared.connectionState()
 
+    fun reportHostLogin(jwt: String, accessToken: String) {
+        syncHostCredentials(jwt, accessToken)
+        requireHttpApi().reportLogin("deveco", jwt, accessToken)
+    }
+
+    internal fun syncHostCredentials(jwt: String, accessToken: String) =
+        requireHttpApi().setHostCredentials(jwt, accessToken, workingDirectory()).also { refreshInstance() }
+
+    internal fun refreshHostToken(jwt: String, expectedAccess: String): String? =
+        requireHttpApi().refreshHostToken(jwt, expectedAccess, workingDirectory()).also { access ->
+            if (access != null) refreshInstance()
+        }
+
     fun statusText(): String = shared.statusText()
 
     fun reconnect(): Boolean {
@@ -224,6 +237,10 @@ class AcpClientService(val project: Project) : Disposable {
         api.archiveSession(sessionId, workingDirectory(), System.currentTimeMillis())
         runCatching { shared.closeSessionIfLive(sessionId) }
             .onFailure { log.warn("Archived session but failed to close its ACP runtime $sessionId", it) }
+    }
+
+    internal fun renameSession(sessionId: String, title: String) {
+        requireHttpApi().renameSession(sessionId, workingDirectory(), title)
     }
 
     internal fun unarchiveSession(sessionId: String) {
@@ -430,6 +447,13 @@ class AcpClientService(val project: Project) : Disposable {
 
     internal fun sessionMessages(sessionId: String): List<DevEcoHttpApi.SessionMessageTime> =
         shared.httpApi()?.sessionMessages(sessionId, workingDirectory()).orEmpty()
+
+    /** Error message on the session's newest assistant message, if any. */
+    internal fun lastAssistantError(sessionId: String): String? =
+        shared.httpApi()?.lastAssistantError(sessionId, workingDirectory())
+
+    internal fun lastAssistantCreditError(sessionId: String): Pair<String, String>? =
+        shared.httpApi()?.lastAssistantCreditError(sessionId, workingDirectory())
 
     internal fun deleteMessage(sessionId: String, messageId: String): Boolean =
         shared.httpApi()?.deleteMessage(sessionId, messageId, workingDirectory()) ?: false

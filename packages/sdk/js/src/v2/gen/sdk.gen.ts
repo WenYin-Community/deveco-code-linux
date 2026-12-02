@@ -18,8 +18,14 @@ import type {
   AppSkillsUpdateErrors,
   AppSkillsUpdateResponses,
   Auth as Auth3,
+  AuthHostErrors,
+  AuthHostRefreshErrors,
+  AuthHostRefreshResponses,
+  AuthHostResponses,
   AuthListErrors,
   AuthListResponses,
+  AuthLoginErrors,
+  AuthLoginResponses,
   AuthRemoveErrors,
   AuthRemoveResponses,
   AuthSetErrors,
@@ -468,6 +474,45 @@ class HeyApiRegistry<T> {
   }
 }
 
+export class Host extends HeyApiClient {
+  /**
+   * Renew host access token
+   *
+   * Renew a host-owned access token without reporting an interactive login.
+   */
+  public refresh<ThrowOnError extends boolean = false>(
+    parameters: {
+      providerID: string
+      jwt?: string
+      expectedAccess?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "providerID" },
+            { in: "body", key: "jwt" },
+            { in: "body", key: "expectedAccess" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<AuthHostRefreshResponses, AuthHostRefreshErrors, ThrowOnError>({
+      url: "/auth/{providerID}/host/refresh",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
 export class Auth extends HeyApiClient {
   /**
    * List saved credential metadata
@@ -533,6 +578,85 @@ export class Auth extends HeyApiClient {
         ...params.headers,
       },
     })
+  }
+
+  /**
+   * Report an interactive login
+   *
+   * Report an already persisted interactive login through the shared DevEco usage-report flow.
+   */
+  public login<ThrowOnError extends boolean = false>(
+    parameters: {
+      providerID: string
+      jwt?: string
+      accessToken?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "providerID" },
+            { in: "body", key: "jwt" },
+            { in: "body", key: "accessToken" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<AuthLoginResponses, AuthLoginErrors, ThrowOnError>({
+      url: "/auth/{providerID}/login",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Synchronize host credentials
+   *
+   * Validate and save a host-owned JWT/access-token pair without reporting a new login.
+   */
+  public host<ThrowOnError extends boolean = false>(
+    parameters: {
+      providerID: string
+      jwt?: string
+      accessToken?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "providerID" },
+            { in: "body", key: "jwt" },
+            { in: "body", key: "accessToken" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).put<AuthHostResponses, AuthHostErrors, ThrowOnError>({
+      url: "/auth/{providerID}/host",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  private _host?: Host
+  get host2(): Host {
+    return (this._host ??= new Host({ client: this.client }))
   }
 }
 
@@ -5121,7 +5245,7 @@ export class Stats extends HeyApiClient {
   /**
    * Usage quota
    *
-   * Token quota windows (hourly/weekly/monthly) with remaining amounts and reset times from the deveco gateway.
+   * The user's cumulative credit balance and usage from the deveco gateway. When the entitlement switch is off (code 409), the legacy hourly/weekly/monthly token quota windows are returned instead.
    */
   public quota<ThrowOnError extends boolean = false>(options?: Options<never, ThrowOnError>) {
     return (options?.client ?? this.client).get<StatsQuotaResponses, StatsQuotaErrors, ThrowOnError>({

@@ -38,6 +38,23 @@ async function readLocalAuthError(): Promise<string | undefined> {
   }
 }
 
+/** Supports the current structured gateway type and pre-migration history. */
+export function isCreditExhaustedError(message: string) {
+  return /CreditInsufficient|insufficient_credit|credits?[_\s-]?exhausted/i.test(message)
+}
+
+export function creditErrorMessage(error: { data?: { message?: unknown; responseBody?: unknown } }) {
+  if (typeof error.data?.responseBody !== "string") return undefined
+  try {
+    const body = JSON.parse(error.data.responseBody) as { error?: { type?: unknown } }
+    return body.error?.type === "CreditInsufficient" && typeof error.data?.message === "string"
+      ? error.data.message
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Minimal pluralize — matches the signature of @opencode-ai/tui/util/locale's pluralize.
  * Duplicated here so the TUI can delegate to DevEco without re-importing its own locale util
@@ -72,6 +89,8 @@ export function registerDevEcoTuiExtensions(
     isAgreementReviewError: (message) => message.includes(AGREEMENT_REVIEW_REQUIRED_MESSAGE),
     realNameDialog: DialogRealName,
     isRealNameError: (message) => /HUAWEI real-name|real-name verification/i.test(message),
+    isCreditExhaustedError,
+    creditErrorMessage,
     collectDialog: DialogCollect,
     consumeCrashInfo: detectCrashedFlag,
   })

@@ -1939,7 +1939,7 @@ export const layer = Layer.effect(
             (!cfg.enabled_providers || cfg.enabled_providers.includes(providerID))) {
           const { ensureValidToken } = yield* Effect.promise(() => import("@/plugin/deveco/token-refresh"))
           const { getDevecoProviderConfig } = yield* Effect.promise(() => import("@/plugin/deveco-models"))
-          const token = yield* Effect.promise(ensureValidToken)
+          const token = yield* Effect.promise(() => ensureValidToken())
           if (token && (yield* Effect.promise(() => getDevecoProviderConfig(token))))
             yield* InstanceState.invalidate(state)
         }

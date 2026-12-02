@@ -2,6 +2,7 @@ package org.deveco.code.acp
 
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import org.deveco.code.MyMessageBundle
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -66,6 +67,30 @@ class DevEcoHttpApiTest {
         unauthenticated.mcpServers("/dir")
 
         assertNull(server.recordedRequests.single().header("Authorization"))
+    }
+
+    @Test
+    fun sendsIdeLanguageHeaderOnEveryRequest() {
+        server.stub("/mcp")
+        api.mcpServers("/dir")
+
+        // The IDE locale is fixed for the process, so the header equals the
+        // bundle's own language rather than the JVM default locale, and it is
+        // always one of the two gateway contract values.
+        assertEquals(MyMessageBundle.cloudLanguage(), server.recordedRequests.single().header("x-opencode-language"))
+        assertTrue(server.recordedRequests.single().header("x-opencode-language") in setOf("cn", "en"))
+    }
+
+    @Test
+    fun cloudLanguageMapsChineseVariantsToCnAndEverythingElseToEn() {
+        assertEquals("cn", MyMessageBundle.cloudLanguage("zh"))
+        assertEquals("cn", MyMessageBundle.cloudLanguage("zh-CN"))
+        assertEquals("cn", MyMessageBundle.cloudLanguage("zh-Hans-CN"))
+        assertEquals("cn", MyMessageBundle.cloudLanguage("cn"))
+        assertEquals("en", MyMessageBundle.cloudLanguage("en"))
+        assertEquals("en", MyMessageBundle.cloudLanguage("en-US"))
+        assertEquals("en", MyMessageBundle.cloudLanguage("ja"))
+        assertEquals("en", MyMessageBundle.cloudLanguage(""))
     }
 
     @Test

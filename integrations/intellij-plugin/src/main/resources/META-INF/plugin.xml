@@ -26,6 +26,7 @@
   <depends>com.intellij.mcpServer</depends>
   <!-- Hard dependency: DevEco Code is disabled together with CodeGenie. -->
   <depends>com.huawei.deveco.intelligent-assistant</depends>
+  <depends optional="true" config-file="hos-login-integration.xml">com.huawei.harmony</depends>
   <dependencies>
     <module name="intellij.platform.jewel.markdown.core" />
     <module name="intellij.platform.jewel.markdown.extensions.gfmTables" />

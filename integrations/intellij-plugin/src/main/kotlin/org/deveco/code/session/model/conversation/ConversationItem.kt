@@ -76,6 +76,7 @@ internal sealed interface ConversationItem {
             override val id: String,
             text: String,
             state: AssistantContentState = AssistantContentState.Completed,
+            creditExhausted: Boolean = false,
             createdAt: Long = java.lang.System.currentTimeMillis(),
             completedAt: Long = 0,
             override var sourceMessageId: String? = null,
@@ -84,6 +85,9 @@ internal sealed interface ConversationItem {
                 private set
 
             override var state: AssistantContentState by mutableStateOf(state)
+                private set
+
+            var creditExhausted: Boolean by mutableStateOf(creditExhausted)
                 private set
 
             override var createdAt: Long by mutableStateOf(createdAt)
@@ -102,6 +106,10 @@ internal sealed interface ConversationItem {
 
             internal fun setState(value: AssistantContentState) {
                 state = value
+            }
+
+            internal fun setCreditExhausted(value: Boolean) {
+                creditExhausted = value
             }
 
             internal fun updateCreatedAt(value: Long) {
@@ -296,6 +304,7 @@ internal sealed interface ConversationItem {
         val internalOnly: Boolean = false,
         val turnBoundary: Boolean = false,
         val compactionDivider: Boolean = false,
+        val creditExhausted: Boolean = false,
         override val createdAt: Long = java.lang.System.currentTimeMillis(),
         override val completedAt: Long = 0,
         override val sourceMessageId: String? = null,
@@ -337,10 +346,19 @@ internal sealed interface ConversationItem {
             id: String,
             text: String,
             state: AssistantContentState = AssistantContentState.Completed,
+            creditExhausted: Boolean = false,
             createdAt: Long = java.lang.System.currentTimeMillis(),
             completedAt: Long = 0,
             sourceMessageId: String? = null,
-        ): Assistant.Text = Assistant.Text(id, text, state, createdAt, completedAt, sourceMessageId)
+        ): Assistant.Text = Assistant.Text(
+            id = id,
+            text = text,
+            state = state,
+            creditExhausted = creditExhausted,
+            createdAt = createdAt,
+            completedAt = completedAt,
+            sourceMessageId = sourceMessageId,
+        )
 
         fun thought(
             id: String,
@@ -363,6 +381,7 @@ internal sealed interface ConversationItem {
             internalOnly: Boolean = false,
             turnBoundary: Boolean = false,
             compactionDivider: Boolean = false,
+            creditExhausted: Boolean = false,
             sourceMessageId: String? = null,
         ): System = System(
             id = id,
@@ -373,6 +392,7 @@ internal sealed interface ConversationItem {
             internalOnly = internalOnly,
             turnBoundary = turnBoundary,
             compactionDivider = compactionDivider,
+            creditExhausted = creditExhausted,
             sourceMessageId = sourceMessageId,
         )
     }

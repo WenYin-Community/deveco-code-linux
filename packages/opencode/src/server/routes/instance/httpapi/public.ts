@@ -143,6 +143,12 @@ function matchLegacyOpenApi(input: Record<string, unknown>) {
           if (content.schema) content.schema = stripOptionalNull(structuredClone(content.schema))
         }
       }
+      if (path === "/auth/{providerID}/host/refresh" && method === "post") {
+        const schema = operation.responses?.["200"]?.content?.["application/json"]?.schema
+        if (schema) operation.responses!["200"]!.content!["application/json"]!.schema = {
+          anyOf: [schema, { type: "null" }],
+        }
+      }
       if (!isV2Api) {
         // Auth is still runtime middleware outside the legacy public OpenAPI
         // metadata, so the legacy SDK should not expose auth schemes or

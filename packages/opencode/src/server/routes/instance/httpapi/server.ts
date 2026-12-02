@@ -116,6 +116,7 @@ import { corsVaryFix } from "./middleware/cors-vary"
 import { errorLayer } from "./middleware/error"
 import { fenceLayer } from "./middleware/fence"
 import { schemaErrorLayer } from "./middleware/schema-error"
+import { clientLanguageLayer } from "./middleware/client-language"
 
 export const context = Context.makeUnsafe<unknown>(new Map())
 
@@ -308,6 +309,7 @@ export function createRoutes(
     serverRuntimeHandle,
   ).pipe(
     Layer.provide([
+      clientLanguageLayer,
       errorLayer,
       compressionLayer,
       corsVaryFix,

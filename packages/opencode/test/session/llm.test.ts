@@ -357,6 +357,27 @@ describe("session.llm.ai-sdk adapter", () => {
     })
   })
 
+  test("preserves the raw DevEco credit error and its cloud message", async () => {
+    const input = { type: "CreditInsufficient", code: "403", message: "云端积分不足", param: null }
+    const exit = await Effect.runPromiseExit(
+      LLMAISDK.toLLMEvents(LLMAISDK.adapterState(), { type: "raw", rawValue: { error: input } }),
+    )
+
+    expect(exit).toEqual(Exit.succeed([]))
+  })
+
+  test("preserves the cloud details exposed by the AI SDK error event", async () => {
+    const input = { type: "CreditInsufficient", code: "403", message: "云端积分不足", param: null }
+    const state = LLMAISDK.adapterState()
+    await Effect.runPromise(LLMAISDK.toLLMEvents(state, { type: "raw", rawValue: { error: input } }))
+    const exit = await Effect.runPromiseExit(
+      LLMAISDK.toLLMEvents(state, uncheckedAdapterEvent({ type: "error", error: input.message })),
+    )
+
+    expect(Exit.isFailure(exit)).toBe(true)
+    if (Exit.isFailure(exit)) expect(Cause.squash(exit.cause)).toEqual({ type: "error", error: input })
+  })
+
   test("emits undefined usage when every AI SDK usage field is missing", async () => {
     // If every numeric field is undefined the translator should signal "no usage info"
     // by emitting undefined, not by polluting the event with usage: {}. Downstream cost

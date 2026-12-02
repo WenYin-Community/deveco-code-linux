@@ -2,7 +2,7 @@ import fs from "fs"
 import path from "path"
 import { Global } from "@opencode-ai/core/global"
 import { LocalCrypto } from "@/security/local-crypto"
-import { ACCESS_TOKEN_EXPIRES_MS, devecoAuth, saveAuthToDisk } from "../deveco"
+import { ensureValidToken } from "../deveco/token-refresh"
 import { getCurrentImprovementConsent } from "../deveco/improvement-consent"
 import { dumpAnalyticsEvent } from "../analytics/event-dump"
 import { redactAnalyticsEventPaths } from "./path-redaction"
@@ -44,8 +44,7 @@ export interface AuthInfo {
 export interface ResolveMagpieAnalyticsAuthInput {
   authInfo: AuthInfo | undefined
   now: number
-  refreshToken(): Promise<{ accessToken: string; refreshToken: string; isRealName: boolean } | null>
-  saveAuth(providerID: string, info: Record<string, unknown>): Promise<void>
+  refreshToken(): Promise<string | null>
   diagnostic(message: string): Promise<void>
 }
 
@@ -155,15 +154,8 @@ export async function resolveMagpieAnalyticsAuth(input: ResolveMagpieAnalyticsAu
     await safeDiagnostic(input, "JWT refresh failed")
     return null
   }
-  await input.saveAuth("deveco", {
-    type: "oauth",
-    access: refreshed.accessToken,
-    refresh: refreshed.refreshToken,
-    expires: input.now + ACCESS_TOKEN_EXPIRES_MS,
-    isRealName: refreshed.isRealName,
-  })
   await safeDiagnostic(input, "JWT refresh succeeded")
-  return refreshed.accessToken
+  return refreshed
 }
 
 const defaultDependencies: UploaderDependencies = {
@@ -184,8 +176,7 @@ const defaultDependencies: UploaderDependencies = {
     return resolveMagpieAnalyticsAuth({
       authInfo,
       now: Date.now(),
-      refreshToken: () => devecoAuth.refreshToken(),
-      saveAuth: (key, value) => saveAuthToDisk(key, value, authInfo?.access),
+      refreshToken: () => ensureValidToken(),
       diagnostic: writeMagpieLog,
     })
   },

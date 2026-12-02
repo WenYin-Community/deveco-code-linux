@@ -16,12 +16,23 @@ export class HttpClient {
     return this.request(url, "POST", config)
   }
 
+  public async postJson(url: string, config?: HttpRequestConfig): Promise<HttpResponse> {
+    return this.request(url, "POST", config, true)
+  }
+
   // Uses fetch instead of node:http/https on purpose: Bun's fetch honours
   // HTTP(S)_PROXY / NO_PROXY, while node's request ignores them. Behind a
   // corporate proxy the browser completed OAuth but the token exchange died
   // with `getaddrinfo ENOTFOUND cn.devecostudio.huawei.com`.
-  private async request(url: string, method: string, config?: HttpRequestConfig): Promise<HttpResponse> {
-    const searchParams = new URLSearchParams(config?.params ?? {})
+  private async request(
+    url: string,
+    method: string,
+    config?: HttpRequestConfig,
+    jsonOnly = false,
+  ): Promise<HttpResponse> {
+    const searchParams = new URLSearchParams(
+      jsonOnly ? undefined : Object.entries(config?.params ?? {}).map(([key, value]) => [key, String(value)]),
+    )
     const queryString = searchParams.toString()
     const fullUrl = queryString ? `${url}?${queryString}` : url
     const body = method === "POST" && config?.params ? JSON.stringify(config.params) : undefined

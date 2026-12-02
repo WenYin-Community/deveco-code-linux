@@ -1,6 +1,7 @@
 import type { Event } from "@opencode-ai/sdk/v2"
 import type { TuiAttentionSoundName, TuiPlugin, TuiPluginApi } from "@opencode-ai/plugin/tui"
 import type { BuiltinTuiPlugin } from "../builtins"
+import { getDevEcoExtensions } from "../../deveco-extensions"
 
 const id = "internal:notifications"
 
@@ -20,8 +21,14 @@ function notify(api: TuiPluginApi, sessionID: string | undefined, message: strin
 function sessionErrorMessage(error: SessionError) {
   if (error?.name === "MessageAbortedError") return "Session aborted"
   const data = error?.data
-  if (data && typeof data === "object" && "message" in data && data.message === "SSE read timed out") {
-    return "Model stopped responding"
+  if (data && typeof data === "object" && "message" in data) {
+    if (data.message === "SSE read timed out") return "Model stopped responding"
+    // Credit exhaustion still raises an OS notification (this channel only
+    // fires when the terminal is unfocused — it is the background attention
+    // path, not a popup); the conversation inline card remains the single
+    // in-app surface. Match the structured gateway type, not the raw text:
+    // third-party quota errors can mention credits without being one.
+    if (getDevEcoExtensions().creditErrorMessage?.(error ?? {})) return "Credits exhausted"
   }
   return "Session error"
 }

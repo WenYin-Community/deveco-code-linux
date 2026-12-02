@@ -16,7 +16,8 @@
     "error_output_limit": "Model output reached the token limit. Send “continue” to resume from the current progress.",
     "error_output_limit_after_recovery": "Model output reached the token limit after one automatic recovery. Send “continue” to resume from the current progress.",
     "error_response_interrupted": "The model response ended unexpectedly. Send “continue” to retry from the current progress.",
-    "error_response_interrupted_after_recovery": "The model response ended unexpectedly after one automatic recovery. Send “continue” to retry from the current progress."
+    "error_response_interrupted_after_recovery": "The model response ended unexpectedly after one automatic recovery. Send “continue” to retry from the current progress.",
+    "error_credit_exhausted": "Credits exhausted — top up to continue"
   },
   "btw": {
     "title": "By the way",
@@ -471,12 +472,12 @@
     "usage_in": "In",
     "usage_out": "Out",
     "usage_cache_read": "Cache Read",
+    "usage_credits": "Credits",
+    "usage_credit_usage": "Credit usage",
+    "usage_credit_details": "View details",
     "usage_quota_hourly": "Quota Reset Time",
     "usage_quota_weekly": "Weekly Quota",
     "usage_quota_monthly": "Monthly Quota",
-    "usage_quota_used": "Used",
-    "usage_quota_remaining": "Remaining",
-    "usage_quota_reset": "Reset at",
     "usage_quota_left": "left",
     "usage_quota_exceeded": "Exceeded",
     "usage_more": "High",

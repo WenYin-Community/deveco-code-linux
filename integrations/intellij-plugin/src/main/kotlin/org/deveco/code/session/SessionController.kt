@@ -7,7 +7,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.agentclientprotocol.model.*
 import com.intellij.ide.SaveAndSyncHandler
+import com.intellij.ide.BrowserUtil
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.ui.Messages
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
@@ -355,6 +357,11 @@ internal class SessionController(
         // Poll cadence for an open subagent transcript while its child is running.
         private const val SUBAGENT_DETAILS_POLL_MS = 3000
 
+        // AI benefits page opened from the credit-exhausted card. The system property
+        // still overrides it so an intranet test environment can point elsewhere.
+        private const val DEFAULT_AI_BENEFITS_URL =
+            "https://developer.huawei.com/consumer/cn/personalcenter/myAiBenefits/overview"
+
         // Matches queue position in backend messages: "position N of the queue"
         private val QUEUE_POSITION_REGEX = Regex("position\\s+(\\d+)\\s+of\\s+the\\s+queue", RegexOption.IGNORE_CASE)
 
@@ -379,6 +386,17 @@ internal class SessionController(
 
         // Decode bytes as UTF-8. Invalid sequences become replacement chars; never throws.
         private fun decodeTextBytes(bytes: ByteArray): String = String(bytes, Charsets.UTF_8)
+
+        /**
+         * URL the credit-exhausted card opens. A configured system property wins so an
+         * intranet test environment can redirect it; an invalid scheme falls back to the
+         * official page so the card never silently stops navigating.
+         */
+        internal fun resolveAiBenefitsUrl(configured: String?): String {
+            val override = configured?.trim().orEmpty()
+            if (override.startsWith("https://") || override.startsWith("http://")) return override
+            return DEFAULT_AI_BENEFITS_URL
+        }
 
 
     }
@@ -1570,10 +1588,30 @@ internal class SessionController(
                                 ensureCompletedAgentPlaceholder()
                             }
                             if (!anyAgentOrTool && !promptError) {
-                                appendErrorMessageNow(
-                                    MyMessageBundle.message("session.error.noResponsePlain"),
-                                    PROVISIONAL_ERROR_ID_PREFIX,
-                                )
+                                // The card is transient (PROVISIONAL prefix): the
+                                // timeline snapshot landing right after carries the
+                                // authoritative error on the agent row. Name the
+                                // credit cause when the read-back finds it: the
+                                // read-back runs off the EDT (bounded 2s) and the
+                                // card lands through the EDT update queue, so the
+                                // turn-end UI is never delayed and list writes stay
+                                // on the EDT.
+                                ApplicationManager.getApplication().executeOnPooledThread {
+                                    val targetSessionId = sessionId
+                                    val credit = turnEndedInCreditExhaustion(targetSessionId)
+                                    enqueueSessionUiUpdate {
+                                        // The read-back races session switches; drop the
+                                        // card when the conversation moved on.
+                                        if (sessionId == targetSessionId) {
+                                            appendErrorMessageNow(
+                                                MyMessageBundle.message(
+                                                    if (credit) "session.error.creditExhausted" else "session.error.noResponsePlain"
+                                                ),
+                                                PROVISIONAL_ERROR_ID_PREFIX,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1869,8 +1907,16 @@ internal class SessionController(
                             ensureCompletedAgentPlaceholder()
                         }
                         if (!anyAgentOrTool && !promptError) {
-                            val modelInfo = selectedModel?.let { " (model: ${it.id})" } ?: " (no model selected)"
+                            // The card is transient (PROVISIONAL prefix): the
+                            // timeline snapshot landing right after carries the
+                            // authoritative error on the agent row. Name the
+                            // credit cause when the read-back finds it: the
+                            // read-back runs off the EDT (bounded 2s) and the
+                            // card lands through the EDT update queue, so the
+                            // turn-end UI is never delayed and list writes stay
+                            // on the EDT.
                             log.debug("Prompt produced no agent/tool output, sessionId=$sessionId, hasAttachments=$hasAttachments, MIMEs=${attachmentList.joinToString(",") { it.mimeType }}, model=$selectedModel")
+                            val modelInfo = selectedModel?.let { " (model: ${it.id})" } ?: " (no model selected)"
                             val msg = if (hasAttachments) {
                                 MyMessageBundle.message(
                                     "session.error.noResponseWithAttachments",
@@ -1879,7 +1925,20 @@ internal class SessionController(
                             } else {
                                 MyMessageBundle.message("session.error.noResponsePlain") + modelInfo
                             }
-                            appendErrorMessageNow(msg, PROVISIONAL_ERROR_ID_PREFIX)
+                            ApplicationManager.getApplication().executeOnPooledThread {
+                                val targetSessionId = sessionId
+                                val credit = turnEndedInCreditExhaustion(targetSessionId)
+                                enqueueSessionUiUpdate {
+                                    // The read-back races session switches; drop the
+                                    // card when the conversation moved on.
+                                    if (sessionId == targetSessionId) {
+                                        appendErrorMessageNow(
+                                            if (credit) MyMessageBundle.message("session.error.creditExhausted") else msg,
+                                            PROVISIONAL_ERROR_ID_PREFIX,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2786,7 +2845,10 @@ internal class SessionController(
                                 // MessageAbortedError → interrupted = true (rendered as
                                 // "Generation cancelled" banner); intentionally don't set
                                 // errorText so the interrupted flag drives the UI.
-                                // Other errors → errorText = backend's error message.
+                                // Other errors → errorText = backend's error message,
+                                // with credit exhaustion mapped to the localized line so
+                                // the ASCII contract marker never leaks (same mapping as
+                                // the SessionSnapshot projection).
                                 if (isAborted) {
                                     agent.setState(
                                         org.deveco.code.session.model.conversation.AssistantContentState.Interrupted(
@@ -2809,6 +2871,9 @@ internal class SessionController(
                                         )
                                     }
                                 }
+                                agent.setCreditExhausted(
+                                    agent.creditExhausted || serverError.errorType == "CreditInsufficient",
+                                )
                                 agent.updateCompletedAt(serverError.completedAt ?: msg.completedAt)
                             }
                         }
@@ -3036,10 +3101,11 @@ internal class SessionController(
             debugStateMeta != null -> appendDebugStateMarker(debugStateMeta, text)
 
             errorMeta != null && !text.isNullOrEmpty() -> {
+                val errorType = (errorMeta["type"] as? JsonPrimitive)?.contentOrNull
                 if (msgId != null && !msgId.startsWith("error-")) {
-                    markAgentError(msgId, text)
+                    markAgentError(msgId, text, errorType)
                 } else {
-                    markLastAgentWithError(text)
+                    markLastAgentWithError(text, errorType)
                 }
             }
 
@@ -4549,7 +4615,7 @@ internal class SessionController(
         }
     }
 
-    private fun markLastAgentWithError(errorText: String) {
+    private fun markLastAgentWithError(errorText: String, errorType: String? = null) {
         terminalErrorHandled = true
         val idx = messages.indexOfLast {
             it is ConversationItem.Assistant.Text && !it.isComplete
@@ -4564,6 +4630,7 @@ internal class SessionController(
                         org.deveco.code.session.model.conversation.AssistantContentState.Failed(errorText)
                     },
                 )
+                setCreditExhausted(errorType == "CreditInsufficient")
                 updateCompletedAt(System.currentTimeMillis())
             }
             updated?.let { conversationThread.moveMessageToEnd(it.id) }
@@ -4573,6 +4640,7 @@ internal class SessionController(
                     id = "AGENT-${System.nanoTime()}",
                     text = "",
                     state = org.deveco.code.session.model.conversation.AssistantContentState.Failed(errorText),
+                    creditExhausted = errorType == "CreditInsufficient",
                 ),
             )
         }
@@ -4584,7 +4652,7 @@ internal class SessionController(
     // IS the chronological order, so unlike markLastAgentWithError nothing is
     // ever moved. The server id also lets restoreReplayedMessageTimes match
     // timestamps instead of warning about a synthetic placeholder id.
-    private fun markAgentError(id: String, errorText: String) {
+    private fun markAgentError(id: String, errorText: String, errorType: String? = null) {
         terminalErrorHandled = true
         val idx = messages.indexOfFirst { it.id == id && it is ConversationItem.Assistant.Text }
         if (idx >= 0) {
@@ -4596,6 +4664,7 @@ internal class SessionController(
                         org.deveco.code.session.model.conversation.AssistantContentState.Failed(errorText)
                     },
                 )
+                setCreditExhausted(errorType == "CreditInsufficient")
                 updateCompletedAt(System.currentTimeMillis())
             }
             return
@@ -4605,6 +4674,7 @@ internal class SessionController(
                 id = id,
                 text = "",
                 state = org.deveco.code.session.model.conversation.AssistantContentState.Failed(errorText),
+                creditExhausted = errorType == "CreditInsufficient",
             ),
         )
     }
@@ -4626,6 +4696,30 @@ internal class SessionController(
             TurnDiagnostics.Category.SERVER -> MyMessageBundle.message("session.error.turnServer", failure.detail)
             TurnDiagnostics.Category.UNKNOWN -> MyMessageBundle.message("session.error.turnEndedIncomplete")
         }
+    }
+
+    /**
+     * Whether the just-finished turn ended in credit exhaustion. A 402 from
+     * the gateway ends the ACP turn normally (PromptResponse arrives, no error
+     * travels the ACP wire) while the reason is persisted on the backend's
+     * newest assistant message — so the only way to name the cause is this
+     * HTTP read-back. Local sidecar, 2s cap; call off the EDT with the session
+     * id captured at the turn's end. Only used for the transient zero-output
+     * card; the durable surface is the snapshot projection (SessionSnapshot
+     * maps the error to the localized line).
+     */
+    private fun turnEndedInCreditExhaustion(targetSessionId: String): Boolean {
+        // Only the built-in model runs through the Huawei credit gateway, so a
+        // third-party turn can never end in credit exhaustion.
+        if (!selectedModel?.providerId.equals("deveco", ignoreCase = true)) return false
+        val error = runCatching { service.lastAssistantCreditError(targetSessionId) }.getOrElse { failure ->
+            log.debug("Credit read-back failed for session $targetSessionId", failure)
+            null
+        }
+        // The live read-back always carries the structured gateway type; matching
+        // the raw text too would let a third-party quota error that merely
+        // mentions credits render the Huawei credit card.
+        return error?.first == "CreditInsufficient"
     }
 
     private fun updateUi(action: () -> Unit) = ApplicationManager.getApplication().invokeLater {
@@ -5118,5 +5212,9 @@ internal class SessionController(
 
     fun reportMessage(messageId: String, reason: String) {
         log.debug("Message reported: $messageId, reason: $reason")
+    }
+
+    fun openAiBenefits() {
+        BrowserUtil.browse(resolveAiBenefitsUrl(System.getProperty("deveco.ai.benefits.url")))
     }
 }

@@ -30,6 +30,7 @@ import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.SessionController
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.TurnTerminalStatus
+import org.deveco.code.session.model.isCreditExhaustedError
 import org.jetbrains.jewel.markdown.Markdown
 import org.jetbrains.jewel.markdown.extensions.LocalMarkdownBlockRenderer
 import org.jetbrains.jewel.ui.component.Icon
@@ -66,12 +67,16 @@ internal fun TurnFooter(
 ) {
     Column(modifier.fillMaxWidth()) {
         if (status?.errorText != null) {
-            Text(
-                status.errorText,
-                color = muted,
-                fontSize = 11.sp,
-            )
-            Spacer(Modifier.height(2.dp))
+            if (isCreditExhaustedError(status.errorText, status.creditExhausted)) {
+                CreditExhaustedItem(controller, status.creditMessage)
+            } else {
+                Text(
+                    status.errorText,
+                    color = muted,
+                    fontSize = 11.sp,
+                )
+                Spacer(Modifier.height(2.dp))
+            }
         }
         AiMessageActions(
             item = item,

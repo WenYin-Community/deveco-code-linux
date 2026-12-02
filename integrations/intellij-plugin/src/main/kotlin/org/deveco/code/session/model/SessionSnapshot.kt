@@ -19,6 +19,27 @@ import org.deveco.code.session.model.conversation.rawOutput
 internal const val SNAPSHOT_SYSTEM_ID_PREFIX = "SNAPSHOT-SYSTEM-"
 internal const val PROVISIONAL_ERROR_ID_PREFIX = "PROVISIONAL-ERROR-"
 
+// Legacy messages lack responseBody, so their old marker remains supported.
+internal val CREDIT_EXHAUSTED_ERROR =
+    Regex("CreditInsufficient|insufficient_credit|credits?[_\\s-]?exhausted", RegexOption.IGNORE_CASE)
+
+/**
+ * The localized display line for a credit-exhausted backend error, or null for
+ * any other message. The raw cloud text carries the ASCII contract marker and
+ * must not leak into the UI; every surface that shows a backend error text
+ * (snapshot projection, replay fallback, turn-end card) maps through here so
+ * all three stay consistent.
+ */
+internal fun localizedCreditExhaustedError(message: String?): String? =
+    message?.takeIf { CREDIT_EXHAUSTED_ERROR.containsMatchIn(it) }
+        ?.let { MyMessageBundle.message("session.error.creditExhausted") }
+
+internal fun isCreditExhaustedItem(item: ConversationItem): Boolean =
+    item is ConversationItem.System && (item.creditExhausted || localizedCreditExhaustedError(item.text) != null)
+
+internal fun isCreditExhaustedError(message: String?, cloudType: Boolean = false): Boolean =
+    cloudType || localizedCreditExhaustedError(message) != null
+
 /**
  * Projects the backend's durable message snapshot into the same [ConversationItem] model used by the
  * ACP live stream. The snapshot owns final text, tool status, errors and completion times;
@@ -210,6 +231,7 @@ private fun renderAssistantSnapshot(
     previousById: Map<String, ConversationItem>,
 ): List<ConversationItem> {
     val aborted = message.errorName == "MessageAbortedError"
+    val credit = message.errorType == "CreditInsufficient"
     val errorText = when {
         aborted -> null
         message.errorMessage != null -> message.errorMessage
@@ -295,6 +317,7 @@ private fun renderAssistantSnapshot(
                         else -> org.deveco.code.session.model.conversation.AssistantContentState.Completed
                     },
                 )
+                agent.setCreditExhausted(credit)
                 agent.updateCompletedAt(message.completedAt ?: 0L)
                 agent
             } ?: item
@@ -302,6 +325,18 @@ private fun renderAssistantSnapshot(
     }
     if (lastAgentIndex >= 0 || (!aborted && errorText == null)) {
         return terminalItems
+    }
+    val creditText = if (credit) errorText else localizedCreditExhaustedError(errorText)
+    if (creditText != null) {
+        return terminalItems + ConversationItem.system(
+            id = "$SNAPSHOT_SYSTEM_ID_PREFIX${message.id}",
+            title = MyMessageBundle.message("session.message.system"),
+            text = creditText,
+            creditExhausted = credit,
+            createdAt = message.createdAt,
+            completedAt = message.completedAt ?: 0L,
+            sourceMessageId = message.id,
+        )
     }
     return terminalItems + ConversationItem.agent(
         id = message.id,
@@ -333,10 +368,13 @@ internal fun mergeSnapshotItems(
     previousItems: List<ConversationItem>,
     localItems: List<ConversationItem>,
 ): List<ConversationItem> {
-    if (localItems.isEmpty()) return rendered
+    val remainingLocalItems = localItems.filterNot { item ->
+        item.id.startsWith(PROVISIONAL_ERROR_ID_PREFIX) && rendered.any(::isCreditExhaustedItem)
+    }
+    if (remainingLocalItems.isEmpty()) return rendered
     val originalIndexById = previousItems.mapIndexed { index, item -> item.id to index }.toMap()
     val merged = rendered.toMutableList()
-    localItems
+    remainingLocalItems
         .filter { item ->
             merged.none { existing ->
                 existing.id == item.id ||
@@ -521,11 +559,14 @@ private fun renderSystemParts(
  * double every marker after a live→snapshot handover.
  */
 internal fun snapshotLocalSystemRows(messages: List<ConversationItem>): List<ConversationItem> = messages.filter {
+    // The prompt-complete snapshot can arrive before the last-error read-back.
+    // Keep only the specialized credit card across that handover; ordinary
+    // provisional errors remain owned by the durable snapshot projection.
     it is ConversationItem.System &&
         !it.turnBoundary &&
         !it.compactionDivider &&
         !it.id.startsWith(SNAPSHOT_SYSTEM_ID_PREFIX) &&
-        !it.id.startsWith(PROVISIONAL_ERROR_ID_PREFIX)
+        (!it.id.startsWith(PROVISIONAL_ERROR_ID_PREFIX) || isCreditExhaustedItem(it))
 }
 
 internal fun toolKind(name: String): ToolKind = when (name.lowercase()) {

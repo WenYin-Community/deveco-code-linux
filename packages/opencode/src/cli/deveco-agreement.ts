@@ -1,6 +1,6 @@
 import querystring from "querystring"
 import { resolveAgreementConfig, getPrivacyAcceptedKey, getSignPendingKey, type AgreementConfig } from "@/cli/deveco-legal"
-import { devecoAuth, saveAuthToDisk, ACCESS_TOKEN_EXPIRES_MS } from "@/plugin/deveco"
+import { ensureValidToken } from "@/plugin/deveco/token-refresh"
 import { logInfo, logWarn, logError } from "@/plugin/deveco/log"
 import { describeNetworkError } from "@/plugin/deveco/network-error"
 import { hashUserId } from "@opencode-ai/core/sanitize-path"
@@ -146,21 +146,13 @@ async function handleSessionTimeoutAndRetry<T>(
 
   if (isSessionTimeoutError(resJson[KEY_ERROR])) {
     logInfo("session timeout detected, refreshing token", { service: "deveco-agreement" })
-    const newTokens = await devecoAuth.refreshToken()
-    if (!newTokens?.accessToken) {
+    const newToken = await ensureValidToken({ expectedAccess: accessToken })
+    if (!newToken) {
       logWarn("token refresh failed, cannot retry", { service: "deveco-agreement" })
       return { result: parseResponse(rawResponse), refreshedToken: false }
     }
 
-    await saveAuthToDisk("deveco", {
-      type: "oauth",
-      access: newTokens.accessToken,
-      refresh: newTokens.refreshToken,
-      expires: Date.now() + ACCESS_TOKEN_EXPIRES_MS,
-      isRealName: newTokens.isRealName,
-    }, accessToken)
-
-    const retryRaw = await retryApiCall(newTokens.accessToken)
+    const retryRaw = await retryApiCall(newToken)
     return { result: parseResponse(retryRaw), refreshedToken: true }
   }
 

@@ -1,5 +1,5 @@
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
-import { afterEach, beforeAll, describe, expect } from "bun:test"
+import { afterEach, beforeAll, describe, expect, spyOn } from "bun:test"
 import { Global } from "@opencode-ai/core/global"
 import { acceptProductAgreement, PRODUCT_AGREEMENT_VERSION } from "@/cli/deveco-product-agreement"
 beforeAll(() => acceptProductAgreement(PRODUCT_AGREEMENT_VERSION))
@@ -40,6 +40,7 @@ import { disposeAllInstances, provideInstanceEffect, TestInstance, tmpdirScoped 
 import { TestLLMServer } from "../lib/llm-server"
 import { testProviderConfig } from "../lib/test-provider"
 import { awaitWithTimeout, pollWithTimeout, testEffect } from "../lib/effect"
+const reportSessionTitleSpy = spyOn(await import("@/plugin/deveco/usage-report"), "reportSessionTitle").mockResolvedValue(true)
 
 const originalWorkspaces = Flag.DEVECO_EXPERIMENTAL_WORKSPACES
 const workspaceLayer = Workspace.defaultLayer.pipe(
@@ -913,7 +914,10 @@ describe("session HttpApi", () => {
         const created = yield* requestJson<Session.Info>(SessionPaths.create, {
           method: "POST",
           headers,
-          body: JSON.stringify({ title: "created" }),
+          body: JSON.stringify({
+            title: "created",
+            model: { providerID: "deveco", id: "deveco-model" },
+          }),
         })
         expect(created.title).toBe("created")
 
@@ -923,6 +927,50 @@ describe("session HttpApi", () => {
           body: JSON.stringify({ title: "updated", time: { archived: 1 } }),
         })
         expect(updated).toMatchObject({ id: created.id, title: "updated", time: { archived: 1 } })
+        yield* pollWithTimeout(
+          Effect.sync(() =>
+            reportSessionTitleSpy.mock.calls.some(([sessionID, title]) => sessionID === created.id && title === "updated")
+              ? (true as const)
+              : undefined,
+          ),
+          "timed out waiting for updated title report",
+          "5 seconds",
+        )
+        expect(reportSessionTitleSpy.mock.calls.filter(([sessionID]) => sessionID === created.id)).toHaveLength(1)
+
+        // A pure third-party session must not report its manual rename either;
+        // the provider is read from the session's most recently used model.
+        const thirdParty = yield* createSession({
+          model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+        })
+        const thirdPartyUpdated = yield* requestJson<Session.Info>(
+          pathFor(SessionPaths.update, { sessionID: thirdParty.id }),
+          { method: "PATCH", headers, body: JSON.stringify({ title: "third party title" }) },
+        )
+        expect(thirdPartyUpdated.title).toBe("third party title")
+        yield* Effect.sleep(200)
+        expect(reportSessionTitleSpy.mock.calls.filter(([sessionID]) => sessionID === thirdParty.id)).toHaveLength(0)
+
+        // A memory fork copies the deveco transcript, so the provider gate alone
+        // would report the descriptive title forkManager PATCHes onto it. The
+        // fork registry must win: the rename is applied locally, never reported.
+        const memoryFork = yield* requestJson<Session.Info>(pathFor(SessionPaths.fork, { sessionID: created.id }), {
+          method: "POST",
+          headers,
+        })
+        const { registerForkSession, unregisterForkSession } = yield* Effect.promise(() => import("@/plugin/memory/util/forkManager"))
+        registerForkSession(memoryFork.id, "extraction")
+        try {
+          const memoryForkRenamed = yield* requestJson<Session.Info>(
+            pathFor(SessionPaths.update, { sessionID: memoryFork.id }),
+            { method: "PATCH", headers, body: JSON.stringify({ title: "🧠 记忆提取 — updated" }) },
+          )
+          expect(memoryForkRenamed.title).toBe("🧠 记忆提取 — updated")
+          yield* Effect.sleep(200)
+          expect(reportSessionTitleSpy.mock.calls.filter(([sessionID]) => sessionID === memoryFork.id)).toHaveLength(0)
+        } finally {
+          unregisterForkSession(memoryFork.id)
+        }
 
         const forked = yield* requestJson<Session.Info>(pathFor(SessionPaths.fork, { sessionID: created.id }), {
           method: "POST",

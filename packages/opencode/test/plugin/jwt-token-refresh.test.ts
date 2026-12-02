@@ -345,6 +345,28 @@ describe("ensureValidToken — accessToken 过期时通过 jwtToken 刷新", () 
     expect(await ensureValidToken()).toBeNull()
     expect(spy.mock.calls).toHaveLength(0)
   })
+
+  test("协议 session 超时会强制续期并保留普通 OAuth 持久化", async () => {
+    setSystemTime(1_000_000)
+    await using tmp = await tmpdir()
+    Global.Path.data = tmp.path
+    const spy = mockDevecoRefresh(async () => ({
+      accessToken: "agreement-new",
+      refreshToken: "agreement-refresh",
+      isRealName: true,
+    }))
+    mockLoadToken(async () => "agreement-jwt")
+
+    await seedAuth({ type: "oauth", access: "agreement-old", refresh: "old-refresh", expires: 2_000_000 })
+
+    expect(await ensureValidToken({ expectedAccess: "agreement-old" })).toBe("agreement-new")
+    expect(spy).toHaveBeenCalledTimes(1)
+    expect(await readAuth()).toMatchObject({
+      access: "agreement-new",
+      refresh: "agreement-refresh",
+      expires: 1_000_000 + 30 * 60 * 1000,
+    })
+  })
 })
 
 describe("auth-plugin fetch interceptor — jwtToken 刷新后请求处理", () => {

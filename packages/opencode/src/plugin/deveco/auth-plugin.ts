@@ -15,6 +15,7 @@ import { ensureValidToken } from "./token-refresh"
 import { ACCESS_TOKEN_EXPIRES_MS, PROVIDER_ID } from "./types"
 import { MAINLAND_CHINA_ONLY_MESSAGE, regionPolicy } from "./region-policy"
 import { requireDevEcoAccess } from "./access"
+import { resolveClientLanguage } from "./client-language"
 import type { AgreementConfig } from "@/cli/deveco-legal"
 
 export { TOOL_IMPROVEMENT_HEADER }
@@ -36,15 +37,16 @@ function logReservedProviderConfig() {
 
 export function isHuaweiInferenceRequest(input: RequestInfo | URL) {
   const url = input instanceof URL ? input : new URL(typeof input === "string" ? input : input.url)
+  const inference = new URL(HuaweiEndpoints.devecoApiMaaS, HuaweiEndpoints.devecoStudio)
+  const prefix = `${inference.pathname.replace(/\/$/, "")}/`
   return (
-    url.origin === HuaweiEndpoints.devecoStudio &&
-    url.pathname.startsWith("/sse/codeGenie/maas/v2/") &&
-    url.pathname.endsWith("/chat/completions")
+    url.origin === inference.origin && url.pathname.startsWith(prefix) && url.pathname.endsWith("/chat/completions")
   )
 }
 
 export async function DevEcoAuthPlugin(input: PluginInput): Promise<Hooks> {
   let agreement: AgreementConfig | undefined
+  let startupReport: Promise<boolean> | undefined
   return {
     async config(config) {
       agreement = (config as { agreement?: AgreementConfig }).agreement
@@ -54,6 +56,11 @@ export async function DevEcoAuthPlugin(input: PluginInput): Promise<Hooks> {
       // Best effort and fire-and-forget: a missing country/region file must never delay or
       // fail startup, and the promise never rejects.
       void devecoAuth.syncCountryRegion()
+      const { reportLoginStatus } = await import("./usage-report")
+      // The reporter itself skips signed-out startup, so an unauthenticated
+      // launch neither reads credentials nor logs a failure.
+      startupReport ??= reportLoginStatus()
+      void startupReport
     },
     auth: {
       provider: PROVIDER_ID,
@@ -76,7 +83,10 @@ export async function DevEcoAuthPlugin(input: PluginInput): Promise<Hooks> {
               try {
                 await requireDevEcoAccess(agreement)
               } catch (error) {
-                return Response.json({ error: error instanceof Error ? error.message : "HUAWEI authentication required" }, { status: 403 })
+                return Response.json(
+                  { error: error instanceof Error ? error.message : "HUAWEI authentication required" },
+                  { status: 403 },
+                )
               }
             }
 
@@ -145,7 +155,7 @@ export async function DevEcoAuthPlugin(input: PluginInput): Promise<Hooks> {
               headers.set("authorization", `Bearer ${currentAuth.access}`)
             }
 
-            headers.set("lang", "en")
+            headers.set("lang", resolveClientLanguage())
 
             const sessionId = headers.get("x-deveco-session") || headers.get("x-session-affinity")
             const chatId = (sessionId && sessionChatIdMap.get(sessionId)) || crypto.randomUUID().replace(/-/g, "")

@@ -61,6 +61,19 @@ describe("httpClient", () => {
     const { init } = lastCall()
     expect(init.method).toBe("POST")
     expect(init.body).toBe('{"tempToken":"t1"}')
+    expect(lastCall().url).toContain("tempToken=t1")
+  })
+
+  test("posts JSON-only report parameters without a query string", async () => {
+    fetchSpy.mockResolvedValue(jsonResponse("{}"))
+
+    await httpClient.postJson(AUTH_URL, { params: { tempToken: "t1", timestamp: 1_794_614_400_000 } })
+
+    const { init } = lastCall()
+    expect(init.method).toBe("POST")
+    expect(init.body).toBe('{"tempToken":"t1","timestamp":1794614400000}')
+    expect(lastCall().url).not.toContain("tempToken")
+    expect(lastCall().url).not.toContain("timestamp")
   })
 
   test("honours a per-request timeout", async () => {

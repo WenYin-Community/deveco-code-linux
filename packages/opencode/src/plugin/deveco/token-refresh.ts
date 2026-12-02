@@ -5,6 +5,7 @@ import { devecoAuth } from "./auth"
 import { authFilePath, loadDevecoAuthEntry, saveAuthToDisk } from "./storage"
 import { ACCESS_TOKEN_EXPIRES_MS } from "./types"
 import { tokenStorage } from "./token-storage"
+import { HostCredentials } from "./host-credentials"
 
 /** Module-level dedup: concurrent callers share a single in-flight refresh. */
 let refreshAccess: string | undefined
@@ -65,13 +66,19 @@ async function doRefreshToken(expectedAccess: string): Promise<string | null> {
  * Concurrent callers share a single in-flight refresh (no duplicate API calls).
  * After a refresh failure, subsequent calls are short-circuited for REFRESH_COOLDOWN_MS.
  */
-export async function ensureValidToken(): Promise<string | null> {
+export async function ensureValidToken(options?: { expectedAccess: string }): Promise<string | null> {
   try {
     if (!fs.existsSync(authFilePath())) return null
     const raw = JSON.parse(fs.readFileSync(authFilePath(), "utf-8")) as Record<string, unknown>
     const data = LocalCrypto.decryptAuthData(raw) as Record<string, unknown>
     const deveco = data.deveco as Record<string, unknown> | undefined
     if (!deveco || deveco.type !== "oauth" || typeof deveco.access !== "string") return null
+    if (HostCredentials.configured(deveco)) {
+      if (options) {
+        return (await HostCredentials.valid({ jwt: typeof deveco.jwt === "string" ? deveco.jwt : "", expectedAccess: options.expectedAccess })) ?? null
+      }
+      return (await HostCredentials.valid()) ?? null
+    }
 
     if (refreshAccess !== deveco.access) {
       refreshAccess = deveco.access
@@ -79,7 +86,7 @@ export async function ensureValidToken(): Promise<string | null> {
       lastRefreshFailedAt = 0
     }
     const expires = typeof deveco.expires === "number" ? deveco.expires : 0
-    if (expires && Date.now() < expires) {
+    if (options === undefined && expires && Date.now() < expires) {
       return deveco.access
     }
 

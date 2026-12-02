@@ -2,7 +2,7 @@ import fs from "fs"
 import path from "path"
 import { Global } from "@opencode-ai/core/global"
 import { LocalCrypto } from "@/security/local-crypto"
-import { ACCESS_TOKEN_EXPIRES_MS, devecoAuth, saveAuthToDisk } from "../deveco"
+import { ensureValidToken } from "../deveco/token-refresh"
 import { getAnalyticsDeviceId } from "./device-id"
 import { dumpAnalyticsEvent } from "./event-dump"
 import {
@@ -35,8 +35,7 @@ export interface AuthInfo {
 export interface ResolveAnalyticsAuthInput {
   authInfo: AuthInfo | undefined
   now: number
-  refreshToken(): Promise<{ accessToken: string; refreshToken: string; isRealName: boolean } | null>
-  saveAuth(providerID: string, info: Record<string, unknown>): Promise<void>
+  refreshToken(): Promise<string | null>
   diagnostic(message: string): Promise<void>
 }
 
@@ -78,15 +77,8 @@ export async function resolveAnalyticsAuth(input: ResolveAnalyticsAuthInput): Pr
     await safeDiagnostic(input, "JWT refresh failed")
     return null
   }
-  await input.saveAuth("deveco", {
-    type: "oauth",
-    access: refreshed.accessToken,
-    refresh: refreshed.refreshToken,
-    expires: input.now + ACCESS_TOKEN_EXPIRES_MS,
-    isRealName: refreshed.isRealName,
-  })
   await safeDiagnostic(input, "JWT refresh succeeded")
-  return refreshed.accessToken
+  return refreshed
 }
 
 // The platform-side ingestion middleware drops JSON keys whose value is null,
@@ -180,8 +172,7 @@ export class AnalyticsUploader {
     return resolveAnalyticsAuth({
       authInfo,
       now: Date.now(),
-      refreshToken: () => devecoAuth.refreshToken(),
-      saveAuth: (key, value) => saveAuthToDisk(key, value, authInfo?.access),
+      refreshToken: () => ensureValidToken(),
       diagnostic: (message) => this.writeLog(message),
     })
   }

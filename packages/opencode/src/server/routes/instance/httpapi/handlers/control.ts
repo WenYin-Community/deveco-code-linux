@@ -36,6 +36,33 @@ export const controlHandlers = HttpApiBuilder.group(RootHttpApi, "control", (han
       return true
     })
 
+    const loginReport = Effect.fn("ControlHttpApi.loginReport")(function* (ctx: {
+      params: { providerID: ProviderV2.ID }
+      payload: { jwt: string; accessToken: string }
+    }) {
+      if (ctx.params.providerID !== "deveco") return false
+      const { reportHostLoginStatus } = yield* Effect.promise(() => import("@/plugin/deveco/usage-report"))
+      return yield* Effect.promise((): Promise<boolean> => reportHostLoginStatus(ctx.payload.jwt, ctx.payload.accessToken))
+    })
+
+    const hostCredentials = Effect.fn("ControlHttpApi.hostCredentials")(function* (ctx: {
+      params: { providerID: ProviderV2.ID }
+      payload: { jwt: string; accessToken: string }
+    }) {
+      if (ctx.params.providerID !== "deveco") return false
+      const { HostCredentials } = yield* Effect.promise(() => import("@/plugin/deveco/host-credentials"))
+      return yield* Effect.promise((): Promise<boolean> => HostCredentials.synchronize({ jwt: ctx.payload.jwt, access: ctx.payload.accessToken }))
+    })
+
+    const hostRefresh = Effect.fn("ControlHttpApi.hostRefresh")(function* (ctx: {
+      params: { providerID: ProviderV2.ID }
+      payload: { jwt: string; expectedAccess: string }
+    }) {
+      if (ctx.params.providerID !== "deveco") return null
+      const { HostCredentials } = yield* Effect.promise(() => import("@/plugin/deveco/host-credentials"))
+      return (yield* Effect.promise(() => HostCredentials.valid(ctx.payload))) ?? null
+    })
+
     const log = Effect.fn("ControlHttpApi.log")(function* (ctx: { payload: typeof LogInput.Type }) {
       const write =
         ctx.payload.level === "debug"
@@ -49,6 +76,13 @@ export const controlHandlers = HttpApiBuilder.group(RootHttpApi, "control", (han
       return true
     })
 
-    return handlers.handle("authList", authList).handle("authSet", authSet).handle("authRemove", authRemove).handle("log", log)
+    return handlers
+      .handle("authList", authList)
+      .handle("authSet", authSet)
+      .handle("authRemove", authRemove)
+      .handle("loginReport", loginReport)
+      .handle("hostCredentials", hostCredentials)
+      .handle("hostRefresh", hostRefresh)
+      .handle("log", log)
   }),
 )

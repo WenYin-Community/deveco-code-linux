@@ -1299,6 +1299,13 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
       return
     }
 
+    // Credit-exhausted errors already render their own inline card in the
+    // conversation (session-error.tsx shows the cloud message), so the generic
+    // error toast would only repeat the same text a second time. Only the
+    // structured gateway type counts here: the text regex would also swallow
+    // third-party quota errors that merely mention credits.
+    if (extensions.creditErrorMessage?.(error ?? {})) return
+
     toast.show({
       variant: "error",
       message,
