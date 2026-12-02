@@ -308,7 +308,7 @@ export const layer = Layer.effect(
           ask: {
             name: "ask",
             description:
-              "HarmonyOS Q&A primary agent. Answers knowledge questions from the local docs knowledge base AND project questions by reading local context (read-only, no edits). For code changes use the build agent.",
+              "HarmonyOS Q&A primary agent. Answers HarmonyOS development questions from the local docs knowledge base, HarmonyOS non-development questions (e.g. courses, materials, news) and other tech-stack questions via web search, project questions by reading local context (read-only, no edits). For code changes use the build agent.",
             options: {
               reasoningEffort: "low",
             },
@@ -338,6 +338,7 @@ export const layer = Layer.effect(
                   "devecocli docs *>*": "deny",
                   "devecocli.cmd docs *>*": "deny",
                 },
+                websearch: "allow",
               }),
               user,
             ),
