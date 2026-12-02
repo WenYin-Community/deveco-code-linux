@@ -5,6 +5,7 @@ import org.deveco.code.session.model.conversation.ActivityResult
 import org.deveco.code.session.model.conversation.AssistantContentState
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.newTurnBoundary
+import org.deveco.code.session.ui.messages.tool.ToolItemTestFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -87,6 +88,54 @@ internal class PromptRecoveryTest {
         assertTrue(plan.retractCancelledTurn)
         assertFalse(plan.consumeRecovery)
         assertFalse(plan.settle)
+    }
+
+    @Test
+    fun `cancelled turn keeps its prompt after thinking starts`() {
+        val items = listOf(
+            ConversationItem.user("USER-1", "prompt", createdAt = 10),
+            ConversationItem.thought("THOUGHT-1", "thinking", createdAt = 20),
+        )
+        val plan = planTurnCompletion(
+            promptDispatched = true,
+            cancelled = true,
+            promptError = false,
+            turnHadOutput = items.any(ConversationItem::hasGeneratedContent),
+            isCurrentTurn = true,
+        )
+
+        assertFalse(plan.retractCancelledTurn)
+    }
+
+    @Test
+    fun `cancelled turn keeps its prompt while a tool is still running`() {
+        val items = listOf(
+            ConversationItem.user("USER-1", "prompt", createdAt = 10),
+            ToolItemTestFactory.create(status = com.agentclientprotocol.model.ToolCallStatus.IN_PROGRESS),
+        )
+        val plan = planTurnCompletion(
+            promptDispatched = true,
+            cancelled = true,
+            promptError = false,
+            turnHadOutput = items.any(ConversationItem::hasGeneratedContent),
+            isCurrentTurn = true,
+        )
+
+        assertFalse(plan.retractCancelledTurn)
+    }
+
+    @Test
+    fun `cancelled turn without generated content still retracts`() {
+        val items = listOf(ConversationItem.user("USER-1", "prompt", createdAt = 10))
+        val plan = planTurnCompletion(
+            promptDispatched = true,
+            cancelled = true,
+            promptError = false,
+            turnHadOutput = items.any(ConversationItem::hasGeneratedContent),
+            isCurrentTurn = true,
+        )
+
+        assertTrue(plan.retractCancelledTurn)
     }
 
     @Test

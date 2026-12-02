@@ -28,10 +28,7 @@ internal class TurnStatusListener(private val context: SessionContext, connectio
 
                 is TurnEvent.Settled -> if (!event.refined) {
                     val activity = context.conversation.activity(event.activityId)
-                    val turnHadOutput = activity?.items?.any {
-                        it !is ConversationItem.User &&
-                            (it !is ConversationItem.Assistant.Text || it.text.isNotBlank())
-                    } == true
+                    val turnHadOutput = activity?.items?.any(ConversationItem::hasGeneratedContent) == true
                     val retracting = event.result is ActivityResult.Cancelled &&
                         event.dispatched &&
                         !turnHadOutput

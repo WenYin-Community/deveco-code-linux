@@ -1,7 +1,6 @@
 package org.deveco.code.session.turn
 
 import com.agentclientprotocol.model.ContentBlock
-import com.agentclientprotocol.model.ToolCallStatus
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
 import org.deveco.code.MyMessageBundle
@@ -303,13 +302,9 @@ internal class PromptTurn(
         val turnWasCancelled = cancelled
 
         enqueueUi {
-            val turnHadOutput = effectiveTurnStart > 0 && conversation.items().any {
-                it.createdAt >= effectiveTurnStart && when (it) {
-                    is ConversationItem.Assistant.Text -> it.text.isNotBlank()
-                    is ConversationItem.Assistant.ToolItem -> it.native.status == ToolCallStatus.COMPLETED
-                    else -> false
-                }
-            }
+            val turnHadOutput = conversation.activity(turnId)?.items
+                ?.any(ConversationItem::hasGeneratedContent)
+                ?: false
             val plan = planTurnCompletion(
                 promptDispatched = promptDispatched.get(),
                 cancelled = turnWasCancelled,

@@ -28,6 +28,12 @@ internal sealed interface ConversationItem {
 
     fun toolCall(): Assistant.ToolItem? = this as? Assistant.ToolItem
 
+    fun hasGeneratedContent(): Boolean = when (this) {
+        is User, is System -> false
+        is Assistant.Text, is Assistant.Thought -> text.isNotBlank() || errorText != null
+        is Assistant.ToolItem -> true
+    }
+
     fun reduceToolUpdate(update: SessionUpdate.ToolCallUpdate): ConversationItem {
         val tool = toolCall() ?: return this
         if (tool.callId() != update.toolCallId.value) return this
