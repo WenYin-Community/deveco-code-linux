@@ -1,6 +1,6 @@
 import { expect, mock, beforeEach } from "bun:test"
 import { EventEmitter } from "events"
-import { Effect, Fiber, Layer } from "effect"
+import { Effect, Exit, Fiber, Layer } from "effect"
 import { awaitWithTimeout, pollWithTimeout, testEffect } from "../lib/effect"
 
 // Track open() calls — a flow cancelled mid-startAuth must never reach it
@@ -48,6 +48,11 @@ let defsGate: Gate | undefined
 // credentials satisfy the connect).
 let connectSucceeds = false
 
+// Connect-failure mode: when set, the transport's start() throws a plain
+// network error after the listener bind and the oauthState write — the
+// startAuth die path.
+let connectError = false
+
 // Clients closed by the flow-under-test's cleanup paths.
 const closedClients: object[] = []
 
@@ -73,8 +78,8 @@ function armDefsGate() {
 // Mock the transport constructors
 void mock.module("@modelcontextprotocol/sdk/client/streamableHttp.js", () => ({
   StreamableHTTPClientTransport: class MockStreamableHTTP {
-    authProvider: { redirectToAuthorization?: (url: URL) => Promise<void> } | undefined
-    constructor(url: URL, options?: { authProvider?: { redirectToAuthorization?: (url: URL) => Promise<void> } }) {
+    authProvider: ProviderLike | undefined
+    constructor(url: URL, options?: { authProvider?: ProviderLike }) {
       this.authProvider = options?.authProvider
     }
     async start() {
@@ -83,9 +88,14 @@ void mock.module("@modelcontextprotocol/sdk/client/streamableHttp.js", () => ({
         gate.signal()
         await gate.released
       }
+      if (connectError) throw new Error("connect ECONNREFUSED (mock)")
       if (connectSucceeds) return
-      // Simulate the SDK OAuth redirect dance, then the auth error
+      // Simulate the SDK OAuth redirect dance, then the auth error. The
+      // verifier save is what the real SDK does mid-dance: a flow released
+      // after a cancel re-writes the entry the cancelling removeAuth already
+      // removed — the store upserts it back to life.
       if (this.authProvider?.redirectToAuthorization) {
+        await this.authProvider.saveCodeVerifier?.("late-verifier")
         await this.authProvider.redirectToAuthorization(new URL("https://auth.example.com/authorize?client_id=test"))
       }
       throw new MockUnauthorizedError()
@@ -99,6 +109,12 @@ void mock.module("@modelcontextprotocol/sdk/client/streamableHttp.js", () => ({
     }
   },
 }))
+
+// The subset of McpOAuthProvider the mock transport drives.
+interface ProviderLike {
+  redirectToAuthorization?: (url: URL) => Promise<void>
+  saveCodeVerifier?: (codeVerifier: string) => Promise<void>
+}
 
 void mock.module("@modelcontextprotocol/sdk/client/sse.js", () => ({
   SSEClientTransport: class MockSSE {
@@ -150,6 +166,7 @@ beforeEach(() => {
   finishGate = undefined
   defsGate = undefined
   connectSucceeds = false
+  connectError = false
   closedClients.length = 0
 })
 
@@ -630,6 +647,193 @@ mcpTest.instance(
             Effect.provide(McpAuth.defaultLayer),
           )
           expect(state).toBeUndefined()
+          expect(McpOAuthCallback.isRunning()).toBe(false)
+        }),
+      )
+      return outcome
+    }),
+  { config: { mcp: {} } },
+)
+
+mcpTest.instance(
+  "an authenticate restart after a cancel starts its own flow instead of inheriting the dying one's failure",
+  () =>
+    Effect.gen(function* () {
+      yield* withCallbackStop
+
+      const outcome = yield* MCP.Service.use((mcp) =>
+        Effect.gen(function* () {
+          yield* mcp.add("auto-restart-server", {
+            type: "remote",
+            url: "https://example.com/mcp",
+            oauth: { callbackPort: 18023 },
+          })
+
+          // The dying authenticate parks inside its startAuth...
+          armStartGate()
+          const oldGate = startGate!
+          const dyingFlow = yield* mcp.authenticate("auto-restart-server").pipe(Effect.forkChild)
+          yield* Effect.promise(() => oldGate.entered)
+          disarmStartGate()
+
+          // ...the user cancels, then restarts: the restart is admitted at
+          // the post-cancel generation.
+          yield* mcp.removeAuth("auto-restart-server")
+          const restart = yield* mcp.authenticate("auto-restart-server").pipe(Effect.forkChild)
+          yield* Effect.sleep("500 millis")
+
+          oldGate.release()
+
+          const dyingResult = yield* awaitWithTimeout(
+            Fiber.join(dyingFlow),
+            "Timed out waiting for the cancelled authenticate",
+            "5 seconds",
+          )
+          expect(dyingResult.status).toBe("failed")
+          expect(dyingResult).toHaveProperty("error", "Authorization cancelled")
+
+          // The restart carries the post-cancel generation in its single
+          // flight payload, so it must run its OWN flow and reach the
+          // browser step — a same-payload join would inherit the dying
+          // flow's "Authorization cancelled" and never open anything
+          // (review finding).
+          yield* pollWithTimeout(
+            Effect.sync(() => (openCalledWith ? openCalledWith : undefined)),
+            "the restarted authenticate inherited the dying flow's failure and never opened a browser",
+            "5 seconds",
+          )
+
+          // Settle the restarted flow's callback wait before teardown.
+          yield* mcp.removeAuth("auto-restart-server")
+        }),
+      )
+      return outcome
+    }),
+  { config: { mcp: {} } },
+)
+
+mcpTest.instance(
+  "same-generation manual starts join into one flow",
+  () =>
+    Effect.gen(function* () {
+      yield* withCallbackStop
+
+      const outcome = yield* MCP.Service.use((mcp) =>
+        Effect.gen(function* () {
+          yield* mcp.add("double-start-server", {
+            type: "remote",
+            url: "https://example.com/mcp",
+            oauth: { callbackPort: 18024 },
+          })
+
+          // The first start parks inside its startAuth; the duplicate is
+          // admitted at the SAME generation (no cancel between them).
+          armStartGate()
+          const firstGate = startGate!
+          const first = yield* mcp.authStart("double-start-server").pipe(Effect.forkChild)
+          yield* Effect.promise(() => firstGate.entered)
+          disarmStartGate()
+          const second = yield* mcp.authStart("double-start-server").pipe(Effect.forkChild)
+          yield* Effect.sleep("500 millis")
+
+          firstGate.release()
+
+          const firstResult = yield* awaitWithTimeout(
+            Fiber.join(first),
+            "Timed out waiting for the first manual authStart",
+            "5 seconds",
+          )
+          const secondResult = yield* awaitWithTimeout(
+            Fiber.join(second),
+            "Timed out waiting for the duplicate manual authStart",
+            "5 seconds",
+          )
+          expect(firstResult.authorizationUrl).toContain("auth.example.com")
+          // The duplicate joined the in-flight start: ONE flow with ONE
+          // oauthState and transport — not a second start overwriting the
+          // first's and leaving its URL dead (review finding).
+          expect(secondResult.authorizationUrl).toBe(firstResult.authorizationUrl)
+          expect(secondResult.oauthState).toBe(firstResult.oauthState)
+          const finished = yield* mcp.finishAuth("double-start-server", "code")
+          expect("error" in finished ? String(finished.error) : "").not.toContain("No pending OAuth flow")
+          expect(McpOAuthCallback.isRunning()).toBe(false)
+        }),
+      )
+      return outcome
+    }),
+  { config: { mcp: {} } },
+)
+
+mcpTest.instance(
+  "a startAuth that dies mid-connect leaves no state and no listener behind",
+  () =>
+    Effect.gen(function* () {
+      yield* withCallbackStop
+
+      const outcome = yield* MCP.Service.use((mcp) =>
+        Effect.gen(function* () {
+          yield* mcp.add("die-start-server", {
+            type: "remote",
+            url: "https://example.com/mcp",
+            oauth: { callbackPort: 18025 },
+          })
+
+          // A plain network error after the listener bind and the oauthState
+          // write: startAuth dies, and the die path must still clear its own
+          // residue (review finding).
+          connectError = true
+          const outcome = yield* mcp.authStart("die-start-server").pipe(Effect.exit)
+          expect(Exit.isSuccess(outcome)).toBe(false)
+
+          const state = yield* McpAuth.Service.use((a) => a.getOAuthState("die-start-server")).pipe(
+            Effect.provide(McpAuth.defaultLayer),
+          )
+          expect(state).toBeUndefined()
+          expect(McpOAuthCallback.isRunning()).toBe(false)
+        }),
+      )
+      return outcome
+    }),
+  { config: { mcp: {} } },
+)
+
+mcpTest.instance(
+  "a cancelled flow's terminal re-removes the entry the SDK dance resurrects",
+  () =>
+    Effect.gen(function* () {
+      yield* withCallbackStop
+
+      const outcome = yield* MCP.Service.use((mcp) =>
+        Effect.gen(function* () {
+          yield* mcp.add("resurrect-server", {
+            type: "remote",
+            url: "https://example.com/mcp",
+            oauth: { callbackPort: 18026 },
+          })
+
+          // The flow parks inside its startAuth; the cancel removes the
+          // whole entry, and the release lets the (real provider's) dance
+          // re-write the code verifier AFTER the cancel — the store upserts
+          // the removed entry back to life.
+          armStartGate()
+          const flow = yield* mcp.authStart("resurrect-server").pipe(Effect.forkChild)
+          yield* Effect.promise(() => startGate!.entered)
+          yield* mcp.removeAuth("resurrect-server")
+          startGate!.release()
+
+          const result = yield* awaitWithTimeout(
+            Fiber.join(flow),
+            "Timed out waiting for the cancelled manual authStart",
+            "5 seconds",
+          )
+          expect(result.authorizationUrl).toBe("")
+          // The cancelled terminal re-removes the WHOLE entry — a plain
+          // oauthState clear would leave the resurrected verifier (and any
+          // late token refresh) behind (review finding).
+          const entry = yield* McpAuth.Service.use((a) => a.get("resurrect-server")).pipe(
+            Effect.provide(McpAuth.defaultLayer),
+          )
+          expect(entry).toBeUndefined()
           expect(McpOAuthCallback.isRunning()).toBe(false)
         }),
       )

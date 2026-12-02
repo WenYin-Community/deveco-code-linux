@@ -625,8 +625,22 @@ export const layer = Layer.effect(
       client: MCPClient,
       listed: MCPToolDef[],
       timeout?: number,
+      stale?: () => boolean,
     ) {
       const bridge = yield* EffectBridge.make()
+      // The store decision is the synchronous write block below. A stale
+      // guard re-reads the generation HERE, with no I/O left between the
+      // check and the writes, so a removeAuth landing anywhere earlier (the
+      // defs listing, the oauthState clear's file lock) still loses the
+      // store instead of slipping inside it (review finding). The cancelled
+      // connection is closed and the entry re-removed: the cancelling
+      // removeAuth already removed it, this only catches what the SDK
+      // re-wrote in between.
+      if (stale && stale()) {
+        yield* Effect.tryPromise(() => client.close()).pipe(Effect.ignore)
+        yield* auth.remove(name).pipe(Effect.ignore)
+        return { status: "failed", error: "Authorization cancelled" } satisfies Status
+      }
       const previous = s.clients[name]
       s.status[name] = { status: "connected" }
       s.clients[name] = client
@@ -1067,7 +1081,7 @@ export const layer = Layer.effect(
     // Without it the flow would always conflict with itself and could never
     // rebind away from a listener the manual auth flow left behind (review
     // finding). The manual route enters with the default false.
-    const startAuth = Effect.fn("MCP.startAuth")(function* (mcpName: string, holdsLease = false) {
+    const startAuthAttempt = Effect.fn("MCP.startAuth")(function* (mcpName: string, holdsLease = false) {
       const mcpConfig = yield* requireMcpConfig(mcpName)
       if (mcpConfig.type !== "remote") throw new Error(`MCP server ${mcpName} is not a remote server`)
       if (mcpConfig.oauth === false) throw new Error(`MCP server ${mcpName} has OAuth explicitly disabled`)
@@ -1138,6 +1152,27 @@ export const layer = Layer.effect(
       )
     })
 
+    const startAuth = Effect.fn("MCP.startAuth")(function* (mcpName: string, holdsLease = false) {
+      return yield* startAuthAttempt(mcpName, holdsLease).pipe(
+        // A start that fails or dies mid-connect (a network error after the
+        // oauthState write and the listener bind, a callback-port conflict,
+        // an invalid server) must not leave its own residue behind: the
+        // failed flow owns nothing anymore, so clear the state it wrote and
+        // release the listener no other flow holds (review finding). Only
+        // the flow's own state is cleared — a sibling flow's live
+        // codeVerifier and tokens stay untouched; the cancel terminals own
+        // the full re-remove.
+        Effect.onExit((exit) =>
+          Exit.isSuccess(exit)
+            ? Effect.void
+            : Effect.gen(function* () {
+                yield* auth.clearOAuthState(mcpName).pipe(Effect.ignore)
+                McpOAuthCallback.stopIfIdle()
+              }).pipe(Effect.ignore),
+        ),
+      )
+    })
+
     // Manual-flow entry for POST /mcp/:name/auth: startAuth plus the cleanups
     // the raw result must not leak (PR #1784 review). startAuth itself serves
     // the auto flow (authenticateInner), which owns its result — including the
@@ -1169,9 +1204,7 @@ export const layer = Layer.effect(
     // removeAuth would land its transport registration and then its cleanup
     // AFTER a restarted flow already wrote its oauthState and registered its
     // transport — clobbering and then wiping the new flow's data, so its
-    // finishAuth dies with "No pending OAuth flow" (review finding). The
-    // payload is unique per call, so a restart after a cancel serializes
-    // behind the dying flow instead of joining it.
+    // finishAuth dies with "No pending OAuth flow" (review finding).
     //
     // The generation is snapshotted at ADMISSION, before the queue, and both
     // of the inner's checks read that snapshot: a removeAuth landing while
@@ -1179,13 +1212,19 @@ export const layer = Layer.effect(
     // sampling at execution time would read the post-cancel generation, and
     // the queued start would run as if never cancelled, delivering a live
     // flow nobody is left to finish (review finding).
-    let authStartSeq = 0
+    //
+    // The payload carries that admission generation: a restart after a
+    // cancel is a NEW generation, so it queues behind the dying flow instead
+    // of joining its failure, while same-generation duplicates (a double
+    // click, a retry the plugin fires before any cancel) join the in-flight
+    // start and share the ONE flow — no second start overwriting the first's
+    // oauthState and transport, no dead first URL (review finding).
     const authStart = Effect.fn("MCP.authStart")(function* (mcpName: string) {
       const authKey = yield* authCoalesceKey(mcpName)
       const admitted = oauthGenerations.get(authKey) ?? 0
       const bridge = yield* EffectBridge.make()
       return yield* Effect.tryPromise({
-        try: () => McpCoalesce.singleFlight(authKey, `authStart:${++authStartSeq}`, () => bridge.promise(authStartInner(mcpName, admitted))),
+        try: () => McpCoalesce.singleFlight(authKey, `authStart:${admitted}`, () => bridge.promise(authStartInner(mcpName, admitted))),
         catch: (error) => (error instanceof NotFoundError ? error : new Error(String(error))),
       }).pipe(
         Effect.catch((error) => (error instanceof NotFoundError ? Effect.fail(error) : Effect.die(error))),
@@ -1204,8 +1243,19 @@ export const layer = Layer.effect(
       if (result.authorizationUrl && !cancelled) return result
       const client = "client" in result ? result.client : undefined
       yield* Effect.tryPromise(() => client?.close() ?? Promise.resolve()).pipe(Effect.ignore)
-      yield* auth.clearOAuthState(mcpName)
-      if (cancelled) pendingOAuthTransports.delete(authKey)
+      // A cancelled terminal re-removes the WHOLE entry: the SDK's provider
+      // can re-write the codeVerifier, clientInfo or refreshed tokens it
+      // danced with AFTER the cancelling removeAuth already removed them (the
+      // store upserts a removed entry back to life), and a field clear cannot
+      // catch those. The direct-connect terminal keeps the server's valid
+      // shared credentials and clears only the oauthState its start wrote
+      // (review finding).
+      if (cancelled) {
+        yield* auth.remove(mcpName)
+        pendingOAuthTransports.delete(authKey)
+      } else {
+        yield* auth.clearOAuthState(mcpName)
+      }
       // No lease held, no pending registered: this terminal is the one that
       // closes the listener the flow's startAuth bound — a direct-connect
       // start leaves it idle on its port forever otherwise, and a cancel
@@ -1221,10 +1271,15 @@ export const layer = Layer.effect(
       // racing it — the prescribed mechanism for "插件提前超时误判重试".
       // This replaces the earlier supersede approach, which cancelled the
       // in-flight flow mid-wait and introduced the 竞态时序 the hard
-      // constraints (§17) prohibit. tryPromise keeps typed failures typed: an
-      // unknown server fails with NotFoundError (the route maps it to 404)
-      // instead of the bridge rejection dying as a defect / HTTP 500
-      // (review finding); anything unexpected stays a defect.
+      // constraints (§17) prohibit. The payload carries the admission
+      // generation, so a retry joins only within its own generation: a
+      // restart after a cancel is a NEW generation and queues behind the
+      // dying flow instead of joining it and inheriting its
+      // "Authorization cancelled" (review finding). tryPromise keeps typed
+      // failures typed: an unknown server fails with NotFoundError (the
+      // route maps it to 404) instead of the bridge rejection dying as a
+      // defect / HTTP 500 (review finding); anything unexpected stays a
+      // defect.
       const key = yield* authCoalesceKey(mcpName)
       // Admission snapshot like authStart's: a removeAuth landing while this
       // request WAITS behind an in-flight flow must still cancel it once the
@@ -1233,7 +1288,7 @@ export const layer = Layer.effect(
       const bridge = yield* EffectBridge.make()
       return yield* Effect.tryPromise({
         try: () =>
-          McpCoalesce.singleFlight(key, "authenticate", () => bridge.promise(authenticateInner(key, mcpName, admitted))),
+          McpCoalesce.singleFlight(key, `authenticate:${admitted}`, () => bridge.promise(authenticateInner(key, mcpName, admitted))),
         catch: (error) => (error instanceof NotFoundError ? error : new Error(String(error))),
       }).pipe(
         Effect.catch((error) => (error instanceof NotFoundError ? Effect.fail(error) : Effect.die(error))),
@@ -1277,7 +1332,12 @@ export const layer = Layer.effect(
         if ((oauthGenerations.get(authKey) ?? 0) !== admitted) {
           const staleClient = "client" in result ? result.client : undefined
           yield* Effect.tryPromise(() => staleClient?.close() ?? Promise.resolve()).pipe(Effect.ignore)
-          yield* auth.clearOAuthState(mcpName)
+          // Re-remove the WHOLE entry, not just the state: the provider's
+          // dance during startAuth can re-write the codeVerifier, clientInfo
+          // or refreshed tokens after the cancelling removeAuth already
+          // removed them, and the store upserts a removed entry back to
+          // life (review finding).
+          yield* auth.remove(mcpName)
           // startAuth registered the transport before the cancel landed; drop
           // it so a later /auth/callback cannot pick up the stale flow
           // (review finding).
@@ -1300,19 +1360,17 @@ export const layer = Layer.effect(
             return { status: "failed", error: "Failed to get tools" } satisfies Status
           }
 
-          // A removeAuth can land while the defs listing runs (a real network
-          // round trip): the cancel must win — close the connection instead
-          // of storing it, the in-memory twin of finishAuthFlow's post-exchange
-          // re-remove.
-          if ((oauthGenerations.get(authKey) ?? 0) !== admitted) {
-            yield* Effect.tryPromise(() => client?.close() ?? Promise.resolve()).pipe(Effect.ignore)
-            yield* auth.clearOAuthState(mcpName)
-            return { status: "failed", error: "Authorization cancelled" } satisfies Status
-          }
-
           const s = yield* InstanceState.get(state)
           yield* auth.clearOAuthState(mcpName)
-          return yield* storeClient(s, mcpName, client, listed, mcpConfig.timeout)
+          // A removeAuth can land anywhere earlier — during the defs listing
+          // (a real network round trip) or while the oauthState clear waits on
+          // the auth file lock — so the generation is validated once more
+          // INSIDE storeClient, in the synchronous segment right before the
+          // writes: no I/O left between the check and the store where a
+          // cancel could slip through (review finding).
+          return yield* storeClient(s, mcpName, client, listed, mcpConfig.timeout, () =>
+            (oauthGenerations.get(authKey) ?? 0) !== admitted,
+          )
         }
 
         // The reverse index in oauth-callback is keyed by the auth key (instance
