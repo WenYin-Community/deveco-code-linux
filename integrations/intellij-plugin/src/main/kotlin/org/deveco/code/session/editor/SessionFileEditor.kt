@@ -57,6 +57,7 @@ import org.deveco.code.session.ui.SessionLinkOpener
 import org.deveco.code.session.ui.SessionScreen
 import org.deveco.code.session.ui.messages.LocalPreviewedFilePath
 import org.deveco.code.sessions.DevEcoSessions
+import org.deveco.code.util.fileNameFromPath
 import java.awt.BorderLayout
 import java.awt.Dimension
 import java.awt.event.HierarchyEvent
@@ -753,7 +754,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         try {
             if (!editorPreview.open(location)) return
         } catch (e: Throwable) {
-            log.error("openFilePreview: exception while opening '${location.path.substringAfterLast('/')}'", e)
+            log.error("openFilePreview: exception while opening '${fileNameFromPath(location.path)}'", e)
             return
         }
     }

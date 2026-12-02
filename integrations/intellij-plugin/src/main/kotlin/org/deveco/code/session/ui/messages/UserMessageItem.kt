@@ -125,11 +125,12 @@ internal fun UserMessage(
                 if (item.fileReferences.isNotEmpty()) {
                     FileReferenceChipRow(
                         fileRefs = item.fileReferences,
-                        onRemove = { /* Read-only in history */ },
+                        onRemove = {},
                         onClick = { fileRef ->
                             val line = if (fileRef.hasLineRange) fileRef.startLine - 1 else 0
                             controller?.openFileAtLine(fileRef.path, line)
                         },
+                        showRemove = false,
                         modifier = Modifier.then(if (hasTextAfter) Modifier.padding(bottom = 6.dp) else Modifier),
                     )
                 }

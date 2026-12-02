@@ -1,5 +1,7 @@
 package org.deveco.code.session.model
 
+import org.deveco.code.util.fileNameFromPath
+
 internal data class FileReference(
     val path: String,
     val startLine: Int,
@@ -7,7 +9,7 @@ internal data class FileReference(
     /** Snapshot of the editor document at add time; never re-read from disk. */
     val selectedText: String? = null,
 ) {
-    val fileName: String get() = path.substringAfterLast('/')
+    val fileName: String get() = fileNameFromPath(path)
     val hasLineRange: Boolean get() = startLine > 0 && endLine > 0
     val lineRange: String get() = if (startLine == endLine) "$startLine" else "$startLine-$endLine"
 

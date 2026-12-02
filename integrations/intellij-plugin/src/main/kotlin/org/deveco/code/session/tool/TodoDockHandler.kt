@@ -30,6 +30,7 @@ import org.deveco.code.session.model.conversation.status
 import org.deveco.code.session.turn.TurnEvent
 import org.deveco.code.session.turn.TurnEventListener
 import org.deveco.code.session.turn.subscribeTurnEvents
+import org.deveco.code.util.fileNameFromPath
 
 internal enum class TodoDockStatus {
     COMPLETED,
@@ -292,7 +293,7 @@ private fun tryInferTodoCompletion(tool: ToolItem, state: TodoDockInference): In
         val matched = candidates.firstOrNull { idx ->
             val todoContent = baseline[idx].content
             todoContent.contains(normalizedPath, ignoreCase = true) ||
-                normalizedPath.substringAfterLast('/').let { fileName ->
+                fileNameFromPath(normalizedPath).let { fileName ->
                     fileName.length > 2 && todoContent.contains(fileName, ignoreCase = true)
                 }
         }

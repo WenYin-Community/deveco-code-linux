@@ -14,6 +14,7 @@ internal class ModelTypesTest {
     fun `file reference keeps the last path segment as its name`() {
         assertEquals("Index.ets", FileReference("entry/src/main/ets/pages/Index.ets", 1, 2).fileName)
         assertEquals("notes.txt", FileReference("notes.txt", 1, 2).fileName)
+        assertEquals("讲.txt", FileReference("""C:\Users\zhouhuan\AppData\讲.txt""", 0, 0).fileName)
     }
 
     @Test

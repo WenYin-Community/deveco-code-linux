@@ -8,6 +8,7 @@ import org.deveco.code.session.model.prompt.Prompt
 import org.deveco.code.session.model.prompt.PromptAudience
 import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.model.prompt.promptUriToPath
+import org.deveco.code.util.fileNameFromPath
 import java.util.Base64
 
 internal object AcpUserPromptMapper {
@@ -39,7 +40,7 @@ internal object AcpUserPromptMapper {
         val path = fallback?.path ?: uriPath.takeIf { it.isNotBlank() }
         val image = PromptPart.Image(
             path = path,
-            name = fallback?.name ?: path?.substringAfterLast('/').orEmpty().ifBlank { "image" },
+            name = fallback?.name ?: path?.let(::fileNameFromPath).orEmpty().ifBlank { "image" },
             mimeType = fallback?.mimeType ?: block.mimeType,
         )
         runCatching { Base64.getDecoder().decode(block.data) }
@@ -54,7 +55,7 @@ internal object AcpUserPromptMapper {
         val content = block.resource
         return when (content) {
             is EmbeddedResourceResource.TextResourceContents -> {
-                val name = promptUriToPath(content.uri).substringAfterLast('/')
+                val name = fileNameFromPath(promptUriToPath(content.uri))
                 val uri = content.uri
                 val mimeType = content.mimeType?.takeIf { it.isNotBlank() } ?: "text/plain"
                 if (content.text.isEmpty()) {
@@ -67,7 +68,7 @@ internal object AcpUserPromptMapper {
             is EmbeddedResourceResource.BlobResourceContents -> {
                 val uri = content.uri
                 val mimeType = content.mimeType?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
-                val name = promptUriToPath(uri).substringAfterLast('/')
+                val name = fileNameFromPath(promptUriToPath(uri))
                 if (content.blob.isEmpty()) {
                     PromptPart.ResourceLink(uri, name.ifBlank { "file" })
                 } else {

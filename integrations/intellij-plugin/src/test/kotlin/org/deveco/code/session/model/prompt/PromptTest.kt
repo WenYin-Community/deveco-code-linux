@@ -18,7 +18,7 @@ internal class PromptTest {
     @Test
     fun `file attachment does not require materialization`() {
         val prompt = PromptDraft().apply {
-            addFileAttachment("/tmp/notes.txt", "notes.txt")
+            addFileMention("/tmp/notes.txt")
         }.snapshot()
 
         assertFalse(prompt.requiresMaterialization)
@@ -77,7 +77,7 @@ internal class PromptTest {
     @Test
     fun `file context before slash keeps the command literal`() {
         val draft = PromptDraft().apply {
-            addFileAttachment("/tmp/notes.txt", "notes.txt")
+            addFileMention("/tmp/notes.txt")
             text = "/compact"
         }
 
@@ -93,7 +93,7 @@ internal class PromptTest {
     fun `text before file context remains the command block`() {
         val prompt = PromptDraft().apply {
             text = "/compact"
-            addFileAttachment("/tmp/notes.txt", "notes.txt")
+            addFileMention("/tmp/notes.txt")
         }.snapshot()
 
         assertTrue(prompt.parts.first() is PromptPart.Text)
@@ -103,7 +103,7 @@ internal class PromptTest {
     @Test
     fun `file-only prompt has no command text`() {
         val prompt = PromptDraft().apply {
-            addFileAttachment("/tmp/notes.txt", "notes.txt")
+            addFileMention("/tmp/notes.txt")
         }.snapshot()
 
         assertEquals("", prompt.firstText)

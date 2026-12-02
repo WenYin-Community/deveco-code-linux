@@ -16,7 +16,6 @@ import org.deveco.code.session.panel.ChangeEntry
 import org.deveco.code.session.panel.ChangeStatus
 import org.deveco.code.session.panel.TurnChangeSnapshot
 import org.deveco.code.util.PluginStateFiles
-import java.io.File
 import java.util.Base64
 
 private val log = Logger.getInstance("SessionStorage")
@@ -253,7 +252,7 @@ object SessionStorage {
 
     /**
      * Legacy ordinal-keyed attachment persistence. Values are converted back into
-     * PromptPart.Image / PromptPart.Resource before entering conversation state.
+     * PromptPart.Image / PromptPart.ResourceLink before entering conversation state.
      * Each attachment is stored as a line: index|name|path|mimeType|isImage
      */
     internal fun saveAttachments(project: Project, sessionId: String, attachmentsByIndex: Map<Int, List<PromptPart>>) {
@@ -293,17 +292,10 @@ object SessionStorage {
                 if (isImage) {
                     PromptPart.Image(path = path, name = name, mimeType = mimeType)
                 } else {
-                    val bytes = runCatching { File(path).readBytes() }.getOrNull()
-                    if (bytes == null) {
-                        PromptPart.ResourceLink(uri = pathToPromptUri(path), name = name)
-                    } else {
-                        PromptPart.Resource.Blob(
-                            uri = pathToPromptUri(path),
-                            name = name,
-                            mimeType = mimeType.ifBlank { "application/octet-stream" },
-                            base64Content = Base64.getEncoder().encodeToString(bytes),
-                        )
-                    }
+                    PromptPart.ResourceLink(
+                        uri = pathToPromptUri(path),
+                        name = name,
+                    )
                 },
             )
         }

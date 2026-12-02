@@ -33,6 +33,7 @@ import com.intellij.ui.JBColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.deveco.code.DevEcoTheme
+import org.deveco.code.util.fileNameFromPath
 import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.component.Icon as JewelIcon
 import org.jetbrains.jewel.ui.component.Text
@@ -129,7 +130,7 @@ internal fun FileIcon(
 
         val swingIcon = remember(virtualFile, filePath) {
             virtualFile?.fileType?.icon
-                ?: iconByFileName(filePath.substringAfterLast('/').substringAfterLast('\\'))
+                ?: iconByFileName(fileNameFromPath(filePath))
         }
         val imageBitmap = remember(swingIcon) {
             swingIcon?.let { iconToImageBitmap(it, 16) }

@@ -16,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import org.deveco.code.session.media.SendImageOptimizer
+import org.deveco.code.util.fileNameFromPath
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -219,7 +220,7 @@ internal sealed interface PromptPart {
             }
 
             val displayName: String
-                get() = name ?: promptUriToPath(uri).substringAfterLast('/').ifBlank { "resource" }
+                get() = name ?: fileNameFromPath(promptUriToPath(uri)).ifBlank { "resource" }
 
             override fun equals(other: Any?): Boolean = other is Text &&
                 uri == other.uri &&

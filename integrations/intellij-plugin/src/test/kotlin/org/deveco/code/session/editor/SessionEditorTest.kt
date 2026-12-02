@@ -16,6 +16,7 @@ import org.deveco.code.session.SessionModelStore
 import org.deveco.code.session.SessionViewStateStore
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.session.model.prompt.PromptPart
+import org.deveco.code.session.model.prompt.pathToPromptUri
 import org.deveco.code.util.PluginStateFiles
 import java.nio.file.Files
 
@@ -191,11 +192,13 @@ class SessionEditorTest : LightPlatformTestCase() {
         val editor = SessionFileEditor(getProject(), sessionFile("s1"))
         editor.controller.chatSession.draft.apply {
             addFileReference(fileReference)
-            addFileBlob(
-                path = "/tmp/attachment.bin",
-                name = "attachment.bin",
-                mimeType = "application/octet-stream",
-                base64Content = "AQID",
+            addContextPart(
+                PromptPart.Resource.Blob(
+                    uri = pathToPromptUri("/tmp/attachment.bin"),
+                    name = "attachment.bin",
+                    mimeType = "application/octet-stream",
+                    base64Content = "AQID",
+                ),
             )
             text = "/compact"
         }

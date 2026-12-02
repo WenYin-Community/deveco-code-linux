@@ -205,17 +205,10 @@ class SessionStorageTest : LightPlatformTestCase() {
 
     private fun tempFile(): java.io.File = java.nio.file.Files.createTempFile("attachment", ".txt").toFile()
 
-    private fun attachment(name: String, path: String): PromptPart.Resource.Blob {
-        val file = java.io.File(path)
-        file.parentFile?.mkdirs()
-        file.writeText("content")
-        return PromptPart.Resource.Blob(
-            uri = pathToPromptUri(path),
-            name = name,
-            mimeType = "text/plain",
-            base64Content = java.util.Base64.getEncoder().encodeToString("content".toByteArray()),
-        )
-    }
+    private fun attachment(name: String, path: String): PromptPart.ResourceLink = PromptPart.ResourceLink(
+        uri = pathToPromptUri(path),
+        name = name,
+    )
 
     fun testAttachmentsRoundTripWithEscaping() {
         val escapedName = if (java.io.File.separatorChar == '/') "x|y%z.txt" else "x%y%z.txt"

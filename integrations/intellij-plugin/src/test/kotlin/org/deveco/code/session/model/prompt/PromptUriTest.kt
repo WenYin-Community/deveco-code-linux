@@ -61,6 +61,14 @@ internal class PromptUriTest {
     }
 
     @Test
+    fun `windows resource links display the file name`() {
+        val uri = pathToPromptUri("""C:\Users\zhouhuan\AppData\讲.txt""")
+        val prompt = Prompt(listOf(PromptPart.ResourceLink(uri, "讲.txt")))
+
+        assertEquals("讲.txt", prompt.toFileReferences().single().fileName)
+    }
+
+    @Test
     fun `file URIs use the canonical triple slash form`() {
         assertEquals(
             "file:///tmp/project/Main.kt#L10-L20",

@@ -10,6 +10,7 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import com.intellij.openapi.diagnostic.Logger
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.FileReference
+import org.deveco.code.util.fileNameFromPath
 import java.io.File
 
 private val promptDraftLog = Logger.getInstance(PromptDraft::class.java)
@@ -146,26 +147,6 @@ internal class PromptDraft {
     fun addImageAttachment(path: String, name: String, mimeType: String): PromptPart.Image {
         val image = PromptPart.Image(path, name, mimeType)
         return mergeContextPart(image) as? PromptPart.Image ?: image
-    }
-
-    fun addFileAttachment(path: String, name: String) {
-        addContextPart(
-            PromptPart.ResourceLink(
-                uri = pathToPromptUri(path),
-                name = name,
-            ),
-        )
-    }
-
-    fun addFileBlob(path: String, name: String, mimeType: String, base64Content: String) {
-        addContextPart(
-            PromptPart.Resource.Blob(
-                uri = pathToPromptUri(path),
-                name = name,
-                mimeType = mimeType,
-                base64Content = base64Content,
-            ),
-        )
     }
 
     fun addFileReference(reference: FileReference) {
@@ -362,7 +343,7 @@ internal class PromptDraft {
             }
         } catch (error: Exception) {
             promptDraftLog.warn(
-                "Failed to read file reference: ${fileRef.path.substringAfterLast('/')}",
+                "Failed to read file reference: ${fileNameFromPath(fileRef.path)}",
                 error,
             )
             null
@@ -391,7 +372,7 @@ internal fun PromptPart.promptPath(): String? = when (this) {
 internal fun PromptPart.promptName(): String? = when (this) {
     is PromptPart.Image -> name
     is PromptPart.ResourceLink -> name
-    is PromptPart.Resource -> name ?: promptFileName(uri)
+    is PromptPart.Resource -> name ?: fileNameFromPath(promptUriToPath(uri))
     is PromptPart.Text -> null
 }
 
@@ -429,8 +410,7 @@ private fun PromptPart.Resource.toFileReference(): FileReference {
     )
 }
 
-private fun promptFileName(path: String): String =
-    path.substringAfterLast('/').ifBlank { path.substringAfterLast('\\').ifBlank { "file" } }
+private fun promptFileName(path: String): String = fileNameFromPath(path).ifBlank { "file" }
 
 private fun stripAtPathRefs(text: String, referencePaths: Collection<String>): String {
     if (referencePaths.isEmpty() || !text.contains('@')) return text.trim()

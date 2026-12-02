@@ -7,6 +7,8 @@ import org.deveco.code.session.model.prompt.Prompt
 import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.model.prompt.pathToPromptUri
 import org.deveco.code.session.model.prompt.promptLineRange
+import org.deveco.code.session.model.prompt.promptUriToPath
+import org.deveco.code.util.fileNameFromPath
 import java.util.concurrent.CancellationException
 
 private val log = Logger.getInstance("org.deveco.code.acp.PromptAcpBlocks")
@@ -41,12 +43,11 @@ internal fun Prompt.toAcpBlocks(isCancelled: () -> Boolean = { false }): List<Co
                 ),
             )
 
-            is PromptPart.Resource.Blob -> ContentBlock.Resource(
-                resource = EmbeddedResourceResource.BlobResourceContents(
-                    blob = part.base64Content,
-                    uri = part.uri,
-                    mimeType = part.mimeType,
-                ),
+            // File attachments are references, not transport payloads. The backend
+            // reads the path itself and applies its external-directory policy.
+            is PromptPart.Resource.Blob -> ContentBlock.ResourceLink(
+                name = part.name ?: fileNameFromPath(promptUriToPath(part.uri)).ifBlank { "file" },
+                uri = part.uri,
             )
         }
     }

@@ -37,6 +37,7 @@ import com.intellij.util.ui.UIUtil
 import org.deveco.code.session.model.ToolFileLocation
 import org.deveco.code.session.ui.SessionMarkdownTheme
 import org.deveco.code.session.ui.messages.MarkdownWithCodeBlocks
+import org.deveco.code.util.fileNameFromPath
 import org.deveco.code.util.resolveVirtualFileWithRefresh
 import org.deveco.code.util.runInEdt
 import org.jetbrains.jewel.bridge.JewelComposePanel
@@ -106,7 +107,7 @@ internal class SessionEditorPreview(
         ApplicationManager.getApplication().executeOnPooledThread {
             val virtualFile = project.resolveVirtualFileWithRefresh(location.path)
             if (virtualFile == null) {
-                log.debug("Cannot open file preview: '${location.path.substringAfterLast('/')}'")
+                log.debug("Cannot open file preview: '${fileNameFromPath(location.path)}'")
                 reportOpenFailure(myVersion)
                 return@executeOnPooledThread
             }

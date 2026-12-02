@@ -1,5 +1,7 @@
 package org.deveco.code.session.ui.messages
 
+import org.deveco.code.util.fileNameFromPath
+
 /** One `  Line N: <text>` entry under a grep file header. */
 internal data class SearchMatch(val line: Int, val text: String)
 
@@ -137,7 +139,7 @@ internal object FileTreeParser {
      * Extracts the file name from a file path.
      */
     fun getFileName(filePath: String): String {
-        return filePath.substringAfterLast('/').substringAfterLast('\\')
+        return fileNameFromPath(filePath)
     }
 
     /**

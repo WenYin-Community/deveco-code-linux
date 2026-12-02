@@ -50,8 +50,6 @@ import androidx.compose.ui.window.PopupProperties
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
-import com.intellij.openapi.fileChooser.FileChooser
-import com.intellij.openapi.fileChooser.FileChooserDescriptor
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtilCore
@@ -260,21 +258,6 @@ internal fun ComposerContent(
         }
     }
 
-    fun addFileAttachment(path: String, name: String) {
-        val mimeType = detectMimeType(name)
-        val bytes = runCatching { java.io.File(path).readBytes() }.getOrNull()
-        if (bytes == null) {
-            draft.addFileMention(path)
-            return
-        }
-        draft.addFileBlob(
-            path = path,
-            name = name,
-            mimeType = mimeType,
-            base64Content = java.util.Base64.getEncoder().encodeToString(bytes),
-        )
-    }
-
     fun selectSlashItem(item: SlashItem): Boolean {
         // Guarded: an unattached FocusRequester throws, and an exception escaping this
         // handler aborts the key dispatch with the popup state half-applied.
@@ -323,42 +306,28 @@ internal fun ComposerContent(
         if (atIndex < 0) return false
         val newText = input.substring(0, atIndex)
         setInputText(newText)
-        val fileRef = FileReference(
-            path = item.path,
-            startLine = 0,
-            endLine = 0,
-        )
-        draft.addFileReference(fileRef)
+        if (isSupportedImageFile(item.name)) addImageAttachment(item.path, item.name)
+        else draft.addFileReference(FileReference(path = item.path, startLine = 0, endLine = 0))
         mentionDismissed = true
         focusRequester.requestFocus()
         return true
     }
 
-    fun openFileChooser(imagesOnly: Boolean) {
-        val descriptor = FileChooserDescriptor(true, false, false, false, false, true)
-        descriptor.title = MyMessageBundle.message(
-            if (imagesOnly) "composer.imageChooser.title" else "composer.fileChooser.title"
-        )
-        if (imagesOnly) {
-            descriptor.withExtensionFilter(
-                MyMessageBundle.message("composer.imageChooser.filter"),
-                *SUPPORTED_IMAGE_EXTENSIONS.toTypedArray(),
-            )
-        } else {
-            descriptor.withExtensionFilter(
-                MyMessageBundle.message("composer.fileChooser.filter"),
-                *SUPPORTED_FILE_CHOOSER_EXTENSIONS.toTypedArray(),
-            )
-        }
-        val files = FileChooser.chooseFiles(descriptor, project, null)
-        files.forEach { vfile ->
-            if (vfile.isDirectory) return@forEach
-            val path = vfile.path
+    fun requestFileChooser(imagesOnly: Boolean) {
+        requestAttachmentFileChooser(
+            project = project,
+            imagesOnly = imagesOnly,
+            focusOwner = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner,
+        ) { files ->
+            files.forEach { vfile ->
+                if (vfile.isDirectory) return@forEach
+                val path = vfile.path
 
-            if (isSupportedImageFile(vfile.name)) addImageAttachment(path, vfile.name)
-            else addFileAttachment(path, vfile.name)
+                if (isSupportedImageFile(vfile.name)) addImageAttachment(path, vfile.name)
+                else draft.addFileMention(path)
+            }
+            focusRequester.requestFocus()
         }
-        focusRequester.requestFocus()
     }
 
     Column(Modifier.fillMaxWidth().padding(
@@ -673,8 +642,8 @@ internal fun ComposerContent(
                             imageEnabled = controller.selectedModel?.let {
                                 ModelCapabilities.supportsImages(it.providerId, it.modelId)
                             } ?: true,
-                            onSelectFile = { openFileChooser(false) },
-                            onSelectImage = { openFileChooser(true) },
+                            onSelectFile = { requestFileChooser(false) },
+                            onSelectImage = { requestFileChooser(true) },
                         )
                         Spacer(Modifier.width(8.dp))
                         ModeSelector(controller = controller, muted = muted, inputFocusRequester = focusRequester)
