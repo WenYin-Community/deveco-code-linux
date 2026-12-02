@@ -616,6 +616,7 @@ internal class ConversationThread(
         errorText: String,
         appendPlaceholder: Boolean = false,
         preserveInterrupted: Boolean = false,
+        errorType: String? = null,
     ): ConversationItem.Assistant.Text? {
         terminalErrorHandled = true
         return inTransaction {
@@ -633,6 +634,7 @@ internal class ConversationThread(
                                 AssistantContentState.Failed(errorText)
                             },
                         )
+                        setCreditExhausted(errorType == "CreditInsufficient")
                         updateCompletedAt(System.currentTimeMillis())
                     }
                 }
@@ -644,13 +646,14 @@ internal class ConversationThread(
                 id = "AGENT-${System.nanoTime()}",
                 text = "",
                 state = AssistantContentState.Failed(errorText),
+                creditExhausted = errorType == "CreditInsufficient",
             )
             append(placeholder)
             placeholder
         }
     }
 
-    fun markAgentError(id: String, errorText: String): Boolean {
+    fun markAgentError(id: String, errorText: String, errorType: String? = null): Boolean {
         terminalErrorHandled = true
         return inTransaction {
             val agent = message(id) as? ConversationItem.Assistant.Text
@@ -658,6 +661,7 @@ internal class ConversationThread(
                 mutateMessage(id) {
                     (it as ConversationItem.Assistant.Text).apply {
                         setState(AssistantContentState.Failed(errorText))
+                        setCreditExhausted(errorType == "CreditInsufficient")
                         updateCompletedAt(System.currentTimeMillis())
                     }
                 }

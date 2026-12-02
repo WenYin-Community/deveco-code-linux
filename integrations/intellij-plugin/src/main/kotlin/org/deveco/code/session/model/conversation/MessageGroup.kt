@@ -274,7 +274,14 @@ internal data class TurnFooterAnchors(
     val terminalStatusByAnchorId: Map<String, TurnTerminalStatus>,
 )
 
-internal data class TurnTerminalStatus(val status: String, val timestamp: Long, val errorText: String? = null)
+internal data class TurnTerminalStatus(
+    // "stopped" | "failed"
+    val status: String,
+    val timestamp: Long,
+    val errorText: String? = null,
+    val creditExhausted: Boolean = false,
+    val creditMessage: String? = null,
+)
 
 internal fun turnFooterAnchors(
     groups: List<MessageGroup>,
@@ -320,6 +327,8 @@ internal fun turnFooterAnchors(
                         status = if (terminal.errorText != null) "failed" else "stopped",
                         timestamp = terminal.completedAt.takeIf { it > 0 } ?: terminal.createdAt,
                         errorText = terminal.errorText,
+                        creditExhausted = terminal.creditExhausted,
+                        creditMessage = terminal.errorText?.takeIf { terminal.creditExhausted && it.isNotBlank() },
                     )
                 }
             }

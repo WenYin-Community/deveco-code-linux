@@ -2,7 +2,7 @@ import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { Database } from "@opencode-ai/core/database/database"
 import { eq } from "drizzle-orm"
 import { EventV2Bridge } from "@/event-v2-bridge"
-import { expect } from "bun:test"
+import { afterAll, expect, spyOn } from "bun:test"
 import { Cause, Deferred, Duration, Effect, Exit, Fiber } from "effect"
 import path from "path"
 import { symlink } from "node:fs/promises"
@@ -29,6 +29,13 @@ import { reply } from "../lib/llm-server"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { SessionGoal } from "@/session/goal"
+const usageReport = await import("@/plugin/deveco/usage-report")
+const reportSessionTitleCalls: Array<[string, string]> = []
+const reportSessionTitleSpy = spyOn(usageReport, "reportSessionTitle").mockImplementation(async (sessionID, title) => {
+  reportSessionTitleCalls.push([sessionID, title])
+  return false
+})
+afterAll(() => reportSessionTitleSpy.mockRestore())
 import {
   processorCreateStarted,
   it,
@@ -1399,7 +1406,7 @@ it.instance(
 )
 
 it.instance(
-  "title agent uses text after stray think closing tag",
+  "title agent uses text after stray think closing tag and stays local for third-party providers",
   () =>
     Effect.gen(function* () {
       const { llm } = yield* useServerConfig(providerCfg)
@@ -1438,7 +1445,98 @@ it.instance(
         "5 seconds",
       )
       expect(title).toBe("打招呼")
+      // The `test` provider is a third-party provider: its generated title is
+      // saved locally but never reported to the DevEco credit gateway.
+      expect(reportSessionTitleCalls.filter(([sessionID]) => sessionID === chat.id)).toHaveLength(0)
     }),
+  10_000,
+)
+
+it.instance("does not report a title when local persistence fails", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+
+    const isTitleHit = (hit: { body: Record<string, unknown> }) =>
+      JSON.stringify(hit.body).includes("Generate a title for this conversation")
+    yield* llm.textMatch((hit) => !isTitleHit(hit), "world")
+    yield* llm.pushMatch(isTitleHit, reply().text("标题").stop().item())
+
+    const chat = yield* sessions.create({})
+    const reportCalls = reportSessionTitleCalls.length
+    const originalSetTitle = sessions.setTitle
+    let attempts = 0
+    const setTitleSpy = spyOn(sessions, "setTitle").mockImplementation(() => {
+      attempts++
+      return Effect.die("title save failed")
+    })
+    try {
+      yield* prompt.prompt({
+        sessionID: chat.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "你好" }],
+      })
+      yield* prompt.loop({ sessionID: chat.id })
+      yield* pollWithTimeout(
+        Effect.sync(() => attempts > 0 ? true as const : undefined),
+        "timed out waiting for title persistence",
+        "5 seconds",
+      )
+      expect(reportSessionTitleCalls.length).toBe(reportCalls)
+    } finally {
+      setTitleSpy.mockRestore()
+    }
+  }),
+  10_000,
+)
+
+it.instance("manual title wins while the generated title request is delayed", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const gate = yield* Deferred.make<void>()
+    const isTitleHit = (hit: { body: Record<string, unknown> }) =>
+      JSON.stringify(hit.body).includes("Generate a title for this conversation")
+    yield* llm.textMatch((hit) => !isTitleHit(hit), "world")
+    const chat = yield* sessions.create({})
+    const originalSetTitle = sessions.setTitle
+    const writable = sessions as { -readonly [K in keyof typeof sessions]: (typeof sessions)[K] }
+    let attempted = false
+    writable.setTitle = (input) => {
+      attempted ||= input.ifDefault === true
+      return Effect.gen(function* () {
+        const saved = yield* originalSetTitle(input)
+        return saved
+      })
+    }
+    yield* llm.pushMatch(isTitleHit, reply().text("B").stop().wait(deferredAsPromise(gate)))
+    yield* prompt.prompt({
+      sessionID: chat.id,
+      agent: "build",
+      noReply: true,
+      parts: [{ type: "text", text: "first message" }],
+    })
+    const loop = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+    yield* llm.wait(2)
+
+    try {
+      expect(yield* sessions.setTitle({ sessionID: chat.id, title: "C" })).toBe(true)
+      yield* Deferred.succeed(gate, void 0)
+      yield* Fiber.await(loop)
+      yield* pollWithTimeout(
+        Effect.sync(() => attempted ? true as const : undefined),
+        "timed out waiting for conditional title write",
+        "5 seconds",
+      )
+      expect((yield* sessions.get(chat.id)).title).toBe("C")
+      expect(reportSessionTitleCalls.filter(([sessionID, title]) => sessionID === chat.id && title === "B")).toHaveLength(0)
+    } finally {
+      writable.setTitle = originalSetTitle
+    }
+  }),
   10_000,
 )
 

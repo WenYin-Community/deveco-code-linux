@@ -101,6 +101,8 @@ export type DevEcoExtensions = {
   isAgreementReviewError?: (message: string) => boolean
   realNameDialog?: DevEcoRealNameDialog
   isRealNameError?: (message: string) => boolean
+  isCreditExhaustedError?: (message: string) => boolean
+  creditErrorMessage?: (error: { data?: { message?: unknown; responseBody?: unknown } }) => string | undefined
   collectDialog?: DevEcoCollectDialog
   consumeCrashInfo?: DevEcoConsumeCrashInfo
 }

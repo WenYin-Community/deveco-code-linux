@@ -31,6 +31,7 @@ import { ProjectTable } from "@opencode-ai/core/project/sql"
 import { MessageV2 } from "./message-v2"
 import type { InstanceContext } from "../project/instance-context"
 import { InstanceState } from "@/effect/instance-state"
+import { KeyedMutex } from "@opencode-ai/core/effect/keyed-mutex"
 import { Snapshot } from "@/snapshot"
 import { ProjectV2 } from "@opencode-ai/core/project"
 import { WorkspaceV2 } from "@opencode-ai/core/workspace"
@@ -506,7 +507,7 @@ export interface Interface {
   readonly fork: (input: typeof ForkInput.Type) => Effect.Effect<Info, NotFound>
   readonly touch: (sessionID: SessionID) => Effect.Effect<void>
   readonly get: (id: SessionID) => Effect.Effect<Info, NotFound>
-  readonly setTitle: (input: { sessionID: SessionID; title: string }) => Effect.Effect<void>
+  readonly setTitle: (input: { sessionID: SessionID; title: string; ifDefault?: boolean }) => Effect.Effect<boolean>
   readonly setArchived: (input: { sessionID: SessionID; time?: number }) => Effect.Effect<void>
   readonly setMetadata: (input: typeof SetMetadataInput.Type) => Effect.Effect<void>
   readonly setPermission: (input: { sessionID: SessionID; permission: PermissionV1.Ruleset }) => Effect.Effect<void>
@@ -544,6 +545,12 @@ export interface Interface {
     sessionID: SessionID,
     predicate: (msg: SessionV1.WithParts) => boolean,
   ) => Effect.Effect<Option.Option<SessionV1.WithParts>, NotFound>
+  /**
+   * The provider the session actually used most recently, for account-scoped
+   * side effects that must follow the real model rather than the session row.
+   * Falls back to the session's own model when no message has run yet.
+   */
+  readonly lastUsedProvider: (sessionID: SessionID) => Effect.Effect<string | undefined>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Session") {}
@@ -569,6 +576,7 @@ export const layer: Layer.Layer<
     const database = yield* Database.Service
     const background = yield* BackgroundJob.Service
     const events = yield* EventV2Bridge.Service
+    const titleLocks = KeyedMutex.makeUnsafe<SessionID>()
     const flags = yield* RuntimeFlags.Service
 
     const createNext = Effect.fn("Session.createNext")(function* (input: {
@@ -903,9 +911,16 @@ export const layer: Layer.Layer<
       yield* patch(sessionID, { time: { updated: Date.now() } }).pipe(Effect.orDie)
     })
 
-    const setTitle = Effect.fn("Session.setTitle")(function* (input: { sessionID: SessionID; title: string }) {
-      yield* patch(input.sessionID, { title: input.title }).pipe(Effect.orDie)
-    })
+    const setTitle = Effect.fn("Session.setTitle")((input: { sessionID: SessionID; title: string; ifDefault?: boolean }) =>
+      titleLocks.withLock(input.sessionID)(
+        Effect.gen(function* () {
+          const title = (yield* get(input.sessionID).pipe(Effect.orDie)).title
+          if (input.ifDefault && !isDefaultTitle(title)) return false
+          yield* patch(input.sessionID, { title: input.title }).pipe(Effect.orDie)
+          return true
+        }),
+      ),
+    )
 
     const setArchived = Effect.fn("Session.setArchived")(function* (input: { sessionID: SessionID; time?: number }) {
       yield* patch(input.sessionID, { time: { archived: input.time } }).pipe(Effect.orDie)
@@ -1043,6 +1058,12 @@ export const layer: Layer.Layer<
       return Option.none<SessionV1.WithParts>()
     })
 
+    const lastUsedProvider: Interface["lastUsedProvider"] = Effect.fn("Session.lastUsedProvider")(function* (sessionID) {
+      const lastUser = yield* findMessage(sessionID, (msg) => msg.info.role === "user" && !!msg.info.model).pipe(Effect.orDie)
+      if (Option.isSome(lastUser) && lastUser.value.info.role === "user") return lastUser.value.info.model.providerID
+      return (yield* get(sessionID).pipe(Effect.orDie)).model?.providerID
+    })
+
     return Service.of({
       list,
       listGlobal,
@@ -1070,6 +1091,7 @@ export const layer: Layer.Layer<
       getPart,
       updatePartDelta,
       findMessage,
+      lastUsedProvider,
     })
   }),
 )

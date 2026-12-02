@@ -52,6 +52,7 @@ internal class MessageGroupTest {
         text: String = "text",
         interrupted: Boolean = false,
         errorText: String? = null,
+        creditExhausted: Boolean = false,
         completedAt: Long = 0,
         sourceMessageId: String? = null,
     ) = ConversationItem.agent(
@@ -62,10 +63,30 @@ internal class MessageGroupTest {
             errorText != null -> AssistantContentState.Failed(errorText)
             else -> AssistantContentState.Completed
         },
+        creditExhausted = creditExhausted,
         completedAt = completedAt,
     ).also { recordOrigin(it, sourceMessageId) }
 
     private fun turnBoundary(id: String) = newTurnBoundary(id)
+
+    @Test
+    fun `credit card uses the cloud error rather than partial assistant output`() {
+        val groups = groupMessages(
+            listOf(
+                agent(
+                    "a1",
+                    "partial answer",
+                    errorText = "积分不足，请领取后重试",
+                    creditExhausted = true,
+                    completedAt = 30,
+                    sourceMessageId = "m1",
+                ),
+            ),
+        )
+
+        val status = footerAnchors(groups).terminalStatusByAnchorId.getValue("a1")
+        assertEquals("partial answer", groups.single().parent.text)
+        assertEquals("积分不足，请领取后重试", status.creditMessage)
 
     private fun footerAnchors(groups: List<MessageGroup>) = turnFooterAnchors(groups) { origins[it.id] }
 

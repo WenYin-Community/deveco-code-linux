@@ -28,6 +28,7 @@
   <depends>com.huawei.deveco.intelligent-assistant</depends>
   <!-- Optional: the extension panel's terminal tab mounts this plugin's shell widget. -->
   <depends optional="true" config-file="deveco-terminal.xml">org.jetbrains.plugins.terminal</depends>
+  <depends optional="true" config-file="hos-login-integration.xml">com.huawei.harmony</depends>
   <dependencies>
     <module name="intellij.platform.jewel.markdown.core" />
     <module name="intellij.platform.jewel.markdown.extensions.autolink" />

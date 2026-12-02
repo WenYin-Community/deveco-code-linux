@@ -5,6 +5,7 @@ import path from "node:path"
 import { AppRuntime } from "@/effect/app-runtime"
 import { LoginCancelledError, UnsupportedRegionError } from "@/plugin/deveco/errors"
 import type { CallbackData, HttpResponse, TokenCheckResponse } from "@/plugin/deveco/types"
+import { DEFAULT_CONFIG } from "@/plugin/deveco/types"
 
 let mockServerInstance: {
   start: () => Promise<number>
@@ -72,6 +73,10 @@ const defaultTokenCheck: TokenCheckResponse = {
     realName: "true",
   },
 }
+
+test("usage mock 不改变真实登录与 token 刷新地址", () => {
+  expect(DEFAULT_CONFIG.baseUrl).toBe("https://cn.devecostudio.huawei.com")
+})
 
 function mockHttpClientForLogin(
   jwt: string = defaultJwt,

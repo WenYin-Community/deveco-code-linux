@@ -135,6 +135,7 @@ export type OAuth = {
   accountId?: string
   enterpriseUrl?: string
   isRealName?: boolean
+  jwt?: string
 }
 
 export type ApiAuth = {
@@ -3002,10 +3003,22 @@ export type StatsQuotaWindow = {
   remaining?: number
 }
 
+export type StatsCredits = {
+  status: "ok" | "disabled" | "unauthenticated" | "unavailable" | "not_deployed"
+  message?: string
+  balance?: number
+  used?: number
+  total?: number
+  precision?: number
+  updatedAt?: string
+  expireTime?: string
+}
+
 export type StatsQuota = {
   hourly?: StatsQuotaWindow
   weekly?: StatsQuotaWindow
   monthly?: StatsQuotaWindow
+  credits?: StatsCredits
 }
 
 export type EffectHttpApiErrorForbidden = {
@@ -5815,6 +5828,96 @@ export type AuthSetResponses = {
 }
 
 export type AuthSetResponse = AuthSetResponses[keyof AuthSetResponses]
+
+export type AuthLoginData = {
+  body?: {
+    jwt: string
+    accessToken: string
+  }
+  path: {
+    providerID: string
+  }
+  query?: never
+  url: "/auth/{providerID}/login"
+}
+
+export type AuthLoginErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+}
+
+export type AuthLoginError = AuthLoginErrors[keyof AuthLoginErrors]
+
+export type AuthLoginResponses = {
+  /**
+   * Login status report accepted
+   */
+  200: boolean
+}
+
+export type AuthLoginResponse = AuthLoginResponses[keyof AuthLoginResponses]
+
+export type AuthHostData = {
+  body?: {
+    jwt: string
+    accessToken: string
+  }
+  path: {
+    providerID: string
+  }
+  query?: never
+  url: "/auth/{providerID}/host"
+}
+
+export type AuthHostErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+}
+
+export type AuthHostError = AuthHostErrors[keyof AuthHostErrors]
+
+export type AuthHostResponses = {
+  /**
+   * Host credentials validated and saved
+   */
+  200: boolean
+}
+
+export type AuthHostResponse = AuthHostResponses[keyof AuthHostResponses]
+
+export type AuthHostRefreshData = {
+  body?: {
+    jwt: string
+    expectedAccess: string
+  }
+  path: {
+    providerID: string
+  }
+  query?: never
+  url: "/auth/{providerID}/host/refresh"
+}
+
+export type AuthHostRefreshErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+}
+
+export type AuthHostRefreshError = AuthHostRefreshErrors[keyof AuthHostRefreshErrors]
+
+export type AuthHostRefreshResponses = {
+  /**
+   * Renewed host access token, or null when renewal fails
+   */
+  200: string | null
+}
+
+export type AuthHostRefreshResponse = AuthHostRefreshResponses[keyof AuthHostRefreshResponses]
 
 export type AppLogData = {
   body?: {

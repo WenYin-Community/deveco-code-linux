@@ -21,6 +21,7 @@ export class Oauth extends Schema.Class<Oauth>("OAuth")({
   accountId: Schema.optional(Schema.String),
   enterpriseUrl: Schema.optional(Schema.String),
   isRealName: Schema.optional(Schema.Boolean),
+  jwt: Schema.optional(Schema.String),
 }) {}
 
 export class Api extends Schema.Class<Api>("ApiAuth")({

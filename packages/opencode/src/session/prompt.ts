@@ -334,9 +334,25 @@ export const layer = Layer.effect(
         .find((line) => line.length > 0)
       if (!cleaned) return
       const t = cleaned.length > 100 ? cleaned.substring(0, 97) + "..." : cleaned
-      yield* sessions
-        .setTitle({ sessionID: input.session.id, title: t })
-        .pipe(Effect.catchCause((cause) => Effect.logError("failed to generate title", { error: Cause.squash(cause) })))
+      const saved = yield* sessions.setTitle({ sessionID: input.session.id, title: t, ifDefault: true }).pipe(
+        Effect.matchCauseEffect({
+          onFailure: (cause) => Effect.logError("failed to generate title", { error: Cause.squash(cause) }).pipe(Effect.as(false)),
+          onSuccess: (value) => Effect.succeed(value),
+        }),
+      )
+      if (!saved) return
+      // Third-party providers never touch the DevEco credit gateway, so their
+      // titles must not be reported as if they belonged to a credit session.
+      if (input.providerID !== "deveco") return
+      // Memory forks (extraction / skill-review / dream) are background agents,
+      // not user conversations; their generated title must never reach the cloud.
+      const { isForkedSession } = yield* Effect.promise(() => import("@/plugin/memory/util/forkManager"))
+      if (isForkedSession(input.session.id)) return
+      const { reportSessionTitle } = yield* Effect.promise(() => import("@/plugin/deveco/usage-report"))
+      yield* Effect.promise(() => reportSessionTitle(input.session.id, t)).pipe(
+        Effect.catchCause((cause) => Effect.logWarning("failed to report generated title", { error: Cause.squash(cause) })),
+        Effect.forkIn(scope, { startImmediately: true }),
+      )
     })
 
     const handleSubtask = Effect.fn("SessionPrompt.handleSubtask")(function* (input: {

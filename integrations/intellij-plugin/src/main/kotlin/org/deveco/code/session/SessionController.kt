@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.agentclientprotocol.model.*
 import com.intellij.ide.SaveAndSyncHandler
+import com.intellij.ide.BrowserUtil
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.util.Disposer
@@ -112,6 +113,22 @@ import java.util.concurrent.CopyOnWriteArrayList
 import javax.swing.Timer
 
 private const val SUBAGENT_DETAILS_POLL_MS = 3000
+
+// AI benefits page opened from the credit-exhausted card. The system property
+// still overrides it so an intranet test environment can point elsewhere.
+private const val DEFAULT_AI_BENEFITS_URL =
+    "https://developer.huawei.com/consumer/cn/personalcenter/myAiBenefits/overview"
+
+/**
+ * URL the credit-exhausted card opens. A configured system property wins so an
+ * intranet test environment can redirect it; an invalid scheme falls back to the
+ * official page so the card never silently stops navigating.
+ */
+internal fun resolveAiBenefitsUrl(configured: String?): String {
+    val override = configured?.trim().orEmpty()
+    if (override.startsWith("https://") || override.startsWith("http://")) return override
+    return DEFAULT_AI_BENEFITS_URL
+}
 
 internal fun normalizeChildTitle(title: String): String = title.substringBefore(" (@").trim()
 
@@ -1145,6 +1162,7 @@ internal class SessionController(
         context = sessionContext,
         connection = turnEventConnection,
         selectedModelId = { selectedModel?.id },
+        selectedProviderId = { selectedModel?.providerId },
         appendError = { message ->
             conversationThread.appendSystemMessage(
                 MyMessageBundle.message("session.message.system"),
@@ -1689,6 +1707,11 @@ internal class SessionController(
     fun dismissElicitation() {
         elicitationQuestions.dismiss()
     }
+
+    fun openAiBenefits() {
+        BrowserUtil.browse(resolveAiBenefitsUrl(System.getProperty("deveco.ai.benefits.url")))
+    }
+
 }
 
 

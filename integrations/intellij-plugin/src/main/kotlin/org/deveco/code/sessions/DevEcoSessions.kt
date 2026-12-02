@@ -385,6 +385,13 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
                             if (item.info.sessionId.value == id) item.copy(info = item.info.copy(title = newName)) else item
                         })
                         onRefresh()
+                        ApplicationManager.getApplication().executeOnPooledThread {
+                            try {
+                                service.renameSession(id, newName)
+                            } catch (e: Exception) {
+                                log.warn("Server-side rename failed for $id", e)
+                            }
+                        }
                     }
                 },
                 onBatchArchive = { infos ->

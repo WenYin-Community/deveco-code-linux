@@ -15,6 +15,7 @@ export function adapterState() {
     currentReasoningID: undefined as string | undefined,
     toolNames: {} as Record<string, string>,
     copilotTotalNanoAiu: undefined as number | undefined,
+    creditError: undefined as unknown,
   }
 }
 
@@ -41,6 +42,21 @@ function finishReason(value: string | undefined, raw: string | undefined) {
 function providerMetadata(value: unknown): ProviderMetadata | undefined {
   if (value == null) return undefined
   return Schema.is(ProviderMetadata)(value) ? value : undefined
+}
+
+function creditStreamError(value: unknown) {
+  if (!value || typeof value !== "object") return undefined
+  const raw = value as { type?: unknown; error?: unknown }
+  const nested = raw.error && typeof raw.error === "object" ? (raw.error as { type?: unknown; error?: unknown }) : undefined
+  const error = nested?.error && typeof nested.error === "object" ? nested.error : nested ?? raw
+  if (
+    !["CreditInsufficient", "CreditAccountNotFound", "CreditAccountUnavailable", "CreditServiceUnavailable"].includes(
+      String((error as { type?: unknown }).type),
+    )
+  ) {
+    return undefined
+  }
+  return { type: "error", error }
 }
 
 // Temporary AI SDK bridge: Copilot billing survives only in raw provider chunks here.
@@ -278,7 +294,13 @@ export function toLLMEvents(
       })
 
     case "error":
-      return Effect.fail(event.error)
+      return Effect.suspend(() => {
+        const error = creditStreamError(event.error)
+        if (error) return Effect.fail(error)
+        const deferred = deferredCreditError(state, event.error)
+        if (deferred) return Effect.fail(deferred)
+        return Effect.fail(event.error)
+      })
 
     case "abort":
     case "source":
@@ -290,6 +312,8 @@ export function toLLMEvents(
     case "raw":
       return Effect.sync(() => {
         state.copilotTotalNanoAiu = copilotTotalNanoAiu(event.rawValue) ?? state.copilotTotalNanoAiu
+        const error = creditStreamError(event.rawValue)
+        if (error) state.creditError = error
         return []
       })
 
@@ -299,6 +323,14 @@ export function toLLMEvents(
       return Effect.succeed([])
     }
   }
+}
+
+/** Some gateways report the structured credit error in a raw chunk and then fail the stream with its bare message. */
+function deferredCreditError(state: ReturnType<typeof adapterState>, message: unknown) {
+  if (!state.creditError || typeof message !== "string") return undefined
+  const raw = creditStreamError(state.creditError)
+  const matched = raw?.error && typeof raw.error === "object" && (raw.error as { message?: unknown }).message === message
+  return matched ? raw : undefined
 }
 
 export * as LLMAISDK from "./ai-sdk"

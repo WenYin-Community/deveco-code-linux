@@ -5,18 +5,21 @@ import com.agentclientprotocol.model.ToolKind
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.DevEcoHttpApi
 import org.deveco.code.session.model.conversation.AssistantContentState
 import org.deveco.code.session.model.conversation.ConversationInput
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.SystemRole
 import org.deveco.code.session.model.conversation.ToolItem
+import org.deveco.code.session.model.conversation.groupMessages
 import org.deveco.code.session.model.conversation.kind
 import org.deveco.code.session.model.conversation.locations
 import org.deveco.code.session.model.conversation.name
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.rawOutput
 import org.deveco.code.session.model.conversation.status
+import org.deveco.code.session.model.conversation.turnFooterAnchors
 import org.deveco.code.session.model.prompt.Prompt
 import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.ui.messages.tool.ToolItemTestFactory
@@ -87,6 +90,155 @@ internal class SessionSnapshotTest {
         val agent = rendered.filterIsInstance<ConversationItem.Assistant.Text>().single()
         assertEquals("APIError", agent.errorText)
         assertTrue(agent.isComplete)
+    }
+
+    @Test
+    fun `credit exhaustion without text keeps a durable card after snapshot reconciliation`() {
+        val previous = listOf(
+            ConversationItem.user("USER-live", "prompt"),
+            ConversationItem.system("PROVISIONAL-ERROR-ordinary", "System", "ordinary error"),
+            ConversationItem.system(
+                "${PROVISIONAL_ERROR_ID_PREFIX}1",
+                "System",
+                MyMessageBundle.message("session.error.creditExhausted"),
+            ),
+        )
+        val rendered = renderSessionSnapshot(
+            snapshot = listOf(
+                user("u1", 10),
+                assistant(
+                    id = "a1",
+                    parentID = "u1",
+                    created = 20,
+                    completed = 30,
+                    errorName = "APIError",
+                    errorMessage = "积分已耗尽，请充值后继续使用 (insufficient_credit)",
+                ),
+            ),
+            localUsers = previous.take(1),
+            previousItems = previous,
+        )
+
+        val merged = mergeSnapshotItems(rendered, previous, snapshotLocalSystemRows(previous))
+
+        val creditCards = merged.filter(::isCreditExhaustedItem)
+        assertEquals(1, creditCards.size)
+        assertEquals("${SNAPSHOT_SYSTEM_ID_PREFIX}a1", creditCards.single().id)
+        assertEquals(MyMessageBundle.message("session.error.creditExhausted"), creditCards.single().text)
+    }
+
+    @Test
+    fun `provisional credit card survives an early snapshot without the error`() {
+        val previous = listOf(
+            ConversationItem.user("USER-live", "prompt"),
+            ConversationItem.system(
+                "${PROVISIONAL_ERROR_ID_PREFIX}1",
+                "System",
+                MyMessageBundle.message("session.error.creditExhausted"),
+            ),
+        )
+        val rendered = renderSessionSnapshot(listOf(user("u1", 10)), localUsers = previous.take(1))
+
+        val merged = mergeSnapshotItems(rendered, previous, snapshotLocalSystemRows(previous))
+
+        assertEquals(1, merged.count(::isCreditExhaustedItem))
+        assertTrue(merged.none { it.id == "PROVISIONAL-ERROR-ordinary" })
+        assertEquals("${PROVISIONAL_ERROR_ID_PREFIX}1", merged.single(::isCreditExhaustedItem).id)
+    }
+
+    @Test
+    fun `durable credit card replaces its provisional counterpart`() {
+        val previous = listOf(
+            ConversationItem.system(
+                "${PROVISIONAL_ERROR_ID_PREFIX}1",
+                "System",
+                MyMessageBundle.message("session.error.creditExhausted"),
+            ),
+        )
+        val rendered = listOf(
+            ConversationItem.system(
+                "${SNAPSHOT_SYSTEM_ID_PREFIX}a1",
+                "System",
+                MyMessageBundle.message("session.error.creditExhausted"),
+            ),
+        )
+
+        val merged = mergeSnapshotItems(rendered, previous, snapshotLocalSystemRows(previous))
+
+        assertEquals(listOf("${SNAPSHOT_SYSTEM_ID_PREFIX}a1"), merged.filter(::isCreditExhaustedItem).map { it.id })
+    }
+
+    @Test
+    fun `credit exhaustion after partial output stays on the assistant footer`() {
+        val rendered = renderSessionSnapshot(
+            listOf(
+                user("u1", 10),
+                assistant(
+                    id = "a1",
+                    parentID = "u1",
+                    created = 20,
+                    completed = 30,
+                    errorName = "APIError",
+                    errorMessage = "积分已耗尽，请充值后继续使用 (insufficient_credit)",
+                    parts = listOf(text("p1", "a1", "partial answer")),
+                ),
+            ),
+        )
+
+        assertEquals(0, rendered.count(::isCreditExhaustedItem))
+        val agent = rendered.filterIsInstance<ConversationItem.Assistant.Text>().single()
+        assertEquals("partial answer", agent.text)
+        assertTrue(isCreditExhaustedError(agent.errorText))
+    }
+
+    @Test
+    fun `structured credit error after partial output keeps the footer card`() {
+        val rendered = renderSessionSnapshot(
+            listOf(
+                user("u1", 10),
+                assistant(
+                    id = "a1",
+                    parentID = "u1",
+                    created = 20,
+                    completed = 30,
+                    errorName = "APIError",
+                    errorMessage = "积分不足，请领取后重试",
+                    errorType = "CreditInsufficient",
+                    parts = listOf(text("p1", "a1", "partial answer")),
+                ),
+            ),
+        )
+
+        assertEquals(0, rendered.count(::isCreditExhaustedItem))
+        val agent = rendered.filterIsInstance<ConversationItem.Assistant.Text>().single()
+        assertEquals("partial answer", agent.text)
+        assertTrue(agent.creditExhausted)
+        assertTrue(isCreditExhaustedError(agent.errorText, agent.creditExhausted))
+
+        val status = turnFooterAnchors(groupMessages(rendered)).terminalStatusByAnchorId.getValue("a1")
+        assertTrue(status.creditExhausted)
+        assertEquals("积分不足，请领取后重试", status.creditMessage)
+    }
+
+    @Test
+    fun `real credit error without output restores a durable card with the cloud message`() {
+        val rendered = renderSessionSnapshot(
+            listOf(
+                user("u1", 10),
+                assistant(
+                    id = "a1",
+                    parentID = "u1",
+                    created = 20,
+                    completed = 30,
+                    errorName = "APIError",
+                    errorMessage = "积分不足，请领取后重试",
+                    errorType = "CreditInsufficient",
+                ),
+            ),
+        )
+
+        val card = rendered.single(::isCreditExhaustedItem)
+        assertEquals("积分不足，请领取后重试", card.text)
     }
 
     @Test
@@ -666,6 +818,7 @@ internal class SessionSnapshotTest {
         completed: Long?,
         errorName: String? = null,
         errorMessage: String? = null,
+        errorType: String? = null,
         parts: List<DevEcoHttpApi.SessionPart> = emptyList(),
     ) = DevEcoHttpApi.SessionMessageTime(
         id = id,
@@ -674,6 +827,7 @@ internal class SessionSnapshotTest {
         completedAt = completed,
         errorName = errorName,
         errorMessage = errorMessage,
+        errorType = errorType,
         parentID = parentID,
         parts = parts,
     )

@@ -29,8 +29,21 @@ export const LogInput = Schema.Struct({
   }),
 })
 
+const HostLoginInput = Schema.Struct({
+  jwt: Schema.String,
+  accessToken: Schema.String,
+})
+
+const HostRefreshInput = Schema.Struct({
+  jwt: Schema.String,
+  expectedAccess: Schema.String,
+})
+
 export const ControlPaths = {
   auth: "/auth/:providerID",
+  login: "/auth/:providerID/login",
+  hostCredentials: "/auth/:providerID/host",
+  hostRefresh: "/auth/:providerID/host/refresh",
   log: "/log",
 } as const
 
@@ -67,6 +80,38 @@ export const ControlApi = HttpApi.make("control").add(
           description: "Remove authentication credentials",
         }),
       ),
+      HttpApiEndpoint.post("loginReport", ControlPaths.login, {
+        params: AuthParams,
+        payload: HostLoginInput,
+        success: described(Schema.Boolean, "Login status report accepted"),
+        error: HttpApiError.BadRequest,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "auth.login",
+          summary: "Report an interactive login",
+          description: "Report an already persisted interactive login through the shared DevEco usage-report flow.",
+        }),
+      ),
+      HttpApiEndpoint.put("hostCredentials", ControlPaths.hostCredentials, {
+        params: AuthParams,
+        payload: HostLoginInput,
+        success: described(Schema.Boolean, "Host credentials validated and saved"),
+        error: HttpApiError.BadRequest,
+      }).annotateMerge(OpenApi.annotations({
+        identifier: "auth.host",
+        summary: "Synchronize host credentials",
+        description: "Validate and save a host-owned JWT/access-token pair without reporting a new login.",
+      })),
+      HttpApiEndpoint.post("hostRefresh", ControlPaths.hostRefresh, {
+        params: AuthParams,
+        payload: HostRefreshInput,
+        success: described(Schema.NullOr(Schema.String), "Renewed host access token, or null when renewal fails"),
+        error: HttpApiError.BadRequest,
+      }).annotateMerge(OpenApi.annotations({
+        identifier: "auth.host.refresh",
+        summary: "Renew host access token",
+        description: "Renew a host-owned access token without reporting an interactive login.",
+      })),
       HttpApiEndpoint.post("log", ControlPaths.log, {
         query: LogQuery,
         payload: LogInput,

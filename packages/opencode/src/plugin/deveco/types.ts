@@ -65,7 +65,7 @@ export interface HttpResponse {
 export interface HttpRequestConfig {
   timeout?: number
   headers?: Record<string, string>
-  params?: Record<string, string>
+  params?: Record<string, string | number>
 }
 
 export interface DevEcoSession {
@@ -84,9 +84,16 @@ export interface DevEcoSession {
 export const ACCESS_TOKEN_EXPIRES_MS = 30 * 60 * 1000 // 30 minutes
 
 import HuaweiEndpoints from "../../../huawei-endpoints.json"
+import { Runtime } from "@opencode-ai/core/runtime"
 
 /** Base origin of the deveco gateway services, for external callers. */
-export const gatewayOrigin: string = HuaweiEndpoints.devecoStudio
+export const gatewayOrigin: string =
+  (HuaweiEndpoints as typeof HuaweiEndpoints & { devecoUsage?: string }).devecoUsage?.trim() || HuaweiEndpoints.devecoStudio
+
+/** `clientType` expected by the credit endpoints: 1 = TUI, 2 = Plugin. */
+export function devecoClientType(): 1 | 2 {
+  return Runtime.current.analyticsSource.sourceType === "DevEco-Code-Plugin" ? 2 : 1
+}
 
 export const DEFAULT_CONFIG: LoginConfig = {
   baseUrl: HuaweiEndpoints.devecoStudio,

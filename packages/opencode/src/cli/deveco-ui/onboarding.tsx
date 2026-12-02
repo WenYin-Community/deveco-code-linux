@@ -1225,6 +1225,8 @@ async function prepareBrowserLogin(result: BrowserLoginResult, sync: ReturnType<
     ...credentials,
     expires: Date.now() + ACCESS_TOKEN_EXPIRES_MS,
   })
+  const { reportLoginStatus } = await import("@/plugin/deveco/usage-report")
+  void reportLoginStatus(Date.now())
   const { observeAgreementRevision, resetAgreementCheck, trySyncAgreement } = await import("@/cli/deveco-agreement-sync")
   resetAgreementCheck()
   await trySyncAgreement()

@@ -315,10 +315,23 @@ export type QuotaWindow = {
   remaining?: number
 }
 
+export type Credits = {
+  status: "ok" | "disabled" | "unauthenticated" | "unavailable" | "not_deployed"
+  /** Cloud-provided reason for a non-ok status, shown verbatim when present. */
+  message?: string
+  balance?: number
+  used?: number
+  total?: number
+  precision?: number
+  updatedAt?: string
+  expireTime?: string
+}
+
 export type Quota = {
   hourly?: QuotaWindow
   weekly?: QuotaWindow
   monthly?: QuotaWindow
+  credits?: Credits
 }
 
 export interface QuotaInterface {
@@ -345,9 +358,151 @@ function simplifyWindow(raw: RawQuotaWindow | undefined): QuotaWindow | undefine
   }
 }
 
-async function fetchQuota(): Promise<Quota> {
+function creditAmount(value: unknown, allowNegative = false) {
+  if (typeof value !== "string" && typeof value !== "number") return undefined
+  if (typeof value === "string" && !value.trim()) return undefined
+  const amount = Number(value)
+  return Number.isFinite(amount) && (allowNegative || amount >= 0) ? amount : undefined
+}
+
+/** Map POST /codeGenie/credit/query onto the existing quota UI contract. */
+export function parseCredits(statusCode: number, body: unknown): Credits {
+  if (statusCode === 404 || statusCode === 501) return { status: "not_deployed" }
+  const parsed = creditBody(body)
+  // The credit route is not reachable from this environment: the gateway
+  // rejects the call at its own edge with HTTP 401 + code 124002 instead of
+  // routing it (the legacy quota route answers errorCode 4016 for the same
+  // token). Treat that exactly like an unbuilt route so the usage panel keeps
+  // showing the token quota instead of an empty credit area.
+  if (statusCode === 401 && parsed?.code === 124002) return { status: "not_deployed" }
+  const settled = settleCredits(statusCode, parsed)
+  if (settled) return settled
+  const balance = creditAmount(parsed?.data?.availableCredit, true)
+  if (balance === undefined) return { status: "unavailable" }
+  const used = creditAmount(parsed?.data?.totalUsedCredit)
+  const total = creditAmount(parsed?.data?.totalGrantedCredit)
+  // The cloud contract spells it `asOf`; keep accepting the old lowercase key
+  // so a mixed-version gateway does not silently drop the timestamp.
+  const asOf = typeof parsed?.data?.asOf === "string" ? parsed.data.asOf : parsed?.data?.asof
+  return {
+    status: "ok",
+    balance,
+    ...(used === undefined ? {} : { used }),
+    ...(total === undefined ? {} : { total }),
+    precision: 2,
+    updatedAt: typeof asOf === "string" ? asOf : undefined,
+  }
+}
+
+type CreditBody = {
+  code?: unknown
+  message?: unknown
+  errorCode?: unknown
+  data?: {
+    availableCredit?: unknown
+    totalUsedCredit?: unknown
+    totalGrantedCredit?: unknown
+    asOf?: unknown
+    /** Legacy lowercase spelling; the live contract sends `asOf`. */
+    asof?: unknown
+  } | null
+}
+
+function creditBody(body: unknown): CreditBody | undefined {
+  return body && typeof body === "object" ? (body as CreditBody) : undefined
+}
+
+function unavailableWith(message: unknown): Credits {
+  return typeof message === "string" && message.trim() ? { status: "unavailable", message } : { status: "unavailable" }
+}
+
+/** Non-200 transports, gateway auth failures and business failures that never reach the balance. */
+function settleCredits(statusCode: number, parsed: CreditBody | undefined): Credits | undefined {
+  // Gateway auth failures ride their own HTTP status (usually 401) with the
+  // gateway errorCode body, so the body must be read before the HTTP fallback —
+  // otherwise the login prompt is lost behind a blank "unavailable".
+  const errorCode = parsed?.errorCode
+  if (parsed?.code === 401 || errorCode === 4016 || errorCode === 5002) return { status: "unauthenticated" }
+  if (statusCode !== 200) {
+    // A gateway error page or a non-JSON body lands here; keep a JSON message
+    // when there is one (the contract says HTTP is "usually" 200, not always).
+    return unavailableWith(parsed?.message)
+  }
+  // CreditDisabled: the entitlement switch is off. HTTP is still 200 and this
+  // is a business state, not a transport failure, so it must never be retried
+  // or shown as an error — the caller falls back to the legacy token quota.
+  if (parsed?.code === 409) return { status: "disabled" }
+  // 403 (not provisioned / blacklisted / out of balance) and 503 (service
+  // down) carry an actionable cloud message the user must see.
+  if (parsed?.code !== 200 || parsed?.message !== "success") return unavailableWith(parsed?.message)
+  return undefined
+}
+// Only settled results are cached — a fresh balance for the TTL window, and
+// not_deployed (an old cloud) / disabled (the entitlement switch is off)
+// equally, because both only change when the cloud side flips. "unauthenticated"
+// and "unavailable" must be retried on the next /usage. The cache slot is
+// scoped to the access token so switching accounts cannot serve the previous
+// account's balance. Concurrent callers share one request.
+const CREDITS_CACHE_TTL_MS = 30_000
+let creditsCache: { value: Credits; at: number; token: string } | undefined
+let creditsInFlight: { token: string; promise: Promise<Credits> } | undefined
+
+/** Test-only: isolate the module-level credits cache between test cases. */
+export function __resetCreditsCache() {
+  creditsCache = undefined
+  creditsInFlight = undefined
+}
+
+export async function fetchCredits(): Promise<Credits> {
+  const { ensureValidToken } = await import("../plugin/deveco/token-refresh")
+  const token = await ensureValidToken()
+  if (!token) return { status: "unauthenticated" }
+  if (creditsCache && creditsCache.token === token && Date.now() - creditsCache.at < CREDITS_CACHE_TTL_MS) return creditsCache.value
+  // In-flight merging is token-scoped too: a caller that switched accounts
+  // while another token's request is still in the air must not receive that
+  // answer — it starts its own request instead.
+  if (creditsInFlight?.token === token) return creditsInFlight.promise
+  const promise = requestCredits(token).finally(() => {
+    if (creditsInFlight?.promise === promise) creditsInFlight = undefined
+  })
+  creditsInFlight = { token, promise }
+  return promise
+}
+
+async function requestCredits(token: string): Promise<Credits> {
+  const { gatewayOrigin } = await import("../plugin/deveco/types")
+  const { httpClient } = await import("../plugin/deveco/http-client")
+  const { resolveClientLanguage } = await import("../plugin/deveco/client-language")
+  try {
+    const res = await httpClient.postJson(`${gatewayOrigin}/codeGenie/credit/query`, {
+      timeout: 8_000,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json;charset=UTF-8",
+        lang: resolveClientLanguage(),
+      },
+    })
+    // An unbuilt route usually answers 404/501 with a non-JSON body; classify
+    // by status BEFORE parseJson, which would turn that into "unavailable".
+    // parseJson also rejects gateway HTML error pages; a credit failure must
+    // never bubble up into the /usage panel.
+    const credits =
+      res.statusCode === 404 || res.statusCode === 501
+        ? ({ status: "not_deployed" } as Credits)
+        : parseCredits(res.statusCode, httpClient.parseJson(res))
+    if (credits.status === "ok" || credits.status === "not_deployed" || credits.status === "disabled") {
+      creditsCache = { value: credits, at: Date.now(), token }
+    }
+    return credits
+  } catch {
+    return { status: "unavailable" }
+  }
+}
+
+async function fetchQuotaWindows(): Promise<Quota> {
   const { ensureValidToken } = await import("../plugin/deveco/token-refresh")
   const { gatewayOrigin } = await import("../plugin/deveco/types")
+  const { resolveClientLanguage } = await import("../plugin/deveco/client-language")
   const token = await ensureValidToken()
   if (!token) return {}
   const chatId = crypto.randomUUID().replace(/-/g, "")
@@ -357,14 +512,30 @@ async function fetchQuota(): Promise<Quota> {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
       "Chat-Id": chatId,
-      lang: "en",
+      lang: resolveClientLanguage(),
     },
     body: "{}",
   })
-  const json = (await res.json()) as { data?: { userHourly?: RawQuotaWindow; userWeekly?: RawQuotaWindow; userMonthly?: RawQuotaWindow } }
+  const json = (await res.json()) as {
+    data?: { userHourly?: RawQuotaWindow; userWeekly?: RawQuotaWindow; userMonthly?: RawQuotaWindow }
+  }
   return {
     hourly: simplifyWindow(json.data?.userHourly),
     weekly: simplifyWindow(json.data?.userWeekly),
     monthly: simplifyWindow(json.data?.userMonthly),
   }
+}
+
+export async function fetchQuota(): Promise<Quota> {
+  const credits = await fetchCredits().catch(() => ({ status: "unavailable" }) as Credits)
+  // Two states fall back to the legacy token windows: CreditDisabled (409,
+  // the entitlement switch is off) and not_deployed (the credit route is not
+  // built / not reachable from this environment). In both the account has no
+  // usable credit quota, so the panel must keep showing the token quota it
+  // showed before credits existed. The legacy request is deliberately NOT
+  // fired while credits are live — it is only the fallback, never a second
+  // source of truth.
+  if (credits.status !== "disabled" && credits.status !== "not_deployed") return { credits }
+  const windows = await fetchQuotaWindows().catch(() => ({}) as Quota)
+  return { ...windows, credits }
 }

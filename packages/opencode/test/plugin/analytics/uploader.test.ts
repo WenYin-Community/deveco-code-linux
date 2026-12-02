@@ -101,31 +101,19 @@ test("code attribution sends the environment and session fields with the four fi
   expect(Object.keys(payload).sort()).toEqual(["action", "detail", "timestamp"])
 })
 
-test("expired access token refreshes through JWT without a stored refresh field", async () => {
-  const refreshToken = mock(async () => ({
-    accessToken: "new-access",
-    refreshToken: "new-refresh",
-    isRealName: true,
-  }))
-  const saved: Array<Record<string, unknown>> = []
+test("expired access token uses the unified token refresh result without another disk write", async () => {
+  const refreshToken = mock(async () => "new-access")
   const diagnostics: string[] = []
 
   const token = await resolveAnalyticsAuth({
     authInfo: { type: "oauth", access: "expired-access", expires: 100 },
     now: 101,
     refreshToken,
-    saveAuth: async (_provider, info) => void saved.push(info),
     diagnostic: async (message) => void diagnostics.push(message),
   })
 
   expect(token).toBe("new-access")
   expect(refreshToken).toHaveBeenCalledTimes(1)
-  expect(saved[0]).toMatchObject({
-    type: "oauth",
-    access: "new-access",
-    refresh: "new-refresh",
-    isRealName: true,
-  })
   expect(diagnostics.join("\n")).not.toContain("expired-access")
   expect(diagnostics.join("\n")).not.toContain("new-access")
 })
@@ -136,7 +124,6 @@ test("valid access token skips JWT refresh", async () => {
     authInfo: { type: "oauth", access: "current-access", expires: 102 },
     now: 101,
     refreshToken,
-    saveAuth: async () => undefined,
     diagnostic: async () => undefined,
   })
 
@@ -150,7 +137,6 @@ test("failed JWT refresh returns null without exposing credentials in diagnostic
     authInfo: { type: "oauth", access: "private-expired-access", expires: 100 },
     now: 101,
     refreshToken: async () => null,
-    saveAuth: async () => undefined,
     diagnostic: async (message) => void diagnostics.push(message),
   })
 
@@ -163,12 +149,7 @@ test("diagnostic failures do not block JWT refresh", async () => {
   const token = await resolveAnalyticsAuth({
     authInfo: { type: "oauth", access: "expired-access", expires: 100 },
     now: 101,
-    refreshToken: async () => ({
-      accessToken: "new-access",
-      refreshToken: "new-refresh",
-      isRealName: true,
-    }),
-    saveAuth: async () => undefined,
+    refreshToken: async () => "new-access",
     diagnostic: async () => {
       throw new Error("diagnostic unavailable")
     },

@@ -3,7 +3,11 @@ import fs from "fs/promises"
 import path from "path"
 import { tmpdir } from "../../fixture/fixture"
 import { Filesystem } from "@/util/filesystem"
-import { resolveModelsDevPath, resolveThreadDirectory, TuiThreadCommand } from "@/cli/cmd/tui"
+import { createWorkerFetch, resolveModelsDevPath, resolveThreadDirectory, TuiThreadCommand } from "@/cli/cmd/tui"
+import { Rpc } from "@/util/rpc"
+import { changeLanguage, currentLanguage } from "@opencode-ai/tui/i18n"
+import { CLIENT_LANGUAGE_HEADER } from "@/plugin/deveco/client-language"
+import type { rpc } from "@/cli/tui/worker"
 
 describe("resolveThreadDirectory", () => {
   describe("no project argument", () => {
@@ -115,6 +119,59 @@ describe("resolveThreadDirectory", () => {
     test("should resolve to canonical path when relative project is used with symlinked PWD", async () => {
       await withSymlink(".")
     })
+  })
+})
+
+describe("createWorkerFetch", () => {
+  // Simulates the engine worker: Rpc.client installs its handler on
+  // `target.onmessage`; replying through it settles the pending fetch and
+  // lets the test inspect the headers createWorkerFetch forwarded.
+  function makeWorkerClient(forwarded: Array<Record<string, string>>) {
+    const target = {
+      postMessage(data: string) {
+        const parsed = JSON.parse(data) as { type: string; id: number; input?: { headers?: Record<string, string> } }
+        if (parsed.type !== "rpc.request") return null
+        forwarded.push(parsed.input?.headers ?? {})
+        const handler = target.onmessage as unknown as ((event: { data: string }) => void) | null
+        handler?.({ data: JSON.stringify({ type: "rpc.result", id: parsed.id, result: { status: 200, headers: {}, body: "" } }) })
+        return null
+      },
+      onmessage: null as unknown,
+    }
+    return Rpc.client<typeof rpc>(target as never)
+  }
+
+  async function captureForwardedHeaders() {
+    const forwarded: Array<Record<string, string>> = []
+    const fetchFn = createWorkerFetch(makeWorkerClient(forwarded) as never)
+    await fetchFn("http://localhost/global/config")
+    return forwarded
+  }
+
+  test("forwards the TUI's current language on every request", async () => {
+    const original = currentLanguage()
+    await changeLanguage("zh")
+    try {
+      const [headers] = await captureForwardedHeaders()
+      expect(headers[CLIENT_LANGUAGE_HEADER]).toBe("zh")
+    } finally {
+      await changeLanguage(original)
+    }
+  })
+
+  test("re-reads the language per request so a switch needs no restart", async () => {
+    const original = currentLanguage()
+    try {
+      await changeLanguage("zh")
+      const [first] = await captureForwardedHeaders()
+      expect(first[CLIENT_LANGUAGE_HEADER]).toBe("zh")
+
+      await changeLanguage("en")
+      const [second] = await captureForwardedHeaders()
+      expect(second[CLIENT_LANGUAGE_HEADER]).toBe("en")
+    } finally {
+      await changeLanguage(original)
+    }
   })
 })
 

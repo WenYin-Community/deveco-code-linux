@@ -12,8 +12,8 @@ type PanelInput = {
   initialTab: "usage" | "stats"
   /** Static body, or a resolver receiving the days query value ("" = all time). */
   statsFixture: unknown | ((days: string) => unknown)
-  /** Static StatsQuota body served for /stats/quota; omitted = no quota windows. */
-  quotaFixture?: unknown
+  /** Static StatsQuota body served for /stats/quota, or a resolver called per fetch; omitted = no quota windows. */
+  quotaFixture?: unknown | (() => unknown)
   width?: number
   height?: number
 }
@@ -52,7 +52,8 @@ function buildFetchStub(input: PanelInput): typeof fetch {
   return (async (request: RequestInfo | URL) => {
     const url = request instanceof Request ? request.url : String(request)
     if (url.includes("/stats/quota")) {
-      return new Response(JSON.stringify(input.quotaFixture ?? {}), {
+      const quotaBody = typeof input.quotaFixture === "function" ? (input.quotaFixture as () => unknown)() : input.quotaFixture ?? {}
+      return new Response(JSON.stringify(quotaBody), {
         status: 200,
         headers: { "content-type": "application/json" },
       })

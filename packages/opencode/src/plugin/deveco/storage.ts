@@ -4,6 +4,17 @@ import { LocalCrypto } from "@/security/local-crypto"
 import { Global } from "@opencode-ai/core/global"
 import { logError } from "./log"
 
+let authWriteQueue = Promise.resolve()
+
+export function withAuthWriteLock<T>(operation: () => Promise<T>) {
+  const result = authWriteQueue.then(operation, operation)
+  authWriteQueue = result.then(() => undefined, () => undefined)
+  return result
+}
+
+export const saveAuthToDisk = (key: string, info: Record<string, unknown> | null, expectedAccess?: string) =>
+  withAuthWriteLock(() => writeAuthToDisk(key, info, expectedAccess))
+
 export function authFilePath() {
   return path.join(Global.Path.data, "auth.json")
 }
@@ -19,7 +30,8 @@ export function loadDevecoAuthEntry(): Record<string, unknown> | undefined {
   }
 }
 
-export async function saveAuthToDisk(key: string, info: Record<string, unknown> | null, expectedAccess?: string) {
+// Call only while holding withAuthWriteLock(); the public saveAuthToDisk() queues here.
+export async function writeAuthToDisk(key: string, info: Record<string, unknown> | null, expectedAccess?: string) {
   try {
     let data: Record<string, unknown> = {}
     if (fs.existsSync(authFilePath())) {
@@ -32,7 +44,10 @@ export async function saveAuthToDisk(key: string, info: Record<string, unknown> 
       }
     }
     if (info === null) {
-      delete data[key]
+      // Rebuild without the key instead of `delete data[key]`: a dynamic-key
+      // delete trips the static analyzer and the copy is tiny (auth.json holds
+      // a handful of providers).
+      data = Object.fromEntries(Object.entries(data).filter(([name]) => name !== key))
     } else {
       // Shallow merge to preserve fields (e.g. isRealName) not included by every caller
       const existing = data[key]

@@ -1,19 +1,30 @@
 import { describe, expect, test } from "bun:test"
-import { InstallationVersion } from "@opencode-ai/core/installation/version"
+import { InstallationChannel, InstallationVersion } from "@opencode-ai/core/installation/version"
 import { LLMRequestPrep } from "@/session/llm/request"
 
 const deveco = LLMRequestPrep.devecoAffinityHeaders
+const development = !["latest", "prod", "beta"].includes(InstallationChannel)
+const creditDebug: Record<string, string> = development
+  ? { "X-DevEco-Credit-Debug": "deveco-code-tui-debug" }
+  : {}
 
 describe("deveco proxy headers", () => {
   test("main agent request carries task, session, client and project headers", () => {
     const headers = deveco({ sessionID: "ses_main", messageID: "msg_abc" }, "prj_abc")
     expect(headers).toEqual({
+      ...creditDebug,
       "x-deveco-project": "prj_abc",
       "x-deveco-session": "ses_main",
       "x-deveco-task": "msg_abc",
       "x-deveco-client": `deveco-code@${InstallationVersion}`,
       "User-Agent": `deveco/${InstallationVersion}`,
     })
+  })
+
+  test("development builds bypass credit admission for built-in model requests", () => {
+    const headers = deveco({ sessionID: "ses_main", messageID: "msg_abc" }, undefined)
+    if (development) expect(headers["X-DevEco-Credit-Debug"]).toBe("deveco-code-tui-debug")
+    else expect(headers).not.toHaveProperty("X-DevEco-Credit-Debug")
   })
 
   test("no longer emits the legacy x-deveco-request header", () => {

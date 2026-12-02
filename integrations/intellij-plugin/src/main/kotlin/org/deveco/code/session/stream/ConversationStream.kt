@@ -40,10 +40,11 @@ internal class ConversationStream(
 
             error != null && !text.isNullOrEmpty() -> {
                 val firstTerminalError = !chatSession.conversation.terminalErrorHandled
+                val errorType = (error["type"] as? JsonPrimitive)?.contentOrNull
                 if (messageId != null && !messageId.startsWith("error-")) {
-                    chatSession.conversation.markAgentError(messageId, text)
+                    chatSession.conversation.markAgentError(messageId, text, errorType)
                 } else {
-                    chatSession.conversation.markLastAgentWithError(text)
+                    chatSession.conversation.markLastAgentWithError(text, errorType = errorType)
                 }
                 // Invalidate any snapshot fetched before the live failure, then
                 // let the turn-dirty refresh reconcile it against durable state.

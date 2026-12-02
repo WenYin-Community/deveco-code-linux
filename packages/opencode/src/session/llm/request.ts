@@ -8,7 +8,7 @@ import type { Agent } from "@/agent/agent"
 import type { Provider } from "@/provider/provider"
 import { ProviderTransform } from "@/provider/transform"
 import { SystemPrompt } from "../system"
-import { InstallationVersion } from "@opencode-ai/core/installation/version"
+import { InstallationChannel, InstallationVersion } from "@opencode-ai/core/installation/version"
 import { Runtime } from "@opencode-ai/core/runtime"
 import { Effect, Record } from "effect"
 import { jsonSchema, tool as aiTool, type ModelMessage, type Tool } from "ai"
@@ -137,6 +137,8 @@ export function devecoAffinityHeaders(
   input: { sessionID: string; parentSessionID?: string; messageID: string },
   projectID: string | undefined,
 ): Record<string, string> {
+  // Debug bypass for the dev cloud only; release channels must never emit it.
+  const development = !["latest", "prod", "beta"].includes(InstallationChannel)
   const source = Runtime.current.analyticsSource
   const pluginVersion = process.env.DEVECO_PLUGIN_VERSION?.trim() ?? "unknown"
   return {
@@ -148,6 +150,7 @@ export function devecoAffinityHeaders(
       source.sourceType === "DevEco-Code-Plugin"
         ? `deveco-code-plugin@${pluginVersion}`
         : `deveco-code@${InstallationVersion}`,
+    ...(development ? { "X-DevEco-Credit-Debug": "deveco-code-tui-debug" } : {}),
     "User-Agent": USER_AGENT,
   }
 }
