@@ -1,12 +1,12 @@
 /** @jsxImportSource @opentui/solid */
 import { Renderable, RGBA, TextAttributes, TextRenderable } from "@opentui/core"
+import { Flock } from "@opencode-ai/core/util/flock"
 import { createDefaultOpenTuiKeymap } from "@opentui/keymap/opentui"
 import { testRender, useRenderer } from "@opentui/solid"
 import { expect, jest, test } from "bun:test"
 import path from "node:path"
 import { onCleanup, onMount } from "solid-js"
 import { AnnouncementBrowser } from "../../src/announcements/browser"
-import { announcementKey } from "../../src/announcements/model"
 import { announcementCachePath, loadAnnouncementCache } from "../../src/announcements/store"
 import { DialogAnnouncements } from "../../src/component/dialog-announcements"
 import { TuiConfigProvider } from "../../src/config"
@@ -21,9 +21,10 @@ import { tmpdir } from "../fixture/fixture"
 import { TestTuiContexts } from "../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
 
-const first = { title: "First title", content: "first body", publishTime: 2 }
+const first = { announcementId: "one", title: "First title", content: "first body", publishTime: 2 }
 const markdownLink = "https://example.invalid/markdown"
 const second = {
+  announcementId: "two",
   title: "Second title",
   content:
     "## Markdown heading\n\n**Formatted Markdown**\n\n" +
@@ -33,6 +34,7 @@ const second = {
 const updated = { ...first, content: "updated body" }
 const htmlLink = "https://example.invalid/html?channel=$preview"
 const third = {
+  announcementId: "three",
   title: "Third title",
   content: "<p><strong>Formatted announcement</strong></p>" + `<ol><li><a href="${htmlLink}">First step</a></li></ol>`,
   publishTime: 4,
@@ -40,6 +42,7 @@ const third = {
 
 async function mount(root: string, width: number) {
   const state = path.join(root, "state")
+  Flock.setGlobal({ state })
   await Bun.write(path.join(state, "kv.json"), JSON.stringify({ language: "en" }))
   const config = createTuiResolvedConfig()
 
@@ -86,9 +89,9 @@ async function mount(root: string, width: number) {
   return {
     ...app,
     read: async () =>
-      (await loadAnnouncementCache(announcementCachePath(state)))
-        .filter((item) => item.read)
-        .map(announcementKey),
+      Object.entries(await loadAnnouncementCache(announcementCachePath(state)))
+        .filter(([, item]) => item.read)
+        .map(([announcementId]) => announcementId),
     async frameWith(text: string, ready = () => true) {
       const end = Date.now() + 2000
       do {
@@ -110,11 +113,14 @@ test.each([70, 120])(
     let failing = false
     let requests = 0
     const request = jest.spyOn(globalThis, "fetch").mockImplementation(
-      Object.assign(async () => {
-        requests++
-        if (failing) return new Response(null, { status: 500 })
-        return Response.json({ code: "200", body: items })
-      }, { preconnect: globalThis.fetch.preconnect }),
+      Object.assign(
+        async () => {
+          requests++
+          if (failing) return new Response(null, { status: 500 })
+          return Response.json({ code: 200, body: items })
+        },
+        { preconnect: globalThis.fetch.preconnect },
+      ),
     )
     let poll: (() => void) | undefined
     const setTimeout = globalThis.setTimeout
@@ -162,7 +168,7 @@ test.each([70, 120])(
       expect(detail).not.toContain("Refresh")
       app.mockInput.pressArrow("left")
       expect(await app.frameWith("1 unread")).toContain("○ First title")
-      expect(await app.read()).toEqual([announcementKey(first)])
+      expect(await app.read()).toEqual([first.announcementId])
 
       await app.mockInput.pressKey("HOME")
       app.mockInput.pressEnter()
@@ -179,13 +185,15 @@ test.each([70, 120])(
       failing = false
       items = [updated, third]
       poll?.()
-      expect(await app.frameWith("first body", () => poll !== undefined && requests === 3)).not.toContain("updated body")
+      expect(await app.frameWith("first body", () => poll !== undefined && requests === 3)).not.toContain(
+        "updated body",
+      )
       app.mockInput.pressArrow("left")
       const back = await app.frameWith("2 unread")
       expect(back).toContain("○ First title")
       expect(back).toContain("● Second title")
       expect(back).toContain("● Third title")
-      expect(await app.read()).toEqual([announcementKey(first)])
+      expect(await app.read()).toEqual([first.announcementId])
       await app.mockInput.pressKey("HOME")
       app.mockInput.pressEnter()
       const formatted = await app.frameWith("1. First step")

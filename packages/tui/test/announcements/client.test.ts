@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, spyOn, test, type Mock } from 
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { fetchAnnouncements } from "../../src/announcements/client"
 
-const first = { title: "one", content: "first", publishTime: 2 }
-const second = { title: "two", content: "second", publishTime: 1 }
+const first = { announcementId: "one", title: "one", content: "first", publishTime: 2 }
+const second = { announcementId: "two", title: "two", content: "second", publishTime: 1 }
 let request: Mock<typeof fetch>
 
 beforeEach(() => {
@@ -16,9 +16,9 @@ afterEach(() => {
 
 describe("announcement client", () => {
   test("uses the official endpoint with the client name and installed version", async () => {
-    request.mockResolvedValueOnce(Response.json({ code: "200", body: first }))
+    request.mockResolvedValueOnce(Response.json({ code: 200, body: [first] }))
     const signal = new AbortController().signal
-    const result = await fetchAnnouncements(signal)
+    const result = await fetchAnnouncements(signal, "zh")
     expect(result).toEqual([{ ...first, read: false }])
     expect(request).toHaveBeenCalledTimes(1)
     const [target, init] = request.mock.calls[0]!
@@ -27,23 +27,28 @@ describe("announcement client", () => {
     expect(url.pathname).toBe("/sse/codeGenie/announcement")
     expect(url.searchParams.get("clientName")).toBe("deveco-code")
     expect(url.searchParams.get("clientVersion")).toBe(InstallationVersion)
-    expect(init).toEqual({ method: "GET", signal })
+    expect(init).toEqual({ method: "GET", signal, headers: { lang: "zh" } })
   })
 
   test("normalizes a batch and accepts an empty batch", async () => {
     request.mockResolvedValueOnce(Response.json({ code: 200, body: [first, second] }))
     request.mockResolvedValueOnce(Response.json({ code: 200, body: [] }))
-    const batch = await fetchAnnouncements(new AbortController().signal)
-    expect(batch).toEqual([{ ...first, read: false }, { ...second, read: false }])
-    expect(await fetchAnnouncements(new AbortController().signal)).toEqual([])
+    const batch = await fetchAnnouncements(new AbortController().signal, "en")
+    expect(batch).toEqual([
+      { ...first, read: false },
+      { ...second, read: false },
+    ])
+    expect(await fetchAnnouncements(new AbortController().signal, "en")).toEqual([])
   })
 
   test("rejects http errors, business failures and invalid json", async () => {
     request.mockResolvedValueOnce(new Response(null, { status: 500 }))
     request.mockResolvedValueOnce(Response.json({ code: 500, body: {} }))
     request.mockResolvedValueOnce(new Response("<html>not json</html>"))
-    await expect(fetchAnnouncements(new AbortController().signal)).rejects.toThrow("500")
-    await expect(fetchAnnouncements(new AbortController().signal)).rejects.toThrow("Invalid announcement response")
-    await expect(fetchAnnouncements(new AbortController().signal)).rejects.toBeInstanceOf(SyntaxError)
+    await expect(fetchAnnouncements(new AbortController().signal, "en")).rejects.toThrow("500")
+    await expect(fetchAnnouncements(new AbortController().signal, "en")).rejects.toThrow(
+      "Invalid announcement response",
+    )
+    await expect(fetchAnnouncements(new AbortController().signal, "en")).rejects.toBeInstanceOf(SyntaxError)
   })
 })
