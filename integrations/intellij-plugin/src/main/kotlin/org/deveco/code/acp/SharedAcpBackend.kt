@@ -7,6 +7,7 @@ import com.agentclientprotocol.model.SessionConfigOption
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.util.concurrency.AppExecutorUtil
 import org.deveco.code.util.devecoStorageRoot
@@ -131,6 +132,15 @@ class SharedAcpBackend : Disposable {
 
     /** sessionId → owning facade; demultiplexes session updates and permission requests. */
     private val routes = ConcurrentHashMap<String, AcpClientService>()
+
+    /** Project that owns [sessionId], or null when the session is not attached. */
+    internal fun projectForSession(sessionId: String): Project? {
+        val facade = routes[sessionId]
+        log.info(
+            "attention session route lookup session=$sessionId routed=${facade != null} routes=${routes.size}",
+        )
+        return facade?.owningProject
+    }
 
     // One HTTP sidecar → one lock for backend mutations across projects;
     // AcpClientService.backendMutationLock delegates here.

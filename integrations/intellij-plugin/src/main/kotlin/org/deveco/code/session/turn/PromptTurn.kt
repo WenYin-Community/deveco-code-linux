@@ -223,10 +223,17 @@ internal class PromptTurn(
         }
         activeCompletion = onDone
         timeoutCompletion = timeoutCompletionHandler(turnId) { result -> onDone(result) }
+        // A /compact turn is maintenance: it must not raise a desktop notification.
+        val notifyOutcome = !context.sessionCommands.isCompactCommand(input.prompt.text)
         if (input.prompt.contextParts.isEmpty()) {
             promptDispatched.set(true)
             try {
-                service.prompt(sessionId(), input.prompt.text) { result -> onDone(result) }
+                service.prompt(
+                    sessionId(),
+                    input.prompt.text,
+                    onDone = { result -> onDone(result) },
+                    notifyOutcome = notifyOutcome,
+                )
             } catch (error: Exception) {
                 onDone(promptActivityResult(error = error, stopReason = null))
             }
@@ -253,7 +260,7 @@ internal class PromptTurn(
                     )
                     return@runPooled
                 }
-                dispatchPrepared(turnId, blocks, promptDispatched) { result -> onDone(result) }
+                dispatchPrepared(turnId, blocks, promptDispatched, notifyOutcome) { result -> onDone(result) }
             } catch (error: Exception) {
                 if (!promptDispatched.get()) discardPrepared()
                 onDone(promptActivityResult(error = error, stopReason = null))
@@ -265,6 +272,7 @@ internal class PromptTurn(
         turnId: String,
         blocks: List<ContentBlock>,
         promptDispatched: AtomicBoolean,
+        notifyOutcome: Boolean,
         onDone: (ActivityResult) -> Unit,
     ) {
         if (!conversation.isCurrentTurn(turnId) || conversation.stopRequested) {
@@ -272,7 +280,7 @@ internal class PromptTurn(
             return
         }
         promptDispatched.set(true)
-        service.prompt(sessionId(), blocks, onDone)
+        service.prompt(sessionId(), blocks, onDone = onDone, notifyOutcome = notifyOutcome)
     }
 
     private fun completeTurn(

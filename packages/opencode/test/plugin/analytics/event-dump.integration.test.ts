@@ -307,6 +307,7 @@ function aiSessionEvent(overrides: Partial<AiSessionEvent> = {}): AiSessionEvent
   return {
     sourceType: "DevEco-Code-Cli",
     sourceVersion: "1.2.3",
+    pluginVersion: "1.2.3",
     os_arch: "arm64",
     os_name: process.platform,
     os_version: "os-version",
@@ -349,6 +350,7 @@ function magpieEvent(overrides: Partial<AnalyticsEvent> = {}): AnalyticsEvent {
     pathRedactionMode: "hmac-sha256-installation",
     sourceType: "DevEco-Code-Plugin",
     sourceVersion: "6.0.1.100",
+    pluginVersion: "6.0.1.100",
     os_arch: "arm64",
     os_name: process.platform,
     os_version: "os-version",
