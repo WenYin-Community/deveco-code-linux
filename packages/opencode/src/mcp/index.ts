@@ -1153,6 +1153,10 @@ export const layer = Layer.effect(
     //   authenticate, whose own direct connect is the one that gets stored)
     //   and the oauthState startAuth wrote for a flow that never needed one
     //   is cleared.
+    // - Both cleanup paths also stop the idle callback listener the flow's
+    //   startAuth bound: the flow holds no lease and registers no pending,
+    //   so this terminal is the last one that can close it (the
+    //   finishAuth/removeAuth hygiene, see McpOAuthCallback.stopIfIdle).
     // Both report authorizationUrl "" — the plugin treats that as "no new
     // authorization needed"; a cancelled flow's result is already silent on
     // its side.
@@ -1190,6 +1194,12 @@ export const layer = Layer.effect(
       yield* Effect.tryPromise(() => client?.close() ?? Promise.resolve()).pipe(Effect.ignore)
       yield* auth.clearOAuthState(mcpName)
       if (cancelled) pendingOAuthTransports.delete(authKey)
+      // No lease held, no pending registered: this terminal is the one that
+      // closes the listener the flow's startAuth bound — a direct-connect
+      // start leaves it idle on its port forever otherwise, and a cancel
+      // whose removeAuth landed before the bind never saw it (same hygiene
+      // as the finishAuth/removeAuth terminals).
+      McpOAuthCallback.stopIfIdle()
       return { authorizationUrl: "", oauthState: "" }
     })
 

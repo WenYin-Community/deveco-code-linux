@@ -313,6 +313,9 @@ mcpTest.instance(
             Effect.provide(McpAuth.defaultLayer),
           )
           expect(state).toBeUndefined()
+          // No listener lingers either: the terminal leaves the callback
+          // server down once no other flow needs it.
+          expect(McpOAuthCallback.isRunning()).toBe(false)
         }),
       )
       return outcome
@@ -352,6 +355,11 @@ mcpTest.instance(
             Effect.provide(McpAuth.defaultLayer),
           )
           expect(state).toBeUndefined()
+          // The listener this start bound (no lease held it, no pending
+          // registered) is closed at the terminal like the finishAuth and
+          // removeAuth hygiene — asserted directly so removing the
+          // stopIfIdle fails the test, not just the client close.
+          expect(McpOAuthCallback.isRunning()).toBe(false)
         }),
       )
       return outcome
@@ -431,6 +439,9 @@ mcpTest.instance(
           // only the no-pending message is the residue signature).
           const finished = yield* mcp.finishAuth("manual-race-server", "code")
           expect("error" in finished ? String(finished.error) : "").not.toContain("No pending OAuth flow")
+          // The listener the old flow's terminal released and the restart
+          // rebound is down again once the restarted flow settles.
+          expect(McpOAuthCallback.isRunning()).toBe(false)
         }),
       )
       return outcome
