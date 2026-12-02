@@ -7,10 +7,10 @@ export type SideChatMetadata = {
 export const SideChat = {
   fromMetadata(metadata?: Record<string, unknown>): SideChatMetadata | undefined {
     const sideChat = metadata?.sideChat
-    if (typeof sideChat !== "object" || sideChat === null || Array.isArray(sideChat)) return
+    if (typeof sideChat !== "object" || sideChat === null || Array.isArray(sideChat)) return undefined
     const inheritedMessages = "inheritedMessages" in sideChat ? sideChat.inheritedMessages : undefined
     if (typeof inheritedMessages !== "number" || !Number.isSafeInteger(inheritedMessages) || inheritedMessages < 0) {
-      return
+      return undefined
     }
     return {
       inheritedMessages,
