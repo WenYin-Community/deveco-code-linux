@@ -259,12 +259,6 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         postEmpty(path, "message unrevert")
     }
 
-    fun setSessionTitle(sessionId: String, title: String, directory: String) {
-        val body = buildJsonObject { put("title", title) }
-        val path = "session/${encode(sessionId)}?directory=${encQuery(directory)}"
-        sendJson(path, "PATCH", body, "session title")
-    }
-
     /** True while the session has a revert pending cleanup by the next prompt. */
     fun sessionHasRevert(sessionId: String, directory: String): Boolean {
         val path = "session/${encode(sessionId)}?directory=${encQuery(directory)}"

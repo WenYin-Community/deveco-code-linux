@@ -724,7 +724,7 @@ internal class SessionController(
                     ?: prompt.text.lineSequence().firstOrNull { it.isNotBlank() }?.take(36)
                     ?: MyMessageBundle.message("session.action.fork.current")
                 val title = MyMessageBundle.message("session.action.fork.title", sourceTitle)
-                runCatching { service.setSessionTitle(forked, title) }
+                runCatching { service.renameSession(forked, title) }
                     .onFailure { log.warn("Failed to set forked session title for $forked", it) }
                 SessionStorage.setCustomTitle(project, forked, title)
                 project.runInEdt {

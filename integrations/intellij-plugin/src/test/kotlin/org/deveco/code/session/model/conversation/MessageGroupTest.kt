@@ -87,6 +87,7 @@ internal class MessageGroupTest {
         val status = footerAnchors(groups).terminalStatusByAnchorId.getValue("a1")
         assertEquals("partial answer", groups.single().parent.text)
         assertEquals("积分不足，请领取后重试", status.creditMessage)
+    }
 
     private fun footerAnchors(groups: List<MessageGroup>) = turnFooterAnchors(groups) { origins[it.id] }
 

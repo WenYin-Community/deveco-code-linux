@@ -14,22 +14,22 @@ class SessionControllerAiBenefitsTest {
 
     @Test
     fun defaultsToOfficialBenefitsPage() {
-        assertEquals(official, SessionController.resolveAiBenefitsUrl(null))
-        assertEquals(official, SessionController.resolveAiBenefitsUrl(""))
-        assertEquals(official, SessionController.resolveAiBenefitsUrl("   "))
+        assertEquals(official, resolveAiBenefitsUrl(null))
+        assertEquals(official, resolveAiBenefitsUrl(""))
+        assertEquals(official, resolveAiBenefitsUrl("   "))
     }
 
     @Test
     fun validOverrideWins() {
-        assertEquals("https://intranet.example/benefits", SessionController.resolveAiBenefitsUrl("https://intranet.example/benefits"))
-        assertEquals("http://127.0.0.1:18080/benefits", SessionController.resolveAiBenefitsUrl("http://127.0.0.1:18080/benefits"))
-        assertEquals("https://intranet.example/benefits", SessionController.resolveAiBenefitsUrl("  https://intranet.example/benefits  "))
+        assertEquals("https://intranet.example/benefits", resolveAiBenefitsUrl("https://intranet.example/benefits"))
+        assertEquals("http://127.0.0.1:18080/benefits", resolveAiBenefitsUrl("http://127.0.0.1:18080/benefits"))
+        assertEquals("https://intranet.example/benefits", resolveAiBenefitsUrl("  https://intranet.example/benefits  "))
     }
 
     @Test
     fun invalidOverrideFallsBackToOfficialPage() {
-        assertEquals(official, SessionController.resolveAiBenefitsUrl("ftp://example/benefits"))
-        assertEquals(official, SessionController.resolveAiBenefitsUrl("not a url"))
-        assertEquals(official, SessionController.resolveAiBenefitsUrl("javascript:alert(1)"))
+        assertEquals(official, resolveAiBenefitsUrl("ftp://example/benefits"))
+        assertEquals(official, resolveAiBenefitsUrl("not a url"))
+        assertEquals(official, resolveAiBenefitsUrl("javascript:alert(1)"))
     }
 }

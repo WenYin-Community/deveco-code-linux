@@ -660,10 +660,6 @@ class AcpClientService(val project: Project) : Disposable {
         return forked.id to forked.inheritedMessages
     }
 
-    internal fun setSessionTitle(sessionId: String, title: String) {
-        requireHttpApi().setSessionTitle(sessionId, title, workingDirectory())
-    }
-
     internal fun sessionHasRevert(sessionId: String): Boolean =
         shared.httpApi()?.sessionHasRevert(sessionId, workingDirectory()) == true
 
