@@ -63,8 +63,6 @@ import org.deveco.code.session.model.conversation.MessageGroup
 import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.TurnFooterAnchors
 import org.deveco.code.session.model.conversation.groupMessages
-import org.deveco.code.session.model.conversation.isToolChildEmpty
-import org.deveco.code.session.model.conversation.isToolItemEmpty
 import org.deveco.code.session.model.conversation.isTodoTool
 import org.deveco.code.session.model.conversation.kind
 import org.deveco.code.session.model.conversation.rawInput
@@ -81,7 +79,6 @@ import org.deveco.code.session.ui.messages.ElicitationDialog
 import org.deveco.code.session.ui.messages.SubagentsGroup
 import org.deveco.code.session.ui.messages.SubagentState
 import org.deveco.code.session.ui.messages.TurnFooter
-import org.deveco.code.session.ui.messages.toolItemRendersNothing
 import org.deveco.code.session.model.SessionViewState
 import org.deveco.code.session.model.SessionViewportState
 import org.jetbrains.jewel.bridge.toComposeColor
@@ -98,11 +95,6 @@ private val WIDE_WIDTH_THRESHOLD = 924.dp
  */
 internal fun clampPanelWidth(requested: Dp, maximum: Dp): Dp =
     requested.coerceIn(minOf(PANEL_MIN_WIDTH, maximum), maximum)
-
-private fun ConversationItem.rendersNoToolContent(children: List<ConversationItem>): Boolean {
-    val tool = this as? ToolItem ?: return false
-    return toolItemRendersNothing(tool, children.mapNotNull { it as? ToolItem })
-}
 
 @Composable
 internal fun SessionScreen(
@@ -179,29 +171,10 @@ private fun SessionContent(
                         parent.interrupted ||
                         parent.errorText != null
                 }
-                // Filter out TOOL parent items that have no meaningful content
-                .filter { group ->
-                    val parent = group.parent
-                    parent !is ToolItem || !isToolItemEmpty(parent)
-                }
                 // Todo calls live in the dock; drop the whole group so no empty slot remains.
                 .filter { group ->
                     val parent = group.parent
                     parent !is ToolItem || !isTodoDockSource(parent)
-                }
-                // Filter children to remove empty TOOL items within each group.
-                // THINK children are the subagent rows of a merged parallel-tasks
-                // group: they carry no file path, so the emptiness probe would
-                // drop every sibling and leave the block with a single member.
-                .map { group ->
-                    if (group.children.isEmpty()) group
-                    else group.copy(
-                        children = group.children.filter { child ->
-                            child !is ToolItem ||
-                                child.kind() == ToolKind.THINK ||
-                                !isToolChildEmpty(child)
-                        },
-                    )
                 }
         }
     }
@@ -789,27 +762,18 @@ private fun MessageList(
             } else {
                 group.children.filter { it !in mergedChildren }
             }
-            // A parent can end up with nothing to render (e.g. a read whose path never
-            // arrived, or a blank AGENT segment): its group slot must not reserve
-            // vertical spacing (a blank band), and its children must render on their
-            // own instead of being swallowed behind an invisible parent.
-            val parentRendersNothing = remember(group, anchors) {
-                when (val parent = group.parent) {
-                    is ToolItem -> parent.rendersNoToolContent(mergedChildren)
-                    is ConversationItem.Assistant.Text -> parent.text.isBlank()
-                    else -> false
+            // Every non-TODO tool owns a visible row. Only a blank AGENT segment may
+            // disappear, and its children are promoted so they cannot be swallowed.
+            val parentRendersNothing by remember(group) {
+                derivedStateOf {
+                    val parent = group.parent
+                    parent is ConversationItem.Assistant.Text && parent.text.isBlank()
                 }
             }
-            // Children of an invisible parent render as standalone rows; children that
-            // render nothing themselves are dropped so they leave no gap.
-            val promotedChildren = if (parentRendersNothing) {
-                remember(group) {
-                    group.children.filter {
-                        it !is ToolItem || !it.rendersNoToolContent(emptyList())
-                    }
+            val promotedChildren by remember(group) {
+                derivedStateOf {
+                    if (parentRendersNothing) group.children else emptyList()
                 }
-            } else {
-                emptyList()
             }
             val groupRendersNothing = parentRendersNothing && promotedChildren.isEmpty()
 

@@ -13,6 +13,7 @@ import org.deveco.code.acp.DevEcoHttpApi
 import org.deveco.code.session.model.conversation.ConversationInput
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.ToolItem
+import org.deveco.code.session.model.conversation.isTodoTool
 import org.deveco.code.session.model.conversation.locations
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.rawOutput
@@ -458,6 +459,7 @@ internal fun planSessionSnapshot(
         localOrigins = previousOrigins,
     )
     val canonical = projection.items
+    val canonicalIds = canonical.mapTo(mutableSetOf()) { it.id }
     val canonicalErrorSources = canonicalErrorSources(canonical, projection.origins)
     // A local row whose durable source is already projected must not be kept
     // as an extra: it would render the same prompt twice under two ids.
@@ -469,6 +471,7 @@ internal fun planSessionSnapshot(
             val source = previousOrigins[user.id]
             source == null || source !in serverInternalUserIds
         } +
+        previousItems.filterIsInstance<ToolItem>().filter { it.id !in canonicalIds && !isTodoTool(it) } +
         snapshotLocalSystemRows(previousItems) +
         snapshotLocalTerminalErrors(previousItems).filterNot { error ->
             val errorIndex = previousItems.indexOfFirst { it.id == error.id }

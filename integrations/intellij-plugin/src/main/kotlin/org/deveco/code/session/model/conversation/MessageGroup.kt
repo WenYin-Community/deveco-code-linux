@@ -1,6 +1,5 @@
 package org.deveco.code.session.model.conversation
 
-import com.agentclientprotocol.model.ToolCallStatus
 import com.agentclientprotocol.model.ToolKind
 import org.deveco.code.acp.AcpToolInputParser
 import org.deveco.code.session.ui.messages.FileTreeParser
@@ -270,24 +269,6 @@ internal fun collectTurnAgentText(messages: List<ConversationItem>, item: Conver
 
 private fun ConversationItem.textOutput(): ConversationItem.Assistant.Text? = this as? ConversationItem.Assistant.Text
 
-internal fun isToolItemEmpty(item: ConversationItem): Boolean {
-    val tool = item.toolCall() ?: return false
-    if (tool.kind() == com.agentclientprotocol.model.ToolKind.THINK &&
-        AcpToolInputParser.backgroundJobId(tool.rawOutput()) != null
-    ) {
-        return false
-    }
-    if (tool.status() == ToolCallStatus.PENDING || tool.status() == ToolCallStatus.IN_PROGRESS) {
-        return false
-    }
-    if (item.text.isNotBlank()) return false
-    if (tool.kind() == com.agentclientprotocol.model.ToolKind.SEARCH) {
-        val paths = FileTreeParser.parseFilePaths(item.text)
-        if (paths.isNotEmpty()) return false
-    }
-    return true
-}
-
 internal data class TurnFooterAnchors(
     val agentByAnchorId: Map<String, String>,
     val terminalStatusByAnchorId: Map<String, TurnTerminalStatus>,
@@ -307,14 +288,9 @@ internal fun turnFooterAnchors(
 
     fun isVisible(group: MessageGroup): Boolean = when (val parent = group.parent) {
         is ConversationItem.Assistant.Text -> parent.text.isNotBlank()
-
-        is ConversationItem.Assistant.ToolItem ->
-            !isToolItemEmpty(parent) || group.children.any { !isToolChildEmpty(it) }
-
+        is ConversationItem.Assistant.ToolItem -> !isTodoTool(parent)
         is ConversationItem.User -> !parent.internalOnly
-
         is ConversationItem.System -> !parent.internalOnly
-
         is ConversationItem.Assistant.Thought -> true
     }
 

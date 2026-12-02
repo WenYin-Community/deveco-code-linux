@@ -19,12 +19,32 @@ import org.deveco.code.session.model.conversation.rawOutput
 import org.deveco.code.session.model.conversation.status
 import org.deveco.code.session.model.prompt.Prompt
 import org.deveco.code.session.model.prompt.PromptPart
+import org.deveco.code.session.ui.messages.tool.ToolItemTestFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 internal class SessionSnapshotTest {
+
+    @Test
+    fun `snapshot preserves a local tool missing from durable messages`() {
+        val tool = ToolItemTestFactory.create(
+            id = "tool-local-missing",
+            kind = ToolKind.THINK,
+            status = ToolCallStatus.COMPLETED,
+        )
+        val snapshot = listOf(
+            user("u1", 10),
+            assistant("a1", "u1", 20, 30, parts = listOf(text("p1", "a1", "reply"))),
+        )
+
+        val plan = planSessionSnapshot(snapshot = snapshot, previousItems = listOf(tool))
+
+        assertEquals(1, plan.merged.count { it is ConversationItem.User })
+        assertEquals(1, plan.merged.count { it is ConversationItem.Assistant.Text })
+        assertEquals(listOf(tool.id), plan.merged.filterIsInstance<ToolItem>().map { it.id })
+    }
 
     @Test
     fun `aborted assistant without parts still renders an interrupted turn`() {

@@ -368,6 +368,30 @@ internal class MessageGroupTest {
     }
 
     @Test
+    fun `empty non-todo tool is still a visible turn anchor`() {
+        val emptyTool = ConversationItem.tool(
+            ToolItemTestFactory.create(
+                id = "empty-tool",
+                kind = ToolKind.OTHER,
+                text = "",
+            ),
+        ).also { recordOrigin(it, "m1") }
+        val groups = groupMessages(
+            listOf(
+                agent("a1", errorText = "model failed", completedAt = 30, sourceMessageId = "m1"),
+                emptyTool,
+            ),
+        )
+
+        val anchors = footerAnchors(groups)
+        val status = anchors.terminalStatusByAnchorId.getValue("tool-empty-tool")
+
+        assertEquals("failed", status.status)
+        assertEquals("model failed", status.errorText)
+        assertEquals(30L, status.timestamp)
+    }
+
+    @Test
     fun `thinking-only stop keeps terminal status after thinking`() {
         val groups = groupMessages(
             listOf(
