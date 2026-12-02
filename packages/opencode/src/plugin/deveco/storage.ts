@@ -44,7 +44,10 @@ export async function writeAuthToDisk(key: string, info: Record<string, unknown>
       }
     }
     if (info === null) {
-      delete data[key]
+      // Rebuild without the key instead of `delete data[key]`: a dynamic-key
+      // delete trips the static analyzer and the copy is tiny (auth.json holds
+      // a handful of providers).
+      data = Object.fromEntries(Object.entries(data).filter(([name]) => name !== key))
     } else {
       // Shallow merge to preserve fields (e.g. isRealName) not included by every caller
       const existing = data[key]

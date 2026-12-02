@@ -340,7 +340,7 @@ export const layer = Layer.effect(
         }),
       )
       if (!saved) return
-      // Third-party providers never touch the Huawei credit gateway, so their
+      // Third-party providers never touch the DevEco credit gateway, so their
       // titles must not be reported as if they belonged to a credit session.
       if (input.providerID !== "deveco") return
       // Memory forks (extraction / skill-review / dream) are background agents,

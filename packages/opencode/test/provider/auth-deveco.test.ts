@@ -28,7 +28,7 @@ const it = testEffect(
                 methods: [
                   {
                     type: "oauth" as const,
-                    label: "Test HUAWEI ID",
+                    label: "Test developer account",
                     authorize: () =>
                       Promise.resolve({
                         url: "",

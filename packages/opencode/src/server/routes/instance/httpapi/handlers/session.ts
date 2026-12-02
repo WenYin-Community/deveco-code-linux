@@ -201,7 +201,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       const title = ctx.payload.title
       if (title !== undefined) {
         yield* session.setTitle({ sessionID: ctx.params.sessionID, title })
-        // Third-party providers never touch the Huawei credit gateway, so their
+        // Third-party providers never touch the DevEco credit gateway, so their
         // titles must not be reported as if they belonged to a credit session.
         // Memory forks rename their child right after session.fork; that PATCH is
         // internal bookkeeping (the child copies the parent's deveco transcript,

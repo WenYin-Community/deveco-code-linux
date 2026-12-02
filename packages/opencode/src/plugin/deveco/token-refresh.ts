@@ -35,15 +35,7 @@ async function doRefreshToken(expectedAccess: string): Promise<string | null> {
     }, expectedAccess)
   } catch (error) {
     const stored = loadDevecoAuthEntry()
-    if (
-      jwt &&
-      (await tokenStorage.loadToken()) === jwt &&
-      stored?.type === "oauth" &&
-      typeof stored.access === "string" &&
-      stored.access !== expectedAccess &&
-      typeof stored.expires === "number" &&
-      stored.expires > Date.now()
-    ) {
+    if (jwt && (await tokenStorage.loadToken()) === jwt && concurrentRefreshWon(stored, expectedAccess)) {
       logInfo("ensureValidToken: reused token written by a concurrent refresh", { service: "deveco" })
       return stored.access
     }
@@ -59,6 +51,40 @@ async function doRefreshToken(expectedAccess: string): Promise<string | null> {
   return newTokens.accessToken
 }
 
+/** Another caller already persisted a different, unexpired access token for this account. */
+function concurrentRefreshWon(
+  stored: Record<string, unknown> | undefined,
+  expectedAccess: string,
+): stored is Record<string, unknown> & { access: string } {
+  return (
+    stored?.type === "oauth" &&
+    typeof stored.access === "string" &&
+    stored.access !== expectedAccess &&
+    typeof stored.expires === "number" &&
+    stored.expires > Date.now()
+  )
+}
+
+type StoredAuth = Record<string, unknown> & { access: string }
+
+/** Read the on-disk deveco OAuth entry; undefined when there is no usable login. */
+function loadOAuthEntry(): StoredAuth | undefined {
+  if (!fs.existsSync(authFilePath())) return undefined
+  const raw = JSON.parse(fs.readFileSync(authFilePath(), "utf-8")) as Record<string, unknown>
+  const data = LocalCrypto.decryptAuthData(raw) as Record<string, unknown>
+  const deveco = data.deveco as Record<string, unknown> | undefined
+  if (!deveco || deveco.type !== "oauth" || typeof deveco.access !== "string") return undefined
+  return deveco as StoredAuth
+}
+
+/** Host-managed credentials never refresh here; the IDE owns them and only validates on demand. */
+async function hostManagedToken(deveco: StoredAuth, options?: { expectedAccess: string }): Promise<string | null | undefined> {
+  if (!HostCredentials.configured(deveco)) return undefined
+  if (!options) return (await HostCredentials.valid()) ?? null
+  const jwt = typeof deveco.jwt === "string" ? deveco.jwt : ""
+  return (await HostCredentials.valid({ jwt, expectedAccess: options.expectedAccess })) ?? null
+}
+
 /**
  * Ensure the deveco access token is valid. If expired, refresh it and persist to disk.
  * Returns a valid access token string, or null if no auth is available or refresh fails.
@@ -68,17 +94,10 @@ async function doRefreshToken(expectedAccess: string): Promise<string | null> {
  */
 export async function ensureValidToken(options?: { expectedAccess: string }): Promise<string | null> {
   try {
-    if (!fs.existsSync(authFilePath())) return null
-    const raw = JSON.parse(fs.readFileSync(authFilePath(), "utf-8")) as Record<string, unknown>
-    const data = LocalCrypto.decryptAuthData(raw) as Record<string, unknown>
-    const deveco = data.deveco as Record<string, unknown> | undefined
-    if (!deveco || deveco.type !== "oauth" || typeof deveco.access !== "string") return null
-    if (HostCredentials.configured(deveco)) {
-      if (options) {
-        return (await HostCredentials.valid({ jwt: typeof deveco.jwt === "string" ? deveco.jwt : "", expectedAccess: options.expectedAccess })) ?? null
-      }
-      return (await HostCredentials.valid()) ?? null
-    }
+    const deveco = loadOAuthEntry()
+    if (!deveco) return null
+    const hosted = await hostManagedToken(deveco, options)
+    if (hosted !== undefined) return hosted
 
     if (refreshAccess !== deveco.access) {
       refreshAccess = deveco.access

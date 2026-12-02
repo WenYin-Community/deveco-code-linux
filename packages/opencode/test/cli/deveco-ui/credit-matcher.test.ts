@@ -21,7 +21,7 @@ describe("isCreditExhaustedError — 云侧契约标记匹配", () => {
     for (const message of [
       "积分已耗尽，请充值后继续使用",
       "429 Too Many Requests",
-      "HUAWEI real-name verification required",
+      "real-name verification required",
       "Payment Required",
       "",
     ]) {

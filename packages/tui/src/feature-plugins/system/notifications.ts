@@ -21,16 +21,19 @@ function notify(api: TuiPluginApi, sessionID: string | undefined, message: strin
 function sessionErrorMessage(error: SessionError) {
   if (error?.name === "MessageAbortedError") return "Session aborted"
   const data = error?.data
-  if (data && typeof data === "object" && "message" in data) {
-    if (data.message === "SSE read timed out") return "Model stopped responding"
-    // Credit exhaustion still raises an OS notification (this channel only
-    // fires when the terminal is unfocused — it is the background attention
-    // path, not a popup); the conversation inline card remains the single
-    // in-app surface. Match the structured gateway type, not the raw text:
-    // third-party quota errors can mention credits without being one.
-    if (getDevEcoExtensions().creditErrorMessage?.(error ?? {})) return "Credits exhausted"
-  }
+  if (!isRecordWithMessage(data)) return "Session error"
+  if (data.message === "SSE read timed out") return "Model stopped responding"
+  // Credit exhaustion still raises an OS notification (this channel only
+  // fires when the terminal is unfocused — it is the background attention
+  // path, not a popup); the conversation inline card remains the single
+  // in-app entry point. Match the structured gateway type, not the raw text:
+  // third-party quota errors can mention credits without being one.
+  if (getDevEcoExtensions().creditErrorMessage?.(error ?? {})) return "Credits exhausted"
   return "Session error"
+}
+
+function isRecordWithMessage(value: unknown): value is { message: unknown } {
+  return typeof value === "object" && value !== null && "message" in value
 }
 
 const tui: TuiPlugin = async (api) => {

@@ -1446,7 +1446,7 @@ it.instance(
       )
       expect(title).toBe("打招呼")
       // The `test` provider is a third-party provider: its generated title is
-      // saved locally but never reported to the Huawei credit gateway.
+      // saved locally but never reported to the DevEco credit gateway.
       expect(reportSessionTitleCalls.filter(([sessionID]) => sessionID === chat.id)).toHaveLength(0)
     }),
   10_000,

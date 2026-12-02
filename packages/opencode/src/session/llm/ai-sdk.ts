@@ -297,12 +297,8 @@ export function toLLMEvents(
       return Effect.suspend(() => {
         const error = creditStreamError(event.error)
         if (error) return Effect.fail(error)
-        if (state.creditError && typeof event.error === "string") {
-          const raw = creditStreamError(state.creditError)
-          if (raw && typeof raw.error === "object" && (raw.error as { message?: unknown }).message === event.error) {
-            return Effect.fail(raw)
-          }
-        }
+        const deferred = deferredCreditError(state, event.error)
+        if (deferred) return Effect.fail(deferred)
         return Effect.fail(event.error)
       })
 
@@ -327,6 +323,14 @@ export function toLLMEvents(
       return Effect.succeed([])
     }
   }
+}
+
+/** Some gateways report the structured credit error in a raw chunk and then fail the stream with its bare message. */
+function deferredCreditError(state: ReturnType<typeof adapterState>, message: unknown) {
+  if (!state.creditError || typeof message !== "string") return undefined
+  const raw = creditStreamError(state.creditError)
+  const matched = raw?.error && typeof raw.error === "object" && (raw.error as { message?: unknown }).message === message
+  return matched ? raw : undefined
 }
 
 export * as LLMAISDK from "./ai-sdk"

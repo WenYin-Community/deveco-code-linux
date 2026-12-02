@@ -368,55 +368,22 @@ function creditAmount(value: unknown, allowNegative = false) {
 /** Map POST /codeGenie/credit/query onto the existing quota UI contract. */
 export function parseCredits(statusCode: number, body: unknown): Credits {
   if (statusCode === 404 || statusCode === 501) return { status: "not_deployed" }
-  const parsed = body as {
-    code?: unknown
-    message?: unknown
-    errorCode?: unknown
-    data?: {
-      availableCredit?: unknown
-      totalUsedCredit?: unknown
-      totalGrantedCredit?: unknown
-      asOf?: unknown
-      /** Legacy lowercase spelling; the live contract sends `asOf`. */
-      asof?: unknown
-    } | null
-  }
+  const parsed = creditBody(body)
   // The credit route is not reachable from this environment: the gateway
   // rejects the call at its own edge with HTTP 401 + code 124002 instead of
   // routing it (the legacy quota route answers errorCode 4016 for the same
   // token). Treat that exactly like an unbuilt route so the usage panel keeps
   // showing the token quota instead of an empty credit area.
   if (statusCode === 401 && parsed?.code === 124002) return { status: "not_deployed" }
-  // Gateway auth failures ride their own HTTP status (usually 401) with the
-  // gateway errorCode body, so the body must be read before the HTTP fallback —
-  // otherwise the login prompt is lost behind a blank "unavailable".
-  const errorCode = parsed?.errorCode
-  if (parsed?.code === 401 || errorCode === 4016 || errorCode === 5002) return { status: "unauthenticated" }
-  if (statusCode !== 200) {
-    // A gateway error page or a non-JSON body lands here; keep a JSON message
-    // when there is one (the contract says HTTP is "usually" 200, not always).
-    return typeof parsed?.message === "string" && parsed.message.trim()
-      ? { status: "unavailable", message: parsed.message }
-      : { status: "unavailable" }
-  }
-  // CreditDisabled: the entitlement switch is off. HTTP is still 200 and this
-  // is a business state, not a transport failure, so it must never be retried
-  // or shown as an error — the caller falls back to the legacy token quota.
-  if (parsed?.code === 409) return { status: "disabled" }
-  if (parsed?.code !== 200 || parsed.message !== "success") {
-    // 403 (not provisioned / blacklisted / out of balance) and 503 (service
-    // down) carry an actionable cloud message the user must see.
-    return typeof parsed?.message === "string" && parsed.message.trim()
-      ? { status: "unavailable", message: parsed.message }
-      : { status: "unavailable" }
-  }
-  const balance = creditAmount(parsed.data?.availableCredit, true)
+  const settled = settleCredits(statusCode, parsed)
+  if (settled) return settled
+  const balance = creditAmount(parsed?.data?.availableCredit, true)
   if (balance === undefined) return { status: "unavailable" }
-  const used = creditAmount(parsed.data?.totalUsedCredit)
-  const total = creditAmount(parsed.data?.totalGrantedCredit)
+  const used = creditAmount(parsed?.data?.totalUsedCredit)
+  const total = creditAmount(parsed?.data?.totalGrantedCredit)
   // The cloud contract spells it `asOf`; keep accepting the old lowercase key
   // so a mixed-version gateway does not silently drop the timestamp.
-  const asOf = typeof parsed.data?.asOf === "string" ? parsed.data.asOf : parsed.data?.asof
+  const asOf = typeof parsed?.data?.asOf === "string" ? parsed.data.asOf : parsed?.data?.asof
   return {
     status: "ok",
     balance,
@@ -427,6 +394,49 @@ export function parseCredits(statusCode: number, body: unknown): Credits {
   }
 }
 
+type CreditBody = {
+  code?: unknown
+  message?: unknown
+  errorCode?: unknown
+  data?: {
+    availableCredit?: unknown
+    totalUsedCredit?: unknown
+    totalGrantedCredit?: unknown
+    asOf?: unknown
+    /** Legacy lowercase spelling; the live contract sends `asOf`. */
+    asof?: unknown
+  } | null
+}
+
+function creditBody(body: unknown): CreditBody | undefined {
+  return body && typeof body === "object" ? (body as CreditBody) : undefined
+}
+
+function unavailableWith(message: unknown): Credits {
+  return typeof message === "string" && message.trim() ? { status: "unavailable", message } : { status: "unavailable" }
+}
+
+/** Non-200 transports, gateway auth failures and business failures that never reach the balance. */
+function settleCredits(statusCode: number, parsed: CreditBody | undefined): Credits | undefined {
+  // Gateway auth failures ride their own HTTP status (usually 401) with the
+  // gateway errorCode body, so the body must be read before the HTTP fallback —
+  // otherwise the login prompt is lost behind a blank "unavailable".
+  const errorCode = parsed?.errorCode
+  if (parsed?.code === 401 || errorCode === 4016 || errorCode === 5002) return { status: "unauthenticated" }
+  if (statusCode !== 200) {
+    // A gateway error page or a non-JSON body lands here; keep a JSON message
+    // when there is one (the contract says HTTP is "usually" 200, not always).
+    return unavailableWith(parsed?.message)
+  }
+  // CreditDisabled: the entitlement switch is off. HTTP is still 200 and this
+  // is a business state, not a transport failure, so it must never be retried
+  // or shown as an error — the caller falls back to the legacy token quota.
+  if (parsed?.code === 409) return { status: "disabled" }
+  // 403 (not provisioned / blacklisted / out of balance) and 503 (service
+  // down) carry an actionable cloud message the user must see.
+  if (parsed?.code !== 200 || parsed?.message !== "success") return unavailableWith(parsed?.message)
+  return undefined
+}
 // Only settled results are cached — a fresh balance for the TTL window, and
 // not_deployed (an old cloud) / disabled (the entitlement switch is off)
 // equally, because both only change when the cloud side flips. "unauthenticated"

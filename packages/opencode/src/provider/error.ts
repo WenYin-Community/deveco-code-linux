@@ -99,6 +99,27 @@ export type ParsedStreamError =
       responseBody: string
     }
 
+type StreamErrorBody = { error?: { type?: unknown; code?: unknown; message?: unknown } }
+
+const CREDIT_STREAM_ERRORS: Record<string, { message: string; isRetryable: boolean }> = {
+  CreditInsufficient: { message: "Credits exhausted", isRetryable: false },
+  CreditAccountNotFound: { message: "AI credits are unavailable", isRetryable: false },
+  CreditAccountUnavailable: { message: "AI credits are unavailable", isRetryable: false },
+  CreditServiceUnavailable: { message: "AI credit service is unavailable", isRetryable: true },
+}
+
+function creditStreamError(body: StreamErrorBody): ParsedStreamError | undefined {
+  const type = body.error?.type
+  const preset = typeof type === "string" ? CREDIT_STREAM_ERRORS[type] : undefined
+  if (!preset) return undefined
+  return {
+    type: "api_error",
+    message: typeof body.error?.message === "string" ? body.error.message : preset.message,
+    isRetryable: preset.isRetryable,
+    responseBody: JSON.stringify(body),
+  }
+}
+
 export function parseStreamError(input: unknown): ParsedStreamError | undefined {
   const raw = json(input)
   const body = typeof raw?.message === "string" ? (json(raw.message) ?? raw) : raw
@@ -106,31 +127,8 @@ export function parseStreamError(input: unknown): ParsedStreamError | undefined 
 
   const responseBody = JSON.stringify(body)
   if (body.type !== "error") return
-
-  switch (body?.error?.type) {
-    case "CreditInsufficient":
-      return {
-        type: "api_error",
-        message: typeof body.error?.message === "string" ? body.error.message : "Credits exhausted",
-        isRetryable: false,
-        responseBody,
-      }
-    case "CreditAccountNotFound":
-    case "CreditAccountUnavailable":
-      return {
-        type: "api_error",
-        message: typeof body.error?.message === "string" ? body.error.message : "AI credits are unavailable",
-        isRetryable: false,
-        responseBody,
-      }
-    case "CreditServiceUnavailable":
-      return {
-        type: "api_error",
-        message: typeof body.error?.message === "string" ? body.error.message : "AI credit service is unavailable",
-        isRetryable: true,
-        responseBody,
-      }
-  }
+  const credit = creditStreamError(body)
+  if (credit) return credit
 
   switch (body?.error?.code) {
     case "context_length_exceeded":
@@ -207,23 +205,14 @@ export function parseAPICallError(input: { providerID: ProviderV2.ID; error: API
   }
 
   const metadata = input.error.url ? { url: input.error.url } : undefined
-  if (body?.error?.type === "CreditServiceUnavailable") {
+  const creditType = body?.error?.type
+  const creditPreset = typeof creditType === "string" ? CREDIT_API_ERRORS[creditType] : undefined
+  if (creditPreset) {
     return {
       type: "api_error",
-      message: typeof body.error.message === "string" ? body.error.message : "AI credit service is unavailable",
+      message: typeof body?.error?.message === "string" ? body.error.message : creditPreset.message,
+      isRetryable: creditPreset.isRetryable,
       statusCode: input.error.statusCode,
-      isRetryable: true,
-      responseHeaders: input.error.responseHeaders,
-      responseBody: input.error.responseBody,
-      metadata,
-    }
-  }
-  if (body?.error?.type === "CreditInsufficient" || body?.error?.type === "CreditAccountNotFound" || body?.error?.type === "CreditAccountUnavailable") {
-    return {
-      type: "api_error",
-      message: typeof body.error.message === "string" ? body.error.message : "AI credits are unavailable",
-      statusCode: input.error.statusCode,
-      isRetryable: false,
       responseHeaders: input.error.responseHeaders,
       responseBody: input.error.responseBody,
       metadata,
@@ -238,6 +227,14 @@ export function parseAPICallError(input: { providerID: ProviderV2.ID; error: API
     responseBody: input.error.responseBody,
     metadata,
   }
+}
+
+/** Cloud credit failures: the gateway type decides retryability, the body message is kept when present. */
+const CREDIT_API_ERRORS: Record<string, { message: string; isRetryable: boolean }> = {
+  CreditServiceUnavailable: { message: "AI credit service is unavailable", isRetryable: true },
+  CreditInsufficient: { message: "Credits exhausted", isRetryable: false },
+  CreditAccountNotFound: { message: "AI credits are unavailable", isRetryable: false },
+  CreditAccountUnavailable: { message: "AI credits are unavailable", isRetryable: false },
 }
 
 export * as ProviderError from "./error"
