@@ -97,6 +97,8 @@ stages:
             # deveco 包用 /opt/bun-test 下的 1.4.4（1.4.2 跑它会 segfault）；
             # deveco 阶段降到 citest 用户执行，否则 root 绕过 chmod 检查导致 EACCES/EPERM 断言失败
             # （HOME 一并切走，避免 turbo/bun 写 /root）
+            # deveco 的 test 脚本内部按文件分片并行（DEVECO_TEST_SHARDS，默认 4），
+            # 单进程 bun test 是串行跑文件的，分片可大幅缩短总时长
             run: |
               set -e
               if ! python3 -c 'import sys; sys.exit(not ((3, 6) <= sys.version_info < (4,)))'; then
