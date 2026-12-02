@@ -15,11 +15,14 @@ internal class AnnouncementHttp(private val endpoint: () -> URI, private val ver
 
     @Volatile private var pending: CompletableFuture<HttpResponse<String>>? = null
 
-    fun fetch(): AnnouncementResponse {
+    fun fetch(language: String): AnnouncementResponse {
         val clientVersion = URLEncoder.encode(version(), Charsets.UTF_8)
         val uri = URI.create("${endpoint()}?clientName=deveco-code&clientVersion=$clientVersion")
         val request = HttpRequest.newBuilder(uri)
-            .timeout(Duration.ofSeconds(10)).header("Accept", "application/json").GET().build()
+            .timeout(Duration.ofSeconds(10))
+            .header("Accept", "application/json")
+            .header("lang", language)
+            .GET().build()
         // This client has no authenticator or sidecar credentials.
         val future = client.sendAsync(request, HttpResponse.BodyHandlers.ofString(Charsets.UTF_8))
         pending = future

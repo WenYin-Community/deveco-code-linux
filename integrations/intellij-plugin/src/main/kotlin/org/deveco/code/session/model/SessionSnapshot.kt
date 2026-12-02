@@ -10,11 +10,17 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.AcpToolInputParser
 import org.deveco.code.acp.DevEcoHttpApi
+import org.deveco.code.session.model.conversation.ConversationInput
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.ToolItem
+import org.deveco.code.session.model.conversation.isTodoTool
 import org.deveco.code.session.model.conversation.locations
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.rawOutput
+import org.deveco.code.session.model.prompt.PromptAudience
+import org.deveco.code.session.model.prompt.PromptDraft
+import org.deveco.code.session.model.prompt.PromptPart
+import org.deveco.code.session.model.prompt.withTextAudience
 
 internal const val SNAPSHOT_SYSTEM_ID_PREFIX = "SNAPSHOT-SYSTEM-"
 internal const val PROVISIONAL_ERROR_ID_PREFIX = "PROVISIONAL-ERROR-"
@@ -45,14 +51,44 @@ internal fun isCreditExhaustedError(message: String?, cloudType: Boolean = false
  * ACP live stream. The snapshot owns final text, tool status, errors and completion times;
  * loaders may provide already-restored user-attachment metadata by ordinal.
  */
+internal data class SnapshotProjection(val items: List<ConversationItem>, val origins: Map<String, String>)
+
+internal data class SnapshotPlan(
+    val canonical: List<ConversationItem>,
+    val merged: List<ConversationItem>,
+    val origins: Map<String, String>,
+)
+
 internal fun renderSessionSnapshot(
     snapshot: List<DevEcoHttpApi.SessionMessageTime>,
     localUsers: List<ConversationItem> = emptyList(),
     originalTexts: Map<Int, String> = emptyMap(),
     fileReferences: Map<Int, List<FileReference>> = emptyMap(),
-    attachments: Map<Int, List<AttachmentItem>> = emptyMap(),
+    attachments: Map<Int, List<PromptPart>> = emptyMap(),
+    restoreTypedText: (String) -> String? = { null },
     previousItems: List<ConversationItem> = emptyList(),
-): List<ConversationItem> {
+    localOrigins: Map<String, String> = emptyMap(),
+): List<ConversationItem> = renderSessionSnapshotWithOrigins(
+    snapshot = snapshot,
+    localUsers = localUsers,
+    originalTexts = originalTexts,
+    fileReferences = fileReferences,
+    attachments = attachments,
+    restoreTypedText = restoreTypedText,
+    previousItems = previousItems,
+    localOrigins = localOrigins,
+).items
+
+internal fun renderSessionSnapshotWithOrigins(
+    snapshot: List<DevEcoHttpApi.SessionMessageTime>,
+    localUsers: List<ConversationItem> = emptyList(),
+    originalTexts: Map<Int, String> = emptyMap(),
+    fileReferences: Map<Int, List<FileReference>> = emptyMap(),
+    attachments: Map<Int, List<PromptPart>> = emptyMap(),
+    restoreTypedText: (String) -> String? = { null },
+    previousItems: List<ConversationItem> = emptyList(),
+    localOrigins: Map<String, String> = emptyMap(),
+): SnapshotProjection {
     val ordered = orderSnapshotMessages(snapshot)
     val serverVisibleUserCount = ordered.count { it.hasVisibleUserParts() }
     val visibleLocalUsers = localUsers
@@ -64,14 +100,15 @@ internal fun renderSessionSnapshot(
     // one server message cannot acquire two identities (and two bubbles).
     val localUsersBySourceId = buildMap {
         visibleLocalUsers.forEach { user ->
-            val sourceMessageId = user.sourceMessageId?.takeIf { it.isNotBlank() } ?: return@forEach
+            val sourceMessageId = localOrigins[user.id]?.takeIf { it.isNotBlank() } ?: return@forEach
             if (sourceMessageId !in this) put(sourceMessageId, user)
         }
     }
     val previousById = previousItems.associateBy { it.id }
+    val origins = mutableMapOf<String, String>()
     var visibleUserOrdinal = -1
 
-    return ordered.flatMap { message ->
+    val items = ordered.flatMap { message ->
         when (message.role) {
             "user" -> {
                 val ordinal = if (message.hasVisibleUserParts()) ++visibleUserOrdinal else null
@@ -83,7 +120,8 @@ internal fun renderSessionSnapshot(
                 // across the live→snapshot handover.
                 val marker = if (message.isTurnMarkerUser()) {
                     listOf<ConversationItem>(
-                        org.deveco.code.session.model.conversation.newTurnBoundary("TURN-${message.id}"),
+                        org.deveco.code.session.model.conversation.newTurnBoundary("TURN-${message.id}")
+                            .also { origins[it.id] = message.id },
                     )
                 } else {
                     emptyList()
@@ -95,8 +133,7 @@ internal fun renderSessionSnapshot(
                 // that row's ordinal payload either.
                 val ordinalUser = ordinal?.let(alignedLocalUsers::getOrNull)
                 val ordinalRejected = ordinalUser != null &&
-                    ordinalUser.sourceMessageId != null &&
-                    ordinalUser.sourceMessageId != message.id
+                    localOrigins[ordinalUser.id]?.let { it != message.id } == true
                 val localUser = localUsersBySourceId[message.id]
                     ?: ordinalUser?.takeUnless { ordinalRejected }
                 marker + renderUserSnapshot(
@@ -106,15 +143,18 @@ internal fun renderSessionSnapshot(
                     originalTexts,
                     fileReferences,
                     attachments,
+                    restoreTypedText,
+                    origins,
                     ordinalPayloadAllowed = !ordinalRejected,
                 )
             }
 
-            "assistant" -> renderAssistantSnapshot(message, previousById)
+            "assistant" -> renderAssistantSnapshot(message, previousById, origins)
 
-            else -> renderSystemSnapshot(message)
+            else -> renderSystemSnapshot(message, origins)
         }
     }
+    return SnapshotProjection(items, origins)
 }
 
 /**
@@ -164,7 +204,9 @@ private fun renderUserSnapshot(
     localUser: ConversationItem.User?,
     originalTexts: Map<Int, String>,
     fileReferences: Map<Int, List<FileReference>>,
-    attachments: Map<Int, List<AttachmentItem>>,
+    attachments: Map<Int, List<PromptPart>>,
+    restoreTypedText: (String) -> String?,
+    origins: MutableMap<String, String>,
     ordinalPayloadAllowed: Boolean,
 ): List<ConversationItem> {
     val visibleText = message.parts
@@ -181,54 +223,63 @@ private fun renderUserSnapshot(
     } else {
         ""
     }
-    val displayText = if (ordinal == null) {
-        internalText
+    val originalText = if (ordinal == null) {
+        null
     } else {
         localUser?.text?.takeIf { it.isNotBlank() }
             ?: originalTexts.takeIf { ordinalPayloadAllowed }?.get(ordinal)
-            ?: visibleText
+    }
+    val restoredSkillText = if (ordinal == null) null else restoreTypedText(visibleText)
+    val typedText = when {
+        ordinal == null -> restoreTypedText(internalText) ?: internalText
+        originalText != null -> originalText
+        restoredSkillText != null -> restoredSkillText
+        else -> visibleText
+    }
+    val expandedTextSnapshot = ordinal?.let {
+        visibleText.takeIf { value ->
+            restoredSkillText == null && value.isNotBlank() && value != typedText
+        }
     }
     val userAttachments = localUser?.attachments?.takeIf { it.isNotEmpty() }
         ?: (if (ordinalPayloadAllowed) ordinal?.let { attachments[it] }.orEmpty() else emptyList())
     val userFileReferences = localUser?.fileReferences?.takeIf { it.isNotEmpty() }
         ?: (if (ordinalPayloadAllowed) ordinal?.let { fileReferences[it] }.orEmpty() else emptyList())
-    val user = if (displayText.isNotBlank() || userAttachments.isNotEmpty() || userFileReferences.isNotEmpty()) {
-        listOf(
-            ConversationItem.user(
-                id = if (ordinal != null && localUser != null) localUser.id else "USER-${message.id}",
-                text = displayText,
-                internalOnly = ordinal == null,
-                attachments = userAttachments,
-                fileReferences = userFileReferences,
-                createdAt = message.createdAt,
-                sourceMessageId = message.id,
-            ).let { user ->
-                if (userFileReferences.isEmpty()) {
-                    user
+    val user = if (typedText.isNotBlank() || userAttachments.isNotEmpty() || userFileReferences.isNotEmpty()) {
+        val input = ConversationInput.fromPrompt(
+            id = if (ordinal != null && localUser != null) localUser.id else "USER-${message.id}",
+            prompt = PromptDraft().apply {
+                text = typedText
+                userFileReferences.forEach(::addFileReference)
+                userAttachments.forEach(::addContextPart)
+                val localLeadingPart = localUser?.input?.prompt?.userVisibleParts?.firstOrNull()
+                val contextBeforeText = if (localLeadingPart != null) {
+                    localLeadingPart !is PromptPart.Text
                 } else {
-                    val draft = org.deveco.code.session.model.prompt.PromptDraft().apply {
-                        text = displayText
-                        userFileReferences.forEach { addFileReference(it) }
-                    }
-                    user.copy(
-                        input = org.deveco.code.session.model.conversation.ConversationInput.fromPrompt(
-                            id = user.id,
-                            prompt = draft.snapshot(),
-                            createdAt = message.createdAt,
-                        ),
-                    )
+                    message.parts.firstOrNull { !it.data.bool("ignored") }?.type
+                        ?.let { it != "text" } ?: false
                 }
-            },
+                if (contextBeforeText) {
+                    putTextAfterContext()
+                }
+            }.snapshot(expandedTextSnapshot = expandedTextSnapshot)
+                .let { if (ordinal == null) it.withTextAudience(PromptAudience.ASSISTANT) else it },
+            createdAt = message.createdAt,
+        )
+        listOf(
+            ConversationItem.user(input, internalOnly = ordinal == null)
+                .also { origins[it.id] = message.id },
         )
     } else {
         emptyList()
     }
-    return user + renderSystemParts(message.parts, message.id, message.createdAt)
+    return user + renderSystemParts(message.parts, message.id, message.createdAt, origins)
 }
 
 private fun renderAssistantSnapshot(
     message: DevEcoHttpApi.SessionMessageTime,
     previousById: Map<String, ConversationItem>,
+    origins: MutableMap<String, String>,
 ): List<ConversationItem> {
     val aborted = message.errorName == "MessageAbortedError"
     val credit = message.errorType == "CreditInsufficient"
@@ -265,8 +316,7 @@ private fun renderAssistantSnapshot(
                             },
                             createdAt = message.createdAt,
                             completedAt = message.completedAt ?: 0L,
-                            sourceMessageId = message.id,
-                        ),
+                        ).also { origins[it.id] = message.id },
                     )
                 }
                 .orEmpty()
@@ -282,18 +332,21 @@ private fun renderAssistantSnapshot(
                                 "thought-${message.id}-${part.id}"
                             },
                             text = text,
-                            state = org.deveco.code.session.model.conversation.AssistantContentState.Completed,
+                            state = if (message.completedAt != null) {
+                                org.deveco.code.session.model.conversation.AssistantContentState.Completed
+                            } else {
+                                org.deveco.code.session.model.conversation.AssistantContentState.Streaming
+                            },
                             createdAt = message.createdAt,
                             completedAt = message.completedAt ?: 0L,
-                            sourceMessageId = message.id,
-                        ),
+                        ).also { origins[it.id] = message.id },
                     )
                 }
                 .orEmpty()
 
-            "tool" -> listOfNotNull(renderToolPart(part, previousById, message.id))
+            "tool" -> listOfNotNull(renderToolPart(part, previousById, message.id, origins))
 
-            else -> renderSystemParts(listOf(part), message.id, message.createdAt)
+            else -> renderSystemParts(listOf(part), message.id, message.createdAt, origins)
         }
     }
     val lastAgentIndex = items.indexOfLast { it is ConversationItem.Assistant.Text }
@@ -311,14 +364,23 @@ private fun renderAssistantSnapshot(
                             errorText,
                         )
 
+                        // A snapshot fetched mid-stream has no completedAt; keep the live streaming state.
                         message.completedAt == null ->
                             org.deveco.code.session.model.conversation.AssistantContentState.Streaming
 
                         else -> org.deveco.code.session.model.conversation.AssistantContentState.Completed
                     },
                 )
+                agent.updateCompletedAt(
+                    if (aborted ||
+                        errorText != null
+                    ) {
+                        System.currentTimeMillis()
+                    } else {
+                        message.completedAt ?: 0L
+                    },
+                )
                 agent.setCreditExhausted(credit)
-                agent.updateCompletedAt(message.completedAt ?: 0L)
                 agent
             } ?: item
         }
@@ -349,8 +411,7 @@ private fun renderAssistantSnapshot(
         },
         createdAt = message.createdAt,
         completedAt = message.completedAt ?: 0L,
-        sourceMessageId = message.id,
-    )
+    ).also { origins[it.id] = message.id }
 }
 
 internal fun DevEcoHttpApi.SessionMessageTime.hasVisibleUserParts(): Boolean = role == "user" && parts.any { part ->
@@ -361,7 +422,7 @@ internal fun DevEcoHttpApi.SessionMessageTime.hasVisibleUserParts(): Boolean = r
 
 /**
  * Reinserts local-only rows at the position they occupied before a snapshot replaced
- * the server-backed portion of the timeline.
+ * the server-backed portion of the transcript.
  */
 internal fun mergeSnapshotItems(
     rendered: List<ConversationItem>,
@@ -375,14 +436,7 @@ internal fun mergeSnapshotItems(
     val originalIndexById = previousItems.mapIndexed { index, item -> item.id to index }.toMap()
     val merged = rendered.toMutableList()
     remainingLocalItems
-        .filter { item ->
-            merged.none { existing ->
-                existing.id == item.id ||
-                    (existing is ConversationItem.User && item is ConversationItem.User &&
-                        !item.sourceMessageId.isNullOrBlank() &&
-                        item.sourceMessageId == existing.sourceMessageId)
-            }
-        }
+        .filter { item -> merged.none { it.id == item.id } }
         .sortedByDescending { originalIndexById[it.id] ?: Int.MAX_VALUE }
         .forEach { item ->
             val originalIndex = originalIndexById[item.id]
@@ -406,15 +460,83 @@ internal fun mergeSnapshotItems(
     return merged
 }
 
+/**
+ * Plans a durable snapshot application against the current transcript. This is model state
+ * projection only; fetching and scheduling belong to ConversationLoader, and the projected
+ * plan is committed through the session update queue.
+ */
+internal fun planSessionSnapshot(
+    snapshot: List<DevEcoHttpApi.SessionMessageTime>,
+    previousItems: List<ConversationItem>,
+    originalTexts: Map<Int, String> = emptyMap(),
+    fileReferences: Map<Int, List<FileReference>> = emptyMap(),
+    attachments: Map<Int, List<PromptPart>> = emptyMap(),
+    restoreTypedText: (String) -> String? = { null },
+    previousOrigins: Map<String, String> = emptyMap(),
+): SnapshotPlan {
+    val currentVisibleUsers = previousItems.filterIsInstance<ConversationItem.User>()
+        .filterNot { it.internalOnly }
+    val currentInternalUsers = previousItems.filterIsInstance<ConversationItem.User>()
+        .filter { it.internalOnly }
+    val serverVisibleUserIds = snapshot
+        .filter { it.hasVisibleUserParts() }
+        .map { it.id }
+        .toSet()
+    val serverInternalUserIds = snapshot
+        .filter { it.role == "user" && !it.hasVisibleUserParts() }
+        .map { it.id }
+        .toSet()
+    val projection = renderSessionSnapshotWithOrigins(
+        snapshot = snapshot,
+        localUsers = currentVisibleUsers,
+        originalTexts = originalTexts,
+        fileReferences = fileReferences,
+        attachments = attachments,
+        restoreTypedText = restoreTypedText,
+        previousItems = previousItems,
+        localOrigins = previousOrigins,
+    )
+    val canonical = projection.items
+    val canonicalIds = canonical.mapTo(mutableSetOf()) { it.id }
+    val canonicalErrorSources = canonicalErrorSources(canonical, projection.origins)
+    // A local row whose durable source is already projected must not be kept
+    // as an extra: it would render the same prompt twice under two ids.
+    val localExtras = currentVisibleUsers.filter { user ->
+        val source = previousOrigins[user.id]
+        source == null || source !in serverVisibleUserIds
+    } +
+        currentInternalUsers.filter { user ->
+            val source = previousOrigins[user.id]
+            source == null || source !in serverInternalUserIds
+        } +
+        previousItems.filterIsInstance<ToolItem>().filter { it.id !in canonicalIds && !isTodoTool(it) } +
+        snapshotLocalSystemRows(previousItems) +
+        snapshotLocalTerminalErrors(previousItems).filterNot { error ->
+            val errorIndex = previousItems.indexOfFirst { it.id == error.id }
+            val user = previousItems.take(errorIndex)
+                .lastOrNull { it is ConversationItem.User && !it.internalOnly } as? ConversationItem.User
+            val source = user?.let {
+                previousOrigins[it.id] ?: projection.origins[it.id] ?: it.id.removePrefix("USER-")
+            }
+            source != null && source in canonicalErrorSources
+        }
+    return SnapshotPlan(
+        canonical = canonical,
+        merged = mergeSnapshotItems(canonical, previousItems, localExtras),
+        origins = projection.origins,
+    )
+}
+
 private fun renderToolPart(
     part: DevEcoHttpApi.SessionPart,
     previousById: Map<String, ConversationItem>,
     sourceMessageId: String,
+    origins: MutableMap<String, String>,
 ): ConversationItem? {
     val callID = part.data.str("callID") ?: return null
     val toolName = part.data.str("tool").orEmpty()
     val state = part.data.obj("state") ?: return null
-    val status = when (state.str("status")) {
+    val incomingStatus = when (state.str("status")) {
         "pending" -> ToolCallStatus.PENDING
         "running" -> ToolCallStatus.IN_PROGRESS
         "completed" -> ToolCallStatus.COMPLETED
@@ -432,6 +554,13 @@ private fun renderToolPart(
     }
     val id = "tool-$callID"
     val previous = previousById[id]
+    // A stale snapshot can still report pending/running after the live stream
+    // finished the call; tool status only moves forward within one call.
+    val previousTool = previous as? ConversationItem.Assistant.ToolItem
+    if (previousTool != null && toolStatusRank(previousTool.native.status) > toolStatusRank(incomingStatus)) {
+        origins[previousTool.id] = sourceMessageId
+        return previousTool
+    }
     // Error/abort states drop the persisted title along with metadata; keep
     // whatever the live item already showed instead of regressing to the bare
     // tool name ("task") on the live-to-snapshot handover after a stop. Across
@@ -450,7 +579,7 @@ private fun renderToolPart(
         toolCallId = com.agentclientprotocol.model.ToolCallId(callID),
         title = title,
         kind = kind,
-        status = status,
+        status = incomingStatus,
         content = listOf(
             com.agentclientprotocol.model.ToolCallContent.Content(
                 com.agentclientprotocol.model.ContentBlock.Text(output),
@@ -469,7 +598,6 @@ private fun renderToolPart(
             createdAt = state.long("time", "start") ?: 0L,
             completedAt = state.long("time", "end") ?: 0L,
             backgroundMerged = (previous as? ConversationItem.Assistant.ToolItem)?.backgroundMerged == true,
-            sourceMessageId = sourceMessageId,
         ).apply {
             setFileEdits(
                 (previous as? ConversationItem.Assistant.ToolItem.FileMutation)?.fileEdits.orEmpty(),
@@ -481,16 +609,25 @@ private fun renderToolPart(
             createdAt = state.long("time", "start") ?: 0L,
             completedAt = state.long("time", "end") ?: 0L,
             backgroundMerged = (previous as? ConversationItem.Assistant.ToolItem)?.backgroundMerged == true,
-            sourceMessageId = sourceMessageId,
         )
-    }
+    }.also { origins[it.id] = sourceMessageId }
+}
+
+private fun toolStatusRank(status: ToolCallStatus?): Int = when (status) {
+    ToolCallStatus.PENDING -> 0
+    ToolCallStatus.IN_PROGRESS -> 1
+    ToolCallStatus.COMPLETED, ToolCallStatus.FAILED -> 2
+    null -> -1
 }
 
 private fun previousToolPath(tool: ToolItem): String? = AcpToolInputParser.readOutputPath(tool.rawOutput())
     ?: tool.locations().firstOrNull()?.path?.takeIf { it.isNotBlank() }
     ?: AcpToolInputParser.readPath(tool.rawInput())
 
-private fun renderSystemSnapshot(message: DevEcoHttpApi.SessionMessageTime): List<ConversationItem> {
+private fun renderSystemSnapshot(
+    message: DevEcoHttpApi.SessionMessageTime,
+    origins: MutableMap<String, String>,
+): List<ConversationItem> {
     val text = message.parts
         .filter { it.type == "text" }
         .mapNotNull { it.data.str("text") }
@@ -507,8 +644,7 @@ private fun renderSystemSnapshot(message: DevEcoHttpApi.SessionMessageTime): Lis
                 text = text,
                 createdAt = message.createdAt,
                 completedAt = message.completedAt ?: 0L,
-                sourceMessageId = message.id,
-            ),
+            ).also { origins[it.id] = message.id },
         )
     }
 }
@@ -517,6 +653,7 @@ private fun renderSystemParts(
     parts: List<DevEcoHttpApi.SessionPart>,
     sourceMessageId: String?,
     messageCreatedAt: Long,
+    origins: MutableMap<String, String>,
 ): List<ConversationItem> = parts.mapNotNull { part ->
     when (part.type) {
         // TUI parity: a /compact turn renders as the "Compaction" divider that
@@ -529,12 +666,10 @@ private fun renderSystemParts(
             id = sourceMessageId?.let { "TURN-$it" } ?: "$SNAPSHOT_SYSTEM_ID_PREFIX${part.id}",
             title = "",
             text = "",
-            turnBoundary = true,
-            compactionDivider = true,
+            role = org.deveco.code.session.model.conversation.SystemRole.COMPACTION_DIVIDER,
             createdAt = part.data.long("time", "created") ?: messageCreatedAt,
             completedAt = part.data.long("time", "completed") ?: 0L,
-            sourceMessageId = sourceMessageId,
-        )
+        ).also { item -> sourceMessageId?.let { id -> origins[item.id] = id } }
 
         "retry" -> {
             val message = part.data.obj("error")?.str("message") ?: return@mapNotNull null
@@ -543,8 +678,7 @@ private fun renderSystemParts(
                 title = MyMessageBundle.message("session.retry.title"),
                 text = message,
                 createdAt = part.data.long("time", "created") ?: 0L,
-                sourceMessageId = sourceMessageId,
-            )
+            ).also { item -> sourceMessageId?.let { id -> origins[item.id] = id } }
         }
 
         else -> null
@@ -567,6 +701,38 @@ internal fun snapshotLocalSystemRows(messages: List<ConversationItem>): List<Con
         !it.compactionDivider &&
         !it.id.startsWith(SNAPSHOT_SYSTEM_ID_PREFIX) &&
         (!it.id.startsWith(PROVISIONAL_ERROR_ID_PREFIX) || isCreditExhaustedItem(it))
+}
+
+/**
+ * Keeps a terminal error card that the live stream rendered but the durable
+ * snapshot has not recorded yet. Without this, a snapshot that was already in
+ * flight when the stream failed replaces the transcript and drops the card.
+ * The id check in [mergeSnapshotItems] keeps the card single if a later
+ * snapshot does persist it under the same id.
+ */
+internal fun snapshotLocalTerminalErrors(messages: List<ConversationItem>): List<ConversationItem> = messages.filter {
+    it is ConversationItem.Assistant.Text &&
+        it.state is org.deveco.code.session.model.conversation.AssistantContentState.Failed
+}
+
+private fun canonicalErrorSources(items: List<ConversationItem>, origins: Map<String, String>): Set<String> {
+    val sources = mutableSetOf<String>()
+    var currentUserSource: String? = null
+    items.forEach { item ->
+        when (item) {
+            is ConversationItem.User -> {
+                currentUserSource = origins[item.id] ?: item.id.removePrefix("USER-")
+            }
+
+            is ConversationItem.Assistant.Text -> {
+                val source = currentUserSource
+                if (source != null && item.errorText != null) sources += source
+            }
+
+            else -> Unit
+        }
+    }
+    return sources
 }
 
 internal fun toolKind(name: String): ToolKind = when (name.lowercase()) {

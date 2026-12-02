@@ -38,14 +38,15 @@
     <applicationService serviceImplementation="org.deveco.code.announcement.AnnouncementService" />
     <postStartupActivity implementation="org.deveco.code.announcement.AnnouncementStartup" />
     <notificationGroup id="DevEco Code Announcements" displayType="STICKY_BALLOON" />
+    <notificationGroup id="DevEco Code Sessions" displayType="BALLOON" />
     <applicationService serviceImplementation="org.deveco.code.skill.GlobalSkillStateService" />
     <applicationService serviceImplementation="org.deveco.code.acp.ConversationExitGuard" />
     <projectService serviceImplementation="org.deveco.code.acp.AcpClientService" />
     <projectService serviceImplementation="org.deveco.code.session.SessionControllerRegistry" />
     <projectService serviceImplementation="org.deveco.code.action.DevEcoSessionActions" />
     <projectService serviceImplementation="org.deveco.code.session.SessionModelStore" />
+    <projectService serviceImplementation="org.deveco.code.session.SessionCompletionNotifier" />
     <projectService serviceImplementation="org.deveco.code.session.SessionViewStateStore" />
-    <projectService serviceImplementation="org.deveco.code.session.TokenUsageStore" />
     <fileEditorProvider implementation="org.deveco.code.session.editor.SessionFileEditorProvider" />
     <fileIconProvider implementation="org.deveco.code.session.editor.SessionFileIconProvider" />
     <notificationGroup id="DevEco Code Migration" displayType="BALLOON" />

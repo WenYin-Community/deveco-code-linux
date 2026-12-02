@@ -5,6 +5,7 @@ import path from "path"
 import fs from "fs/promises"
 import { randomUUID } from "node:crypto"
 import { cleanupTestRoot } from "./lib/preload-cleanup"
+import { markPluginDependenciesReady } from "./fixture/plugin"
 
 // Set XDG env vars FIRST, before any src/ imports
 const dir = path.join(os.tmpdir(), `opencode-test-data-${process.pid}-${randomUUID()}`)
@@ -38,6 +39,11 @@ process.env["DEVECO_TEST_MANAGED_CONFIG_DIR"] = testManagedConfigDir
 const cacheDir = path.join(dir, "cache", "opencode")
 await fs.mkdir(cacheDir, { recursive: true })
 await fs.writeFile(path.join(cacheDir, "version"), "14")
+
+// Config load forks a background npm install of @opencode-ai/plugin into every
+// config directory. Pre-mark the global config directory as installed so unit
+// tests never hit the npm registry for it.
+await markPluginDependenciesReady(path.join(dir, "config", "deveco"))
 
 // Clear provider and server auth env vars to ensure clean test state
 delete process.env["ANTHROPIC_API_KEY"]
@@ -82,8 +88,6 @@ initProjectors()
 // in-process tests using the real LLM layer only pass when an earlier file in the
 // same worker happens to call acceptProductAgreement first — an implicit ordering
 // dependency that breaks whenever bun's file scheduling changes.
-const { acceptProductAgreement, PRODUCT_AGREEMENT_VERSION } = await import(
-  "../src/cli/deveco-product-agreement"
-)
+const { acceptProductAgreement, PRODUCT_AGREEMENT_VERSION } = await import("../src/cli/deveco-product-agreement")
 
 await acceptProductAgreement(PRODUCT_AGREEMENT_VERSION)

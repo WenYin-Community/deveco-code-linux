@@ -1,5 +1,6 @@
 package org.deveco.code.announcement
 
+import com.intellij.DynamicBundle
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.logger
@@ -37,6 +38,8 @@ class AnnouncementService internal constructor(
     private val agreementFile: Path,
     private val store: AnnouncementStore,
     private val http: AnnouncementHttp,
+    private val currentLanguage: () -> String = { DynamicBundle.getLocale().language },
+    private val refreshInterval: Long = TimeUnit.MINUTES.toMillis(30),
     private val agreementStatus: () -> AnnouncementAgreement = StudioAnnouncementAgreement(agreementFile)::status,
 ) : Disposable {
     constructor() : this(
@@ -60,14 +63,18 @@ class AnnouncementService internal constructor(
     private var inFlight: Future<*>? = null
     private var scheduled: ScheduledFuture<*>? = null
     private var failures = 0
-    private val dismissing = mutableSetOf<AnnouncementKey>()
+    private val dismissing = mutableSetOf<String>()
     private var balloons: AnnouncementBalloons? = null
+    private var balloonLanguage: String? = null
+
+    @Volatile private var language = currentLanguage()
 
     @Volatile private var disposed = false
 
     @Volatile private var agreement: AnnouncementAgreement? = null
 
     @Volatile private var state = AnnouncementState()
+    private var cache = AnnouncementCache()
 
     init {
         ApplicationManager.getApplication().messageBus.connect(this).subscribe(
@@ -138,45 +145,51 @@ class AnnouncementService internal constructor(
         val project = openedProject?.takeUnless { it.isDisposed }
             ?: ProjectManager.getInstance().openProjects.firstOrNull { !it.isDisposed }
         val next = if (project != null) agreementStatus() else AnnouncementAgreement.NOT_SIGNED
+        val nextLanguage = currentLanguage()
+        if (language != nextLanguage) {
+            language = nextLanguage
+            publish(cache)
+        }
         if (disposed || agreement == next) return
         log.info("Announcement agreement: ${agreement ?: "UNCHECKED"} -> $next")
         agreement = next
         agreementGeneration++
+        scheduled?.cancel(false)
+        inFlight?.cancel(true)
+        inFlight = null
         if (next != AnnouncementAgreement.ACCEPTED) {
-            scheduled?.cancel(false)
-            inFlight?.cancel(true)
-            inFlight = null
             onEdt(::render)
             return
         }
         failures = 0
-        publish(runCatching { store.load() }.getOrElse { AnnouncementState() })
+        publish(runCatching { store.load() }.getOrElse { AnnouncementCache() })
         refresh()
     }
 
     private fun refresh() {
         if (agreement != AnnouncementAgreement.ACCEPTED || inFlight != null) return
         val generation = agreementGeneration
+        val requestedLanguage = language
         synchronized(this) {
             if (disposed) return
             inFlight = network.submit {
-                val response = runCatching { http.fetch() }
-                submit { completeRefresh(generation, response) }
+                val response = runCatching { http.fetch(requestedLanguage) }
+                submit { completeRefresh(generation, requestedLanguage, response) }
             }
         }
     }
 
-    private fun completeRefresh(generation: Long, response: Result<AnnouncementResponse>) {
+    private fun completeRefresh(generation: Long, requestedLanguage: String, response: Result<AnnouncementResponse>) {
         if (disposed || agreementGeneration != generation) return
         inFlight = null
         try {
-            publish(store.save(response.getOrThrow()))
+            publish(store.save(response.getOrThrow(), requestedLanguage))
             failures = 0
         } catch (_: Exception) {
             failures++
         }
         val delay = if (failures == 0) {
-            1800000L
+            refreshInterval
         } else {
             val delay = (30000L * (1L shl (failures - 1).coerceAtMost(4))).coerceAtMost(300000L)
             (delay * Random.nextDouble(0.8, 1.2)).toLong().coerceAtMost(300000L)
@@ -191,36 +204,49 @@ class AnnouncementService internal constructor(
     }
 
     @Synchronized
-    private fun dismiss(key: AnnouncementKey) {
-        if (disposed || agreement != AnnouncementAgreement.ACCEPTED || !dismissing.add(key)) return
+    private fun dismiss(announcementId: String) {
+        if (disposed || agreement != AnnouncementAgreement.ACCEPTED || !dismissing.add(announcementId)) return
         onEdt(::render)
         worker.execute {
             try {
-                if (agreement == AnnouncementAgreement.ACCEPTED) state = store.markRead(key)
+                if (agreement == AnnouncementAgreement.ACCEPTED) publish(store.markRead(announcementId))
             } catch (_: Exception) {
                 // Keep the announcement unread if the dismissal could not be saved.
             } finally {
                 onEdt {
-                    dismissing.remove(key)
+                    dismissing.remove(announcementId)
                     render()
                 }
             }
         }
     }
 
-    private fun publish(next: AnnouncementState) {
+    private fun publish(next: AnnouncementCache) {
         if (disposed) return
-        state = next
+        cache = next
+        state = next.forLanguage(language)
         onEdt(::render)
     }
 
     private fun render() {
+        val currentLanguage = currentLanguage()
+        if (language != currentLanguage) submit { checkAgreement() }
+        if (balloonLanguage != currentLanguage) {
+            balloons?.detach()
+            balloons = null
+            balloonLanguage = currentLanguage
+        }
         if (agreement != AnnouncementAgreement.ACCEPTED) {
             balloons?.detach()
             balloons = null
             return
         }
-        val unread = state.unread.filterKeys { it !in dismissing }
+        val snapshot = state
+        val unread = if (snapshot.language == currentLanguage) {
+            snapshot.unread.filterKeys { it !in dismissing }
+        } else {
+            emptyMap()
+        }
         val windows = WindowManager.getInstance()
         val frames = ProjectManager.getInstance().openProjects
             .filter { !it.isDisposed }

@@ -3,7 +3,6 @@ package org.deveco.code.session.ui
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
 import org.deveco.code.session.SessionController
-import org.deveco.code.session.model.PermissionChoice
 import org.deveco.code.session.model.ToolFileLocation
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.isCreditExhaustedItem
@@ -24,9 +23,6 @@ internal fun SessionMessageItem(
     conversationBackground: Color,
     expandedThoughts: MutableMap<String, Boolean>,
     expandedTools: MutableMap<String, Boolean>,
-    permissionChoices: Map<String, List<PermissionChoice>>,
-    permissionResults: Map<String, String> = emptyMap(),
-    permissionDeniedIds: Set<String> = emptySet(),
     onOpenFile: (ToolFileLocation) -> Unit,
     preserveScroll: ((() -> Unit) -> Unit),
     controller: SessionController? = null,
@@ -81,9 +77,10 @@ internal fun SessionMessageItem(
             item,
             card,
             muted,
-            permissionChoices[item.id],
-            permissionResults[item.id],
-            permissionDenied = item.id in permissionDeniedIds,
+            permission = controller?.permissionInteraction(item.id),
+            onPermissionSelected = { optionId ->
+                controller?.selectPermissionOption(item.id, optionId)
+            },
         )
     }
 }

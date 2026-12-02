@@ -22,13 +22,13 @@ import org.deveco.code.session.SessionController
 import org.deveco.code.session.SessionControllerRegistry
 import org.deveco.code.session.SessionModelStore
 import org.deveco.code.session.SessionViewStateStore
-import org.deveco.code.session.TokenUsageStore
 import org.deveco.code.session.editor.SessionEditorPreview
 import org.deveco.code.session.editor.SessionVirtualFile
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.session.model.SessionViewState
 import org.deveco.code.session.model.SessionViewportState
 import org.deveco.code.session.model.ToolFileLocation
+import org.deveco.code.session.model.prompt.PromptDraft
 import org.deveco.code.session.ui.SessionScreen
 import org.deveco.code.session.ui.messages.LocalPreviewedFilePath
 import java.awt.BorderLayout
@@ -87,7 +87,6 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
     @Volatile
     private var composeRestoredState: SessionViewState? = restoredViewState
     private val modelStore = SessionModelStore.getInstance(project)
-    private val tokenUsageStore = TokenUsageStore.getInstance(project)
 
     // Owned by the registry so it survives its tab closing mid-stream; reopening the tab
     // re-attaches to the same controller.
@@ -107,7 +106,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         restoredViewState?.followTail ?: true,
     )
 
-    private val draftText = mutableStateOf(restoredViewState?.draft.orEmpty())
+    private val draftText = mutableStateOf("")
     private var previewOpen = false
     private var previewProportion = restoredViewState?.previewProportion ?: DEFAULT_PREVIEW_PROPORTION
     private var splitAnimation: javax.swing.Timer? = null
@@ -146,16 +145,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                     },
                     onDraftChanged = { newText ->
                         draftText.value = newText
-                        viewStateStore.update(boundSessionId) { existing ->
-                            if (existing != null) {
-                                existing.copy(draft = newText)
-                            } else {
-                                SessionViewState.initial().copy(
-                                    draft = newText,
-                                    fileReferences = controller.fileReferences.toList(),
-                                )
-                            }
-                        }
+                        controller.chatSession.draft.text = newText
                     },
                 )
             }
@@ -291,7 +281,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         pendingHandoff = consumePending()
         restoredViewState = viewStateStore.get(sessionId)
         composeRestoredState = restoredViewState
-        draftText.value = restoredViewState?.draft.orEmpty()
+        draftText.value = ""
         viewportState = SessionViewportState(
             restoredViewState?.anchorMessageId,
             restoredViewState?.firstVisibleItemIndex ?: 0,
@@ -309,7 +299,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
     }
 
     private fun createController(sessionId: String, restored: SessionViewState?): SessionController =
-        SessionController(sessionId, service, modelStore, tokenUsageStore, restored, project) {
+        SessionController(sessionId, service, modelStore, restored, project) {
             restoreFilePreview()
         }
 
@@ -330,25 +320,14 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         if (handoff.fileReference != null) {
             actions.lastJumpSessionId = boundSessionId
         }
-        if (handoff.draft == null && handoff.fileReference == null) return handoff
-        // Atomic merge-write like every other SessionViewState writer: a
-        // plain get+save pair could drop a concurrent field update.
-        viewStateStore.update(boundSessionId) { existing ->
-            (existing ?: SessionViewState.initial()).copy(
-                draft = handoff.draft ?: (existing?.draft ?: ""),
-                fileReferences = if (handoff.fileReference != null) {
-                    (existing?.fileReferences ?: emptyList()) + handoff.fileReference
-                } else {
-                    existing?.fileReferences ?: emptyList()
-                },
-            )
-        }
         return handoff
     }
 
     private fun attachController() {
         pendingHandoff?.let { handoff ->
-            handoff.fullPrompt?.let { controller.pendingPrompt = it }
+            handoff.draft?.let { controller.chatSession.draft.text = it }
+            handoff.fileReference?.let { controller.chatSession.draft.addFileReference(it) }
+            handoff.fullPrompt?.let { controller.chatSession.stagePromptDraft(PromptDraft.of(it)) }
             handoff.autoSendPrompt?.let { controller.autoSendOnReady = it }
             handoff.mode?.let { mode ->
                 // A headless-reused controller is already past load-complete, where the
@@ -361,6 +340,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
             }
         }
         pendingHandoff = null
+        draftText.value = controller.chatSession.draft.text
         // A headless-reused controller skips loadSession()/onLoaded, so restore the
         // saved file preview here instead (deferred: openFilePreview may read disk).
         // Fresh controllers restore via onLoaded after loadSession().
@@ -368,22 +348,6 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
             ApplicationManager.getApplication().invokeLater { if (!disposed) restoreFilePreview() }
         }
         controller.start()
-    }
-
-    /**
-     * Remove @path text from draft for file references that are already stored as chips.
-     * This prevents showing both the chip and the @path text after a tab switch.
-     */
-    private fun cleanDraftForFileRefs(draft: String, fileRefs: List<FileReference>): String {
-        if (fileRefs.isEmpty() || !draft.contains('@')) return draft
-        var result = draft
-        for (ref in fileRefs) {
-            val atPath = "@${ref.path}"
-            if (result.contains(atPath)) {
-                result = result.replace(atPath, "").trim()
-            }
-        }
-        return result
     }
 
     private fun restoreFilePreview() {
@@ -493,13 +457,6 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
 
     private fun persistViewState() {
         val viewport = viewportState
-        // Clean up draft: remove @path text for file references that are already stored as chips,
-        // so we don't show both the chip and the @path text after a tab switch.
-        val cleanedDraft = cleanDraftForFileRefs(draftText.value, controller.fileReferences)
-        // Merge into the existing state instead of constructing a fresh one —
-        // fields this snapshot does not own (e.g. selectedModelId) must
-        // survive the editor's disposal, or a model picked without a prompt
-        // is lost the moment the user switches sessions.
         viewStateStore.update(boundSessionId) { existing ->
             (existing ?: SessionViewState.initial()).copy(
                 anchorMessageId = viewport.anchorMessageId,
@@ -513,11 +470,9 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                 previewOffset = editorPreview.location?.offset,
                 previewLimit = editorPreview.location?.limit,
                 previewProportion = if (previewOpen) splitter.proportion else previewProportion,
-                draft = cleanedDraft,
-                fileReferences = controller.fileReferences.toList(),
-                attachments = controller.attachments.map {
-                    it.copy(thumbnail = null, originalBytes = null, optimizedBytes = null, optimizedMime = null)
-                },
+                draft = controller.chatSession.draft.text,
+                promptParts = controller.chatSession.draft.parts.toList(),
+                textFollowsContext = controller.chatSession.draft.textFollowsContext,
             )
         }
     }

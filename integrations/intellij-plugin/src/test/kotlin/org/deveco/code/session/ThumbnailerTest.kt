@@ -1,5 +1,7 @@
 package org.deveco.code.session
 
+import org.deveco.code.session.media.SendImageOptimizer
+import org.deveco.code.session.media.Thumbnailer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
@@ -39,21 +41,17 @@ class ThumbnailerTest {
         assertNull(Thumbnailer.generateThumbnail(ByteArray(0)))
     }
 
-    /**
-     * Documents CURRENT behavior, which hides a known bug: the thumbnail
-     * canvas is TYPE_INT_ARGB, and the JDK JPEG writer rejects ARGB input
-     * with "Bogus input colorspace"; the fallback `ImageIO.write(..., "jpg")`
-     * then returns false without writing, so every thumbnail of a decodable
-     * image comes back as an EMPTY (non-null) array. If this test starts
-     * failing, the bug was fixed — replace it with real decode/size
-     * assertions (<=256px, aspect preserved).
-     */
     @Test
-    fun thumbnailCurrentlyProducesEmptyOutputDueToArgbJpegBug() {
+    fun thumbnailProducesDecodableJpegWithinBounds() {
         val thumb = Thumbnailer.generateThumbnail(noisePng(1024, 512))
 
         assertNotNull(thumb)
-        assertEquals(0, thumb!!.size)
+        assertTrue(thumb!!.isNotEmpty())
+        val decoded = ImageIO.read(thumb.inputStream())
+        assertNotNull(decoded)
+        assertTrue(decoded.width <= 256)
+        assertTrue(decoded.height <= 256)
+        assertEquals(2.0, decoded.width.toDouble() / decoded.height, 0.001)
     }
 
     @Test

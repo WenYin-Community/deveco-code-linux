@@ -15,6 +15,19 @@ internal data class SessionLifecycleState(
     val isDisposed: Boolean get() = phase == SessionPhase.DISPOSED
 }
 
+internal data class IdleCallbackClaim(val state: SessionLifecycleState, val callback: (() -> Unit)?)
+
+/**
+ * Claims the headless idle callback exactly once.
+ *
+ * The callback means "the first turn finished while detached", so a second
+ * Settled must not run it again; reattach and dispose drop it instead.
+ */
+internal fun SessionLifecycleState.claimIdleCallback(): IdleCallbackClaim {
+    if (isDisposed || hasAttachedEditor || onIdle == null) return IdleCallbackClaim(this, null)
+    return IdleCallbackClaim(copy(onIdle = null), onIdle)
+}
+
 internal enum class SessionPhase {
     NEW,
     LOADING,

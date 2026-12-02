@@ -28,7 +28,7 @@ IntelliJ Platform plugin (Kotlin/JVM) that embeds OpenCode via the Agent Client 
 - Package layout under `src/main/kotlin/org/deveco/code/`:
   - `acp/` — ACP wire types, `SharedAcpBackend` (app-level owner of the shared subprocess), `AcpClientConnection` (subprocess + stdio bridge, cwd passed per session), `AcpClientService` (per-project facade), `AcpToolInputParser`.
   - `action/` — `NewSessionAction`, `DevEcoSessionActions`.
-  - `session/` — `SessionController`, stores (`SessionModelStore`, `SessionStorage`, `SessionViewStateStore`, `TokenUsageStore`, `SessionRefreshTopic`), `Thumbnailer`, plus subpackages:
+  - `session/` — `SessionController`, stores (`SessionModelStore`, `SessionStorage`, `SessionViewStateStore`, `SessionRefreshTopic`), `Thumbnailer`, plus subpackages:
     - `model/` — `ChatModels`, `SessionViewState`, `ToolFileLocation`.
     - `editor/` — `SessionFileEditor`, `SessionFileEditorProvider`, `SessionVirtualFile`, `SessionEditorPreview`.
     - `ui/` — `SessionScreen`, `SessionMessageItem` (dispatcher); `messages/` (per-role item renderers: Agent/System/Thought/Tool/UserMessageItem); `composer/` (`SessionComposer` + sub-components: selectors, popups, attachments, image viewer).

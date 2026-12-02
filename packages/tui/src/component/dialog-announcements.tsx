@@ -3,7 +3,7 @@ import { useTerminalDimensions } from "@opentui/solid"
 import { createMemo, For, onMount, type JSX } from "solid-js"
 import { AnnouncementBrowser } from "../announcements/browser"
 import { announcementBody } from "../announcements/html"
-import { announcementKey, type Announcement } from "../announcements/model"
+import type { Announcement } from "../announcements/model"
 import { useAnnouncements } from "../context/announcements"
 import { useTheme } from "../context/theme"
 import { useI18n } from "../i18n"
@@ -34,13 +34,13 @@ export function DialogAnnouncements(props: {
     announcements.items().map((item) => ({
       title: `${item.read ? "○" : "●"} ${item.title}`,
       description: new Date(item.publishTime).toLocaleString(),
-      value: announcementKey(item),
+      value: item.announcementId,
     })),
   )
   const current = createMemo(() => {
     if (props.current !== undefined) return props.current
     const unread = announcements.items().find((item) => !item.read)
-    return unread && announcementKey(unread)
+    return unread && unread.announcementId
   })
 
   return (
@@ -57,7 +57,7 @@ export function DialogAnnouncements(props: {
         </box>
       }
       onSelect={(option) => {
-        const item = announcements.items().find((item) => announcementKey(item) === option.value)
+        const item = announcements.items().find((item) => item.announcementId === option.value)
         if (!item) return
         props.replace(() => <AnnouncementDetail item={item} replace={props.replace} />)
       }}
@@ -74,8 +74,8 @@ function AnnouncementDetail(props: { item: Announcement; replace: (render: () =>
   const announcements = useAnnouncements()
   const dimensions = useTerminalDimensions()
   const body = createMemo(() => announcementBody(props.item.content, theme.markdownCode))
-  const key = announcementKey(props.item)
-  const back = () => props.replace(() => <DialogAnnouncements current={key} replace={props.replace} />)
+  const announcementId = props.item.announcementId
+  const back = () => props.replace(() => <DialogAnnouncements current={announcementId} replace={props.replace} />)
   let pressedLink: string | undefined
 
   function linkAt(event: MouseEvent) {
@@ -109,7 +109,7 @@ function AnnouncementDetail(props: { item: Announcement; replace: (render: () =>
   onMount(() => {
     dialog.setSize("xlarge")
     void announcements
-      .markRead(key)
+      .markRead(announcementId)
       .catch(() => toast.show({ message: t("dialog.announcements_read_failed"), variant: "error" }))
   })
 

@@ -1,6 +1,6 @@
 package org.deveco.code.session.configuration
 
-import org.deveco.code.session.model.ModelChoice
+import org.deveco.code.session.model.configuration.ModelChoice
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull

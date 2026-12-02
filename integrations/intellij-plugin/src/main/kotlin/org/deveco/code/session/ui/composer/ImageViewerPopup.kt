@@ -22,6 +22,8 @@ import org.jetbrains.jewel.ui.component.Text
 private val IMAGE_VIEWER_WIDTH = 600.dp
 private val IMAGE_VIEWER_HEIGHT = 500.dp
 
+internal val LocalImagePreview = staticCompositionLocalOf<(ByteArray) -> Unit> { {} }
+
 @Composable
 internal fun ImageViewerPopup(
     imageBytes: ByteArray,

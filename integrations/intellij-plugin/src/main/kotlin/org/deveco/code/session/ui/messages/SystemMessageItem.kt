@@ -24,6 +24,8 @@ import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.SessionController
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.PermissionChoice
+import org.deveco.code.session.model.interaction.InteractionState
+import org.deveco.code.session.model.interaction.PermissionInteraction
 import org.deveco.code.util.openProductSettings
 import org.jetbrains.jewel.markdown.Markdown
 import org.jetbrains.jewel.markdown.extensions.LocalMarkdownBlockRenderer
@@ -136,16 +138,20 @@ internal fun SystemItem(
     item: ConversationItem.System,
     card: Color,
     muted: Color,
-    choices: List<PermissionChoice>?,
-    permissionResult: String? = null,
-    permissionDenied: Boolean = false,
+    permission: PermissionInteraction?,
+    onPermissionSelected: (String) -> Unit,
 ) {
+    val pendingOptions = permission
+        ?.takeIf { it.state == InteractionState.PENDING }
+        ?.options
+        .orEmpty()
+
     // Determine card state
     val state = when {
-        permissionDenied -> PermissionCardState.DENIED
-        choices != null -> {
+        permission?.state == InteractionState.REJECTED -> PermissionCardState.DENIED
+        pendingOptions.isNotEmpty() -> {
             // Check if this is a sensitive permission request (contains warning keywords)
-            val haystack = item.title + "\n" + item.text
+            val haystack = item.text
             if (haystack.contains("上传", ignoreCase = true) ||
                 haystack.contains("服务器", ignoreCase = true) ||
                 haystack.contains("网络", ignoreCase = true)
@@ -155,7 +161,7 @@ internal fun SystemItem(
                 PermissionCardState.REQUEST
             }
         }
-        permissionResult != null -> PermissionCardState.SUCCESS
+        permission?.state == InteractionState.ACCEPTED -> PermissionCardState.SUCCESS
         else -> PermissionCardState.SYSTEM
     }
 
@@ -248,21 +254,21 @@ internal fun SystemItem(
         }
 
         // Buttons (only for request/warning states)
-        choices?.let {
+        if (pendingOptions.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
             Row(
                 Modifier.padding(start = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                it.forEach { choice ->
+                pendingOptions.forEach { choice ->
                     Box(
                         modifier = Modifier
-                            .clickable { choice.select() }
+                            .clickable { onPermissionSelected(choice.id) }
                             .pointerHoverIcon(PointerIcon.Hand),
                     ) {
                         DisableSelection {
                             Text(
-                                choice.name,
+                                choice.label,
                                 color = DevEcoTheme.linkAccent,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,

@@ -46,10 +46,6 @@ internal class ModelTypesTest {
         assertNull(state.previewOffset)
         assertNull(state.previewLimit)
         assertEquals(0f, state.previewProportion, 0f)
-        assertEquals("", state.draft)
-        assertTrue(state.fileReferences.isEmpty())
-        assertTrue(state.attachments.isEmpty())
-        assertNull(state.selectedModelId)
     }
 
     @Test

@@ -1,5 +1,7 @@
 package org.deveco.code.session.ui.composer
 
+import org.deveco.code.session.model.prompt.PromptPart
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -51,6 +53,19 @@ class AttachmentChipsDecodeTest {
     @Test
     fun testEmptyBytesReturnNull() {
         assertNull(decodeToImageBitmap(ByteArray(0)))
+    }
+
+    @Test
+    fun testEmptyThumbnailFallsBackToInlineImageBytes() {
+        val source = pngBytes(10, 5)
+        val image = PromptPart.Image(
+            path = "/missing/image.png",
+            name = "image.png",
+            mimeType = "image/png",
+            initialBase64Content = java.util.Base64.getEncoder().encodeToString(source),
+        )
+
+        assertArrayEquals(source, imageBytesForPreview(image, image.path.orEmpty(), ByteArray(0)))
     }
 
     @Test

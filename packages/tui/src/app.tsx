@@ -573,6 +573,12 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
   const [pendingAnnouncementPrompt, setPendingAnnouncementPrompt] = createSignal(false)
   let announcementDialogRequest = 0
   let announcementDialogOpen = false
+  createEffect(() => {
+    lng()
+    announcementDialogRequest++
+    setPendingAnnouncementPrompt(false)
+    if (announcementDialogOpen) dialog.clear()
+  })
   const openAnnouncements = (automatic = false) => {
     if (!announcements.agreementAccepted() || announcementDialogOpen) return
     const request = ++announcementDialogRequest

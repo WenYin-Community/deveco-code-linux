@@ -14,7 +14,8 @@ import org.deveco.code.action.DevEcoSessionActions
 import org.deveco.code.session.SessionControllerRegistry
 import org.deveco.code.session.SessionModelStore
 import org.deveco.code.session.SessionViewStateStore
-import org.deveco.code.session.TokenUsageStore
+import org.deveco.code.session.model.FileReference
+import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.util.PluginStateFiles
 import java.nio.file.Files
 
@@ -34,7 +35,6 @@ class SessionEditorTest : LightPlatformTestCase() {
         super.setUp()
         val project = getProject()
         Files.deleteIfExists(PluginStateFiles.path(project, "sessions.properties"))
-        Files.deleteIfExists(PluginStateFiles.path(project, "token-usage.json"))
         Files.deleteIfExists(PluginStateFiles.globalPath("models.json"))
         (ApplicationManager.getApplication() as ComponentManagerImpl).replaceServiceInstance(
             SharedAcpBackend::class.java,
@@ -60,11 +60,6 @@ class SessionEditorTest : LightPlatformTestCase() {
         (project as ComponentManagerImpl).replaceServiceInstance(
             SessionModelStore::class.java,
             SessionModelStore(project),
-            testRootDisposable,
-        )
-        (project as ComponentManagerImpl).replaceServiceInstance(
-            TokenUsageStore::class.java,
-            TokenUsageStore(project),
             testRootDisposable,
         )
         controllerRegistry = SessionControllerRegistry(project)
@@ -189,5 +184,36 @@ class SessionEditorTest : LightPlatformTestCase() {
         val state = viewStateStore.get("s1")
         assertNotNull(state)
         assertTrue(state!!.followTail)
+    }
+
+    fun testDisposeAndReopenRestoresDraftContextParts() {
+        val fileReference = FileReference("/src/example.kt", 1, 3, "selected text")
+        val editor = SessionFileEditor(getProject(), sessionFile("s1"))
+        editor.controller.chatSession.draft.apply {
+            addFileReference(fileReference)
+            addFileBlob(
+                path = "/tmp/attachment.bin",
+                name = "attachment.bin",
+                mimeType = "application/octet-stream",
+                base64Content = "AQID",
+            )
+            text = "/compact"
+        }
+
+        editor.dispose()
+        UIUtil.dispatchAllInvocationEvents()
+
+        val reopened = SessionFileEditor(getProject(), sessionFile("s1"))
+        assertEquals("/compact", reopened.controller.chatSession.draft.text)
+        assertTrue(reopened.controller.chatSession.draft.textFollowsContext)
+        assertEquals(
+            listOf(fileReference),
+            reopened.controller.chatSession.draft.fileReferences,
+        )
+        val attachment = reopened.controller.chatSession.draft.attachments.single()
+        assertTrue(attachment is PromptPart.Resource.Blob)
+        assertEquals("AQID", (attachment as PromptPart.Resource.Blob).base64Content)
+        assertTrue(reopened.controller.chatSession.draft.snapshot().parts.first() !is PromptPart.Text)
+        reopened.dispose()
     }
 }

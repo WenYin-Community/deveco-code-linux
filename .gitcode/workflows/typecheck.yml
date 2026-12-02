@@ -43,6 +43,29 @@ stages:
                 bun-${{ runner.os }}-
           - name: 准备构建环境
             run: NODEJS_ORG_MIRROR=https://mirrors.huaweicloud.com/nodejs NPM_CONFIG_REGISTRY=https://mirrors.huaweicloud.com/repository/npm/ bun install --frozen-lockfile
+          - name: 缓存 typecheck 增量结果
+            # tsgo --incremental 的 .tsbuildinfo；restore-keys 回退到最近一次缓存，
+            # 未变更文件直接复用语义检查结果，只重查改动文件
+            uses: cache
+            with:
+              path: |
+                packages/cli/node_modules/.cache
+                packages/core/node_modules/.cache
+                packages/effect-drizzle-sqlite/node_modules/.cache
+                packages/effect-sqlite-node/node_modules/.cache
+                packages/http-recorder/node_modules/.cache
+                packages/llm/node_modules/.cache
+                packages/opencode/node_modules/.cache
+                packages/plugin/node_modules/.cache
+                packages/script/node_modules/.cache
+                packages/server/node_modules/.cache
+                packages/tui/node_modules/.cache
+                packages/ui/node_modules/.cache
+                packages/sdk/js/node_modules/.cache
+                packages/app/node_modules/.ts-dist
+              key: tsbuildinfo-${{ runner.os }}-${{ atomgit.sha }}
+              restore-keys: |
+                tsbuildinfo-${{ runner.os }}-
           - name: 运行 Typecheck
             run: bun turbo typecheck --concurrency=1
           - name: 步骤摘要

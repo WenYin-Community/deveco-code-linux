@@ -1,6 +1,5 @@
 package org.deveco.code.session.model.conversation
 
-import com.agentclientprotocol.model.ToolCallStatus
 import com.agentclientprotocol.model.ToolKind
 import org.deveco.code.acp.AcpToolInputParser
 import org.deveco.code.session.ui.messages.FileTreeParser
@@ -207,7 +206,7 @@ internal fun newTurnBoundary(id: String) = ConversationItem.system(
     title = "",
     text = "",
     internalOnly = true,
-    turnBoundary = true,
+    role = SystemRole.TURN_BOUNDARY,
 )
 
 /**
@@ -270,24 +269,6 @@ internal fun collectTurnAgentText(messages: List<ConversationItem>, item: Conver
 
 private fun ConversationItem.textOutput(): ConversationItem.Assistant.Text? = this as? ConversationItem.Assistant.Text
 
-internal fun isToolItemEmpty(item: ConversationItem): Boolean {
-    val tool = item.toolCall() ?: return false
-    if (tool.kind() == com.agentclientprotocol.model.ToolKind.THINK &&
-        AcpToolInputParser.backgroundJobId(tool.rawOutput()) != null
-    ) {
-        return false
-    }
-    if (tool.status() == ToolCallStatus.PENDING || tool.status() == ToolCallStatus.IN_PROGRESS) {
-        return false
-    }
-    if (item.text.isNotBlank()) return false
-    if (tool.kind() == com.agentclientprotocol.model.ToolKind.SEARCH) {
-        val paths = FileTreeParser.parseFilePaths(item.text)
-        if (paths.isNotEmpty()) return false
-    }
-    return true
-}
-
 internal data class TurnFooterAnchors(
     val agentByAnchorId: Map<String, String>,
     val terminalStatusByAnchorId: Map<String, TurnTerminalStatus>,
@@ -302,7 +283,10 @@ internal data class TurnTerminalStatus(
     val creditMessage: String? = null,
 )
 
-internal fun turnFooterAnchors(groups: List<MessageGroup>): TurnFooterAnchors {
+internal fun turnFooterAnchors(
+    groups: List<MessageGroup>,
+    sourceMessageId: (ConversationItem) -> String? = { null },
+): TurnFooterAnchors {
     val agentByAnchorId = mutableMapOf<String, String>()
     val terminalStatusByAnchorId = mutableMapOf<String, TurnTerminalStatus>()
     var turnAgents = mutableListOf<ConversationItem.Assistant.Text>()
@@ -311,14 +295,9 @@ internal fun turnFooterAnchors(groups: List<MessageGroup>): TurnFooterAnchors {
 
     fun isVisible(group: MessageGroup): Boolean = when (val parent = group.parent) {
         is ConversationItem.Assistant.Text -> parent.text.isNotBlank()
-
-        is ConversationItem.Assistant.ToolItem ->
-            !isToolItemEmpty(parent) || group.children.any { !isToolChildEmpty(it) }
-
+        is ConversationItem.Assistant.ToolItem -> !isTodoTool(parent)
         is ConversationItem.User -> !parent.internalOnly
-
         is ConversationItem.System -> !parent.internalOnly
-
         is ConversationItem.Assistant.Thought -> true
     }
 
@@ -328,16 +307,16 @@ internal fun turnFooterAnchors(groups: List<MessageGroup>): TurnFooterAnchors {
         turnAgents
             .filter { it.interrupted || it.errorText != null }
             .forEach { terminal ->
-                val messageAnchorId = terminal.sourceMessageId?.let { sourceMessageId ->
+                val messageAnchorId = sourceMessageId(terminal)?.let { sourceId ->
                     turnGroups.asReversed().firstOrNull { group ->
                         isVisible(group) &&
                             (
-                                group.parent.sourceMessageId == sourceMessageId ||
-                                    group.children.any { it.sourceMessageId == sourceMessageId }
+                                sourceMessageId(group.parent) == sourceId ||
+                                    group.children.any { sourceMessageId(it) == sourceId }
                                 )
                     }?.parent?.id ?: turnGroups.asReversed().firstOrNull { group ->
-                        group.parent.sourceMessageId == sourceMessageId ||
-                            group.children.any { it.sourceMessageId == sourceMessageId }
+                        sourceMessageId(group.parent) == sourceId ||
+                            group.children.any { sourceMessageId(it) == sourceId }
                     }?.parent?.id
                 }
                 val anchorId = messageAnchorId ?: terminal.id.takeIf { source ->

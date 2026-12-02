@@ -29,6 +29,8 @@ internal fun SessionComposer(
     // programmatic writes (CMP-9380 / JBR-9928 only corrupt the TextFieldValue
     // overload, not this path).
     var input by remember(controller.sessionId) { mutableStateOf(initialDraft) }
+    var viewerBytes by remember(controller.sessionId) { mutableStateOf<ByteArray?>(null) }
+    val draft = controller.chatSession.draft
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val composeFocusLost = LocalDevEcoComposeFocusLost.current
@@ -45,9 +47,9 @@ internal fun SessionComposer(
     // back: restore its text only into an empty input, mirroring the TUI's
     // interrupt-before-output recall — never clobber content typed meanwhile.
     // Attachment/file chips reappear via controller state on their own.
-    LaunchedEffect(controller.restoreDraft) {
-        val draft = controller.restoreDraft ?: return@LaunchedEffect
-        controller.restoreDraft = null
+    LaunchedEffect(controller.chatSession.restoreDraft) {
+        val draft = controller.chatSession.restoreDraft ?: return@LaunchedEffect
+        controller.chatSession.restoreDraft = null
         // TUI parity (prompt/index.tsx: `if (savedPrompt && !store.prompt.input)`):
         // never clobber text typed meanwhile — the retracted prompt stays
         // recoverable from the Up/Down prompt history. Attachment/file-ref chips
@@ -77,7 +79,11 @@ internal fun SessionComposer(
 
     fun send() {
         val trimmed = input.trim()
-        if (trimmed.isEmpty() && controller.attachments.isEmpty() && controller.fileReferences.isEmpty() && controller.pendingPrompt == null) return
+        if (trimmed.isEmpty() && !draft.hasAttachments && draft.fileReferences.isEmpty() &&
+            controller.chatSession.pendingPromptDraft == null
+        ) {
+            return
+        }
         // "/new" is client-side navigation, not a prompt: the slash popup only inserts
         // it, so creating the session here keeps selection and send consistent.
         if (trimmed == "/new") {
@@ -94,7 +100,10 @@ internal fun SessionComposer(
     }
 
     val sendEnabled = controller.ready && !controller.memoryLimitReached &&
-        (input.isNotBlank() || controller.attachments.isNotEmpty() || controller.fileReferences.isNotEmpty() || controller.pendingPrompt != null)
+        (
+            input.isNotBlank() || draft.hasAttachments || draft.fileReferences.isNotEmpty() ||
+                controller.chatSession.pendingPromptDraft != null
+            )
 
     ComposerContent(
         controller = controller,
@@ -110,16 +119,17 @@ internal fun SessionComposer(
         onStop = { controller.stopSession() },
         sendEnabled = sendEnabled,
         isResponding = controller.responding || controller.serverTurn,
+        onPreviewImage = { viewerBytes = it },
         onDraftChanged = onDraftChanged,
         focusRequester = focusRequester,
     )
 
     // Image viewer popup —shown when user clicks a thumbnail (in composer or chat messages).
-    val currentViewerBytes = controller.viewerBytes
+    val currentViewerBytes = viewerBytes
     if (currentViewerBytes != null) {
         ImageViewerPopup(
             imageBytes = currentViewerBytes,
-            onDismiss = { controller.dismissImageViewer() },
+            onDismiss = { viewerBytes = null },
         )
     }
 }

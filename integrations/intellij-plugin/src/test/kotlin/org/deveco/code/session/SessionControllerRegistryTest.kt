@@ -19,7 +19,6 @@ class SessionControllerRegistryTest : LightPlatformTestCase() {
 
     private lateinit var service: AcpClientService
     private lateinit var modelStore: SessionModelStore
-    private lateinit var tokenUsageStore: TokenUsageStore
     private lateinit var registry: SessionControllerRegistry
     private var factoryCalls = 0
 
@@ -44,7 +43,6 @@ class SessionControllerRegistryTest : LightPlatformTestCase() {
             testRootDisposable,
         )
         modelStore = SessionModelStore(getProject())
-        tokenUsageStore = TokenUsageStore(getProject())
         registry = SessionControllerRegistry(getProject())
         factoryCalls = 0
     }
@@ -56,7 +54,7 @@ class SessionControllerRegistryTest : LightPlatformTestCase() {
 
     private fun factoryFor(sessionId: String): () -> SessionController = {
         factoryCalls++
-        SessionController(sessionId, service, modelStore, tokenUsageStore, null, getProject(), null)
+        SessionController(sessionId, service, modelStore, null, getProject(), null)
     }
 
     /** The registry only caches controllers whose backend load succeeded. */
@@ -86,7 +84,7 @@ class SessionControllerRegistryTest : LightPlatformTestCase() {
     }
 
     fun testReleaseOfUnknownControllerIsNoop() {
-        val stranger = SessionController("sx", service, modelStore, tokenUsageStore, null, getProject(), null)
+        val stranger = SessionController("sx", service, modelStore, null, getProject(), null)
 
         registry.release(stranger)
         UIUtil.dispatchAllInvocationEvents()

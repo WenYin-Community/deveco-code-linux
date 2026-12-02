@@ -7,6 +7,7 @@ import com.agentclientprotocol.model.RequestPermissionRequest
 import com.agentclientprotocol.model.RequestPermissionResponse
 import com.agentclientprotocol.model.SessionConfigOption
 import com.agentclientprotocol.model.SessionInfo
+import com.agentclientprotocol.model.StopReason
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
@@ -14,6 +15,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import kotlinx.coroutines.CancellationException
 import org.deveco.code.session.SessionStorage
+import org.deveco.code.session.model.conversation.ActivityResult
 import org.deveco.code.sidebar.SessionStatusTracker
 import java.io.IOException
 import java.nio.file.Path
@@ -448,6 +450,27 @@ class AcpClientService(val project: Project) : Disposable {
     internal fun sessionMessages(sessionId: String): List<DevEcoHttpApi.SessionMessageTime> =
         shared.httpApi()?.sessionMessages(sessionId, workingDirectory()).orEmpty()
 
+    internal fun sessionUsage(messages: List<DevEcoHttpApi.SessionMessageTime>): Pair<Long, Long>? {
+        val (used, providerId, modelId) = latestHttpUsage(messages) ?: return null
+        val contextLimit = shared.httpApi()?.modelContextLimit(providerId, modelId, workingDirectory()) ?: return null
+        return used to contextLimit
+    }
+
+    internal fun latestHttpUsage(messages: List<DevEcoHttpApi.SessionMessageTime>): Triple<Long, String, String>? {
+        val latestAssistant = messages
+            .filter {
+                it.role == "assistant" &&
+                    it.providerId != null &&
+                    it.modelId != null &&
+                    it.contextTokens > 0L
+            }
+            .maxByOrNull { it.completedAt ?: it.createdAt }
+            ?: return null
+        val providerId = latestAssistant.providerId ?: return null
+        val modelId = latestAssistant.modelId ?: return null
+        return Triple(latestAssistant.contextTokens, providerId, modelId)
+    }
+
     /** Error message on the session's newest assistant message, if any. */
     internal fun lastAssistantError(sessionId: String): String? =
         shared.httpApi()?.lastAssistantError(sessionId, workingDirectory())
@@ -545,13 +568,13 @@ class AcpClientService(val project: Project) : Disposable {
     fun loadSession(sessionId: String, replay: Boolean = false): List<SessionConfigOption> =
         shared.loadSessionFor(this, sessionId, workingDirectory(), { ideMcpSession.acquire() }, replay)
 
-    internal fun getAvailableCommands(sessionId: String): List<org.deveco.code.session.model.CommandChoice> =
+    internal fun getAvailableCommands(sessionId: String): List<org.deveco.code.session.model.command.CommandChoice> =
         requireClient().getAvailableCommands(sessionId)
             .map {
-                org.deveco.code.session.model.CommandChoice(
+                org.deveco.code.session.model.command.CommandChoice(
                     it.first,
                     it.second,
-                    org.deveco.code.session.model.CommandKindInference.infer(it.first, it.third),
+                    org.deveco.code.session.model.command.CommandKindInference.infer(it.first, it.third),
                 )
             }
 
@@ -589,55 +612,60 @@ class AcpClientService(val project: Project) : Disposable {
         }
     }
 
-    /** Sends a prompt and reports the outcome via [onDone] (null = success); never blocks. */
-    fun prompt(sessionId: String, text: String, onDone: (Throwable?) -> Unit) {
+    /** Sends a prompt and reports the terminal ACP outcome as a domain result; never blocks. */
+    internal fun prompt(sessionId: String, text: String, onDone: (ActivityResult) -> Unit) {
         promptTracked(sessionId, onDone) { connection, done -> connection.prompt(sessionId, text, done) }
     }
 
     /** Overload of [prompt] for prompts with prebuilt content blocks (attachments). */
-    fun prompt(sessionId: String, blocks: List<ContentBlock>, onDone: (Throwable?) -> Unit) {
+    internal fun prompt(sessionId: String, blocks: List<ContentBlock>, onDone: (ActivityResult) -> Unit) {
         promptTracked(sessionId, onDone) { connection, done -> connection.prompt(sessionId, blocks, done) }
     }
 
     private fun promptTracked(
         sessionId: String,
-        onDone: (Throwable?) -> Unit,
-        invoke: (AcpClientConnection, (Throwable?) -> Unit) -> Unit,
+        onDone: (ActivityResult) -> Unit,
+        invoke: (AcpClientConnection, (Throwable?, StopReason?) -> Unit) -> Unit,
     ) {
         // Backend-down failures are reported through onDone (callers are on
         // the EDT) and still tracked, so the session is marked abnormal.
         val connection = try {
             requireClient()
         } catch (e: Throwable) {
-            trackPrompt(sessionId, onDone) { done -> done(e) }
+            trackPrompt(sessionId, onDone) { done -> done(e, null) }
             return
         }
         trackPrompt(sessionId, onDone) { done -> invoke(connection, done) }
     }
 
-    private fun trackPrompt(sessionId: String, onDone: (Throwable?) -> Unit, invoke: ((Throwable?) -> Unit) -> Unit) {
+    private fun trackPrompt(
+        sessionId: String,
+        onDone: (ActivityResult) -> Unit,
+        invoke: ((Throwable?, StopReason?) -> Unit) -> Unit,
+    ) {
         sessionStatusTracker.markRunning(sessionId)
-        invoke { error ->
-            var succeeded = false
-            var failed = false
-            when (error) {
-                null -> succeeded = true
-
-                is CancellationException -> {}
-
-                // user stop — neither success nor failure
-                else -> failed = true
-            }
+        invoke { error, stopReason ->
             sessionStatusTracker.markDone(sessionId)
             val duration = sessionStatusTracker.lastDuration(sessionId)
-            log.info("prompt: done for $sessionId, duration=${duration}ms, succeeded=$succeeded failed=$failed")
             duration?.let { SessionStorage.saveLastDuration(project, sessionId, it) }
-            // A successful round recovers a previously-abnormal session so it
-            // no longer shows the abnormal state/icon. A failed round marks it
-            // abnormal. A cancelled round (user stop) is neither — leave the
-            // prior state unchanged.
+            val sessionClosed =
+                error != null &&
+                    error !is CancellationException &&
+                    isSessionClosed(sessionId)
+            val result = promptActivityResult(
+                error = error,
+                stopReason = stopReason,
+                sessionClosed = sessionClosed,
+            )
+            val healthy = result is ActivityResult.Completed || result is ActivityResult.Incomplete
+            val failed = result is ActivityResult.Failed
+            log.info("prompt: done for $sessionId, duration=${duration}ms, result=$result")
+            // A healthy round (Completed/Incomplete) recovers a previously-abnormal session so it
+            // no longer shows the abnormal state/icon. A failed round marks it abnormal. A
+            // cancelled round (user stop or StopReason.CANCELLED) is neither — leave the prior
+            // state unchanged.
             when {
-                succeeded -> {
+                healthy -> {
                     SessionStorage.clearAbnormal(project, sessionId)
                     publishAbnormalChanged(sessionId)
                 }
@@ -647,7 +675,16 @@ class AcpClientService(val project: Project) : Disposable {
                     publishAbnormalChanged(sessionId)
                 }
             }
-            onDone(error)
+            when {
+                error == null || error is CancellationException -> Unit
+                sessionClosed -> log.warn(
+                    "Prompt failed after session was closed by the user, sessionId=$sessionId",
+                    error,
+                )
+
+                else -> log.warn("Failed to send prompt, sessionId=$sessionId", error)
+            }
+            onDone(result)
         }
     }
 

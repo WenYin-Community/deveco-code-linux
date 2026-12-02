@@ -32,25 +32,25 @@ private val log = logger<AnnouncementBalloons>()
 internal class AnnouncementBalloons(
     val frame: IdeFrame,
     private val layout: BalloonLayoutImpl,
-    private val dismiss: (AnnouncementKey) -> Unit,
+    private val dismiss: (String) -> Unit,
     requestRender: () -> Unit,
 ) {
-    private val visible = mutableMapOf<AnnouncementKey, BalloonImpl>()
+    private val visible = mutableMapOf<String, BalloonImpl>()
     private val layoutChanged = Runnable(requestRender)
 
     init {
         layout.addListener(layoutChanged)
     }
 
-    fun show(unread: Map<AnnouncementKey, Announcement>) {
-        visible.keys.filterNot(unread::containsKey).forEach { key -> visible.remove(key)?.hide() }
+    fun show(unread: Map<String, Announcement>) {
+        visible.keys.filterNot(unread::containsKey).forEach { announcementId -> visible.remove(announcementId)?.hide() }
         val limit = Registry.intValue("ide.notification.visible.count", 2).coerceAtLeast(1)
         val project = frame.project ?: return
         val height = SwingUtilities.getRootPane(frame.component)?.layeredPane?.height ?: return
         if (height <= 0) return
 
-        for ((key, announcement) in unread) {
-            if (key in visible) continue
+        for ((announcementId, announcement) in unread) {
+            if (announcementId in visible) continue
             val count = layout.balloonCount
             if (count >= limit) break
             val data = BalloonLayoutData.createEmpty().apply {
@@ -93,8 +93,8 @@ internal class AnnouncementBalloons(
             }
             balloon.setActionProvider(
                 CloseAction(balloon) {
-                    if (visible[key] === balloon) {
-                        dismiss(key)
+                    if (visible[announcementId] === balloon) {
+                        dismiss(announcementId)
                         balloon.hide(true)
                     }
                 },
@@ -102,10 +102,10 @@ internal class AnnouncementBalloons(
             balloon.addListener(object : JBPopupListener {
                 override fun onClosed(event: LightweightWindowEvent) {
                     // The IDE can also remove a balloon when the window shrinks or another notification arrives.
-                    visible.remove(key, balloon)
+                    visible.remove(announcementId, balloon)
                 }
             })
-            visible[key] = balloon
+            visible[announcementId] = balloon
             data.groupId = null
             layout.add(balloon, data)
         }

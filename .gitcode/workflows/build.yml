@@ -46,6 +46,28 @@ stages:
           - name: 修复 bin 可执行权限
             # 镜像缓存的 bin 缺 +x，bun 会把它当成 missing script
             run: find . -path '*/node_modules/.bin/*' -type l -exec chmod +x {} +
+          - name: 预置 Bun 交叉编译运行时
+            # bun 交叉编译默认从 GitHub Releases 下载目标运行时，runner 上慢速且会
+            # ConnectionClosed；改从 npmmirror 预下载放入 bun 安装缓存，命中即跳过下载。
+            # runner 出口带宽仅 ~13KB/s，25MB 需 ~35min，且 curl 内置 --retry 超时会
+            # 丢弃已下载字节；用外层循环每轮独立 curl -C - 断点续传累积进度。
+            # 成功一次后由缓存步骤保存，后续跑直接恢复。
+            run: |
+              cache="$HOME/.bun/install/cache/bun-darwin-aarch64-v1.4.2"
+              if [ ! -x "$cache" ]; then
+                zip=/tmp/bun-darwin-aarch64.zip
+                url=https://registry.npmmirror.com/-/binary/bun/bun-v1.4.2/bun-darwin-aarch64.zip
+                ok=0
+                for i in $(seq 1 30); do
+                  if curl -fsSL -C - --connect-timeout 20 --max-time 900 -o "$zip" "$url"; then ok=1; break; fi
+                  echo "attempt $i incomplete ($(stat -c%s "$zip" 2>/dev/null || echo 0) bytes), resuming..."
+                  sleep 3
+                done
+                [ "$ok" = 1 ] || { echo "failed to download $url"; exit 1; }
+                unzip -o "$zip" -d /tmp/bun-darwin-aarch64
+                mkdir -p "$(dirname "$cache")"
+                install -m 755 /tmp/bun-darwin-aarch64/bun-darwin-aarch64/bun "$cache"
+              fi
           - name: 构建 CLI 二进制
             id: build
             # 只编 darwin-arm64 做编译闸门；registry 镜像避免 build.ts 内部安装走 npmjs

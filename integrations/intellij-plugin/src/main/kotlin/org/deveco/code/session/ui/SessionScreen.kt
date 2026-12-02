@@ -57,29 +57,28 @@ import org.deveco.code.DevEcoIcons
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.SessionController
-import org.deveco.code.session.parseTodoDockItems
+import org.deveco.code.session.tool.parseTodoDockItems
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.MessageGroup
 import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.TurnFooterAnchors
 import org.deveco.code.session.model.conversation.groupMessages
-import org.deveco.code.session.model.conversation.isToolChildEmpty
-import org.deveco.code.session.model.conversation.isToolItemEmpty
 import org.deveco.code.session.model.conversation.isTodoTool
 import org.deveco.code.session.model.conversation.kind
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.status
 import org.deveco.code.session.model.conversation.turnFooterAnchors
 import org.deveco.code.util.hoverable
-import org.deveco.code.session.model.PermissionChoice
+import org.deveco.code.session.model.interaction.InteractionState
 import org.deveco.code.session.model.ToolFileLocation
 import org.deveco.code.session.ui.composer.SessionComposer
 import org.deveco.code.session.ui.composer.TodoDock
+import org.deveco.code.session.ui.composer.ImageViewerPopup
+import org.deveco.code.session.ui.composer.LocalImagePreview
 import org.deveco.code.session.ui.messages.ElicitationDialog
 import org.deveco.code.session.ui.messages.SubagentsGroup
 import org.deveco.code.session.ui.messages.SubagentState
 import org.deveco.code.session.ui.messages.TurnFooter
-import org.deveco.code.session.ui.messages.toolItemRendersNothing
 import org.deveco.code.session.model.SessionViewState
 import org.deveco.code.session.model.SessionViewportState
 import org.jetbrains.jewel.bridge.toComposeColor
@@ -97,11 +96,6 @@ private val WIDE_WIDTH_THRESHOLD = 924.dp
 internal fun clampPanelWidth(requested: Dp, maximum: Dp): Dp =
     requested.coerceIn(minOf(PANEL_MIN_WIDTH, maximum), maximum)
 
-private fun ConversationItem.rendersNoToolContent(children: List<ConversationItem>): Boolean {
-    val tool = this as? ToolItem ?: return false
-    return toolItemRendersNothing(tool, children.mapNotNull { it as? ToolItem })
-}
-
 @Composable
 internal fun SessionScreen(
     project: Project,
@@ -117,8 +111,16 @@ internal fun SessionScreen(
     // the rebuilt session resume from the live viewport captured before the
     // switch; remember {} keeps it fixed for the lifetime of one composition.
     val restoredState = remember { restoredStateProvider() }
+    var previewImageBytes by remember { mutableStateOf<ByteArray?>(null) }
     SessionMarkdownTheme(project) {
-        SessionContent(project, controller, restoredState, currentDraft, onOpenFile, onViewportChanged, onDraftChanged)
+        CompositionLocalProvider(
+            LocalImagePreview provides { bytes -> previewImageBytes = bytes },
+        ) {
+            SessionContent(project, controller, restoredState, currentDraft, onOpenFile, onViewportChanged, onDraftChanged)
+            previewImageBytes?.let { bytes ->
+                ImageViewerPopup(imageBytes = bytes, onDismiss = { previewImageBytes = null })
+            }
+        }
     }
 }
 
@@ -132,7 +134,7 @@ private fun SessionContent(
     onViewportChanged: (SessionViewportState) -> Unit,
     onDraftChanged: (String) -> Unit,
 ) {
-    val messages = controller.messages
+    val messages = controller.conversationThread.items()
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var followTail by remember { mutableStateOf(restoredState?.followTail ?: true) }
@@ -144,12 +146,12 @@ private fun SessionContent(
     // increment/decrement around their scroll; readers test for zero.
     val autoScrolling = remember { mutableIntStateOf(0) }
     var contentLayoutVersion by remember { mutableIntStateOf(0) }
-    // `controller.messages` returns a plain list snapshot, so it must be read inside the
+    // `conversationThread.items()` returns a plain list snapshot, so it must be read inside the
     // derived block: capturing the list above would freeze the transcript at the first
     // composition and never observe appended/removed messages.
     val anchorGroups by remember {
         derivedStateOf {
-            groupMessages(controller.messages)
+            groupMessages(controller.conversationThread.items())
                 // Server-injected model-facing messages (background task notifications)
                 // must not occupy a row at all, else their padding shows as a blank band.
                 .filter { group ->
@@ -169,35 +171,20 @@ private fun SessionContent(
                         parent.interrupted ||
                         parent.errorText != null
                 }
-                // Filter out TOOL parent items that have no meaningful content
-                .filter { group ->
-                    val parent = group.parent
-                    parent !is ToolItem || !isToolItemEmpty(parent)
-                }
                 // Todo calls live in the dock; drop the whole group so no empty slot remains.
                 .filter { group ->
                     val parent = group.parent
                     parent !is ToolItem || !isTodoDockSource(parent)
                 }
-                // Filter children to remove empty TOOL items within each group.
-                // THINK children are the subagent rows of a merged parallel-tasks
-                // group: they carry no file path, so the emptiness probe would
-                // drop every sibling and leave the block with a single member.
-                .map { group ->
-                    if (group.children.isEmpty()) group
-                    else group.copy(
-                        children = group.children.filter { child ->
-                            child !is ToolItem ||
-                                child.kind() == ToolKind.THINK ||
-                                !isToolChildEmpty(child)
-                        },
-                    )
-                }
         }
     }
     // Turn boundaries participate in footer/status/copy grouping but are invisible;
     // the compaction divider is the one boundary that renders (TUI parity).
-    val anchors = remember(anchorGroups) { turnFooterAnchors(anchorGroups) }
+    val anchors by remember(anchorGroups) {
+        derivedStateOf {
+            turnFooterAnchors(anchorGroups) { controller.conversationThread.sourceMessageId(it) }
+        }
+    }
     val terminalAnchorIds = remember(anchors) {
         anchors.terminalStatusByAnchorId.keys
     }
@@ -362,7 +349,7 @@ private fun SessionContent(
                 // transition.
                 val welcomeMode = messages.isEmpty() && !controller.responding
                 val welcomeAnim = remember { Animatable(if (welcomeMode) 1f else 0f) }
-                // Only a real send animates: sendPrompt bumps sendTick in the same
+                // Only a real send animates: admitTurn bumps sendTick in the same
                 // synchronous step that flips welcomeMode, so a changed tick
                 // separates "user submitted" from "messages arrived in a load".
                 // History loads, tab switches, and new tabs snap both directions.
@@ -469,9 +456,12 @@ private fun SessionContent(
                             if (index >= 0) scope.launch { listState.animateScrollToItem(index) }
                         },
                     )
-                    controller.pendingElicitation.value?.let { elicitationItem ->
+                    controller.questionInteractions.values
+                        .firstOrNull { it.state == InteractionState.PENDING }
+                        ?.let { question ->
                         ElicitationDialog(
-                            item = elicitationItem,
+                            question = question,
+                            onSubmit = { answers -> controller.submitQuestion(question.id, answers) },
                             onDismiss = { controller.dismissElicitation() },
                         )
                     }
@@ -772,27 +762,18 @@ private fun MessageList(
             } else {
                 group.children.filter { it !in mergedChildren }
             }
-            // A parent can end up with nothing to render (e.g. a read whose path never
-            // arrived, or a blank AGENT segment): its group slot must not reserve
-            // vertical spacing (a blank band), and its children must render on their
-            // own instead of being swallowed behind an invisible parent.
-            val parentRendersNothing = remember(group, anchors) {
-                when (val parent = group.parent) {
-                    is ToolItem -> parent.rendersNoToolContent(mergedChildren)
-                    is ConversationItem.Assistant.Text -> parent.text.isBlank()
-                    else -> false
+            // Every non-TODO tool owns a visible row. Only a blank AGENT segment may
+            // disappear, and its children are promoted so they cannot be swallowed.
+            val parentRendersNothing by remember(group) {
+                derivedStateOf {
+                    val parent = group.parent
+                    parent is ConversationItem.Assistant.Text && parent.text.isBlank()
                 }
             }
-            // Children of an invisible parent render as standalone rows; children that
-            // render nothing themselves are dropped so they leave no gap.
-            val promotedChildren = if (parentRendersNothing) {
-                remember(group) {
-                    group.children.filter {
-                        it !is ToolItem || !it.rendersNoToolContent(emptyList())
-                    }
+            val promotedChildren by remember(group) {
+                derivedStateOf {
+                    if (parentRendersNothing) group.children else emptyList()
                 }
-            } else {
-                emptyList()
             }
             val groupRendersNothing = parentRendersNothing && promotedChildren.isEmpty()
 
@@ -858,9 +839,6 @@ private fun MessageList(
                                     conversationBackground,
                                     controller.expandedThoughts,
                                     controller.expandedTools,
-                                    controller.permissionChoices,
-                                    controller.permissionResults,
-                                    controller.permissionDeniedIds,
                                     onOpenFile,
                                     preserveScroll,
                                     controller = controller,
@@ -884,9 +862,6 @@ private fun MessageList(
                                         conversationBackground,
                                         controller.expandedThoughts,
                                         controller.expandedTools,
-                                        controller.permissionChoices,
-                                        controller.permissionResults,
-                                        controller.permissionDeniedIds,
                                         onOpenFile,
                                         preserveScroll,
                                         controller = controller,
@@ -929,9 +904,6 @@ private fun MessageList(
                                                 conversationBackground = conversationBackground,
                                                 expandedThoughts = controller.expandedThoughts,
                                                 expandedTools = controller.expandedTools,
-                                                permissionChoices = controller.permissionChoices,
-                                                permissionResults = controller.permissionResults,
-                                                permissionDeniedIds = controller.permissionDeniedIds,
                                                 onOpenFile = onOpenFile,
                                                 preserveScroll = preserveScroll,
                                                 controller = controller,
@@ -950,9 +922,6 @@ private fun MessageList(
                                 conversationBackground,
                                 controller.expandedThoughts,
                                 controller.expandedTools,
-                                controller.permissionChoices,
-                                controller.permissionResults,
-                                controller.permissionDeniedIds,
                                 onOpenFile,
                                 preserveScroll,
                                 controller = controller,
@@ -1060,9 +1029,6 @@ private fun GroupedChildItem(
     conversationBackground: Color,
     expandedThoughts: MutableMap<String, Boolean>,
     expandedTools: MutableMap<String, Boolean>,
-    permissionChoices: Map<String, List<PermissionChoice>>,
-    permissionResults: Map<String, String> = emptyMap(),
-    permissionDeniedIds: Set<String> = emptySet(),
     onOpenFile: (ToolFileLocation) -> Unit,
     preserveScroll: ((() -> Unit) -> Unit),
     controller: SessionController? = null,
@@ -1086,9 +1052,6 @@ private fun GroupedChildItem(
                 conversationBackground,
                 expandedThoughts,
                 expandedTools,
-                permissionChoices,
-                permissionResults,
-                permissionDeniedIds,
                 onOpenFile,
                 preserveScroll,
                 controller = controller,
@@ -1113,9 +1076,6 @@ private fun GroupedChildItem(
                     conversationBackground,
                     expandedThoughts,
                     expandedTools,
-                    permissionChoices,
-                    permissionResults,
-                    permissionDeniedIds,
                     onOpenFile,
                     preserveScroll,
                     controller = controller,
@@ -1139,9 +1099,6 @@ private fun GroupedChildItem(
                 conversationBackground,
                 expandedThoughts,
                 expandedTools,
-                permissionChoices,
-                permissionResults,
-                permissionDeniedIds,
                 onOpenFile,
                 preserveScroll,
                 controller = controller,

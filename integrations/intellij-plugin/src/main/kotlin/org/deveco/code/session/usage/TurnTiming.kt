@@ -17,6 +17,10 @@ internal class TurnTiming(private val now: () -> Long = System::currentTimeMilli
         startedAtMs = now()
     }
 
+    fun begin(atMs: Long) {
+        startedAtMs = atMs
+    }
+
     fun currentDuration(): Long = if (startedAtMs > 0) now() - startedAtMs else lastDuration
 
     fun finish(dispatched: Boolean): Long? {

@@ -26,7 +26,9 @@ import com.intellij.openapi.application.ApplicationManager
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.DevEcoIcons
 import org.deveco.code.MyMessageBundle
-import org.deveco.code.session.model.AttachmentItem
+import org.deveco.code.session.model.prompt.PromptPart
+import org.deveco.code.session.model.prompt.promptName
+import org.deveco.code.session.model.prompt.promptPath
 import org.deveco.code.session.ui.messages.FileIcon
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
@@ -60,16 +62,24 @@ internal fun decodeToImageBitmap(imageBytes: ByteArray): androidx.compose.ui.gra
     return skiaImage.toComposeImageBitmap()
 }
 
+internal fun imageBytesForPreview(image: PromptPart.Image, path: String, thumbnail: ByteArray?): ByteArray? =
+    thumbnail?.takeIf { it.isNotEmpty() }
+        ?: image.cachedBase64Content?.let {
+            runCatching { java.util.Base64.getDecoder().decode(it) }.getOrNull()
+        }
+        ?: runCatching { java.io.File(path).readBytes() }.getOrNull()
+
 @Composable
 internal fun ComposerAttachments(
-    attachments: List<AttachmentItem>,
+    attachments: List<PromptPart>,
+    thumbnailFor: (String) -> ByteArray?,
     onRemove: (Int) -> Unit,
     onPreview: (ByteArray) -> Unit,
     onOpenFile: (String) -> Unit = {},
 ) {
     if (attachments.isNotEmpty()) {
-        val images = attachments.withIndex().filter { it.value.isImage }
-        val texts = attachments.withIndex().filter { !it.value.isImage }
+        val images = attachments.withIndex().filter { it.value is PromptPart.Image }
+        val texts = attachments.withIndex().filter { it.value !is PromptPart.Image }
 
         if (images.isNotEmpty()) {
             FlowRow(
@@ -78,18 +88,19 @@ internal fun ComposerAttachments(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 images.forEach { indexed ->
+                    val image = indexed.value as PromptPart.Image
+                    val path = image.path.orEmpty()
                     ImageThumbnail(
-                        name = indexed.value.name,
-                        path = indexed.value.path,
-                        thumbnail = indexed.value.thumbnail,
+                        image = image,
+                        path = path,
+                        thumbnail = thumbnailFor(path),
                         onRemove = { onRemove(indexed.index) },
                         onPreview = {
-                            val filePath = indexed.value.path
                             ApplicationManager.getApplication().executeOnPooledThread {
-                                runCatching { java.io.File(filePath).readBytes() }
-                                    .getOrNull()?.let { bytes ->
-                                        ApplicationManager.getApplication().invokeLater { onPreview(bytes) }
-                                    }
+                                val bytes = imageBytesForPreview(image, path, thumbnailFor(path))
+                                bytes?.let { value ->
+                                    ApplicationManager.getApplication().invokeLater { onPreview(value) }
+                                }
                             }
                         },
                     )
@@ -103,13 +114,15 @@ internal fun ComposerAttachments(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 texts.forEach { indexed ->
+                    val part = indexed.value
+                    val path = part.promptPath().orEmpty()
                     AttachmentChip(
-                        name = indexed.value.name,
-                        path = indexed.value.path,
+                        name = part.promptName().orEmpty(),
+                        path = path,
                         isImage = false,
                         thumbnail = null,
                         onRemove = { onRemove(indexed.index) },
-                        onOpen = { onOpenFile(indexed.value.path) },
+                        onOpen = { onOpenFile(path) },
                     )
                 }
             }
@@ -119,7 +132,7 @@ internal fun ComposerAttachments(
 
 @Composable
 private fun ImageThumbnail(
-    name: String,
+    image: PromptPart.Image,
     path: String,
     thumbnail: ByteArray?,
     onRemove: () -> Unit,
@@ -128,8 +141,7 @@ private fun ImageThumbnail(
     var imageBitmap by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     LaunchedEffect(path, thumbnail) {
         ApplicationManager.getApplication().executeOnPooledThread {
-            val source = thumbnail ?: runCatching { java.io.File(path).readBytes() }.getOrNull()
-            val decoded = source?.let { decodeToImageBitmap(it) }
+            val decoded = imageBytesForPreview(image, path, thumbnail)?.let { decodeToImageBitmap(it) }
             ApplicationManager.getApplication().invokeLater { imageBitmap = decoded }
         }
     }
@@ -146,7 +158,7 @@ private fun ImageThumbnail(
         if (imageBitmap != null) {
             Image(
                 bitmap = imageBitmap!!,
-                contentDescription = name,
+                contentDescription = image.name,
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                 modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(6.dp)),
             )

@@ -57,4 +57,7 @@ export function currentLanguage() {
 
 export function onLanguageChange(callback: (language: string) => void) {
   i18next.on("languageChanged", callback)
+  return () => {
+    i18next.off("languageChanged", callback)
+  }
 }

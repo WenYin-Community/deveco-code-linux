@@ -1,37 +1,63 @@
 import { Global } from "@opencode-ai/core/global"
+import { Flock } from "@opencode-ai/core/util/flock"
 import type { TuiPluginApi } from "@opencode-ai/plugin/tui"
 import { createTestRenderer } from "@opentui/core/testing"
 import { expect, jest, test } from "bun:test"
 import { Effect } from "effect"
 import path from "node:path"
 import { createEffect, createSignal } from "solid-js"
-import type { Announcement } from "../../src/announcements/model"
+import type { Announcement, CachedAnnouncement } from "../../src/announcements/model"
 import { announcementCachePath } from "../../src/announcements/store"
 import { useAnnouncements } from "../../src/context/announcements"
+import { changeLanguage } from "../../src/i18n"
 import { registerDevEcoExtensions, resetDevEcoExtensions } from "../../src/deveco-extensions"
 import { tmpdir } from "../fixture/fixture"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
 import { createEventSource, createFetch, directory, json } from "../fixture/tui-sdk"
 
 const announcement = {
+  announcementId: "one",
   title: "ANNOUNCEMENT_DIALOG",
   content: "announcement body",
   publishTime: 1,
   read: false,
+  translations: { en: { title: "ANNOUNCEMENT_DIALOG", content: "announcement body" } },
 }
 const nextAnnouncement = {
   ...announcement,
+  announcementId: "next",
   title: "Next announcement",
   content: "next body",
   publishTime: 2,
+  translations: { en: { title: "Next announcement", content: "next body" } },
 }
 
 async function startApp(
   state: string,
-  options: { cached?: Announcement[]; blocked?: boolean; signed?: boolean; crash?: boolean } = {},
+  options: {
+    cached?: (Announcement & Pick<CachedAnnouncement, "translations">)[]
+    blocked?: boolean
+    signed?: boolean
+    crash?: boolean
+  } = {},
 ) {
+  Flock.setGlobal({ state })
   await Bun.write(path.join(state, "kv.json"), JSON.stringify({ language: "en" }))
-  await Bun.write(announcementCachePath(state), JSON.stringify(options.cached ?? []))
+  await Bun.write(
+    announcementCachePath(state),
+    JSON.stringify(
+      Object.fromEntries(
+        (options.cached ?? []).map((item) => [
+          item.announcementId,
+          {
+            publishTime: item.publishTime,
+            read: item.read,
+            translations: item.translations,
+          },
+        ]),
+      ),
+    ),
+  )
   const [agreement, setAgreement] = createSignal(
     options.signed === false ? undefined : { accepted: true, upload: { state: "local" } },
   )
@@ -229,7 +255,14 @@ test("a new announcement arriving while details are open does not reopen the dia
 
 test("the only unread announcement is queried after signing and opens after inline startup releases", async () => {
   await using tmp = await tmpdir()
-  const seen = { ...announcement, title: "Seen announcement", content: "seen body", read: true }
+  const seen = {
+    ...announcement,
+    announcementId: "seen",
+    title: "Seen announcement",
+    content: "seen body",
+    read: true,
+    translations: { en: { title: "Seen announcement", content: "seen body" } },
+  }
   const app = await startApp(tmp.path, { blocked: true, cached: [seen], signed: false })
   try {
     await app.waitForFrame("SYNC_DONE")
@@ -269,7 +302,7 @@ test("the only unread announcement is queried after signing and opens after inli
 
 test("multiple unread announcements open the announcement list", async () => {
   await using tmp = await tmpdir()
-  const another = { ...announcement, title: "Second unread" }
+  const another = { ...announcement, announcementId: "second", title: "Second unread" }
   const app = await startApp(tmp.path)
   try {
     await app.waitForFrame("SYNC_DONE")
@@ -282,13 +315,99 @@ test("multiple unread announcements open the announcement list", async () => {
   }
 })
 
+test("language switching closes the old list and shows read and unread announcements in the current language", async () => {
+  await using tmp = await tmpdir()
+  const shared = {
+    ...announcement,
+    read: true,
+    translations: {
+      en: { title: "ANNOUNCEMENT_DIALOG", content: "English body" },
+      zh: { title: "中文公告", content: "中文正文" },
+    },
+  }
+  const english = {
+    ...announcement,
+    announcementId: "english",
+    title: "ENGLISH_ONLY",
+    translations: { en: { title: "ENGLISH_ONLY", content: "English only" } },
+  }
+  const chinese = {
+    ...announcement,
+    announcementId: "chinese",
+    title: "CHINESE_ONLY",
+    translations: { zh: { title: "CHINESE_ONLY", content: "仅中文" } },
+  }
+  const app = await startApp(tmp.path, { blocked: true, cached: [shared, english, chinese] })
+  try {
+    await app.waitFor(() => app.items().length === 2)
+    app.reply([])
+    app.api()?.keymap.dispatchCommand("announcements.open")
+    const englishList = await app.waitForFrame("ENGLISH_ONLY")
+    expect(englishList).not.toContain("CHINESE_ONLY")
+    expect(englishList).toContain("○ ANNOUNCEMENT_DIALOG")
+    await changeLanguage("zh")
+    await app.waitFor(() => app.items().some((item) => item.title === "CHINESE_ONLY"))
+    await app.setup.flush()
+    expect(app.setup.captureCharFrame()).not.toContain("ENGLISH_ONLY")
+    app.api()?.keymap.dispatchCommand("announcements.open")
+    const chineseList = await app.waitForFrame("CHINESE_ONLY")
+    expect(chineseList).not.toContain("ENGLISH_ONLY")
+    expect(chineseList).toContain("○ 中文公告")
+    expect(app.items().find((item) => item.announcementId === shared.announcementId)?.read).toBe(true)
+    await changeLanguage("en")
+    await app.waitFor(() => app.items().some((item) => item.title === "ENGLISH_ONLY"))
+    app.api()?.keymap.dispatchCommand("announcements.open")
+    expect(await app.waitForFrame("ENGLISH_ONLY")).toContain("○ ANNOUNCEMENT_DIALOG")
+  } finally {
+    await app.finish()
+    await changeLanguage("en")
+  }
+})
+
+test("language switching preserves an in-progress read without querying again", async () => {
+  await using tmp = await tmpdir()
+  const cached = {
+    ...announcement,
+    translations: {
+      en: { title: "ANNOUNCEMENT_DIALOG", content: "English detail" },
+      zh: { title: "ANNOUNCEMENT_DIALOG", content: "中文详情" },
+    },
+  }
+  const app = await startApp(tmp.path, { blocked: true, cached: [cached] })
+  try {
+    await app.waitFor(() => app.items().length === 1)
+    app.reply([])
+    app.api()?.keymap.dispatchCommand("announcements.open")
+    await app.waitForFrame("ANNOUNCEMENT_DIALOG")
+    await Flock.withLock(`tui-announcements:${announcementCachePath(tmp.path)}`, async () => {
+      app.setup.mockInput.pressEnter()
+      await app.waitForFrame("English detail")
+      await changeLanguage("zh")
+      await app.setup.flush()
+      expect(app.setup.captureCharFrame()).not.toContain("English detail")
+      expect(app.items().map((item) => item.content)).toEqual(["中文详情"])
+      expect(app.requests()).toBe(1)
+    })
+    await app.waitFor(() => app.items().some((item) => item.read))
+    app.api()?.keymap.dispatchCommand("announcements.open")
+    const frame = await app.waitForFrame("○ ANNOUNCEMENT_DIALOG")
+    expect(frame).not.toContain("中文详情")
+  } finally {
+    await app.finish()
+    await changeLanguage("en")
+  }
+})
+
 test("announcement command opens the list and allows automatic reminders after closing", async () => {
   await using tmp = await tmpdir()
   const app = await startApp(tmp.path, { cached: [announcement], blocked: true })
   try {
     await app.waitForFrame("SYNC_DONE")
     await app.waitFor(() => app.items().length === 1)
-    const command = app.api()?.keymap.getCommands().find((entry) => entry.name === "announcements.open")
+    const command = app
+      .api()
+      ?.keymap.getCommands()
+      .find((entry) => entry.name === "announcements.open")
     expect(command?.title).toBe("View DevEco Code announcements")
     app.api()?.keymap.dispatchCommand("announcements.open")
     const list = await app.waitForFrame("ANNOUNCEMENT_DIALOG")

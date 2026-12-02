@@ -59,12 +59,11 @@ import com.intellij.ui.JBColor
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.action.DevEcoSessionActions
-import org.deveco.code.session.PromptHistoryEntry
 import org.deveco.code.session.SessionController
-import org.deveco.code.session.Thumbnailer
-import org.deveco.code.session.SendImageOptimizer
-import org.deveco.code.session.model.AttachmentItem
+import org.deveco.code.session.media.Thumbnailer
 import org.deveco.code.session.model.FileReference
+import org.deveco.code.session.model.prompt.Prompt
+import org.deveco.code.session.model.prompt.toFileReferences
 import org.deveco.code.session.model.configuration.ModelCapabilities
 import org.deveco.code.DevEcoIcons
 import org.deveco.code.session.ui.messages.StopIconKey
@@ -102,13 +101,13 @@ internal fun ComposerContent(
     onStop: () -> Unit,
     sendEnabled: Boolean,
     isResponding: Boolean,
+    onPreviewImage: (ByteArray) -> Unit,
     onDraftChanged: (String) -> Unit = {},
     focusRequester: FocusRequester = remember { FocusRequester() },
     showFooter: Boolean = true,
     compact: Boolean = false,
-    localAttachments: androidx.compose.runtime.snapshots.SnapshotStateList<org.deveco.code.session.model.AttachmentItem>? = null,
-    localFileReferences: androidx.compose.runtime.snapshots.SnapshotStateList<org.deveco.code.session.model.FileReference>? = null,
 ) {
+    val draft = controller.chatSession.draft
     val interactionSource = remember { MutableInteractionSource() }
     val textColor = DevEcoTheme.foreground
     val caretColor = JBColor.namedColor("TextField.caretForeground", 0xDFE1E5).toComposeColor()
@@ -228,6 +227,54 @@ internal fun ComposerContent(
     LaunchedEffect(slashVisible) { if (!slashVisible) slashPopupGeneration++ }
     LaunchedEffect(mentionVisible) { if (!mentionVisible) mentionPopupGeneration++ }
 
+    fun addImageAttachment(path: String, name: String) {
+        val mimeType = detectMimeType(name)
+        val image = draft.addImageAttachment(path, name, mimeType)
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val bytes = runCatching { java.io.File(path).readBytes() }
+                .onFailure { log.warn("Failed to read image attachment: $name, path=$path", it) }
+                .getOrNull()
+            val thumbnail = bytes?.let {
+                runCatching { Thumbnailer.generateThumbnail(it) }
+                    .onFailure { error -> log.warn("Failed to generate thumbnail for $name", error) }
+                    .getOrNull()
+            }
+            val prepared = bytes?.let {
+                runCatching { image.prepareBase64Content(it, mimeType) }
+                    .onFailure { error -> log.warn("Failed to prepare image attachment: $name", error) }
+                    .getOrNull()
+            }
+            ApplicationManager.getApplication().invokeLater {
+                if (prepared == null) {
+                    if (draft.removeAttachmentByPath(path) && !project.isDisposed) {
+                        com.intellij.openapi.ui.Messages.showErrorDialog(
+                            project,
+                            MyMessageBundle.message("composer.attachment.image.failed", name),
+                            MyMessageBundle.message("composer.attachment.image.failed.title"),
+                        )
+                    }
+                    return@invokeLater
+                }
+                thumbnail?.let { draft.updateImageThumbnail(path, it) }
+            }
+        }
+    }
+
+    fun addFileAttachment(path: String, name: String) {
+        val mimeType = detectMimeType(name)
+        val bytes = runCatching { java.io.File(path).readBytes() }.getOrNull()
+        if (bytes == null) {
+            draft.addFileMention(path)
+            return
+        }
+        draft.addFileBlob(
+            path = path,
+            name = name,
+            mimeType = mimeType,
+            base64Content = java.util.Base64.getEncoder().encodeToString(bytes),
+        )
+    }
+
     fun selectSlashItem(item: SlashItem): Boolean {
         // Guarded: an unattached FocusRequester throws, and an exception escaping this
         // handler aborts the key dispatch with the popup state half-applied.
@@ -275,21 +322,12 @@ internal fun ComposerContent(
         if (atIndex < 0) return false
         val newText = input.substring(0, atIndex)
         setInputText(newText)
-        // Check if file already exists in fileReferences or attachments
-        val existingFileRef = (localFileReferences ?: controller.fileReferences).any { it.path == item.path }
-        val existingAttachment = (localAttachments ?: controller.attachments).any { it.path == item.path }
-        if (existingFileRef || existingAttachment) {
-            mentionDismissed = true
-            focusRequester.requestFocus()
-            return true
-        }
         val fileRef = FileReference(
             path = item.path,
             startLine = 0,
             endLine = 0,
         )
-        if (localFileReferences != null) localFileReferences.add(fileRef)
-        else controller.addFileReference(fileRef)
+        draft.addFileReference(fileRef)
         mentionDismissed = true
         focusRequester.requestFocus()
         return true
@@ -314,62 +352,10 @@ internal fun ComposerContent(
         val files = FileChooser.chooseFiles(descriptor, project, null)
         files.forEach { vfile ->
             if (vfile.isDirectory) return@forEach
-            val name = vfile.name
             val path = vfile.path
-            val mimeType = detectMimeType(name)
-            val isSupported = isSupportedImageFile(name)
 
-            // Check if file already exists in fileReferences or attachments
-            val existingFileRef = (localFileReferences ?: controller.fileReferences).any { it.path == path }
-            val existingAttachment = (localAttachments ?: controller.attachments).any { it.path == path }
-            if (existingFileRef || existingAttachment) return@forEach
-
-            ApplicationManager.getApplication().executeOnPooledThread {
-                val originalBytes = runCatching { VfsUtilCore.loadBytes(vfile) }.onFailure { log.warn("Failed to load attachment bytes: ${vfile.name}", it) }.getOrNull()
-                var thumbnail: ByteArray? = null
-                var optimizedBytes: ByteArray? = null
-                var optimizedMime: String? = null
-                if (isSupported && originalBytes != null) {
-                    thumbnail = runCatching { Thumbnailer.generateThumbnail(originalBytes) }.onFailure { log.warn("Failed to generate thumbnail for ${vfile.name}", it) }.getOrNull()
-                    // 方案一: pre-compress the send payload here, on the same background
-                    // thread as the thumbnail, so sending just reads the cache. This
-                    // removes the seconds-long decode/scale/encode window during which an
-                    // immediate stop click was swallowed. buildAttachmentBlocks falls back
-                    // to send-time compression if this fails or the item was restored
-                    // without a cache.
-                    optimizedBytes = runCatching { SendImageOptimizer.optimize(originalBytes, mimeType) }.onFailure { log.warn("Failed to pre-optimize image for ${vfile.name}", it) }.getOrNull()
-                    // Decide the payload mime here, against the add-time original,
-                    // so sending needs neither a disk read nor a size re-compare.
-                    optimizedMime = optimizedBytes?.let { opt -> if (opt.size < originalBytes.size) "image/jpeg" else mimeType }
-                }
-                ApplicationManager.getApplication().invokeLater {
-                    val targetAttachments = localAttachments ?: controller.attachments
-                    val existingIndex = targetAttachments.indexOfFirst { it.path == path }
-                    if (existingIndex >= 0) {
-                        if (thumbnail != null || optimizedBytes != null) {
-                            val current = targetAttachments[existingIndex]
-                            targetAttachments[existingIndex] = current.copy(
-                                thumbnail = thumbnail ?: current.thumbnail,
-                                optimizedBytes = optimizedBytes ?: current.optimizedBytes,
-                                optimizedMime = optimizedMime ?: current.optimizedMime,
-                            )
-                        }
-                    } else {
-                        val item = AttachmentItem(
-                            name = name, path = path, mimeType = mimeType,
-                            isImage = isSupported, thumbnail = thumbnail,
-                            optimizedBytes = optimizedBytes, optimizedMime = optimizedMime,
-                        )
-                        if (localAttachments != null) localAttachments.add(item)
-                        else controller.addAttachment(item)
-                    }
-                }
-            }
-            val item = AttachmentItem(
-                name = name, path = path, mimeType = mimeType, isImage = isSupported,
-            )
-            if (localAttachments != null) localAttachments.add(item)
-            else controller.addAttachment(item)
+            if (isSupportedImageFile(vfile.name)) addImageAttachment(path, vfile.name)
+            else addFileAttachment(path, vfile.name)
         }
         focusRequester.requestFocus()
     }
@@ -386,8 +372,8 @@ internal fun ComposerContent(
                 .background(DevEcoTheme.panel)
                 .padding(start = 7.dp, top = 0.dp, end = 12.dp, bottom = 4.dp),
         ) {
-            val attachments = localAttachments ?: controller.attachments
-            val fileRefs = localFileReferences ?: controller.fileReferences
+            val attachments = draft.attachments
+            val fileRefs = draft.fileReferences
             val composerScrollState = rememberScrollState()
             val composerOverflow by remember { derivedStateOf { composerScrollState.maxValue > 0 } }
             val scrollbarAlpha by animateFloatAsState(if (composerOverflow) 1f else 0f)
@@ -438,9 +424,11 @@ internal fun ComposerContent(
                     // instead of the history, freezing recall at the first slash
                     // entry. Suppress until the next real keystroke resets the
                     // flags in the snapshotFlow above.
-                    fun applyRecalledInput(text: String) {
+                    fun applyRecalledPrompt(prompt: Prompt?) {
+                        val text = prompt?.text.orEmpty()
                         setInputText(text)
                         recalledText = text
+                        draft.restore(prompt ?: Prompt(emptyList()))
                         slashDismissed = true
                         mentionDismissed = true
                     }
@@ -496,13 +484,7 @@ internal fun ComposerContent(
                             if (!recallAllowed(fieldState.text.toString())) return@onPreviewKeyEvent false
                             val prev = controller.navigateHistory(-1)
                             if (prev != null) {
-                                applyRecalledInput(prev.text)
-                                val target = localAttachments ?: controller.attachments
-                                target.clear()
-                                target.addAll(prev.attachments)
-                                val targetRefs = localFileReferences ?: controller.fileReferences
-                                targetRefs.clear()
-                                targetRefs.addAll(prev.fileReferences)
+                                applyRecalledPrompt(prev)
                                 true
                             } else false
                         }
@@ -515,19 +497,7 @@ internal fun ComposerContent(
                             if (!caretAtLastLine) return@onPreviewKeyEvent false
                             if (!recallAllowed(fieldState.text.toString())) return@onPreviewKeyEvent false
                             val next = controller.navigateHistory(1)
-                            val target = localAttachments ?: controller.attachments
-                            val targetRefs = localFileReferences ?: controller.fileReferences
-                            if (next != null) {
-                                applyRecalledInput(next.text)
-                                target.clear()
-                                target.addAll(next.attachments)
-                                targetRefs.clear()
-                                targetRefs.addAll(next.fileReferences)
-                            } else {
-                                applyRecalledInput("")
-                                target.clear()
-                                targetRefs.clear()
-                            }
+                            applyRecalledPrompt(next)
                             true
                         }
                         event.key == Key.Enter || event.key == Key.NumPadEnter -> {
@@ -578,8 +548,8 @@ internal fun ComposerContent(
                 override fun Decoration(innerTextField: @Composable () -> Unit) {
                     Box(Modifier.fillMaxWidth().heightIn(min = 38.dp)) {
                         val hasContent = fieldState.text.isNotEmpty() ||
-                            !localAttachments.isNullOrEmpty() || controller.attachments.isNotEmpty() ||
-                            !localFileReferences.isNullOrEmpty() || controller.fileReferences.isNotEmpty()
+                            draft.attachments.isNotEmpty() ||
+                            draft.fileReferences.isNotEmpty()
                         if (!hasContent) {
                             Text(
                                 placeholder,
@@ -606,38 +576,31 @@ internal fun ComposerContent(
                 ) {
                     ComposerAttachments(
                         attachments = attachments,
-                        onRemove = { index ->
-                            if (localAttachments != null) {
-                                if (index in localAttachments.indices) localAttachments.removeAt(index)
-                            } else controller.removeAttachment(index)
-                        },
-                        onPreview = { controller.showImageViewer(it) },
+                        thumbnailFor = draft::attachmentThumbnail,
+                        onRemove = { index -> draft.removeAttachmentAt(index) },
+                        onPreview = onPreviewImage,
                         onOpenFile = { path -> controller.openFileAtLine(path, 0) },
                     )
-                    if (fileRefs.isNotEmpty() || controller.pendingPrompt != null) {
+                    if (fileRefs.isNotEmpty() || controller.chatSession.pendingPromptDraft != null) {
                         FileReferenceChipRow(
                             fileRefs = fileRefs,
-                            onRemove = { fileRef ->
-                                if (localFileReferences != null) {
-                                    val idx = localFileReferences.indexOf(fileRef)
-                                    if (idx >= 0) localFileReferences.removeAt(idx)
-                                } else controller.fileReferences.remove(fileRef)
-                            },
+                            onRemove = { fileRef -> draft.removeFileReference(fileRef) },
                             onClick = { fileRef ->
                                 val line = if (fileRef.hasLineRange) fileRef.startLine - 1 else 0
                                 controller.openFileAtLine(fileRef.path, line)
                             },
                         ) {
-                            controller.pendingPrompt?.let { pending ->
-                                val preview = pending.lineSequence().firstOrNull()?.trim()?.take(20) ?: pending.take(20)
+                            controller.chatSession.pendingPromptDraft?.let { pending ->
+                                val preview = pending.text.lineSequence().firstOrNull()?.trim()?.take(20)
+                                    ?: pending.text.take(20)
                                 PendingPromptChip(
                                     preview = preview,
-                                    onRemove = { controller.pendingPrompt = null },
+                                    onRemove = { controller.chatSession.clearPendingPromptDraft() },
                                 )
                             }
                         }
                     }
-                    if (attachments.isNotEmpty() || fileRefs.isNotEmpty() || controller.pendingPrompt != null) {
+                    if (attachments.isNotEmpty() || fileRefs.isNotEmpty() || controller.chatSession.pendingPromptDraft != null) {
                         Spacer(Modifier.height(4.dp))
                     }
                     BasicTextField(
@@ -716,7 +679,7 @@ internal fun ComposerContent(
                         ModeSelector(controller = controller, muted = muted, inputFocusRequester = focusRequester)
                         Spacer(Modifier.width(8.dp))
                         ModelSelector(controller = controller, muted = muted, project = project, inputFocusRequester = focusRequester)
-                        if (controller.tokenThreshold > 0L) {
+                        if (controller.conversationThread.tokenUsage.effectiveTotalTokens > 0L) {
                             Spacer(Modifier.width(8.dp))
                             TokenUsageRing(
                                 controller = controller,

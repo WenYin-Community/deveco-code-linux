@@ -18,8 +18,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
-import org.deveco.code.session.TodoDockItem
-import org.deveco.code.session.TodoDockStatus
+import org.deveco.code.session.tool.TodoDockItem
+import org.deveco.code.session.tool.TodoDockStatus
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.icons.AllIconsKeys

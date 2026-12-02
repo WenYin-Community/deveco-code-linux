@@ -1,5 +1,5 @@
 import { fetchAnnouncements } from "./client"
-import { announcementKey, sortAnnouncements, type Announcement } from "./model"
+import { announcementsForLanguage, type Announcement, type AnnouncementCache } from "./model"
 import { announcementCachePath, commitAnnouncementResponse, loadAnnouncementCache, markAnnouncementRead } from "./store"
 
 export interface AnnouncementState {
@@ -11,11 +11,14 @@ const backoff = [30_000, 60_000, 120_000, 300_000]
 
 export function createAnnouncementService(input: {
   stateDir: string
+  language: string
   onChange: (state: AnnouncementState) => void
-  fetcher?: (signal: AbortSignal) => Promise<Announcement[]>
+  fetcher?: (signal: AbortSignal, language: string) => Promise<Announcement[]>
 }) {
   const cacheFile = announcementCachePath(input.stateDir)
   const fetcher = input.fetcher ?? fetchAnnouncements
+  let language = input.language
+  let cache: AnnouncementCache = {}
   const prompted = new Set<string>()
   let state: AnnouncementState = { items: [], promptVersion: 0 }
   let inflight: Promise<void> | undefined
@@ -32,9 +35,8 @@ export function createAnnouncementService(input: {
 
   function promptUnread(items: Announcement[]) {
     const fresh = items.filter((item) => {
-      const key = announcementKey(item)
-      if (item.read || prompted.has(key)) return false
-      prompted.add(key)
+      if (item.read || prompted.has(item.announcementId)) return false
+      prompted.add(item.announcementId)
       return true
     })
     if (fresh.length === 0) return
@@ -58,10 +60,11 @@ export function createAnnouncementService(input: {
   }
 
   async function start() {
-    const cache = await loadAnnouncementCache(cacheFile)
+    const loaded = await loadAnnouncementCache(cacheFile)
     if (disposed) return
+    cache = loaded
     publish({
-      items: sortAnnouncements(cache),
+      items: announcementsForLanguage(cache, language),
       promptVersion: 0,
     })
     promptUnread(state.items)
@@ -71,21 +74,28 @@ export function createAnnouncementService(input: {
     if (disposed) return Promise.resolve()
     if (inflight) return inflight
     const active = new AbortController()
+    const requestedLanguage = language
     controller = active
     const timeout = setTimeout(() => active.abort(), 10_000)
     inflight = Promise.resolve()
       .then(async () => {
         if (disposed) return
-        const items = await fetcher(active.signal)
+        const items = await fetcher(active.signal, requestedLanguage)
         if (disposed) return
-        const persisted = await commitAnnouncementResponse(cacheFile, items)
+        const persisted = await commitAnnouncementResponse(cacheFile, items, requestedLanguage)
         if (disposed) return
         failures = 0
         // A read can reach the UI while a refresh is resuming after releasing the file lock.
-        const readKeys = new Set(state.items.filter((item) => item.read).map(announcementKey))
-        const merged = persisted.map((item) =>
-          item.read || !readKeys.has(announcementKey(item)) ? item : { ...item, read: true },
+        cache = Object.fromEntries(
+          Object.entries(persisted).map(([announcementId, item]) => [
+            announcementId,
+            cache[announcementId]?.read ? { ...item, read: true } : item,
+          ]),
         )
+        prompted.forEach((announcementId) => {
+          if (!Object.hasOwn(cache, announcementId)) prompted.delete(announcementId)
+        })
+        const merged = announcementsForLanguage(cache, language)
         publish({
           ...state,
           items: merged,
@@ -104,10 +114,14 @@ export function createAnnouncementService(input: {
     return inflight
   }
 
-  async function markRead(key: string) {
-    if (disposed || state.items.find((item) => announcementKey(item) === key)?.read) return
-    if (!(await markAnnouncementRead(cacheFile, key)) || disposed) return
-    publish({ ...state, items: state.items.map((item) => (announcementKey(item) === key ? { ...item, read: true } : item)) })
+  async function markRead(announcementId: string) {
+    if (disposed || cache[announcementId]?.read) return
+    if (!(await markAnnouncementRead(cacheFile, announcementId)) || disposed) return
+    if (Object.hasOwn(cache, announcementId)) cache[announcementId] = { ...cache[announcementId]!, read: true }
+    publish({
+      ...state,
+      items: announcementsForLanguage(cache, language),
+    })
   }
 
   function ackPrompt(version: number) {
@@ -121,12 +135,19 @@ export function createAnnouncementService(input: {
     controller?.abort()
   }
 
+  function setLanguage(next: string) {
+    if (disposed || language === next) return
+    language = next
+    publish({ items: announcementsForLanguage(cache, language), promptVersion: 0 })
+  }
+
   return {
     start,
     refresh,
     markRead,
     ackPrompt,
     stop,
+    setLanguage,
     get state() {
       return state
     },

@@ -5,6 +5,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import org.deveco.code.session.tool.TodoDockItem
+import org.deveco.code.session.tool.TodoDockStatus
+import org.deveco.code.session.tool.parseTodoDockItems
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test

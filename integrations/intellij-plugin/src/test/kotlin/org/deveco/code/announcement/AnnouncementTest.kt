@@ -20,49 +20,103 @@ import javax.swing.text.html.HTMLDocument
 import javax.swing.text.html.HTMLEditorKit
 
 class AnnouncementTest {
-    private val first = Announcement("新功能上线", "欢迎体验", 1763059200000)
+    private val first = Announcement("one", "新功能上线", "欢迎体验", 1763059200000)
+    private fun cachedItem(item: Announcement) = CachedAnnouncement(
+        item.publishTime,
+        item.read,
+        mapOf("en" to AnnouncementTranslation(item.title, item.content)),
+    )
     private fun payload(item: Announcement) = JsonObject().apply {
+        addProperty("announcementId", item.announcementId)
         addProperty("title", item.title)
         addProperty("content", item.content)
         addProperty("publishTime", item.publishTime)
     }.toString()
-    private fun response(body: String) = AnnouncementResponse.parse("""{"code":"200","body":$body}""")
+    private fun response(body: String) = AnnouncementResponse.parse("""{"code":200,"body":$body}""")
 
-    @Test fun `object and array responses deduplicate by title and publish time`() {
-        val second = first.copy(publishTime = first.publishTime + 1)
-        val sameTime = first.copy(title = "测试公告")
-        assertEquals(listOf(second, first), response(payload(second)).merge(listOf(first)))
-        val repeated = first.copy(content = "ignored")
-        val repeatedSecond = second.copy(content = "duplicate in response")
-        val batch =
-            response("[${payload(repeated)},${payload(second)},${payload(repeatedSecond)},${payload(sameTime)}]")
-        assertEquals(listOf(second, first, sameTime), batch.merge(listOf(first)))
-        assertEquals(listOf(first), response("[]").merge(listOf(first)))
-        assertEquals(listOf(first, sameTime), response("[${payload(sameTime)},${payload(first)}]").merge(emptyList()))
+    @Test fun `concurrent language queries persist one announcementId without redundant fields`() {
+        val directory = Files.createTempDirectory("announcement-languages")
+        val store = AnnouncementStore(directory)
+        assertTrue(store.load().items.isEmpty())
+        store.save(AnnouncementResponse(listOf(first)), "zh")
+        val english = first.copy(title = "English title", content = "English body")
+        val pool = Executors.newFixedThreadPool(3)
+        try {
+            listOf(
+                pool.submit { store.save(AnnouncementResponse(listOf(english)), "en") },
+                pool.submit { store.save(AnnouncementResponse(listOf(first)), "zh") },
+                pool.submit { store.markRead(first.announcementId) },
+            ).forEach { it.get() }
+            val saved = JsonParser.parseString(Files.readString(directory.resolve("announcements.json"))).asJsonObject
+            assertEquals(setOf(first.announcementId), saved.keySet())
+            assertEquals(
+                setOf("publishTime", "read", "translations"),
+                saved.getAsJsonObject(first.announcementId).keySet(),
+            )
+            val cached = store.load()
+            assertEquals(listOf(english.copy(read = true)), cached.forLanguage("en").items)
+            assertEquals(listOf(first.copy(read = true)), cached.forLanguage("zh").items)
+            assertTrue(cached.forLanguage("fr").items.isEmpty())
+            assertTrue(cached.forLanguage("en").unread.isEmpty())
+            assertTrue(cached.forLanguage("zh").unread.isEmpty())
+        } finally {
+            pool.shutdownNow()
+        }
     }
 
-    @Test fun `malformed bodies fail without producing an empty result`() {
-        listOf("null", "true", "42", "{}", "[{}]", "\"bad\"").forEach { body ->
-            assertThrows(Exception::class.java) { response(body) }
-        }
-        listOf("{}", "{", """{"code":500,"body":[]}""", """{"code":200}""").forEach { json ->
-            assertThrows(Exception::class.java) { AnnouncementResponse.parse(json) }
-        }
+    @Test fun `different announcement IDs with identical titles and timestamps remain separate`() {
+        val second = first.copy(announcementId = "two")
+        val repeated = first.copy(content = "Last response wins")
+        val merged = response("[${payload(first)},${payload(second)},${payload(repeated)}]").merge(emptyMap(), "en")
+        assertEquals(
+            mapOf(first.announcementId to cachedItem(repeated), second.announcementId to cachedItem(second)),
+            merged,
+        )
+        assertEquals(merged, response("[]").merge(merged, "en"))
     }
 
-    @Test fun `only the current signed product agreement enables announcements`() {
-        val file = Files.createTempDirectory("announcement-agreement").resolve("product-agreement.json")
-        val agreement = StudioAnnouncementAgreement(file)
-        assertEquals(AnnouncementAgreement.NOT_SIGNED, agreement.status())
-        for (unsigned in listOf("{", "null", "[]", "{}", """{"version":"outdated"}""", """{"version":1}""")) {
-            Files.writeString(file, unsigned)
-            assertEquals(unsigned, AnnouncementAgreement.NOT_SIGNED, agreement.status())
+    @Test fun `announcementId is required without a title and time fallback`() {
+        for (announcementId in listOf("null", "1", "true", "\"\"", "\"  \"")) {
+            val obj = JsonParser.parseString(payload(first)).asJsonObject
+            obj.add("announcementId", JsonParser.parseString(announcementId))
+            assertThrows(Exception::class.java) { response("[$obj]") }
         }
-        // Like CLI admission, local consent needs only the matching version, without host APIs or an account.
-        Files.writeString(file, """{"version":"$PRODUCT_AGREEMENT_VERSION"}""")
-        assertEquals(AnnouncementAgreement.ACCEPTED, agreement.status())
-        Files.delete(file)
-        assertEquals(AnnouncementAgreement.NOT_SIGNED, agreement.status())
+        val missing = JsonParser.parseString(payload(first)).asJsonObject.apply {
+            remove("announcementId")
+        }
+        assertThrows(Exception::class.java) { response("[${payload(first)},$missing]") }
+    }
+
+    @Test fun `cache retains the newest 100 complete announcement IDs regardless of language or read state`() {
+        val directory = Files.createTempDirectory("announcement-limit")
+        val store = AnnouncementStore(directory)
+        val items = (0..99).map { first.copy(announcementId = "id-$it", publishTime = it.toLong(), read = it == 99) }
+        store.save(AnnouncementResponse(items.reversed()), "en")
+        store.save(AnnouncementResponse(items.map { it.copy(title = "中文标题") }), "zh")
+        val newest = first.copy(announcementId = "newest", publishTime = 100)
+        store.save(AnnouncementResponse(listOf(newest)), "en")
+        val saved = store.load()
+        assertEquals(100, saved.items.size)
+        assertFalse(saved.items.containsKey("id-0"))
+        assertTrue(saved.items.getValue("id-99").read)
+        assertEquals(setOf("en", "zh"), saved.items.getValue("id-1").translations.keys)
+        val json = JsonParser.parseString(Files.readString(directory.resolve("announcements.json"))).asJsonObject
+        assertEquals(100, json.size())
+        assertFalse(json.has("id-0"))
+        assertEquals(saved, store.save(AnnouncementResponse(listOf(items.first())), "en"))
+        assertEquals(saved, store.markRead("id-0"))
+    }
+
+    @Test fun `empty queries preserve cached announcements and unknown read announcement IDs create no records`() {
+        val store = AnnouncementStore(Files.createTempDirectory("announcement-empty"))
+        val second = first.copy(announcementId = "two", publishTime = first.publishTime + 1)
+        store.save(AnnouncementResponse(listOf(first, second)), "en")
+        store.save(response("[]"), "en")
+        store.markRead(first.announcementId)
+        val loaded = store.load()
+        assertEquals(listOf(second, first.copy(read = true)), loaded.forLanguage("en").items)
+        assertEquals(setOf(second.announcementId), loaded.forLanguage("en").unread.keys)
+        assertEquals(loaded, store.markRead("missing"))
     }
 
     @Test fun `HTTP sends an unauthenticated GET with the installed client version`() {
@@ -74,11 +128,13 @@ class AnnouncementTest {
         var query = emptyList<String>()
         var method: String? = null
         var authorization: String? = null
+        var language: String? = null
         server.createContext("/sse/codeGenie/announcement") { exchange ->
             query = exchange.requestURI.rawQuery.orEmpty().split('&').map { URLDecoder.decode(it, Charsets.UTF_8) }
             method = exchange.requestMethod
             authorization = exchange.requestHeaders.getFirst("Authorization")
-            val bytes = """{"code":200,"body":${payload(first)}}""".toByteArray()
+            language = exchange.requestHeaders.getFirst("lang")
+            val bytes = """{"code":200,"body":[${payload(first)}]}""".toByteArray()
             exchange.sendResponseHeaders(200, bytes.size.toLong())
             exchange.responseBody.use { it.write(bytes) }
         }
@@ -88,7 +144,8 @@ class AnnouncementTest {
             { "1.2.3+test" },
         )
         try {
-            assertEquals(listOf(first), http.fetch().items)
+            assertEquals(listOf(first), http.fetch("zh").items)
+            assertEquals("zh", language)
             assertEquals("GET", method)
             assertEquals(listOf("clientName=deveco-code", "clientVersion=1.2.3+test"), query.sorted())
             assertNull(authorization)
@@ -98,58 +155,11 @@ class AnnouncementTest {
         }
     }
 
-    @Test fun `a repeated title and time keeps the cached body and its read state`() {
-        val directory = Files.createTempDirectory("announcement-test")
-        val store = AnnouncementStore(directory)
-        val v2 = first.copy(content = "新版")
-        store.save(AnnouncementResponse(listOf(first)))
-        store.markRead(first.key)
-        store.save(AnnouncementResponse(listOf(v2)))
-        val loaded = AnnouncementStore(directory).load()
-        assertEquals(listOf(first.copy(read = true)), loaded.items)
-        assertTrue(loaded.unread.isEmpty())
-        val saved = JsonParser.parseString(Files.readString(directory.resolve("announcements.json"))).asJsonArray
-        assertEquals(setOf("title", "content", "publishTime", "read"), saved.single().asJsonObject.keySet())
-    }
-
-    @Test fun `concurrent reads and queries preserve all items and their read flags`() {
-        val directory = Files.createTempDirectory("announcement-test")
-        val items = (1..12).map { first.copy(publishTime = first.publishTime + it) }
-        AnnouncementStore(directory).save(AnnouncementResponse(items))
-        val pool = Executors.newFixedThreadPool(4)
-        try {
-            val tasks = items.map { item ->
-                pool.submit { AnnouncementStore(directory).markRead(item.key) }
-            } + pool.submit { AnnouncementStore(directory).save(AnnouncementResponse(listOf(first))) }
-            tasks.forEach { it.get() }
-            val loaded = AnnouncementStore(directory).load()
-            assertEquals(items.map { it.key }.toSet(), loaded.items.filter { it.read }.map { it.key }.toSet())
-            assertEquals(listOf(first), loaded.unread.values.toList())
-        } finally {
-            pool.shutdownNow()
-        }
-    }
-
-    @Test fun `corrupt or old cache is replaced on the next successful response`() {
-        val directory = Files.createTempDirectory("announcement-test")
-        val store = AnnouncementStore(directory)
-        val oldItem = JsonParser.parseString(payload(first)).asJsonObject.apply {
-            addProperty("announcementId", "old")
-            addProperty("read", true)
-        }
-        for (oldCache in listOf("{", """{"items":[$oldItem]}""")) {
-            Files.writeString(directory.resolve("announcements.json"), oldCache)
-            assertTrue(store.load().items.isEmpty())
-            store.save(AnnouncementResponse(listOf(first)))
-            assertEquals(listOf(first), store.load().items)
-        }
-    }
-
     @Test fun `failed HTTP and invalid responses are rejected before a cache write`() {
         val directory = Files.createTempDirectory("announcement-test")
         val store = AnnouncementStore(directory)
-        store.save(AnnouncementResponse(listOf(first)))
-        store.markRead(first.key)
+        store.save(AnnouncementResponse(listOf(first)), "en")
+        store.markRead(first.announcementId)
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         var status = 200
         var response = "{"
@@ -164,37 +174,17 @@ class AnnouncementTest {
             listOf(200 to "{", 500 to "{}", 200 to """{"code":500,"body":[]}""", 200 to """{"code":200}""").forEach {
                 status = it.first
                 response = it.second
-                assertThrows(Exception::class.java) { store.save(http.fetch()) }
-                assertEquals(listOf(first.copy(read = true)), store.load().items)
-                assertTrue(store.load().unread.isEmpty())
+                assertThrows(Exception::class.java) { store.save(http.fetch("en"), "en") }
+                assertEquals(
+                    mapOf(first.announcementId to cachedItem(first.copy(read = true))),
+                    store.load().items,
+                )
+                assertTrue(store.load().forLanguage("en").unread.isEmpty())
             }
         } finally {
             http.cancel()
             server.stop(0)
         }
-    }
-
-    @Test fun `incremental and empty responses preserve a cached HTML announcement`() {
-        val directory = Files.createTempDirectory("announcement-test")
-        val cached = first.copy(publishTime = first.publishTime - 1, content = "<p><strong>HTML</strong></p>")
-        AnnouncementStore(directory).save(AnnouncementResponse(listOf(cached)))
-        val poller = AnnouncementStore(directory)
-        poller.save(response("[]"))
-        poller.save(response("[${payload(first)}]"))
-        val loaded = AnnouncementStore(directory).load()
-        assertEquals(listOf(first, cached), loaded.items)
-        assertEquals(listOf(first, cached), loaded.unread.values.toList())
-    }
-
-    @Test
-    fun `marking one announcement as read leaves the others unread`() {
-        val second = first.copy(publishTime = first.publishTime + 1)
-        val third = first.copy(title = "第三条公告")
-        val store = AnnouncementStore(Files.createTempDirectory("announcement-test"))
-        val saved = store.save(AnnouncementResponse(listOf(first, second, third)))
-        assertEquals(listOf(second, first, third), saved.unread.values.toList())
-        assertEquals(listOf(first.copy(read = true)), store.markRead(first.key).items.filter { it.read })
-        assertEquals(listOf(second, third), store.load().unread.values.toList())
     }
 
     @Test

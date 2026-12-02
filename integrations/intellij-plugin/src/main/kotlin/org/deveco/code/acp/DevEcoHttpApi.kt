@@ -155,6 +155,9 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val partIds: Set<String> = emptySet(),
         val hasSubtaskPart: Boolean = false,
         val finish: String? = null,
+        val providerId: String? = null,
+        val modelId: String? = null,
+        val contextTokens: Long = 0L,
         // The turn's user message carries only a compaction part: ACP replay emits
         // no chunk for it, so callers reconciling replayed USER rows must skip it.
         val hasCompactionPart: Boolean = false,
@@ -254,6 +257,11 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             val errorMessage = error?.obj("data")?.str("message")
             val errorType = error?.obj("data")?.str("responseBody")?.let(::gatewayErrorType)
             val parentID = info.str("parentID")
+            val providerId = info.str("providerID")
+            val modelId = info.str("modelID")
+            val tokens = info.obj("tokens")
+            val inputTokens = tokens?.get("input")?.jsonPrimitive?.longOrNull ?: 0L
+            val cachedReadTokens = tokens?.obj("cache")?.get("read")?.jsonPrimitive?.longOrNull ?: 0L
             val parts = message["parts"]?.jsonArray.orEmpty()
             val partIds = parts.flatMap { part ->
                 val value = part as? JsonObject ?: return@flatMap emptyList()
@@ -274,6 +282,9 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
                 parentID = parentID,
                 partIds = partIds,
                 hasSubtaskPart = hasSubtaskPart,
+                providerId = providerId,
+                modelId = modelId,
+                contextTokens = inputTokens + cachedReadTokens,
                 hasCompactionPart = hasCompactionPart,
                 hasDebugStatePart = hasDebugStatePart,
                 hasTextPart = hasTextPart,
@@ -1153,6 +1164,27 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
         }
         return emptyList()
+    }
+
+    fun modelContextLimit(providerId: String, modelId: String, directory: String): Long? =
+        parseModelContextLimit(providerPayload(directory), providerId, modelId)
+
+    internal fun parseModelContextLimit(response: String, providerId: String, modelId: String): Long? {
+        val parsed = Json.parseToJsonElement(response) as? JsonObject ?: return null
+        return parseModelContextLimit(parsed, providerId, modelId)
+    }
+
+    private fun parseModelContextLimit(payload: JsonObject, providerId: String, modelId: String): Long? {
+        val provider = payload.array("all").orEmpty()
+            .mapNotNull { it as? JsonObject }
+            .firstOrNull { it.str("id") == providerId }
+            ?: return null
+        val models = provider.obj("models") ?: return null
+        val model = models[modelId] as? JsonObject
+            ?: models.values.mapNotNull { it as? JsonObject }
+                .firstOrNull { it.str("id") == modelId }
+            ?: return null
+        return model.obj("limit")?.get("context")?.jsonPrimitive?.longOrNull?.takeIf { it > 0L }
     }
 
     fun connectProvider(

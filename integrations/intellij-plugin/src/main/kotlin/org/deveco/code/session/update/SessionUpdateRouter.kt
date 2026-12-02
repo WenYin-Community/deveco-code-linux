@@ -1,8 +1,12 @@
 package org.deveco.code.session.update
 
+import com.agentclientprotocol.model.ContentBlock
 import com.agentclientprotocol.model.SessionConfigOption
 import com.agentclientprotocol.model.SessionUpdate
 import com.intellij.openapi.diagnostic.Logger
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import org.deveco.code.acp.AcpSessionUpdate
 
 internal class SessionUpdateRouter(
@@ -14,7 +18,9 @@ internal class SessionUpdateRouter(
     private val isServerTurn: () -> Boolean,
     private val isStopped: () -> Boolean,
     private val finishThought: () -> Unit,
+    private val resetAnonymousUserReplay: () -> Unit,
     private val onAgentMessage: (SessionUpdate.AgentMessageChunk) -> Unit,
+    private val onTerminalTurnError: (String) -> Unit,
     private val onUserMessage: (SessionUpdate.UserMessageChunk) -> Unit,
     private val onThought: (SessionUpdate.AgentThoughtChunk) -> Unit,
     private val onToolCall: (SessionUpdate) -> Unit,
@@ -126,15 +132,48 @@ internal class SessionUpdateRouter(
             finishThought()
         }
         when (update) {
-            is SessionUpdate.AgentMessageChunk -> onAgentMessage(update)
+            is SessionUpdate.AgentMessageChunk -> {
+                resetAnonymousUserReplay()
+                onAgentMessage(update)
+                terminalErrorMessage(update)?.let(onTerminalTurnError)
+            }
+
             is SessionUpdate.UserMessageChunk -> onUserMessage(update)
-            is SessionUpdate.AgentThoughtChunk -> onThought(update)
-            is SessionUpdate.ToolCall -> onToolCall(update)
-            is SessionUpdate.ToolCallUpdate -> onToolCall(update)
+
+            is SessionUpdate.AgentThoughtChunk -> {
+                resetAnonymousUserReplay()
+                onThought(update)
+            }
+
+            is SessionUpdate.ToolCall -> {
+                resetAnonymousUserReplay()
+                onToolCall(update)
+            }
+
+            is SessionUpdate.ToolCallUpdate -> {
+                resetAnonymousUserReplay()
+                onToolCall(update)
+            }
+
             is SessionUpdate.CurrentModeUpdate -> applyCurrentMode(update.currentModeId.value)
+
             is SessionUpdate.AvailableCommandsUpdate -> acceptAvailableCommands(update)
+
             is SessionUpdate.UsageUpdate -> handleUsageUpdate(update.used, update.size)
+
             else -> Unit
         }
+    }
+
+    /**
+     * A mirrored `session.error` chunk. Everything on this path is terminal —
+     * retries are exhausted or the error is not retryable — so the turn can
+     * settle now instead of waiting for the prompt RPC to return.
+     */
+    private fun terminalErrorMessage(update: SessionUpdate.AgentMessageChunk): String? {
+        val error = (update._meta as? JsonObject)?.get("error") as? JsonObject ?: return null
+        return (update.content as? ContentBlock.Text)?.text?.takeIf { it.isNotBlank() }
+            ?: (error["name"] as? JsonPrimitive)?.contentOrNull
+            ?: "unknown error"
     }
 }

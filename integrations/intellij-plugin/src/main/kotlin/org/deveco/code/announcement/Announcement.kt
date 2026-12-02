@@ -1,70 +1,99 @@
 package org.deveco.code.announcement
 
 import com.google.gson.GsonBuilder
-import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.google.gson.JsonPrimitive
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 
-internal data class AnnouncementKey(val title: String, val publishTime: Long)
-
 internal data class Announcement(
+    val announcementId: String,
     val title: String,
     val content: String,
     val publishTime: Long,
     val read: Boolean = false,
 ) {
-    val key = AnnouncementKey(title, publishTime)
-
     // Announcements are created while loading the response or cache on a worker thread.
     val balloonHtml = announcementBalloonHtml(content)
 }
 
 private val announcementGson = GsonBuilder().disableHtmlEscaping().create()
-private val announcementOrder = compareByDescending<Announcement> { it.publishTime }.thenBy { it.title }
+
+internal data class AnnouncementTranslation(val title: String, val content: String)
+
+internal data class CachedAnnouncement(
+    val publishTime: Long,
+    val read: Boolean,
+    val translations: Map<String, AnnouncementTranslation>,
+)
 
 internal data class AnnouncementResponse(val items: List<Announcement>) {
-    fun merge(previous: List<Announcement>): List<Announcement> {
-        val known = previous.mapTo(mutableSetOf()) { it.key }
-        return (previous + items.filter { known.add(it.key) }).sortedWith(announcementOrder)
+    fun merge(previous: Map<String, CachedAnnouncement>, language: String): Map<String, CachedAnnouncement> {
+        val merged = previous.toMutableMap()
+        items.forEach { item ->
+            val cached = merged[item.announcementId]
+            merged[item.announcementId] = CachedAnnouncement(
+                item.publishTime,
+                cached?.read == true || item.read,
+                cached?.translations.orEmpty() + (language to AnnouncementTranslation(item.title, item.content)),
+            )
+        }
+        return limitAnnouncements(merged)
     }
 
     companion object {
         fun parse(json: String): AnnouncementResponse {
             val root = JsonParser.parseString(json).asJsonObject
-            require(root.get("code")?.asString == "200") { "Announcement request returned an unsuccessful status" }
+            require(root.get("code") == JsonPrimitive(200)) { "Announcement request returned an unsuccessful status" }
             val body = requireNotNull(root.get("body")) { "Announcement response is missing its body" }
-            val items = when {
-                body.isJsonObject -> listOf(parseItem(body.asJsonObject))
-                body.isJsonArray -> body.asJsonArray.map { parseItem(it.asJsonObject) }
-                else -> error("Invalid announcement response body")
-            }
-            return AnnouncementResponse(items)
-        }
-
-        internal fun parseItem(obj: JsonObject, read: Boolean = false): Announcement {
-            fun string(name: String): String {
-                val value = requireNotNull(obj.get(name)) { "Announcement is missing $name" }
-                require(value.isJsonPrimitive && value.asJsonPrimitive.isString) {
-                    "Announcement field $name must be a string"
-                }
-                return value.asString
-            }
-            val time = requireNotNull(obj.get("publishTime"))
-            require(time.isJsonPrimitive && time.asJsonPrimitive.isNumber)
-            val timestamp = time.asBigDecimal.longValueExact()
-            require(timestamp in 0..9007199254740991L)
-            return Announcement(string("title"), string("content"), timestamp, read)
+            require(body.isJsonArray) { "Invalid announcement response body" }
+            return AnnouncementResponse(
+                body.asJsonArray.map {
+                    val obj = it.asJsonObject
+                    val announcementId = obj.string("announcementId")
+                    require(announcementId.isNotBlank()) { "announcementId must not be blank" }
+                    Announcement(announcementId, obj.string("title"), obj.string("content"), obj.publishTime())
+                },
+            )
         }
     }
 }
 
-internal data class AnnouncementState(val items: List<Announcement> = emptyList()) {
-    val unread = items.filterNot { it.read }.associateBy { it.key }
+internal data class AnnouncementState(val items: List<Announcement> = emptyList(), val language: String? = null) {
+    val unread = items.filterNot { it.read }.associateBy { it.announcementId }
+}
+
+internal data class AnnouncementCache(val items: Map<String, CachedAnnouncement> = emptyMap()) {
+    fun forLanguage(language: String): AnnouncementState = AnnouncementState(
+        items.mapNotNull { (announcementId, item) ->
+            item.translations[language]?.let {
+                Announcement(announcementId, it.title, it.content, item.publishTime, item.read)
+            }
+        }.sortedWith(compareByDescending<Announcement> { it.publishTime }.thenBy { it.title }),
+        language,
+    )
+}
+
+private fun limitAnnouncements(items: Map<String, CachedAnnouncement>): Map<String, CachedAnnouncement> = items
+    .toList()
+    .sortedWith(compareByDescending<Pair<String, CachedAnnouncement>> { it.second.publishTime }.thenBy { it.first })
+    .take(100)
+    .toMap()
+
+private fun JsonObject.string(name: String): String {
+    val value = requireNotNull(get(name)) { "Announcement is missing $name" }
+    require(value.isJsonPrimitive && value.asJsonPrimitive.isString) { "Announcement field $name must be a string" }
+    return value.asString
+}
+
+private fun JsonObject.publishTime(): Long {
+    val time = requireNotNull(get("publishTime"))
+    require(time.isJsonPrimitive && time.asJsonPrimitive.isNumber)
+    return time.asBigDecimal.longValueExact().also { require(it in 0..9007199254740991L) }
 }
 
 /** The file lock keeps incremental queries and read updates atomic across IDE processes. */
@@ -74,56 +103,54 @@ internal class AnnouncementStore(private val directory: Path) {
     }
     private val file = directory.resolve("announcements.json")
 
-    fun load(): AnnouncementState = transaction { read() }
+    fun load(): AnnouncementCache = transaction { read() }
 
-    fun save(response: AnnouncementResponse): AnnouncementState = transaction {
-        val disk = read()
-        val next = AnnouncementState(response.merge(disk.items))
+    fun save(response: AnnouncementResponse, language: String): AnnouncementCache = transaction {
+        val next = AnnouncementCache(response.merge(read().items, language))
         write(next)
         next
     }
 
-    fun markRead(key: AnnouncementKey): AnnouncementState = transaction {
+    fun markRead(announcementId: String): AnnouncementCache = transaction {
         val disk = read()
-        if (disk.items.none { it.key == key && !it.read }) return@transaction disk
-        val next = disk.copy(items = disk.items.map { if (it.key == key && !it.read) it.copy(read = true) else it })
+        val item = disk.items[announcementId] ?: return@transaction disk
+        if (item.read) return@transaction disk
+        val next = disk.copy(items = disk.items + (announcementId to item.copy(read = true)))
         write(next)
         next
     }
 
-    private fun read(): AnnouncementState = try {
+    private fun read(): AnnouncementCache = try {
         readDocument()
     } catch (_: RuntimeException) {
-        AnnouncementState()
+        AnnouncementCache()
     }
 
-    private fun readDocument(): AnnouncementState {
-        if (!Files.exists(file)) return AnnouncementState()
-        val root = JsonParser.parseString(Files.readString(file)).asJsonArray
-        val items = root.map {
-            val obj = it.asJsonObject
-            val read = obj.get("read")?.takeIf { value -> value.isJsonPrimitive && value.asJsonPrimitive.isBoolean }
-                ?.asBoolean
-            AnnouncementResponse.parseItem(obj, read == true)
+    private fun readDocument(): AnnouncementCache {
+        if (!Files.exists(file)) return AnnouncementCache()
+        val root = JsonParser.parseString(Files.readString(file)).asJsonObject
+        val items = root.entrySet().associate { (announcementId, value) ->
+            require(announcementId.isNotBlank())
+            val obj = value.asJsonObject
+            val read = requireNotNull(obj.get("read"))
+            require(read.isJsonPrimitive && read.asJsonPrimitive.isBoolean)
+            val translations = requireNotNull(obj.getAsJsonObject("translations")).entrySet()
+                .associate { (language, value) ->
+                    val translation = value.asJsonObject
+                    language to AnnouncementTranslation(translation.string("title"), translation.string("content"))
+                }
+            require(translations.isNotEmpty())
+            announcementId to CachedAnnouncement(obj.publishTime(), read.asBoolean, translations)
         }
-        return AnnouncementState(items.distinctBy { it.key }.sortedWith(announcementOrder))
+        val limited = AnnouncementCache(limitAnnouncements(items))
+        if (items.size > 100) write(limited)
+        return limited
     }
 
-    private fun write(state: AnnouncementState) {
-        val root = JsonArray(state.items.size)
-        state.items.forEach { item ->
-            root.add(
-                JsonObject().apply {
-                    addProperty("title", item.title)
-                    addProperty("content", item.content)
-                    addProperty("publishTime", item.publishTime)
-                    addProperty("read", item.read)
-                },
-            )
-        }
+    private fun write(state: AnnouncementCache) {
         val temporary = Files.createTempFile(directory, "announcements-", ".tmp")
         try {
-            Files.writeString(temporary, announcementGson.toJson(root))
+            Files.writeString(temporary, announcementGson.toJson(state.items))
             Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } finally {
             Files.deleteIfExists(temporary)

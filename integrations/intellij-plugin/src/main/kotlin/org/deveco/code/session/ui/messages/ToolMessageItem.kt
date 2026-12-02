@@ -42,7 +42,6 @@ import org.deveco.code.acp.AcpToolInputParser
 import org.deveco.code.util.hoverable
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.DevEcoIcons
-import org.deveco.code.session.model.PermissionChoice
 import org.deveco.code.session.model.ToolFileLocation
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.ToolItem
@@ -268,19 +267,20 @@ internal fun toolFileCount(item: ToolItem, children: List<ToolItem>): Int {
     }
 }
 
-/**
- * Whether [ToolItem] renders nothing at all for this item. The group slot must
- * not reserve vertical spacing for such an item, and its children must be
- * promoted to standalone rows instead of being swallowed behind an invisible
- * parent. A running THINK (task/subagent) card stays visible even before
- * content arrives — it is the only on-screen indicator that a subagent runs.
- */
-internal fun toolItemRendersNothing(item: ToolItem, children: List<ToolItem>): Boolean {
-    val running = item.status() == ToolCallStatus.PENDING ||
-        item.status() == ToolCallStatus.IN_PROGRESS
-    if (running && item.kind() == ToolKind.THINK) return false
-    return toolFileCount(item, children) == 0
-}
+internal data class ToolRenderSnapshot(
+    val renderableChildren: List<ToolItem>,
+    val leafReadPath: String?,
+    val fileCount: Int,
+    val thinkBody: String?,
+)
+
+internal fun toolRenderSnapshot(item: ToolItem, children: List<ToolItem>): ToolRenderSnapshot =
+    ToolRenderSnapshot(
+        renderableChildren = toolRenderableRows(item, children),
+        leafReadPath = toolLeafReadPath(item, children),
+        fileCount = toolFileCount(item, children),
+        thinkBody = if (item.kind() == ToolKind.THINK) thinkBody(item) else null,
+    )
 
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
@@ -293,7 +293,6 @@ internal fun ToolItem(
     onOpenFile: (ToolFileLocation) -> Unit,
     children: List<ToolItem> = emptyList(),
     isChild: Boolean = false,
-    permissionChoices: List<PermissionChoice>? = null,
     onOpenSubagentDetails: ((ConversationItem) -> Unit)? = null,
 ) {
     val expanded = expandedTools[item.id] ?: false
@@ -421,16 +420,14 @@ internal fun ToolItem(
         // The rendering logic below checks `renderableChildren` first; only if
         // empty does it fall back to parsed paths, then to the leaf READ path —
         // the same priority order [toolFileCount] applies.
-        val renderableChildren = remember(item, children) { toolRenderableRows(item, children) }
+        val renderSnapshot by remember(item, children) {
+            derivedStateOf { toolRenderSnapshot(item, children) }
+        }
+        val renderableChildren = renderSnapshot.renderableChildren
         val diffStats = remember(item.id, item.text) { toolDiffStats(item) }
         val fallbackEditFilePaths = remember(item.id, item.text) { toolFallbackEditFilePaths(item) }
-        val leafReadPath = remember(item, children) { toolLeafReadPath(item, children) }
-        val fileCount = remember(item, children) { toolFileCount(item, children) }
-        // Hide entire item if there's nothing renderable to show. A running
-        // THINK (task/subagent) card must stay visible even before content
-        // arrives — it is the only on-screen indicator that a subagent is
-        // executing.
-        if (fileCount == 0 && !(running && toolKind == ToolKind.THINK)) return
+        val leafReadPath = renderSnapshot.leafReadPath
+        val fileCount = renderSnapshot.fileCount
 
         // Title format: always show "tool_name (N)" for READ/EDIT/DELETE, regardless of count or expanded state
         val displayTitle = if (toolKind == ToolKind.READ ||
@@ -518,9 +515,7 @@ internal fun ToolItem(
 
                 // File list content (when expanded or always for READ groups)
                 val shouldShowChildren = childrenAlwaysVisible || expanded
-                // thinkBody runs a full-text regex; memoize per item so streaming
-                // recompositions do not re-parse the body every frame.
-                val thinkCardBody = remember(item) { thinkBody(item) }
+                val thinkCardBody = renderSnapshot.thinkBody
                 // An empty container would leave its tree line as an orphan stub under the spinner.
                 val hasVisibleBody = renderableChildren.isNotEmpty() ||
                     filePaths.isNotEmpty() ||
@@ -655,47 +650,6 @@ internal fun ToolItem(
                     }
                     }
                 }
-                permissionChoices?.takeIf { it.isNotEmpty() }?.let {
-                    PermissionChoicesRow(it)
-                }
-        }
-    }
-}
-
-@Composable
-private fun PermissionChoicesRow(choices: List<PermissionChoice>) {
-    Row(
-        Modifier.fillMaxWidth()
-            .padding(start = 21.dp, top = 4.dp, bottom = 4.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(DevEcoTheme.toolOutputBg)
-            .border(1.dp, DevEcoTheme.toolOutputBorder, RoundedCornerShape(6.dp))
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            MyMessageBundle.message("session.permission.title"),
-            color = DevEcoTheme.muted,
-            fontSize = 11.sp,
-        )
-        Spacer(Modifier.width(10.dp))
-        choices.forEach { choice ->
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(DevEcoTheme.linkAccent)
-                    .clickable { choice.select() }
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    choice.name,
-                    color = DevEcoTheme.onAccent,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-            Spacer(Modifier.width(6.dp))
         }
     }
 }
@@ -1470,7 +1424,8 @@ private fun ThinkToolOutput(item: ToolItem) {
     // Running subagent with no forwarded progress yet: the spinner row above
     // already signals activity — an empty "no output" box would be noise.
     // Memoized: thinkBody runs a full-text regex per item.
-    val body = remember(item) { thinkBody(item) } ?: return
+    val body by remember(item) { derivedStateOf { thinkBody(item) } }
+    val visibleBody = body ?: return
     Box(
         Modifier
             .fillMaxWidth()
@@ -1485,7 +1440,7 @@ private fun ThinkToolOutput(item: ToolItem) {
     ) {
         // A finished subagent reports in full markdown (headings, tables, bold):
         // render it like agent messages instead of plain italic text.
-        if (body.isBlank()) {
+        if (visibleBody.isBlank()) {
             Text(
                 MyMessageBundle.message("message.noOutput"),
                 color = DevEcoTheme.muted,
@@ -1494,7 +1449,7 @@ private fun ThinkToolOutput(item: ToolItem) {
             )
         } else {
             MarkdownWithCodeBlocks(
-                text = body,
+                text = visibleBody,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
