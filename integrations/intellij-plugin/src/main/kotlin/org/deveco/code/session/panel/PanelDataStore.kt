@@ -291,6 +291,17 @@ internal class PanelDataStore(
             else -> return
         }
         if (call.status == ToolCallStatus.FAILED) return
+        // The turn card is captured once when the turn ends. If the edit tool's
+        // completion update lands after that single shot, the card saw the tool
+        // as still pending and produced nothing. A completed edit is the second
+        // and last chance to capture it, so re-arm the capture here as well.
+        if (call.status == ToolCallStatus.COMPLETED) {
+            val path = AcpToolInputParser.readPath(call.rawInput)
+                ?: AcpToolInputParser.readOutputPath(call.rawOutput)
+            if (path != null) {
+                onEdt { if (!disposed) turnDebounce.restart() }
+            }
+        }
         // Any tool that reports a path may have touched the worktree; the
         // snapshot decides what actually changed, so this only schedules a read.
         AcpToolInputParser.readPath(call.rawInput)

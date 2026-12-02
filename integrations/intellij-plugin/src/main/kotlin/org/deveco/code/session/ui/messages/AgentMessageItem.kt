@@ -569,10 +569,23 @@ private fun TurnTextAction(
 @Composable
 private fun MessageActionsMenu(muted: Color, onFork: () -> Unit) {
     var open by remember { mutableStateOf(false) }
+    // The fork re-binds the chat editor to the new session, which replaces the
+    // whole conversation compose tree. Running it in the same frame as the
+    // popup's disposal leaves a focusable popup whose host is already gone,
+    // and that orphan keeps swallowing every later click. The action is parked
+    // until the popup has left composition for one full frame.
+    var pendingFork by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     val closeMenu = {
         open = false
         focusManager.clearFocus()
+    }
+    LaunchedEffect(open) {
+        if (!open && pendingFork) {
+            pendingFork = false
+            withFrameNanos { }
+            onFork()
+        }
     }
     Box {
         ActionButton(
@@ -617,7 +630,7 @@ private fun MessageActionsMenu(muted: Color, onFork: () -> Unit) {
                 ) {
                     MenuEntry(MyMessageBundle.message("message.menu.fork"), muted) {
                         closeMenu()
-                        onFork()
+                        pendingFork = true
                     }
                 }
             }

@@ -167,11 +167,21 @@ private fun conversationToolItemType(native: SessionUpdate.ToolCall): Conversati
     val toolName = AcpToolInputParser.toolNameFromMeta(native._meta)
     if (toolName.equals("task", ignoreCase = true)) return ConversationToolItemType.SUBAGENT
     if (toolName.equals("read", ignoreCase = true)) return ConversationToolItemType.READ
+    if (AcpToolInputParser.isIdeFileEdit(native.rawInput)) return ConversationToolItemType.FILE_MUTATION
     if (native.kind == ToolKind.EDIT || native.kind == ToolKind.DELETE) {
         return ConversationToolItemType.FILE_MUTATION
     }
     return ConversationToolItemType.GENERIC
 }
+
+/**
+ * True for tools whose result changes file contents. IDE MCP tools report
+ * `other` through ACP, so their input shape has to stand in for the kind.
+ */
+internal fun ToolItem.isFileEdit(): Boolean =
+    kind() == ToolKind.EDIT ||
+        kind() == ToolKind.DELETE ||
+        AcpToolInputParser.isIdeFileEdit(rawInput())
 
 private fun conversationToolItemType(item: ToolItem): ConversationToolItemType = when (item) {
     is ConversationItem.Assistant.ToolItem.Subagent -> ConversationToolItemType.SUBAGENT

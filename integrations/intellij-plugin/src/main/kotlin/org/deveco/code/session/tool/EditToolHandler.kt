@@ -1,7 +1,6 @@
 package org.deveco.code.session.tool
 
 import com.agentclientprotocol.model.ToolCallStatus
-import com.agentclientprotocol.model.ToolKind
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
@@ -15,7 +14,7 @@ import org.deveco.code.session.model.conversation.ToolBusEvent
 import org.deveco.code.session.model.conversation.ToolBusListener
 import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.content
-import org.deveco.code.session.model.conversation.kind
+import org.deveco.code.session.model.conversation.isFileEdit
 import org.deveco.code.session.model.conversation.locations
 import org.deveco.code.session.model.conversation.status
 import org.deveco.code.session.model.conversation.toolItemFrom
@@ -94,14 +93,14 @@ internal class EditToolHandler(
             }
 
             after.status() in setOf(null, ToolCallStatus.PENDING, ToolCallStatus.IN_PROGRESS) &&
-                after.kind() == ToolKind.EDIT &&
+                after.isFileEdit() &&
                 parsed.isNotEmpty() -> {
                 editTracker.capture(after, parsed)
                 applyOnEdt(after, parsed)
             }
 
             after.status() == ToolCallStatus.COMPLETED &&
-                (after.kind() == ToolKind.EDIT || after.kind() == ToolKind.DELETE) &&
+                after.isFileEdit() &&
                 !event.replay -> applyOnEdt(after, refresh = true)
         }
     }

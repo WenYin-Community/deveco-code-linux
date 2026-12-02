@@ -1,7 +1,6 @@
 package org.deveco.code.session.panel
 
 import com.agentclientprotocol.model.ToolCallStatus
-import com.agentclientprotocol.model.ToolKind
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -16,7 +15,7 @@ import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.displayFileEdits
 import org.deveco.code.session.model.conversation.displayPath
-import org.deveco.code.session.model.conversation.kind
+import org.deveco.code.session.model.conversation.isFileEdit
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.rawOutput
 import org.deveco.code.session.model.conversation.status
@@ -226,7 +225,7 @@ internal fun turnWindows(cards: List<ConversationItem>): List<List<ConversationI
 /** Cheap pre-check: parsing patches for a turn with no edit tool call is waste. */
 private fun hasEditRecords(window: List<ConversationItem>): Boolean = window.any {
     it is ToolItem &&
-        it.kind() == ToolKind.EDIT &&
+        it.isFileEdit() &&
         (it.status() == null || it.status() == ToolCallStatus.COMPLETED)
 }
 
@@ -237,7 +236,7 @@ internal fun toolChangeEntries(
     val merged = LinkedHashMap<String, FileAccumulator>()
     cards.asSequence()
         .filterIsInstance<ToolItem>()
-        .filter { it.kind() == ToolKind.EDIT }
+        .filter { it.isFileEdit() }
         .filter { it.status() == null || it.status() == ToolCallStatus.COMPLETED }
         .sortedBy { it.createdAt }
         .forEach { card ->
@@ -542,7 +541,7 @@ private fun applyWindowEdits(
     var applied = false
     window.asSequence()
         .filterIsInstance<ToolItem>()
-        .filter { it.kind() == ToolKind.EDIT }
+        .filter { it.isFileEdit() }
         .filter { it.status() == null || it.status() == ToolCallStatus.COMPLETED }
         .sortedBy { it.createdAt }
         .forEach { card ->
@@ -577,6 +576,7 @@ private fun textReplacement(card: ToolItem): TextReplacement? {
     val input = card.rawInput() as? JsonObject ?: return null
     val pairs = listOf(
         "old_text" to "new_text",
+        "oldText" to "newText",
         "before" to "after",
         "old_string" to "new_string",
         "oldString" to "newString",

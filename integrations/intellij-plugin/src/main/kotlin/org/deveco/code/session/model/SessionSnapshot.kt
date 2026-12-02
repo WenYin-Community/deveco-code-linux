@@ -697,12 +697,15 @@ private fun canonicalErrorSources(items: List<ConversationItem>, origins: Map<St
 internal fun toolKind(name: String): ToolKind = when (name.lowercase()) {
     "bash", "shell" -> ToolKind.EXECUTE
     "webfetch" -> ToolKind.FETCH
-    "edit", "apply_patch", "patch", "write" -> ToolKind.EDIT
+    "edit", "apply_patch", "patch", "write",
+    "ide_replace_text_in_file", "replace_text_in_file",
+    "ide_create_new_file", "create_new_file",
+    -> ToolKind.EDIT
     "grep", "glob", "context", "context7_resolve_library_id", "context7_get_library_docs" -> ToolKind.SEARCH
     "read" -> ToolKind.READ
     "task" -> ToolKind.THINK
     "move", "rename" -> ToolKind.MOVE
-    "delete", "remove" -> ToolKind.DELETE
+    "delete", "remove", "ide_delete_file", "delete_file" -> ToolKind.DELETE
     else -> ToolKind.OTHER
 }
 

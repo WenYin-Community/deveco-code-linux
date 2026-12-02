@@ -93,6 +93,24 @@ internal object AcpToolInputParser {
     }
 
     /**
+     * IDE MCP file mutations (`ide_replace_text_in_file`,
+     * `ide_create_new_file`) carry `pathInProject` plus either a text
+     * replacement pair or a whole-file body. The backend reports their kind as
+     * `other`, so the shape is the only reliable live signal.
+     */
+    fun isIdeFileEdit(rawInput: Any?): Boolean {
+        val values = when (rawInput) {
+            is JsonObject -> rawInput
+            is Map<*, *> -> rawInput
+            else -> return false
+        }
+        if (values.asString("pathInProject") == null) return false
+        val replacement = values.asString("oldText") != null && values.asString("newText") != null
+        val body = listOf("content", "text", "file_text").any { values.asString(it) != null }
+        return replacement || body
+    }
+
+    /**
      * Tries to compute line diff stats for an in-place file-edit tool call.
      *
      * We can only do this when the agent passes explicit before/after strings as
@@ -109,6 +127,7 @@ internal object AcpToolInputParser {
         }
         val pairs = listOf(
             Triple("old_text", "new_text", null),
+            Triple("oldText", "newText", null),
             Triple("before", "after", null),
             Triple("old_string", "new_string", null),
             Triple("oldString", "newString", null),
