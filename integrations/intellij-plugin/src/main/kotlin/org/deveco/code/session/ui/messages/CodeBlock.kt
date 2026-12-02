@@ -1,7 +1,5 @@
 package org.deveco.code.session.ui.messages
 
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
@@ -11,6 +9,7 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,9 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -31,18 +28,32 @@ import com.intellij.ui.JBColor
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.jetbrains.jewel.bridge.toComposeColor
+import org.jetbrains.jewel.bridge.theme.retrieveEditorTextStyle
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
+import org.jetbrains.jewel.ui.component.Tooltip
 import org.jetbrains.jewel.ui.icon.PathIconKey
+import androidx.compose.foundation.ExperimentalFoundationApi
 
 private val ExpandIconKey = PathIconKey("/icons/expand-light.svg", DevEcoTheme::class.java)
 private val CollapseIconKey = PathIconKey("/icons/collapse-light.svg", DevEcoTheme::class.java)
 private val CopyIconKey = PathIconKey("/icons/copy-light.svg", DevEcoTheme::class.java)
 private val CheckmarkIconKey = PathIconKey("/icons/checkmark.svg", DevEcoTheme::class.java)
 
-private const val DEFAULT_VISIBLE_LINES = 5
-private const val EXPANDED_VISIBLE_LINES = 10
-private const val CODE_BLOCK_PADDING_DP = 24f // Jewel fenced code block vertical padding (12dp top + 12dp bottom)
+internal const val DEFAULT_VISIBLE_LINES = 5
+
+internal fun codeBlockViewportHeight(
+    contentHeight: androidx.compose.ui.unit.Dp,
+    lineHeight: androidx.compose.ui.unit.Dp,
+    verticalPadding: androidx.compose.ui.unit.Dp,
+    borderWidth: androidx.compose.ui.unit.Dp,
+    expanded: Boolean,
+): androidx.compose.ui.unit.Dp = if (expanded) {
+    contentHeight + verticalPadding * 2 + borderWidth * 2
+} else {
+    minOf(contentHeight + verticalPadding * 2, lineHeight * DEFAULT_VISIBLE_LINES + verticalPadding * 2) +
+        borderWidth * 2
+}
 
 /**
  * CodeBlock UI wrapper - provides border and action buttons around Jewel-rendered code content
@@ -50,96 +61,91 @@ private const val CODE_BLOCK_PADDING_DP = 24f // Jewel fenced code block vertica
 @Composable
 internal fun CodeBlockWrapper(
     code: String,
+    label: String?,
     isExpanded: Boolean,
     onExpandToggle: () -> Unit,
     needsExpand: Boolean,
+    softWrap: Boolean,
+    onSoftWrapToggle: () -> Unit,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     val clipboardManager = LocalClipboardManager.current
     var isCopied by remember { mutableStateOf(false) }
-    var contentHeightPx by remember { mutableIntStateOf(0) }
-    val density = LocalDensity.current
-
-    // Measure actual line height from rendered content, then calculate collapsed/expanded heights.
-    // This avoids hardcoded line-height constants that don't match Jewel's actual rendering.
-    val paddingDp = CODE_BLOCK_PADDING_DP.dp
-    val contentHeightDp = with(density) { contentHeightPx.toDp() }
-    val lineCount = code.lines().size
-    val actualLineHeight = if (lineCount > 0 && contentHeightDp > paddingDp) {
-        (contentHeightDp - paddingDp) / lineCount
+    val editorStyle = retrieveEditorTextStyle()
+    val lineHeight = if (editorStyle.lineHeight.isSp) editorStyle.lineHeight.value.dp else 20.dp
+    val paddingDp = 12.dp
+    val borderWidth = 3.dp
+    val codeBlockModifier = if (isExpanded) {
+        Modifier.fillMaxWidth()
     } else {
-        19.5.dp // fallback default
+        Modifier.fillMaxWidth().heightIn(
+            max = codeBlockViewportHeight(
+                contentHeight = androidx.compose.ui.unit.Dp.Infinity,
+                lineHeight = lineHeight,
+                verticalPadding = paddingDp,
+                borderWidth = borderWidth,
+                expanded = false,
+            ),
+        )
     }
-    val collapsedMaxHeight = actualLineHeight * DEFAULT_VISIBLE_LINES + paddingDp
-    val expandedMaxHeight = actualLineHeight * EXPANDED_VISIBLE_LINES + paddingDp
-    // When content not yet measured (0dp), fall back to expandedMaxHeight
-    val collapsedHeight = if (contentHeightDp > 0.dp) minOf(contentHeightDp, collapsedMaxHeight) else collapsedMaxHeight
-    val expandedHeight = if (contentHeightDp > 0.dp) minOf(contentHeightDp, expandedMaxHeight) else expandedMaxHeight
-    val targetHeight = if (isExpanded) expandedHeight else collapsedHeight
-    val boxHeight by animateDpAsState(
-        targetValue = targetHeight,
-        animationSpec = tween(durationMillis = 200),
-        label = "codeBlockHeight",
-    )
 
     Column(
         modifier = modifier.fillMaxWidth(),
     ) {
+        label?.let {
+            Text(
+                text = it,
+                color = DevEcoTheme.mutedGray,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
+        }
         val scrollState = rememberScrollState()
-        LaunchedEffect(targetHeight) {
+
+        // A soft-wrap change invalidates the measured natural height used for
+        // the collapsed/expanded caps.
+        LaunchedEffect(softWrap, isExpanded) {
             scrollState.scrollTo(0)
         }
-
-        // Use heightIn(max) so the Box shrinks to fit short content (measuring natural height),
-        // but caps at boxHeight for tall content. This ensures accurate line-height measurement.
-        val codeBlockModifier = Modifier.fillMaxWidth().heightIn(max = boxHeight)
 
         Box(
             modifier = codeBlockModifier,
         ) {
-            // Code block content area with border and scrolling
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
                     .border(3.dp, DevEcoTheme.codeBlockBorder, RoundedCornerShape(8.dp))
-                    // Inset the scroll viewport inside the 3dp stroke: the border
-                    // draws beneath the content, so without this inset scrolled code
-                    // overlaps the semi-transparent stroke at the edges.
+                    // Inset the collapsed scroll viewport inside the 3dp stroke:
+                    // the border draws beneath the content, so without this inset
+                    // scrolled code overlaps the semi-transparent stroke at the edges.
                     .padding(3.dp)
-                    .verticalScroll(scrollState),
+                    .padding(end = if (!isExpanded && scrollState.maxValue > 0) 10.dp else 0.dp)
+                    .then(if (isExpanded) Modifier else Modifier.verticalScroll(scrollState)),
             ) {
-                // Measure natural content height inside verticalScroll so it's not
-                // affected by the outer Box's heightIn(max) constraint.
-                Box(
-                    modifier = Modifier.onGloballyPositioned { coordinates ->
-                        contentHeightPx = coordinates.size.height
-                    },
-                ) {
+                Box {
                     content()
                 }
             }
 
-            // Scrollbar overlay aligned to the right edge
-            // Use wrapContentHeight() so the scrollbar height matches the actual code content,
-            // not the outer Box's maxHeight. This prevents the Box from being stretched to
-            // maxHeight when code is short.
-            VerticalScrollbar(
-                adapter = rememberScrollbarAdapter(scrollState),
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .wrapContentHeight()
-                    .padding(end = 4.dp),
-                style = ScrollbarStyle(
-                    minimalHeight = 16.dp,
-                    thickness = 6.dp,
-                    shape = RoundedCornerShape(3.dp),
-                    hoverDurationMillis = 300,
-                    unhoverColor = JBColor(0x33000000, 0x33FFFFFF).toComposeColor(),
-                    hoverColor = JBColor(0x66000000, 0x66FFFFFF).toComposeColor(),
-                ),
-            )
+            if (!isExpanded && scrollState.maxValue > 0) {
+                VerticalScrollbar(
+                    adapter = rememberScrollbarAdapter(scrollState),
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .padding(end = 4.dp),
+                    style = ScrollbarStyle(
+                        minimalHeight = 16.dp,
+                        thickness = 6.dp,
+                        shape = RoundedCornerShape(3.dp),
+                        hoverDurationMillis = 300,
+                        unhoverColor = JBColor(0x33000000, 0x33FFFFFF).toComposeColor(),
+                        hoverColor = JBColor(0x66000000, 0x66FFFFFF).toComposeColor(),
+                    ),
+                )
+            }
         }
 
         Row(
@@ -155,6 +161,12 @@ internal fun CodeBlockWrapper(
                     modifier = Modifier.padding(end = 8.dp),
                 )
             }
+
+            SoftWrapButton(
+                softWrap = softWrap,
+                onClick = onSoftWrapToggle,
+            )
+            Spacer(Modifier.width(4.dp))
 
             IconButton(
                 onClick = {
@@ -210,18 +222,14 @@ internal fun CodeBlockWrapper(
 }
 
 @Composable
-private fun IconButton(
-    onClick: () -> Unit,
-    tooltipText: String,
-    content: @Composable () -> Unit,
-) {
+private fun SoftWrapButton(softWrap: Boolean, onClick: () -> Unit) {
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
     val bgColor = if (hovered) DevEcoTheme.popupBorder.copy(alpha = 0.2f) else Color.Transparent
-
+    val label = MyMessageBundle.message(if (softWrap) "codeblock.nowrap" else "codeblock.wrap")
     Box(
         modifier = Modifier
-            .size(24.dp)
+            .height(24.dp)
             .clip(RoundedCornerShape(4.dp))
             .background(bgColor)
             .hoverable(interactionSource)
@@ -229,9 +237,44 @@ private fun IconButton(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick,
-            ),
+            )
+            .padding(horizontal = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
-        content()
+        Text(
+            text = label,
+            color = DevEcoTheme.mutedGray,
+            fontSize = 11.sp,
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun IconButton(
+    onClick: () -> Unit,
+    tooltipText: String,
+    content: @Composable () -> Unit,
+) {
+    Tooltip(tooltip = { Text(tooltipText, fontSize = 12.sp) }) {
+        val interactionSource = remember { MutableInteractionSource() }
+        val hovered by interactionSource.collectIsHoveredAsState()
+        val bgColor = if (hovered) DevEcoTheme.popupBorder.copy(alpha = 0.2f) else Color.Transparent
+
+        Box(
+            modifier = Modifier
+                .size(24.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(bgColor)
+                .hoverable(interactionSource)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onClick,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            content()
+        }
     }
 }

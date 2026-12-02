@@ -2,6 +2,7 @@ package org.deveco.code.session
 
 import com.agentclientprotocol.annotations.UnstableApi
 import com.agentclientprotocol.model.SessionInfo
+import com.google.gson.reflect.TypeToken
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import org.deveco.code.session.model.FileReference
@@ -11,6 +12,9 @@ import org.deveco.code.session.model.prompt.promptMimeType
 import org.deveco.code.session.model.prompt.promptName
 import org.deveco.code.session.model.prompt.promptPath
 import org.deveco.code.session.model.prompt.promptUriToPath
+import org.deveco.code.session.panel.ChangeEntry
+import org.deveco.code.session.panel.ChangeStatus
+import org.deveco.code.session.panel.TurnChangeSnapshot
 import org.deveco.code.util.PluginStateFiles
 import java.io.File
 import java.util.Base64
@@ -42,6 +46,8 @@ object SessionStorage {
     private const val FIELD_SEP = "\t"
     private const val STATE_FILE = "sessions.properties"
     private const val DURATION_FILE = "durations.properties"
+    private const val TURN_CHANGES_FILE_PREFIX = "turn-changes-"
+    private val turnChangesType = object : TypeToken<List<StoredTurnChanges>>() {}.type
 
     /**
      * Legacy conversations are the only ones allowed to have plugin-side prompt
@@ -498,6 +504,43 @@ object SessionStorage {
         }
     }
 
+    internal fun saveTurnChanges(project: Project, sessionId: String, changes: Map<Int, TurnChangeSnapshot>) {
+        val file = turnChangesFile(sessionId)
+        if (changes.isEmpty()) {
+            PluginStateFiles.delete(project, file)
+            return
+        }
+        val stored = changes.entries.sortedBy { it.key }.map { (ordinal, snapshot) ->
+            StoredTurnChanges(
+                ordinal = ordinal,
+                fromTools = snapshot.fromTools,
+                undone = snapshot.undone,
+                changes = snapshot.changes.map { it.toStored() },
+            )
+        }
+        PluginStateFiles.writeJson(project, file, stored)
+    }
+
+    internal fun loadTurnChanges(project: Project, sessionId: String): Map<Int, TurnChangeSnapshot> {
+        val stored = PluginStateFiles.readJson<List<StoredTurnChanges>>(
+            project,
+            turnChangesFile(sessionId),
+            turnChangesType,
+        ).orEmpty()
+        return stored.mapNotNull { entry ->
+            val ordinal = entry.ordinal ?: return@mapNotNull null
+            ordinal to TurnChangeSnapshot(
+                changes = entry.changes.orEmpty().mapNotNull { it.toChangeEntry() },
+                fromTools = entry.fromTools == true,
+                undone = entry.undone == true,
+            )
+        }.toMap()
+    }
+
+    internal fun removeTurnChanges(project: Project, sessionId: String) {
+        PluginStateFiles.delete(project, turnChangesFile(sessionId))
+    }
+
     fun deleteLocalSession(project: Project, sessionId: String) {
         unarchive(project, sessionId)
         removeFavorite(project, sessionId)
@@ -507,6 +550,7 @@ object SessionStorage {
         removeAttachments(project, sessionId)
         removeFileRefs(project, sessionId)
         removeOriginalTexts(project, sessionId)
+        removeTurnChanges(project, sessionId)
         putValue(project, "$INTERRUPTED_KEY.$sessionId", null)
         putValue(project, "$BACKEND_MSG_COUNT_KEY.$sessionId", null)
         runCatching { project.getService(SessionModelStore::class.java)?.removeSession(sessionId) }
@@ -610,6 +654,9 @@ object SessionStorage {
         return sb.toString()
     }
 
+    private fun turnChangesFile(sessionId: String): String =
+        TURN_CHANGES_FILE_PREFIX + sessionId.replace(Regex("[^A-Za-z0-9._-]"), "_") + ".json"
+
     @Synchronized
     private fun value(project: Project, key: String): String? =
         runCatching { PluginStateFiles.readProperties(project, STATE_FILE).getProperty(key) }
@@ -624,4 +671,44 @@ object SessionStorage {
             PluginStateFiles.writeProperties(project, STATE_FILE, properties)
         }.onFailure { log.warn("Failed to persist plugin session state", it) }
     }
+}
+
+private data class StoredTurnChanges(
+    val ordinal: Int? = null,
+    val fromTools: Boolean? = null,
+    val undone: Boolean? = null,
+    val changes: List<StoredTurnChange>? = null,
+)
+
+private data class StoredTurnChange(
+    val path: String? = null,
+    val status: String? = null,
+    val additions: Int? = null,
+    val deletions: Int? = null,
+    val beforeText: String? = null,
+    val afterText: String? = null,
+    val hasFullSnapshot: Boolean? = null,
+)
+
+private fun ChangeEntry.toStored() = StoredTurnChange(
+    path = path,
+    status = status.name,
+    additions = additions,
+    deletions = deletions,
+    beforeText = beforeText,
+    afterText = afterText,
+    hasFullSnapshot = hasFullSnapshot,
+)
+
+private fun StoredTurnChange.toChangeEntry(): ChangeEntry? {
+    val path = path?.takeIf { it.isNotBlank() } ?: return null
+    return ChangeEntry(
+        path = path,
+        status = runCatching { ChangeStatus.valueOf(status.orEmpty()) }.getOrDefault(ChangeStatus.MODIFIED),
+        additions = additions ?: -1,
+        deletions = deletions ?: -1,
+        beforeText = beforeText,
+        afterText = afterText,
+        hasFullSnapshot = hasFullSnapshot == true,
+    )
 }

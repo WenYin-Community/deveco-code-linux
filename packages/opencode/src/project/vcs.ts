@@ -231,7 +231,69 @@ const track = Effect.fnUntraced(function* (
   return yield* diffAgainstRef(git, cwd, ref, options)
 })
 
-export const Mode = Schema.Literals(["git", "branch"])
+/**
+ * Ranges that read git's own three trees instead of the snapshot:
+ * - `unstaged`: worktree vs index (`git diff`), untracked files included;
+ * - `staged`: index vs HEAD (`git diff --cached`);
+ * - `committed`: the newest commit only (`git diff HEAD~1 HEAD`), so "已提交"
+ *   has a fixed, checkable meaning rather than an unbounded history range.
+ *
+ * Kept separate from [track]/[diffAgainstRef] so the two pre-existing modes keep
+ * byte-identical output. Patches are per file with full context (the changes view
+ * rebuilds both sides from them) and bounded by the same byte caps as the snapshot.
+ */
+const worktreeDiff = Effect.fnUntraced(function* (
+  git: Git.Interface,
+  cwd: string,
+  mode: "unstaged" | "staged" | "committed",
+  options?: DiffOptions,
+) {
+  const hasHead = yield* git.hasHead(cwd)
+  if (mode === "committed") {
+    const parent = yield* git.run(["rev-parse", "--verify", "--quiet", "HEAD~1"], { cwd })
+    if (parent.exitCode !== 0) return []
+  }
+
+  const ref = mode === "unstaged" ? undefined : mode === "staged" ? (hasHead ? "HEAD" : undefined) : "HEAD~1"
+  const query: Git.DiffQuery = mode === "staged" ? { cached: true } : mode === "committed" ? { to: "HEAD" } : {}
+  // Only the unstaged side has untracked files to merge in, so the status read is
+  // skipped for the other two (it is the most expensive of the three calls).
+  const status = mode === "unstaged" ? yield* git.status(cwd) : []
+  const [list, stats] = yield* Effect.all([git.diff(cwd, ref, query), git.stats(cwd, ref, query)], {
+    concurrency: 2,
+  })
+
+  const map = nums(stats)
+  const context = options?.context ?? PATCH_CONTEXT_LINES
+  const rows = merge(
+    list,
+    status.filter((item) => item.code === "??"),
+  )
+  const out: FileDiff[] = []
+  let total = 0
+  for (const item of rows.toSorted((a, b) => a.file.localeCompare(b.file))) {
+    const stat = map.get(item.file) ?? (item.status === "added" ? yield* git.statUntracked(cwd, item.file) : undefined)
+    let patch = emptyPatch(item.file)
+    if (total < MAX_TOTAL_PATCH_BYTES) {
+      const result =
+        item.code === "??"
+          ? yield* git.patchUntracked(cwd, item.file, { context, maxOutputBytes: MAX_PATCH_BYTES })
+          : yield* git.patch(cwd, ref, item.file, { context, maxOutputBytes: MAX_PATCH_BYTES, ...query })
+      if (!result.truncated && result.text) patch = result.text
+      total += Buffer.byteLength(patch)
+    }
+    out.push({
+      file: item.file,
+      patch,
+      additions: stat?.additions ?? 0,
+      deletions: stat?.deletions ?? 0,
+      status: item.status,
+    })
+  }
+  return out
+})
+
+export const Mode = Schema.Literals(["git", "branch", "unstaged", "staged", "committed"])
 export type Mode = Schema.Schema.Type<typeof Mode>
 
 export const Event = {
@@ -382,6 +444,9 @@ export const layer: Layer.Layer<Service, never, Git.Service | EventV2Bridge.Serv
         if (ctx.project.vcs !== "git") return []
         if (mode === "git") {
           return yield* track(git, ctx.directory, (yield* git.hasHead(ctx.directory)) ? "HEAD" : undefined, options)
+        }
+        if (mode !== "branch") {
+          return yield* worktreeDiff(git, ctx.directory, mode, options)
         }
 
         if (!value.root) return []

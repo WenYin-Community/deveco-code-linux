@@ -1,0 +1,4 @@
+<idea-plugin>
+  <!-- Nothing to register: the dependency only guarantees the Terminal plugin's
+       classes are visible to the panel's terminal tab. -->
+</idea-plugin>

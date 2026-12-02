@@ -68,6 +68,32 @@ internal object MessageTimeFormatter {
         }
     }
 
+    fun formatCompact(timestamp: Long, now: Long = System.currentTimeMillis()): String {
+        val zone = ZoneId.systemDefault()
+        val date = Instant.ofEpochMilli(timestamp).atZone(zone)
+        val current = Instant.ofEpochMilli(now).atZone(zone)
+        val locale = DynamicBundle.getLocale()
+        return when {
+            date.toLocalDate() == current.toLocalDate() ->
+                date.format(DateTimeFormatter.ofPattern("HH:mm", locale))
+
+            date.toLocalDate() == current.toLocalDate().minusDays(1) ->
+                MyMessageBundle.message(
+                    "time.yesterdayWithTime",
+                    date.format(DateTimeFormatter.ofPattern("HH:mm", locale)),
+                )
+
+            date.year == current.year ->
+                date.format(
+                    DateTimeFormatter.ofPattern(MyMessageBundle.message("time.pattern.compact.thisYear"), locale),
+                )
+
+            else -> date.format(
+                DateTimeFormatter.ofPattern(MyMessageBundle.message("time.pattern.compact.earlier"), locale),
+            )
+        }
+    }
+
     /** Returns the full timestamp string for hover tooltip: "2026-10-01 14:12:00" */
     fun formatHover(timestamp: Long): String {
         val zone = ZoneId.systemDefault()
@@ -93,4 +119,26 @@ internal object MessageTimeFormatter {
         MyMessageBundle.message("message.status.$statusCode"),
         formatHover(timestamp),
     )
+
+    /** Compact elapsed time shown in a completed turn's footer. */
+    fun formatDuration(durationMs: Long): String {
+        val ms = durationMs.coerceAtLeast(0L)
+        return when {
+            ms < 1_000L -> MyMessageBundle.message("session.turn.duration.ms", ms)
+
+            ms < 60_000L -> MyMessageBundle.message("session.turn.duration.seconds", ms / 1_000L)
+
+            ms < 3_600_000L -> MyMessageBundle.message(
+                "session.turn.duration.minutesSeconds",
+                ms / 60_000L,
+                (ms % 60_000L) / 1_000L,
+            )
+
+            else -> MyMessageBundle.message(
+                "session.turn.duration.hoursMinutes",
+                ms / 3_600_000L,
+                (ms % 3_600_000L) / 60_000L,
+            )
+        }
+    }
 }

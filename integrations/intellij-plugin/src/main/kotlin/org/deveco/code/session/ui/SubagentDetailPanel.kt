@@ -3,17 +3,13 @@ package org.deveco.code.session.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,7 +20,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,16 +32,12 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.agentclientprotocol.model.ToolCallStatus
@@ -64,7 +55,6 @@ import org.deveco.code.acp.DevEcoHttpApi
 import org.deveco.code.session.SessionController
 import org.deveco.code.session.model.SubagentDetailsState
 import org.deveco.code.session.model.SubagentDetailsView
-import org.deveco.code.session.model.SubagentTab
 import org.deveco.code.session.model.ToolFileLocation
 import org.deveco.code.session.model.toolKind
 import org.deveco.code.session.model.conversation.ConversationItem
@@ -87,9 +77,6 @@ import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
 
 private val PANE_HEADER_HEIGHT = 40.dp
-private val TAB_STRIP_HEIGHT = 32.dp
-private val TAB_CHIP_HEIGHT = 24.dp
-private val TAB_CHIP_RADIUS = 6.dp
 private val CARD_RADIUS = 8.dp
 private val CARD_PADDING_H = 8.dp
 private val CARD_PADDING_V = 8.dp
@@ -101,76 +88,38 @@ private val GAP_TITLE_STATUS = 4.dp
 private val GAP_STATUS_ACTION = 12.dp
 private val GAP_BETWEEN_CARDS = 12.dp
 private val GAP_SECTION_HEADER_CARDS = 12.dp
+
+internal val PANEL_MIN_WIDTH = 240.dp
 private val GAP_BETWEEN_SECTIONS = 16.dp
 private val TEXT_INDENT = 24.dp
 
 private val panelSeparator: Color
     get() = JBColor.namedColor("Group.separatorColor", 0xD0D7DE).toComposeColor()
-private val tabChipBorder: Color
-    get() = JBColor(0xC9CCD3, 0x46484E).toComposeColor()
 private val actionButtonBorder: Color
     get() = JBColor(0xC9CCD3, 0x46484E).toComposeColor()
 
-/** Persisted pane width (dp, int) in the IDE's application-level properties. */
-internal const val SUBAGENT_PANEL_WIDTH_KEY = "deveco.subagent.details.panel.width"
-
-internal val PANEL_MIN_WIDTH = 240.dp
-
 /**
- * Thin vertical drag handle between the chat column and the pane: horizontal
- * drags resize the pane, the caller clamps and persists.
- */
-@Composable
-internal fun SubagentPanelResizeHandle(
-    onDrag: (Dp) -> Unit,
-    onDragEnd: () -> Unit,
-) {
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    Box(
-        Modifier
-            .width(4.dp)
-            .fillMaxHeight()
-            .pointerInput(Unit) {
-                detectDragGestures(
-                    onDragEnd = { onDragEnd() },
-                    onDragCancel = { onDragEnd() },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        onDrag(with(density) { dragAmount.x.toDp() })
-                    },
-                )
-            },
-    )
-}
-
-/**
- * Right-hand pane inside the DevEco Code panel: an in-panel tab strip over the
- * subagent views. Each tab is either the session's subagent list or one
- * child's transcript; Back flips the active tab between the two in place.
+ * Subagent view hosted by an extension-panel tab: the list and each child's
+ * transcript share the tab. Back flips the active controller tab between the
+ * two in place.
  */
 @Composable
 internal fun SubagentPane(
     controller: SessionController,
-    width: Dp,
     onOpenFile: (ToolFileLocation) -> Unit,
 ) {
     val editorBackground = com.intellij.openapi.editor.colors.EditorColorsManager.getInstance()
         .globalScheme.defaultBackground.toComposeColor()
+    // A restored panel tab starts with no controller tabs; show the list
+    // instead of empty content.
+    LaunchedEffect(controller.subagentTabs.size) {
+        if (controller.subagentTabs.isEmpty()) controller.openSubagentList()
+    }
     Column(
         Modifier
-            .fillMaxHeight()
-            .width(width)
-            .background(editorBackground)
-            .drawBehind {
-                drawLine(
-                    color = panelSeparator,
-                    start = Offset(0f, 0f),
-                    end = Offset(0f, size.height),
-                    strokeWidth = 1f,
-                )
-            },
+            .fillMaxSize()
+            .background(editorBackground),
     ) {
-        SubagentTabStrip(controller)
         val tab = controller.activeSubagentTab
         if (tab != null) {
             if (tab.view == SubagentDetailsView.LIST) {
@@ -184,73 +133,6 @@ internal fun SubagentPane(
                 Box(Modifier.fillMaxWidth().height(1.dp).background(panelSeparator))
                 SubagentDetailsTranscript(state, controller, onOpenFile)
             }
-        }
-    }
-}
-
-//  Tab strip ---------------------------------------------------------------
-
-@Composable
-private fun SubagentTabStrip(controller: SessionController) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .height(TAB_STRIP_HEIGHT)
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        controller.subagentTabs.forEach { tab ->
-            SubagentTabChip(tab, tab.id == controller.activeSubagentTabId, controller)
-        }
-    }
-}
-
-/** Active tab is a bordered chip; inactive tabs are plain text with a close x. */
-@Composable
-private fun SubagentTabChip(
-    tab: SubagentTab,
-    active: Boolean,
-    controller: SessionController,
-) {
-    Row(
-        Modifier
-            .height(TAB_CHIP_HEIGHT)
-            .clip(RoundedCornerShape(TAB_CHIP_RADIUS))
-            .then(
-                if (active) {
-                    Modifier
-                        .border(1.dp, tabChipBorder, RoundedCornerShape(TAB_CHIP_RADIUS))
-                        .background(DevEcoTheme.userBubbleBg)
-                } else {
-                    Modifier
-                },
-            )
-            .clickable { controller.selectSubagentTab(tab.id) }
-            .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            tab.title.ifBlank { MyMessageBundle.message("subagents.title") },
-            color = if (active) DevEcoTheme.foreground else DevEcoTheme.muted,
-            fontSize = 13.sp,
-            lineHeight = 16.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 160.dp),
-        )
-        Spacer(Modifier.width(4.dp))
-        Box(
-            Modifier.size(16.dp).clickable { controller.closeSubagentTab(tab.id) },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                key = AllIconsKeys.Actions.Close,
-                contentDescription = null,
-                modifier = Modifier.size(12.dp),
-                tint = DevEcoTheme.muted,
-            )
         }
     }
 }

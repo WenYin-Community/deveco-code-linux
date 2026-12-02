@@ -8,7 +8,9 @@ import com.intellij.openapi.fileEditor.impl.EditorWindowHolder
 import com.intellij.openapi.fileEditor.impl.FileEditorManagerImpl
 import com.intellij.openapi.fileEditor.impl.FileEditorOpenOptions
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.wm.WindowManager
 import java.awt.Component
+import javax.swing.SwingUtilities
 
 /**
  * EditorWindow owning an editor's Swing component: the platform wraps every editor in an
@@ -26,20 +28,54 @@ internal fun editorWindowOf(editor: FileEditor): EditorWindow? {
 /**
  * Window hosting [editor]: its Swing ancestry while its tab is selected, otherwise the window
  * that still lists its file. The platform detaches the component of a background tab, so the
- * ancestry alone reports "no window" for every tab that is not in front.
+ * ancestry alone reports "no window" for every tab that is not in front. The search covers
+ * every splitters of the manager — including the floating editor containers of dragged-out
+ * tabs — because a background tab can live outside the currently focused splitters.
  */
 internal fun windowOf(project: Project, editor: FileEditor): EditorWindow? {
     editorWindowOf(editor)?.let { return it }
     val manager = FileEditorManager.getInstance(project) as? FileEditorManagerImpl ?: return null
-    return manager.splitters.getWindows().firstOrNull { it.getComposite(editor.file) != null }
+    return manager.getAllSplitters().asSequence()
+        .flatMap { it.windows() }
+        .firstOrNull { it.getComposite(editor.file) != null }
+}
+
+/**
+ * Whether [editor] currently lives in a platform-detached editor window rather
+ * than the project's main editor area. A null result means the editor is still
+ * being mounted or the host cannot be classified yet; callers keep their previous
+ * layout until it resolves.
+ *
+ * The manager cannot be the criterion: the platform builds a dragged-out editor
+ * window through DockableEditorContainerFactory with the project's one and only
+ * FileEditorManagerImpl, so `window.manager` always equals the project manager.
+ * A floating editor container has its own EditorsSplitters whose `isFloating()`
+ * is true; the owning frame is used as the fallback signal while the component
+ * is attached but not resolvable through the manager yet.
+ */
+internal fun isInDetachedEditorWindow(project: Project, editor: FileEditor): Boolean? {
+    val window = windowOf(project, editor)
+    if (window != null) return window.owner.isFloating
+    val owner = SwingUtilities.getWindowAncestor(editor.component) ?: return null
+    val mainFrame = WindowManager.getInstance().getFrame(project) ?: return null
+    return owner !== mainFrame
 }
 
 /**
  * Opens the chat as the first tab of the leftmost editor group, so a split view still
  * shows it in the group read first instead of the one that happens to hold focus.
+ * [window] hosts a session list (a detached editor window): reopening the chat there
+ * keeps the list alive — opening it in the main frame would empty and auto-close the
+ * detached window, stranding its session list.
  */
-internal fun placeChatTabFirst(project: Project, file: SessionVirtualFile, focusEditor: Boolean) {
+internal fun placeChatTabFirst(
+    project: Project,
+    file: SessionVirtualFile,
+    focusEditor: Boolean,
+    window: EditorWindow? = null,
+) {
     val manager = FileEditorManager.getInstance(project) as? FileEditorManagerImpl ?: return
+    val target = window ?: leftmostWindow(manager)
     // A null window opens in the focused group, which is the best fallback available.
     // waitForCompositeOpen = false: with the platform default (true) openFile blocks the EDT
     // in a nested event pump (runBlocking + IdeEventQueue.pumpEventsForHierarchy) until the
@@ -50,7 +86,7 @@ internal fun placeChatTabFirst(project: Project, file: SessionVirtualFile, focus
     // own, and an empty composite is auto-closed by scheduleCloseIfEmpty.
     manager.openFile(
         file,
-        leftmostWindow(manager),
+        target,
         FileEditorOpenOptions(index = 0, requestFocus = focusEditor, waitForCompositeOpen = false),
     )
 }
@@ -75,8 +111,9 @@ private fun EditorWindow.tabOrigin(): Long = with(tabbedPane.component.locationO
 /**
  * Selects the chat tab where it already lives. The chat is a single tab, so a caller that
  * found an open editor must reveal that editor's group instead of opening a copy in the
- * focused split. The window's own manager is used because a chat docked into a separate
- * window belongs to a different FileEditorManagerImpl than the project's main one.
+ * focused split. The tab's own window is used because a dragged-out chat lives in a
+ * floating editor container with its own EditorsSplitters, even though the whole
+ * project shares a single FileEditorManagerImpl.
  */
 internal fun revealChatTab(project: Project, file: SessionVirtualFile, editor: FileEditor, focusEditor: Boolean) {
     val window = windowOf(project, editor)

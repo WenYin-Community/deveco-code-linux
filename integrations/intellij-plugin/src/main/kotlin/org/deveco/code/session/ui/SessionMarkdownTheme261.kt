@@ -54,18 +54,21 @@ import org.deveco.code.session.ui.composer.SessionComposer
 import org.deveco.code.session.ui.composer.TodoDock
 import org.deveco.code.session.model.SessionViewState
 import org.deveco.code.session.model.SessionViewportState
+import org.deveco.code.session.ui.messages.LocalFencedCodeSoftWrap
 import org.jetbrains.jewel.bridge.theme.retrieveEditorTextStyle
 import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.intui.markdown.bridge.ProvideMarkdownStyling
 import org.jetbrains.jewel.intui.markdown.bridge.styling.create
 import org.jetbrains.jewel.markdown.MarkdownBlock
+import org.jetbrains.jewel.markdown.MarkdownBlock.CodeBlock.FencedCodeBlock
 import org.jetbrains.jewel.markdown.extensions.MarkdownRendererExtension
 import org.jetbrains.jewel.markdown.extensions.github.tables.GfmTableColors
 import org.jetbrains.jewel.markdown.extensions.github.tables.GfmTableMetrics
 import org.jetbrains.jewel.markdown.extensions.github.tables.GfmTableStyling
 import org.jetbrains.jewel.markdown.extensions.github.tables.GitHubTableProcessorExtension
 import org.jetbrains.jewel.markdown.extensions.github.tables.GitHubTableRendererExtension
+import org.jetbrains.jewel.markdown.extensions.images.Coil3ImageRendererExtension
 import org.jetbrains.jewel.markdown.extensions.github.tables.RowBackgroundStyle
 import org.jetbrains.jewel.markdown.processing.MarkdownProcessor
 import org.jetbrains.jewel.markdown.rendering.DefaultMarkdownBlockRenderer
@@ -103,7 +106,10 @@ internal fun SessionMarkdownTheme(project: Project, content: @Composable () -> U
         onDispose { connection.disconnect() }
     }
     // Use the IDE editor font family/size/ligatures so code blocks match the editor exactly.
-    val codeTextStyle = remember(editorSchemeTick) { retrieveEditorTextStyle() }.copy(color = codeTextColor)
+    val codeTextStyle = remember(editorSchemeTick) { retrieveEditorTextStyle() }.copy(
+        color = codeTextColor,
+        lineHeight = retrieveEditorTextStyle().lineHeight,
+    )
     // Inline code reads in the chip text color and links as blue text; the filled
     // chips around them are drawn from text layout geometry in
     // MarkdownChipRenderer261.kt, so the spans only carry color and font here.
@@ -244,6 +250,10 @@ internal fun SessionMarkdownTheme(project: Project, content: @Composable () -> U
     )
     val rendererExtensions = listOf(
         GitHubTableRendererExtension(tableStyling, markdownStyling),
+        ImageActionsMarkdownRendererExtension(
+            Coil3ImageRendererExtension.withDefaultLoader().imageRendererExtension,
+            project,
+        ),
     )
     val blockRenderer = SafeOrderedListMarkdownBlockRenderer(
         styling = markdownStyling,
@@ -283,6 +293,37 @@ private class SafeOrderedListMarkdownBlockRenderer(
     rendererExtensions: List<MarkdownRendererExtension>,
     inlineRenderer: InlineMarkdownRenderer,
 ) : DefaultMarkdownBlockRenderer(styling, rendererExtensions, inlineRenderer) {
+    @Composable
+    override fun RenderFencedCodeBlock(
+        block: FencedCodeBlock,
+        styling: Code.Fenced,
+        enabled: Boolean,
+        modifier: Modifier,
+    ) {
+        if (!LocalFencedCodeSoftWrap.current) {
+            super.RenderFencedCodeBlock(block, styling, enabled, modifier)
+            return
+        }
+        super.RenderFencedCodeBlock(
+            block,
+            Code.Fenced.create(
+                textStyle = styling.editorTextStyle,
+                padding = styling.padding,
+                shape = styling.shape,
+                background = styling.background,
+                borderWidth = styling.borderWidth,
+                borderColor = styling.borderColor,
+                fillWidth = styling.fillWidth,
+                scrollsHorizontally = false,
+                infoTextStyle = styling.infoTextStyle,
+                infoPadding = styling.infoPadding,
+                infoPosition = styling.infoPosition,
+            ),
+            enabled,
+            modifier,
+        )
+    }
+
     // Feed the paragraph Text's layout back into a drawBehind chip layer: the
     // inline renderer tagged code/link ranges, and each wrapped line fragment of a
     // tagged range gets its rounded chip here.

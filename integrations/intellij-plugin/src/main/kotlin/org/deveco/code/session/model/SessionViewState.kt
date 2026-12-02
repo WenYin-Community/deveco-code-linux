@@ -1,6 +1,7 @@
 package org.deveco.code.session.model
 
 import org.deveco.code.session.model.prompt.PromptPart
+import org.deveco.code.session.panel.PanelState
 
 internal data class SessionViewState(
     val anchorMessageId: String?,
@@ -17,6 +18,19 @@ internal data class SessionViewState(
     val draft: String = "",
     val promptParts: List<PromptPart> = emptyList(),
     val textFollowsContext: Boolean = false,
+    // Last model explicitly picked in this session (qualified
+    // "providerId/modelId"). Memory-only, same lifetime as the draft: it
+    // survives controller disposal within the IDE process and restores the
+    // pick on reload — the backend recomputes a zero-message session's model
+    // back to its default, losing a selection that was never exercised by a
+    // prompt.
+    val selectedModelId: String? = null,
+    // Extension panel (§7.8): memory-only, per session, same lifetime as the
+    // draft. Null means this session never opened the panel, which R1 reads.
+    val panel: PanelState? = null,
+    val promptBookmarks: Set<String> = emptySet(),
+    val viewedTurnIds: Set<String> = emptySet(),
+    val findQuery: String = "",
 ) {
     companion object {
         fun initial() = SessionViewState(

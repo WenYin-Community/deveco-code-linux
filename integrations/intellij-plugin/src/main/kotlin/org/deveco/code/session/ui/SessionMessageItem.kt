@@ -23,6 +23,7 @@ internal fun SessionMessageItem(
     expandedTools: MutableMap<String, Boolean>,
     onOpenFile: (ToolFileLocation) -> Unit,
     preserveScroll: ((() -> Unit) -> Unit),
+    onOpenUrl: (String) -> Unit = {},
     controller: SessionController? = null,
     children: List<ConversationItem> = emptyList(),
     showHeader: Boolean = true,
@@ -40,7 +41,7 @@ internal fun SessionMessageItem(
             UserMessage(item, accent, conversationBackground, controller, onOverlayLift)
 
         is ConversationItem.Assistant.Text ->
-            AgentMessage(item)
+            AgentMessage(item, onOpenUrl = onOpenUrl)
 
         is ConversationItem.Assistant.Thought ->
             ThoughtItem(
@@ -51,6 +52,7 @@ internal fun SessionMessageItem(
                 showHeader,
                 showTreeLine = !isChild,
                 textOverride = textOverride,
+                onOpenUrl = onOpenUrl,
             )
 
         is ConversationItem.Assistant.ToolItem ->
@@ -64,6 +66,7 @@ internal fun SessionMessageItem(
                 children = children.mapNotNull { it as? ConversationItem.Assistant.ToolItem },
                 isChild = isChild,
                 onOpenSubagentDetails = onOpenSubagentDetails,
+                onOpenUrl = onOpenUrl,
             )
 
         is ConversationItem.System -> SystemItem(

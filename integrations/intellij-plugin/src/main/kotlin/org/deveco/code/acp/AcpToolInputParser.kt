@@ -1,6 +1,7 @@
 package org.deveco.code.acp
 
 import com.intellij.openapi.diagnostic.Logger
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -76,6 +77,19 @@ internal object AcpToolInputParser {
         val meta = rawOutput.field("metadata") ?: return null
         if (meta.field("background")?.asBool() != true) return null
         return meta.field("parentSessionId")?.asString()
+    }
+
+    /** True for a full-content write without a before-text field. */
+    fun isWholeFileWrite(rawInput: Any?): Boolean {
+        val values = when (rawInput) {
+            is JsonObject -> rawInput
+            is Map<*, *> -> rawInput
+            else -> return false
+        }
+        val content = values.asString("content") ?: values.asString("text") ?: values.asString("file_text")
+        if (content == null) return false
+        return listOf("old_text", "before", "old_string", "oldString", "previous", "old")
+            .all { values.asString(it) == null }
     }
 
     /**
@@ -196,16 +210,40 @@ internal object AcpToolInputParser {
      * to the `<path>...</path>` element embedded in the rendered output text.
      */
     fun readOutputPath(rawOutput: Any?): String? {
-        val displayPath = rawOutput
-            .field("metadata")
+        val metadata = rawOutput.field("state").field("metadata") ?: rawOutput.field("metadata")
+        val displayPath = metadata
             .field("display")
             .field("path")
             ?.asString()
         if (displayPath != null) return displayPath
 
-        val outputText = rawOutput.field("output")?.asString() ?: return null
+        val metadataPath = metadata.field("filepath").asString()
+        if (metadataPath != null) return metadataPath
+
+        val outputText = rawOutput.field("output")?.asString()
+            ?: rawOutput.field("state").field("output")?.asString()
+            ?: return null
         return PATH_TAG_REGEX.find(outputText)?.groupValues?.getOrNull(1)
             ?.takeIf { it.isNotBlank() }
+    }
+
+    /** Whether the write tool reported that its target already existed. */
+    fun wroteExistingFile(rawOutput: Any?): Boolean? {
+        val metadata = rawOutput.field("state").field("metadata") ?: rawOutput.field("metadata")
+        return metadata.field("exists").asBool()
+    }
+
+    /** Per-file add/update/delete/move records reported by the patch tool. */
+    fun patchedFileTypes(rawOutput: Any?): Map<String, String> {
+        val metadata = rawOutput.field("state").field("metadata") ?: rawOutput.field("metadata")
+        val files = metadata.field("files") as? JsonArray ?: return emptyMap()
+        val result = LinkedHashMap<String, String>()
+        for (item in files) {
+            val path = item.field("movePath").asString() ?: item.field("filePath").asString() ?: continue
+            val type = item.field("type").asString() ?: continue
+            result[path] = type
+        }
+        return result
     }
 
     private fun Any?.field(name: String): Any? = when (this) {

@@ -46,7 +46,7 @@ class SessionEditorTest : LightPlatformTestCase() {
             AcpClientService(project),
             testRootDisposable,
         )
-        viewStateStore = SessionViewStateStore()
+        viewStateStore = SessionViewStateStore(getProject())
         (project as ComponentManagerImpl).replaceServiceInstance(
             SessionViewStateStore::class.java,
             viewStateStore,

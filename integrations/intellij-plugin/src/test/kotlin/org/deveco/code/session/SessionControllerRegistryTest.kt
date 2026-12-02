@@ -39,7 +39,7 @@ class SessionControllerRegistryTest : LightPlatformTestCase() {
         )
         (getProject() as ComponentManagerImpl).replaceServiceInstance(
             SessionViewStateStore::class.java,
-            SessionViewStateStore(),
+            SessionViewStateStore(getProject()),
             testRootDisposable,
         )
         modelStore = SessionModelStore(getProject())
@@ -54,7 +54,7 @@ class SessionControllerRegistryTest : LightPlatformTestCase() {
 
     private fun factoryFor(sessionId: String): () -> SessionController = {
         factoryCalls++
-        SessionController(sessionId, service, modelStore, null, getProject(), null)
+        SessionController(sessionId, service, modelStore, null, getProject(), null, null)
     }
 
     /** The registry only caches controllers whose backend load succeeded. */
@@ -84,7 +84,7 @@ class SessionControllerRegistryTest : LightPlatformTestCase() {
     }
 
     fun testReleaseOfUnknownControllerIsNoop() {
-        val stranger = SessionController("sx", service, modelStore, null, getProject(), null)
+        val stranger = SessionController("sx", service, modelStore, null, getProject(), null, null)
 
         registry.release(stranger)
         UIUtil.dispatchAllInvocationEvents()
@@ -129,6 +129,19 @@ class SessionControllerRegistryTest : LightPlatformTestCase() {
         UIUtil.dispatchAllInvocationEvents()
 
         assertSame(controller, registry.acquire("s1", factoryFor("s1")))
+        assertEquals(1, factoryCalls)
+    }
+
+    fun testEditorReacquiredBeforeReleaseCallbackKeepsController() {
+        val first = registry.acquire("s1", factoryFor("s1"))
+        registry.release(first)
+
+        val reopened = registry.acquire("s1", factoryFor("s1"))
+        UIUtil.dispatchAllInvocationEvents()
+
+        assertSame(first, reopened)
+        assertEquals(1, factoryCalls)
+        assertSame(first, registry.acquire("s1", factoryFor("s1")))
         assertEquals(1, factoryCalls)
     }
 

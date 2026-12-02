@@ -26,9 +26,15 @@
   <depends>com.intellij.mcpServer</depends>
   <!-- Hard dependency: DevEco Code is disabled together with CodeGenie. -->
   <depends>com.huawei.deveco.intelligent-assistant</depends>
+  <!-- Optional: the extension panel's terminal tab mounts this plugin's shell widget. -->
+  <depends optional="true" config-file="deveco-terminal.xml">org.jetbrains.plugins.terminal</depends>
   <dependencies>
     <module name="intellij.platform.jewel.markdown.core" />
+    <module name="intellij.platform.jewel.markdown.extensions.autolink" />
+    <module name="intellij.platform.jewel.markdown.extensions.gfmAlerts" />
+    <module name="intellij.platform.jewel.markdown.extensions.gfmStrikethrough" />
     <module name="intellij.platform.jewel.markdown.extensions.gfmTables" />
+    <module name="intellij.platform.jewel.markdown.extensions.images" />
     <module name="intellij.platform.jewel.markdown.ideLafBridgeStyling" />
   </dependencies>
 
@@ -47,6 +53,7 @@
     <postStartupActivity implementation="org.deveco.code.announcement.AnnouncementStartup" />
     <notificationGroup id="DevEco Code Announcements" displayType="STICKY_BALLOON" />
     <notificationGroup id="DevEco Code Sessions" displayType="BALLOON" />
+    <notificationGroup id="DevEco Code Images" displayType="BALLOON" />
     <applicationService serviceImplementation="org.deveco.code.skill.GlobalSkillStateService" />
     <applicationService serviceImplementation="org.deveco.code.acp.ConversationExitGuard" />
     <projectService serviceImplementation="org.deveco.code.acp.AcpClientService" />
@@ -56,6 +63,7 @@
     <projectService serviceImplementation="org.deveco.code.session.SessionModelStore" />
     <projectService serviceImplementation="org.deveco.code.session.SessionCompletionNotifier" />
     <projectService serviceImplementation="org.deveco.code.session.SessionViewStateStore" />
+    <applicationService serviceImplementation="org.deveco.code.session.panel.JcefBrowserService" />
     <fileEditorProvider implementation="org.deveco.code.session.editor.SessionFileEditorProvider" />
     <fileIconProvider implementation="org.deveco.code.session.editor.SessionFileIconProvider" />
     <notificationGroup id="DevEco Code Migration" displayType="BALLOON" />

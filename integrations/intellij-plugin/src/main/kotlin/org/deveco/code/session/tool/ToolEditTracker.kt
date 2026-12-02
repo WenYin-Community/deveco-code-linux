@@ -35,7 +35,21 @@ import java.util.concurrent.ConcurrentHashMap
  * the result is `Changed` represented as `-1`, never a fabricated number.
  */
 internal class ToolEditTracker(private val sessionId: String, private val workingDirectory: String) {
-    data class FileEdit(val path: String, val additions: Int, val deletions: Int)
+    /**
+     * [beforeText]/[afterText] are the complete file contents around the tool
+     * call when the tracker could read them. They are deliberately separate
+     * from the line counts: a protocol diff may only describe one hunk, and a
+     * hunk is never safe to write back as if it were the whole file.
+     */
+    data class FileEdit(
+        val path: String,
+        val additions: Int,
+        val deletions: Int,
+        val beforeText: String? = null,
+        val afterText: String? = null,
+    ) {
+        val hasFullText: Boolean get() = beforeText != null && afterText != null
+    }
 
     private data class Snapshot(val path: Path?, val displayPath: String, val text: String?)
 
@@ -133,7 +147,15 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
             } else {
                 diffLineCounts(snap.text, current)
             }
-            resolved.add(FileEdit(snap.displayPath, counts[0], counts[1]))
+            resolved.add(
+                FileEdit(
+                    path = snap.displayPath,
+                    additions = counts[0],
+                    deletions = counts[1],
+                    beforeText = snap.text,
+                    afterText = current,
+                ),
+            )
         }
         resolved.addAll(byPath.values)
         return resolved
@@ -294,6 +316,11 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
             return intArrayOf(newLines.size - common, oldLines.size - common)
         }
 
-        private fun lines(text: String?): List<String> = if (text.isNullOrEmpty()) emptyList() else text.lines()
+        private fun lines(text: String?): List<String> = when {
+            text.isNullOrEmpty() -> emptyList()
+            text.endsWith("\r\n") -> text.dropLast(2).lines()
+            text.endsWith("\n") || text.endsWith("\r") -> text.dropLast(1).lines()
+            else -> text.lines()
+        }
     }
 }

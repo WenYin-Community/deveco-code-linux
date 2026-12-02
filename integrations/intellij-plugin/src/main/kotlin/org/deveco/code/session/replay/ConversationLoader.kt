@@ -48,6 +48,8 @@ internal class ConversationLoader(
     private val reconcileBackgroundCards: () -> Unit,
     private val restoreSkillExpansion: (String) -> String?,
     private val mergeBackgroundNotification: (String) -> Unit,
+    private val inheritedMessages: () -> Int? = { null },
+    private val isSideChat: () -> Boolean = { false },
 ) {
     private val chatSession get() = context.chatSession
     private val service get() = context.acp
@@ -163,6 +165,12 @@ internal class ConversationLoader(
         snapshotCoordinator.advanceEpoch()
     }
 
+    /** A mutation changed the durable transcript outside the normal turn lifecycle. */
+    fun invalidateSnapshots() {
+        snapshotCoordinator.advanceEpoch()
+        snapshotCoordinator.forgetApplied()
+    }
+
     /**
      * HTTP is the authority for durable messages. ACP still drives live streaming, then this
      * snapshot replaces all server-backed items at load/idle boundaries so a reopened session
@@ -185,24 +193,31 @@ internal class ConversationLoader(
                 ?: runCatching { service.sessionMessages(request.sessionId) }
                     .onFailure { log.debug("Session snapshot refresh failed ($reason)", it) }
                     .getOrNull()
-            if (snapshot.isNullOrEmpty()) {
+            if (snapshot == null) {
+                finishSnapshot(request, reason)
+                return@executeOnPooledThread
+            }
+            val visibleSnapshot = snapshot.drop(inheritedMessages() ?: 0)
+            if (visibleSnapshot.isEmpty() && !isSideChat()) {
                 finishSnapshot(request, reason)
                 return@executeOnPooledThread
             }
             val signature = SnapshotRefreshCoordinator.Signature(
                 sessionId = request.sessionId,
-                messageCount = snapshot.size,
-                hash = snapshot.hashCode(),
+                messageCount = visibleSnapshot.size,
+                hash = visibleSnapshot.hashCode(),
             )
             if (snapshotCoordinator.isApplied(signature)) {
                 log.debug(
                     "Skipping unchanged durable session snapshot ($reason): " +
-                        "messages=${snapshot.size}, sessionId=${request.sessionId}",
+                        "messages=${visibleSnapshot.size}, sessionId=${request.sessionId}",
                 )
                 finishSnapshot(request, reason)
                 return@executeOnPooledThread
             }
-            enqueueSessionUiUpdate { captureSnapshot(request, reason, snapshot, signature, dirtyToken) }
+            enqueueSessionUiUpdate {
+                captureSnapshot(request, reason, snapshot, visibleSnapshot, signature, dirtyToken)
+            }
         }
     }
 
@@ -210,6 +225,7 @@ internal class ConversationLoader(
         request: SnapshotRefreshCoordinator.Request,
         reason: String,
         snapshot: List<DevEcoHttpApi.SessionMessageTime>,
+        visibleSnapshot: List<DevEcoHttpApi.SessionMessageTime>,
         signature: SnapshotRefreshCoordinator.Signature,
         dirtyToken: Long,
     ) {
@@ -218,12 +234,18 @@ internal class ConversationLoader(
             return
         }
         // Only the mutable transcript is read on the EDT; projection runs pooled.
-        val previousItems = conversation.items().toList()
-        val previousOrigins = conversation.sourceOrigins()
+        val hiddenSourceIds = snapshot
+            .take(inheritedMessages() ?: 0)
+            .mapTo(mutableSetOf()) { it.id }
+        val previousItems = conversation.items().filterNot { item ->
+            conversation.sourceMessageId(item.id) in hiddenSourceIds
+        }
+        val previousIds = previousItems.mapTo(mutableSetOf()) { it.id }
+        val previousOrigins = conversation.sourceOrigins().filterKeys { it in previousIds }
         ApplicationManager.getApplication().executeOnPooledThread {
             val plan = runCatching {
                 planSessionSnapshot(
-                    snapshot = snapshot,
+                    snapshot = visibleSnapshot,
                     previousItems = previousItems,
                     originalTexts = replay.originalTexts,
                     fileReferences = replay.fileReferences,
@@ -237,7 +259,9 @@ internal class ConversationLoader(
                 finishSnapshot(request, reason)
                 return@executeOnPooledThread
             }
-            enqueueSessionUiUpdate { commitSnapshot(request, reason, snapshot, signature, dirtyToken, plan) }
+            enqueueSessionUiUpdate {
+                commitSnapshot(request, reason, visibleSnapshot, signature, dirtyToken, plan)
+            }
         }
     }
 
@@ -313,7 +337,7 @@ internal class ConversationLoader(
                 }
                 val localReadsAt = System.currentTimeMillis()
                 sessionOptions.updateConfigOptions(
-                    service.loadSession(chatSession.id, replay = !isNew),
+                    service.loadSession(chatSession.id, replay = !isNew || isSideChat()),
                     isNew,
                 )
                 val loadRpcAt = System.currentTimeMillis()
@@ -346,13 +370,16 @@ internal class ConversationLoader(
                         "loadRpc=${loadRpcAt - localReadsAt}ms sessionDiff=${diffAt - loadRpcAt}ms",
                 )
                 dispatchReadyCallbacks()
-                restoreReplayedMessageTimes(serverMessages, loadEpoch)
+                restoreReplayedMessageTimes(
+                    serverMessages.drop(inheritedMessages() ?: 0),
+                    loadEpoch,
+                )
                 enqueueSessionUiUpdate {
                     if (snapshotCoordinator.currentEpoch() == loadEpoch) runReplaySafetyNet()
                 }
                 enqueueSessionUiUpdate {
                     replay.clearRuntimeState()
-                    if (!isNew) {
+                    if (!isNew || isSideChat()) {
                         // A prompt started since the replay fetch means these rows predate
                         // it; refetch instead of committing a pre-prompt transcript.
                         refreshSnapshot(
@@ -389,7 +416,9 @@ internal class ConversationLoader(
         }
         consumeAutoSendOnReady()?.let { prompt ->
             ApplicationManager.getApplication().invokeLater {
-                if (!project.isDisposed) sendPrompt(prompt)
+                if (!project.isDisposed && !sendPrompt(prompt)) {
+                    chatSession.restoreDraft = prompt
+                }
             }
         }
     }

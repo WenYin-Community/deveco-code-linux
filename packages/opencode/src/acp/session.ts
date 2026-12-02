@@ -4,6 +4,7 @@ import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { Context, Effect, Layer, Ref } from "effect"
 import * as ACPError from "./error"
+import type { SideChatMetadata } from "@/session/side-chat"
 
 export type SelectedModel = {
   providerID: ProviderV2.ID
@@ -28,6 +29,7 @@ export type Info = {
   model?: SelectedModel
   variant?: string
   modeId?: string
+  sideChat?: SideChatMetadata
   knownParts: ReadonlyMap<string, KnownMessagePartMetadata>
 }
 
@@ -39,6 +41,7 @@ export type StoreInput = {
   model?: SelectedModel
   variant?: string
   modeId?: string
+  sideChat?: SideChatMetadata
 }
 
 export type RecordPartMetadataInput = {
@@ -232,6 +235,7 @@ function makeSession(input: StoreInput): StoredSession {
     model: input.model,
     variant: input.variant,
     modeId: input.modeId,
+    sideChat: input.sideChat,
     knownParts: new Map(),
   }
 }

@@ -22,6 +22,7 @@ internal fun SessionComposer(
     accent: Color,
     initialDraft: String,
     onDraftChanged: (String) -> Unit,
+    focusRequestTick: Int = 0,
 ) {
     // This String state mirrors the composer field for logic and drafts; the field
     // itself is a state-based BasicTextField (see ComposerContent), whose internal
@@ -35,7 +36,7 @@ internal fun SessionComposer(
     val focusManager = LocalFocusManager.current
     val composeFocusLost = LocalDevEcoComposeFocusLost.current
 
-    LaunchedEffect(focusRequester) {
+    LaunchedEffect(focusRequester, focusRequestTick) {
         focusRequester.requestFocus()
     }
 
@@ -62,21 +63,6 @@ internal fun SessionComposer(
         }
     }
 
-    fun resolveMentions(text: String): String {
-        val pattern = Regex("@(\\S+)")
-        val baseDir = project.basePath ?: return text
-        return pattern.replace(text) { match ->
-            val relPath = match.groupValues[1]
-            val fullPath = if (java.io.File(relPath).isAbsolute) relPath else "$baseDir/$relPath"
-            val file = LocalFileSystem.getInstance().findFileByPath(fullPath)
-            if (file != null) {
-                "@$fullPath"
-            } else {
-                match.value
-            }
-        }
-    }
-
     fun send() {
         val trimmed = input.trim()
         if (trimmed.isEmpty() && !draft.hasAttachments && draft.fileReferences.isEmpty() &&
@@ -93,10 +79,11 @@ internal fun SessionComposer(
             return
         }
         if (!controller.ready || controller.memoryLimitReached) return
-        controller.sendPrompt(resolveMentions(trimmed))
-        input = ""
-        onDraftChanged("")
-        focusRequester.requestFocus()
+        if (controller.sendPrompt(resolveMentions(project, trimmed))) {
+            input = ""
+            onDraftChanged("")
+            focusRequester.requestFocus()
+        }
     }
 
     val sendEnabled = controller.ready && !controller.memoryLimitReached &&
@@ -131,5 +118,20 @@ internal fun SessionComposer(
             imageBytes = currentViewerBytes,
             onDismiss = { viewerBytes = null },
         )
+    }
+}
+
+internal fun resolveMentions(project: Project, text: String): String {
+    val pattern = Regex("@(\\S+)")
+    val baseDir = project.basePath ?: return text
+    return pattern.replace(text) { match ->
+        val relPath = match.groupValues[1]
+        val fullPath = if (java.io.File(relPath).isAbsolute) relPath else "$baseDir/$relPath"
+        val file = LocalFileSystem.getInstance().findFileByPath(fullPath)
+        if (file != null) {
+            "@$fullPath"
+        } else {
+            match.value
+        }
     }
 }

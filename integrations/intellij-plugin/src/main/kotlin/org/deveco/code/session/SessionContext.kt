@@ -3,6 +3,8 @@ package org.deveco.code.session
 import com.agentclientprotocol.model.RequestPermissionRequest
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.editor.ScrollType
+import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.UserDataHolderBase
@@ -72,11 +74,30 @@ internal class SessionContext(
 
     override fun replyQuestion(questionId: String, answers: List<List<String>>) = acp.replyQuestion(questionId, answers)
 
-    fun openFileAtLine(path: String, line: Int) {
+    fun openFileAtLine(path: String, line: Int, endLine: Int? = null) {
+        val rangeEnd = endLine
         ApplicationManager.getApplication().executeOnPooledThread {
             val virtualFile = project.resolveVirtualFileWithRefresh(path) ?: return@executeOnPooledThread
             project.runInEdt {
-                OpenFileDescriptor(project, virtualFile, line, 0).navigate(true)
+                val descriptor = OpenFileDescriptor(project, virtualFile, line, 0)
+                val editor = if (rangeEnd != null && rangeEnd > line) {
+                    FileEditorManager.getInstance(project).openTextEditor(descriptor, true)
+                } else {
+                    null
+                }
+                if (editor == null) {
+                    descriptor.navigate(true)
+                    return@runInEdt
+                }
+                val document = editor.document
+                if (document.lineCount == 0) return@runInEdt
+                val startLine = line.coerceIn(0, document.lineCount - 1)
+                val lastLine = (rangeEnd ?: line).coerceIn(startLine, document.lineCount - 1)
+                val start = document.getLineStartOffset(startLine)
+                val end = document.getLineEndOffset(lastLine)
+                editor.caretModel.moveToOffset(start)
+                editor.selectionModel.setSelection(start, end)
+                editor.scrollingModel.scrollToCaret(ScrollType.CENTER)
             }
         }
     }

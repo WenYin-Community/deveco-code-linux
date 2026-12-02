@@ -69,6 +69,7 @@ kotlin {
             kotlin.exclude(
                 "**/FenceLanguage261.kt",
                 "**/IdeMcpSession.kt",
+                "**/ImageActionsMarkdownRendererExtension.kt",
                 "**/MarkdownChipRenderer261.kt",
                 "**/PlatformComposePanel261.kt",
                 "**/PlatformComposeTab261.kt",
@@ -719,6 +720,8 @@ dependencies {
 
     if (localDevEcoStudio.isPresent) {
         compileOnly(fileTree(File(localIdeHome.get(), "lib")) { include("*.jar") })
+        // The panel's terminal tab mounts the platform Terminal plugin's widget.
+        compileOnly(fileTree(File(localIdeHome.get(), "plugins/terminal/lib")) { include("*.jar") })
         if (!legacyPlatform) {
             compileOnly(fileTree(File(localIdeHome.get(), "plugins/mcpserver/lib")) { include("*.jar") })
         }
@@ -731,14 +734,20 @@ dependencies {
         } else if (legacyPlatform) {
             // Exact upstream baseline of Studio 243.24978.46.
             intellijIdeaCommunity("2024.3.3") { useInstaller = false }
+            bundledPlugin("org.jetbrains.plugins.terminal")
         } else {
             intellijIdea("2026.1.1") { useInstaller = false }
             @Suppress("UnstableApiUsage")
             composeUI()
             bundledModule("intellij.platform.jewel.markdown.core")
+            bundledModule("intellij.platform.jewel.markdown.extensions.autolink")
+            bundledModule("intellij.platform.jewel.markdown.extensions.gfmAlerts")
+            bundledModule("intellij.platform.jewel.markdown.extensions.gfmStrikethrough")
             bundledModule("intellij.platform.jewel.markdown.extensions.gfmTables")
+            bundledModule("intellij.platform.jewel.markdown.extensions.images")
             bundledModule("intellij.platform.jewel.markdown.ideLafBridgeStyling")
             bundledPlugin("com.intellij.mcpServer")
+            bundledPlugin("org.jetbrains.plugins.terminal")
         }
         // JSON language for the MCP config editor (com.intellij.modules.json).
         bundledModule("intellij.json")

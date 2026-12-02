@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import com.agentclientprotocol.model.*
 import com.intellij.ide.SaveAndSyncHandler
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.diagnostic.Logger
 import kotlinx.serialization.json.Json
@@ -37,6 +38,7 @@ import org.deveco.code.session.model.conversation.ToolBusEvent
 import org.deveco.code.session.model.conversation.ToolChange
 import org.deveco.code.session.model.conversation.collectTurnAgentText
 import org.deveco.code.session.model.conversation.isTodoTool
+import org.deveco.code.session.model.conversation.isTurnBoundary
 import org.deveco.code.session.model.conversation.kind
 import org.deveco.code.session.model.conversation.locations
 import org.deveco.code.session.model.conversation.newTurnBoundary
@@ -47,6 +49,7 @@ import org.deveco.code.session.model.conversation.toolItemFrom
 import org.deveco.code.session.model.conversation.publishToolBusEvent
 import org.deveco.code.session.model.prompt.PromptDraft
 import org.deveco.code.session.model.prompt.Prompt
+import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.model.command.SkillExpansionIndex
 import org.deveco.code.session.model.SubagentDetailsState
 import org.deveco.code.session.model.SubagentDetailsView
@@ -57,6 +60,11 @@ import org.deveco.code.session.model.SessionViewState
 import org.deveco.code.session.model.SnapshotPlan
 import org.deveco.code.session.model.hasVisibleUserParts
 import org.deveco.code.session.model.conversation.ActivityResult
+import org.deveco.code.session.panel.ChangeEntry
+import org.deveco.code.session.panel.ChangeStatus
+import org.deveco.code.session.panel.panelPath
+import org.deveco.code.session.panel.reconstructTurnChangeSnapshots
+import org.deveco.code.session.panel.undoText
 import org.deveco.code.session.replay.ConversationLoader
 import org.deveco.code.session.replay.ConversationReplay
 import org.deveco.code.session.configuration.SessionOptions
@@ -96,7 +104,11 @@ import org.deveco.code.session.ui.messages.SubagentState
 import org.deveco.code.session.ui.messages.subagentStateOf
 import org.deveco.code.session.ui.messages.subagentStatusLine
 import org.deveco.code.session.ui.subagentModelMetaOf
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import javax.swing.Timer
 
 private const val SUBAGENT_DETAILS_POLL_MS = 3000
@@ -117,6 +129,20 @@ internal fun reconcilePools(
         .groupBy { normalizeChildTitle(it.title) }
         .mapValues { (_, group) -> group.toMutableList() }
 
+internal data class EditingPrompt(
+    val sourceLocalId: String,
+    val sourceServerId: String,
+    val text: String,
+    val contextParts: List<PromptPart>,
+    val attachments: List<PromptPart>,
+    val fileReferences: List<FileReference>,
+)
+
+private class EditPromptException(val key: String, val detail: String? = null) : IllegalStateException(key)
+
+private fun DevEcoHttpApi.SessionMessageTime.replayInvisibleUser(): Boolean =
+    hasSubtaskPart || hasCompactionPart || (hasDebugStatePart && !hasTextPart)
+
 @Suppress("TooManyFunctions")
 internal class SessionController(
     initialSessionId: String,
@@ -124,14 +150,21 @@ internal class SessionController(
     private val modelStore: SessionModelStore,
     restoredState: SessionViewState?,
     internal val project: com.intellij.openapi.project.Project,
+    inheritedMessages: Int? = null,
     private var onLoaded: (() -> Unit)?,
 ) {
+    internal var onInheritedMessagesKnown: ((Int) -> Unit)? = null
+
     private val log = Logger.getInstance(SessionController::class.java)
 
     // Mutable session ID: replaced when editing a message creates a new backend session.
     // @Volatile: written on the EDT, read by ACP notification threads in the update listener.
     @Volatile
     internal var sessionId: String = initialSessionId
+    @Volatile
+    internal var inheritedMessages: Int? = inheritedMessages
+    internal var sideChat = inheritedMessages != null
+    internal val isSideChat: Boolean get() = sideChat
 
     internal val chatSession = ChatSession(
         id = initialSessionId,
@@ -153,6 +186,21 @@ internal class SessionController(
 
     @Volatile
     var autoSendOnReady: String? = null
+
+    var editingPrompt by mutableStateOf<EditingPrompt?>(null)
+        private set
+    var editRevision by mutableStateOf(0)
+        private set
+    var editSubmitting by mutableStateOf(false)
+        private set
+    var revertPending by mutableStateOf(false)
+        private set
+
+    /** Turns whose files are being written back by the changes card. */
+    var undoingTurnPromptIds by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    private val turnChangesUndoListeners = CopyOnWriteArrayList<(Int) -> Unit>()
 
     /**
      * One-shot callback invoked on the EDT once the backend load completes, just before
@@ -413,6 +461,8 @@ internal class SessionController(
         reconcileBackgroundCards = subagentToolHandler::reconcileActiveCards,
         restoreSkillExpansion = sessionCommands::restoreSkillExpansionText,
         mergeBackgroundNotification = subagentToolHandler::mergeNotification,
+        inheritedMessages = { inheritedMessages },
+        isSideChat = { isSideChat },
     )
     private val conversationReset = ConversationReset(
         chatSession = chatSession,
@@ -470,6 +520,384 @@ internal class SessionController(
         elicitationQuestions.cancelPending()
     }
 
+    fun canEditPrompt(prompt: ConversationItem.User): Boolean {
+        if (prompt.internalOnly) return false
+        val sourceId = conversationThread.sourceMessageId(prompt) ?: return false
+        if (sourceId.isBlank()) return false
+        if (prompt.text.isBlank() && prompt.attachments.isEmpty() && prompt.fileReferences.isEmpty()) return false
+        if (!ready || sessionLoading || memoryLimitReached || disposed) return false
+        if (isTurnActive || serverTurn || editSubmitting || isSideChat) return false
+        if (chatSession.pendingPromptDraft != null || revertPending) return false
+        return editingPrompt?.let { it.sourceLocalId == prompt.id } != false
+    }
+
+    fun canSubmitEditPrompt(): Boolean {
+        if (editingPrompt == null || editSubmitting || !ready || sessionLoading || memoryLimitReached || disposed) {
+            return false
+        }
+        if (isTurnActive || serverTurn || isSideChat) return false
+        return chatSession.pendingPromptDraft == null && !revertPending
+    }
+
+    fun beginEditPrompt(prompt: ConversationItem.User) {
+        if (!canEditPrompt(prompt)) return
+        val sourceId = conversationThread.sourceMessageId(prompt)?.takeIf { it.isNotBlank() } ?: return
+        editingPrompt = EditingPrompt(
+            sourceLocalId = prompt.id,
+            sourceServerId = sourceId,
+            text = prompt.text,
+            contextParts = prompt.input.prompt.contextParts,
+            attachments = prompt.attachments,
+            fileReferences = prompt.fileReferences,
+        )
+        editRevision++
+    }
+
+    fun cancelEditPrompt() {
+        if (editingPrompt == null || editSubmitting) return
+        editingPrompt = null
+        editRevision++
+    }
+
+    fun updateEditPromptText(text: String) {
+        val edit = editingPrompt ?: return
+        if (edit.text != text) editingPrompt = edit.copy(text = text)
+    }
+
+    /**
+     * Replaces the prompt and everything after it in the current session, then
+     * resends it. Backend messages are deleted without a revert, so files already
+     * produced by the discarded turns stay on disk.
+     */
+    fun submitEditedPrompt(text: String): Boolean {
+        val edit = editingPrompt ?: return false
+        if (!canSubmitEditPrompt()) return false
+        if (chatSession.pendingPromptDraft != null) {
+            appendMessageActionError("session.action.error.edit.pending")
+            return false
+        }
+        if (revertPending) {
+            appendMessageActionError("session.action.error.edit.revert")
+            return false
+        }
+        if (edit.text != text) editingPrompt = edit.copy(text = text)
+        val editedText = text.trim()
+        if (editedText.isEmpty() && edit.contextParts.isEmpty()) return false
+        val source = conversationThread.items().firstOrNull { it.id == edit.sourceLocalId } as? ConversationItem.User
+            ?: run {
+                appendMessageActionError("session.action.error.edit.source")
+                return false
+            }
+        editSubmitting = true
+        ApplicationManager.getApplication().executeOnPooledThread {
+            runCatching {
+                deleteEditedPromptAndLater(edit)
+            }.onSuccess {
+                project.runInEdt {
+                    if (disposed || project.isDisposed) return@runInEdt
+                    editingPrompt = null
+                    editRevision++
+                    editSubmitting = false
+                    // Invalidate any snapshot fetched before the deletion and remove
+                    // the local rows immediately, so a late refresh cannot resurrect
+                    // messages the backend no longer has.
+                    conversationLoader.invalidateSnapshots()
+                    removeLocalPromptAndLater(source)
+
+                    val draft = chatSession.draft
+                    val savedText = draft.text
+                    val savedParts = draft.parts.toList()
+                    val savedTextFollowsContext = draft.textFollowsContext
+                    draft.parts.clear()
+                    draft.parts.addAll(edit.contextParts)
+                    val sent = runCatching { sendPrompt(editedText) }.getOrDefault(false)
+                    draft.text = savedText
+                    draft.parts.clear()
+                    draft.parts.addAll(savedParts)
+                    draft.restoreTextOrder(savedTextFollowsContext)
+
+                    if (!sent) {
+                        if (chatSession.restoreDraft == null) chatSession.restoreDraft = editedText
+                        draft.parts.clear()
+                        draft.parts.addAll(edit.contextParts)
+                        appendMessageActionError("session.action.error.edit.resend")
+                    }
+                    DevEcoSessionActions.forProject(project).uiOnRefresh?.invoke()
+                }
+            }.onFailure { failure ->
+                project.runInEdt {
+                    editSubmitting = false
+                    DevEcoSessionActions.forProject(project).uiOnRefresh?.invoke()
+                    if (failure is EditPromptException) {
+                        appendMessageActionError(failure.key, failure.detail)
+                    } else {
+                        appendMessageActionError("session.action.error.edit.replace", errorMessage(failure))
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    private fun deleteEditedPromptAndLater(edit: EditingPrompt) {
+        if (service.sessionHasRevert(sessionId)) {
+            revertPending = true
+            throw EditPromptException("session.action.error.edit.revert")
+        }
+        val snapshot = visibleServerSnapshot()
+        val targetIndex = snapshot.indexOfFirst { it.id == edit.sourceServerId && it.role == "user" }
+        val targetOrdinal = visibleServerUsers(snapshot).indexOfFirst { it.id == edit.sourceServerId }
+        if (targetIndex < 0 || targetOrdinal < 0) {
+            throw EditPromptException("session.action.error.edit.source")
+        }
+        // Newest first so child messages disappear before their prompt; every call
+        // is a plain message delete, never a revert, so the worktree is untouched.
+        snapshot.drop(targetIndex).asReversed().forEach { message ->
+            val deleted = runCatching { service.deleteMessage(sessionId, message.id) }
+                .getOrElse { failure ->
+                    throw EditPromptException(
+                        "session.action.error.edit.replace",
+                        errorMessage(failure),
+                    )
+                }
+            if (!deleted) throw EditPromptException("session.action.error.edit.delete")
+        }
+        SessionStorage.setBackendUserMsgCount(project, sessionId, targetOrdinal)
+        discardPromptArtifactsFrom(targetOrdinal)
+        val interrupted = SessionStorage.loadInterruptedIndices(project, sessionId)
+            .filterTo(mutableSetOf()) { it < targetOrdinal }
+        SessionStorage.saveInterruptedIndices(project, sessionId, interrupted)
+        val turnChanges = SessionStorage.loadTurnChanges(project, sessionId)
+            .filterKeys { it < targetOrdinal }
+        SessionStorage.saveTurnChanges(project, sessionId, turnChanges)
+    }
+
+    /** Copies history through the selected prompt's completed turn into a normal session. */
+    fun forkFromPrompt(prompt: ConversationItem.User) {
+        if (prompt.internalOnly) return
+        if (!isPromptTurnComplete(prompt)) {
+            appendMessageActionError("session.action.error.incomplete")
+            return
+        }
+        if (isTurnActive || serverTurn) {
+            appendMessageActionError("session.action.error.busy")
+            return
+        }
+        ApplicationManager.getApplication().executeOnPooledThread {
+            runCatching {
+                val snapshot = visibleServerSnapshot()
+                val serverPrompt = resolveServerPrompt(prompt, snapshot)
+                    ?: throw IllegalStateException(MyMessageBundle.message("session.action.error.serverId"))
+                val visibleUsers = visibleServerUsers(snapshot)
+                val index = visibleUsers.indexOfFirst { it.id == serverPrompt.id }
+                val cutoff = visibleUsers.getOrNull(index + 1)?.id
+                val forked = service.forkSession(sessionId, cutoff, sideChat = false).first
+                val sourceTitle = SessionStorage.customTitle(project, sessionId)
+                    ?: prompt.text.lineSequence().firstOrNull { it.isNotBlank() }?.take(36)
+                    ?: MyMessageBundle.message("session.action.fork.current")
+                val title = MyMessageBundle.message("session.action.fork.title", sourceTitle)
+                runCatching { service.setSessionTitle(forked, title) }
+                    .onFailure { log.warn("Failed to set forked session title for $forked", it) }
+                SessionStorage.setCustomTitle(project, forked, title)
+                project.runInEdt {
+                    DevEcoSessionActions.forProject(project).ops.openSession(forked, title)
+                    DevEcoSessionActions.forProject(project).uiOnRefresh?.invoke()
+                }
+            }.onFailure { failure ->
+                log.warn("Failed to fork session $sessionId", failure)
+                appendMessageActionError("session.action.error.fork", errorMessage(failure))
+            }
+        }
+    }
+
+    /**
+     * The changes card is a file-only undo. It never touches the conversation or
+     * the backend revert state: the turn's captured before text is the source of
+     * truth, so added and deleted files are handled too.
+     */
+    fun undoTurnChanges(prompt: ConversationItem.User, changes: List<ChangeEntry>) {
+        if (prompt.internalOnly) return
+        if (isTurnActive || serverTurn) {
+            appendMessageActionError("session.action.error.busy")
+            return
+        }
+        if (changes.isEmpty()) return
+        if (prompt.id in undoingTurnPromptIds) return
+        val cards = conversationThread.items().toList()
+        val promptSource = conversationThread.sourceMessageId(prompt)
+        val ordinal = cards.asSequence()
+            .filterIsInstance<ConversationItem.User>()
+            .filterNot { it.internalOnly }
+            .indexOfFirst {
+                it.id == prompt.id ||
+                    (promptSource != null && conversationThread.sourceMessageId(it) == promptSource)
+            }
+        undoingTurnPromptIds = undoingTurnPromptIds + prompt.id
+        ApplicationManager.getApplication().executeOnPooledThread {
+            try {
+                // Rebuilding walks every turn and may diff full file texts, so keep it
+                // off the EDT. The snapshot of conversation cards is taken above.
+                val resolvedChanges = completeTurnChangesForUndo(changes, cards, ordinal)
+                if (resolvedChanges.any { change -> change.undoText() == null }) {
+                    appendMessageActionError("session.action.error.turnChangesData")
+                    finishTurnUndo(prompt.id, ordinal, succeeded = false)
+                    return@executeOnPooledThread
+                }
+                runCatching {
+                    applyTurnFileChanges(resolvedChanges)
+                }.onSuccess {
+                    finishTurnUndo(prompt.id, ordinal, succeeded = true)
+                }.onFailure { failure ->
+                    log.warn("Failed to undo turn changes for $sessionId", failure)
+                    appendMessageActionError("session.action.error.turnChanges", errorMessage(failure))
+                    finishTurnUndo(prompt.id, ordinal, succeeded = false)
+                }
+            } catch (failure: Throwable) {
+                log.warn("Failed to prepare turn-change undo for $sessionId", failure)
+                appendMessageActionError("session.action.error.turnChanges", errorMessage(failure))
+                finishTurnUndo(prompt.id, ordinal, succeeded = false)
+            }
+        }
+    }
+
+    fun addTurnChangesUndoListener(listener: (Int) -> Unit) {
+        turnChangesUndoListeners.add(listener)
+    }
+
+    fun removeTurnChangesUndoListener(listener: (Int) -> Unit) {
+        turnChangesUndoListeners.remove(listener)
+    }
+
+    /**
+     * Clears the busy state and, on success, lets the panel store invalidate the
+     * turn before the next frame. Listeners run on the EDT so a store can update
+     * its Compose state without a second dispatch.
+     */
+    private fun finishTurnUndo(promptId: String, ordinal: Int, succeeded: Boolean) {
+        project.runInEdt {
+            if (disposed) return@runInEdt
+            if (succeeded && ordinal >= 0) {
+                turnChangesUndoListeners.forEach { listener ->
+                    runCatching { listener(ordinal) }
+                        .onFailure { log.warn("Failed to refresh undone turn changes for $sessionId", it) }
+                }
+            }
+            undoingTurnPromptIds = undoingTurnPromptIds - promptId
+        }
+    }
+
+    /**
+     * Cards persisted by older builds may only carry hunk text. Rebuild this
+     * turn from the transcript before touching disk; a partial hunk is never
+     * allowed to become a whole-file write.
+     */
+    private fun completeTurnChangesForUndo(
+        changes: List<ChangeEntry>,
+        cards: List<ConversationItem>,
+        ordinal: Int,
+    ): List<ChangeEntry> {
+        if (ordinal < 0) return changes
+        val rebuilt = reconstructTurnChangeSnapshots(cards, project.basePath)[ordinal].orEmpty()
+        if (rebuilt.isEmpty()) return changes
+        val byPath = rebuilt.associateBy { it.path }
+        return changes.map { change ->
+            val replacement = byPath[panelPath(project.basePath, change.path)]
+            when {
+                change.hasFullSnapshot -> change
+                replacement?.hasFullSnapshot == true -> replacement.copy(path = change.path)
+                replacement != null -> change.copy(
+                    additions = replacement.additions,
+                    deletions = replacement.deletions,
+                    beforeText = change.beforeText ?: replacement.beforeText,
+                    afterText = change.afterText ?: replacement.afterText,
+                    hasFullSnapshot = replacement.hasFullSnapshot,
+                )
+                else -> change
+            }
+        }
+    }
+
+    /**
+     * Writes each file through VFS so open editors and the project tree see the
+     * result immediately. Files added by the turn are deleted; modified and
+     * deleted files are restored from the complete before text.
+     */
+    private fun applyTurnFileChanges(changes: List<ChangeEntry>) {
+        ApplicationManager.getApplication().invokeAndWait {
+            if (disposed || project.isDisposed) return@invokeAndWait
+            ApplicationManager.getApplication().runWriteAction {
+                changes.forEach { change ->
+                    val text = change.undoText()
+                        ?: throw IllegalStateException(MyMessageBundle.message("session.action.error.turnChangesData"))
+                    val path = resolveTurnChangePath(change.path)
+                    val delete = change.status == ChangeStatus.ADDED
+                    val fileSystem = LocalFileSystem.getInstance()
+                    if (delete) {
+                        fileSystem.refreshAndFindFileByIoFile(path.toFile())?.delete(this)
+                        path.parent?.let { fileSystem.refreshAndFindFileByIoFile(it.toFile()) }
+                        return@forEach
+                    }
+                    path.parent?.let { Files.createDirectories(it) }
+                    val parent = path.parent?.let { parentPath ->
+                        fileSystem.refreshAndFindFileByIoFile(parentPath.toFile())
+                            ?: throw IllegalStateException("Cannot open parent directory: $parentPath")
+                    } ?: throw IllegalStateException("Cannot resolve parent directory for ${change.path}")
+                    val name = path.fileName?.toString()
+                        ?: throw IllegalStateException("Cannot resolve file name for ${change.path}")
+                    val file = parent.findChild(name) ?: parent.createChildData(this, name)
+                    file.setBinaryContent(text.toByteArray(StandardCharsets.UTF_8))
+                }
+            }
+        }
+    }
+
+    private fun resolveTurnChangePath(pathText: String): Path {
+        val path = Path.of(pathText)
+        if (path.isAbsolute) return path.normalize()
+        val base = project.basePath?.let(Path::of)
+            ?: throw IllegalStateException("The project has no base path")
+        return base.resolve(path).normalize()
+    }
+
+    private fun removeLocalPromptAndLater(prompt: ConversationItem.User) {
+        val current = conversationThread.items()
+        val promptSource = conversationThread.sourceMessageId(prompt)
+        val index = current.indexOfFirst {
+            it.id == prompt.id ||
+                (promptSource != null && it is ConversationItem.User &&
+                    conversationThread.sourceMessageId(it) == promptSource)
+        }
+        if (index >= 0) conversationThread.restore(current.take(index))
+    }
+
+    /** Drops replay decorations for [userMsgIndex] and every later prompt. */
+    private fun discardPromptArtifactsFrom(userMsgIndex: Int) {
+        val attachmentsByIndex = SessionStorage.loadAttachmentsByIndex(project, sessionId)
+        val keptAttachments = attachmentsByIndex.filterKeys { it < userMsgIndex }
+        if (keptAttachments.size != attachmentsByIndex.size) {
+            SessionStorage.saveAttachments(project, sessionId, keptAttachments)
+        }
+        val fileRefsByIndex = SessionStorage.loadFileRefsByIndex(project, sessionId)
+        val keptFileRefs = fileRefsByIndex.filterKeys { it < userMsgIndex }
+        if (keptFileRefs.size != fileRefsByIndex.size) {
+            SessionStorage.saveFileRefs(project, sessionId, keptFileRefs)
+        }
+        val originalTexts = SessionStorage.loadOriginalTexts(project, sessionId)
+        val keptOriginalTexts = originalTexts.filterKeys { it < userMsgIndex }
+        if (keptOriginalTexts.size != originalTexts.size) {
+            SessionStorage.saveOriginalTexts(project, sessionId, keptOriginalTexts)
+        }
+    }
+
+    internal fun canReloadForReattachment(): Boolean =
+        !disposed && loadSucceeded && isSideChat && !sessionLoading && !isTurnActive && !serverTurn
+
+    /** Reopening an idle side chat replays its own messages without replacing an active ACP turn. */
+    internal fun reloadForReattachment() {
+        if (!canReloadForReattachment()) return
+        loadSession()
+    }
+
     /** True while a prompt round-trip is in flight (sendPrompt). */
     internal val isTurnActive: Boolean
         get() = prompting
@@ -525,6 +953,7 @@ internal class SessionController(
     }
 
     fun sendPrompt(draft: PromptDraft = chatSession.draft): Boolean {
+        revertPending = false
         val pending = chatSession.pendingPromptDraft
         return if (pending != null) {
             chatSession.pendingPromptDraft = null
@@ -562,7 +991,8 @@ internal class SessionController(
      */
     fun addFileReference(ref: FileReference) = chatSession.draft.addFileReference(ref)
 
-    fun openFileAtLine(path: String, line: Int) = sessionContext.openFileAtLine(path, line)
+    fun openFileAtLine(path: String, line: Int, endLine: Int? = null) =
+        sessionContext.openFileAtLine(path, line, endLine)
 
     fun removeAttachment(index: Int) = chatSession.draft.removeAttachmentAt(index)
 
@@ -603,6 +1033,7 @@ internal class SessionController(
         service.removeElicitationHandler(elicitationHandler)
         service.removeBackgroundSettledHandler(backgroundSettledHandler)
         service.removeOnRunningChanged(runningListener)
+        turnChangesUndoListeners.clear()
         sessionOptions.dispose()
         Disposer.dispose(sessionModulesDisposable)
         // Intentionally NOT calling service.unloadSession(sessionId) here.
@@ -616,6 +1047,14 @@ internal class SessionController(
     }
 
     private fun loadSession() {
+        if (inheritedMessages == null) {
+            val boundary = service.sideChatInheritedMessages(sessionId)
+            if (boundary != null) {
+                sideChat = true
+                inheritedMessages = boundary
+                onInheritedMessagesKnown?.invoke(boundary)
+            }
+        }
         conversationLoader.loadSession()
     }
 
@@ -827,6 +1266,86 @@ internal class SessionController(
     // streamed text (each text block carries its own messageId). Copy needs the turn's
     // answer re-joined across those segments without crossing the next logical turn.
     fun turnAgentText(item: ConversationItem): String = collectTurnAgentText(conversationThread.items(), item)
+
+    private fun visibleServerSnapshot(): List<DevEcoHttpApi.SessionMessageTime> =
+        service.sessionMessages(sessionId)
+            .drop(inheritedMessages ?: 0)
+            .sortedWith(compareBy({ it.createdAt }, { it.id }))
+
+    private fun visibleServerUsers(
+        snapshot: List<DevEcoHttpApi.SessionMessageTime>,
+    ): List<DevEcoHttpApi.SessionMessageTime> =
+        snapshot.filter { it.role == "user" && !it.replayInvisibleUser() && it.hasVisibleUserParts() }
+
+    private fun resolveServerPrompt(
+        prompt: ConversationItem.User,
+        snapshot: List<DevEcoHttpApi.SessionMessageTime>,
+    ): DevEcoHttpApi.SessionMessageTime? {
+        val users = visibleServerUsers(snapshot)
+        conversationThread.sourceMessageId(prompt)?.let { source ->
+            users.firstOrNull { it.id == source }?.let { return it }
+        }
+        val localUsers = conversationThread.items()
+            .filterIsInstance<ConversationItem.User>()
+            .filterNot { it.internalOnly }
+        return users.getOrNull(localUsers.indexOfFirst { it.id == prompt.id })
+    }
+
+    private fun resolveServerAssistantId(
+        agent: ConversationItem.Assistant.Text,
+        snapshot: List<DevEcoHttpApi.SessionMessageTime>,
+    ): String? {
+        val assistants = snapshot.filter { it.role == "assistant" }
+        conversationThread.sourceMessageId(agent)?.let { source ->
+            assistants.firstOrNull { it.id == source }?.let { return it.id }
+        }
+        val prompt = promptBefore(agent) ?: return null
+        val serverPrompt = resolveServerPrompt(prompt, snapshot) ?: return null
+        val candidates = assistants.filter { it.parentID == serverPrompt.id }
+        if (candidates.isEmpty()) return null
+        val items = conversationThread.items()
+        val promptIndex = items.indexOfFirst { it.id == prompt.id }
+        val agentIndex = items.indexOfFirst { it.id == agent.id }
+        if (promptIndex < 0 || agentIndex <= promptIndex) return candidates.lastOrNull()?.id
+        val localAgents = items.subList(promptIndex + 1, agentIndex + 1)
+            .filterIsInstance<ConversationItem.Assistant.Text>()
+        return candidates.getOrNull(localAgents.indexOfFirst { it.id == agent.id }.coerceAtLeast(0))?.id
+            ?: candidates.lastOrNull()?.id
+    }
+
+    private fun promptBefore(item: ConversationItem): ConversationItem.User? {
+        val items = conversationThread.items()
+        val index = items.indexOfFirst { it.id == item.id }
+        if (index < 0) return null
+        for (cursor in index downTo 0) {
+            val candidate = items[cursor]
+            if (candidate is ConversationItem.User && !candidate.internalOnly) return candidate
+            if (cursor < index && isTurnBoundary(candidate)) return null
+        }
+        return null
+    }
+
+    private fun isPromptTurnComplete(prompt: ConversationItem.User): Boolean {
+        val items = conversationThread.items()
+        val start = items.indexOfFirst { it.id == prompt.id }
+        if (start < 0) return false
+        val agents = mutableListOf<ConversationItem.Assistant.Text>()
+        for (index in (start + 1) until items.size) {
+            val item = items[index]
+            if (isTurnBoundary(item)) break
+            if (item is ConversationItem.Assistant.Text) agents += item
+        }
+        return agents.isNotEmpty() && agents.all { it.isComplete }
+    }
+
+    private fun appendMessageActionError(key: String, detail: String? = null) {
+        val text = if (detail == null) MyMessageBundle.message(key) else MyMessageBundle.message(key, detail)
+        project.runInEdt {
+            if (!disposed) {
+                conversationThread.appendSystemMessage(MyMessageBundle.message("session.message.system"), text)
+            }
+        }
+    }
 
     private fun addSystemMessage(title: String, text: String) = enqueueSessionUiUpdate {
         conversationThread.appendSystemMessage(title, text)

@@ -35,6 +35,7 @@ import { Snapshot } from "@/snapshot"
 import { ProjectV2 } from "@opencode-ai/core/project"
 import { WorkspaceV2 } from "@opencode-ai/core/workspace"
 import { SessionID, MessageID, PartID } from "./schema"
+import { SideChat } from "./side-chat"
 
 import type { Provider } from "@/provider/provider"
 import { Permission } from "@/permission"
@@ -284,6 +285,7 @@ export type CreateInput = Types.DeepMutable<Schema.Schema.Type<typeof CreateInpu
 export const ForkInput = Schema.Struct({
   sessionID: SessionID,
   messageID: Schema.optional(MessageID),
+  sideChat: Schema.optional(Schema.Boolean),
   btw: Schema.optional(
     Schema.Struct({
       question: Schema.String,
@@ -766,19 +768,26 @@ export const layer: Layer.Layer<
     const fork = Effect.fn("Session.fork")(function* (input: typeof ForkInput.Type) {
       const ctx = yield* InstanceState.context
       const original = yield* get(input.sessionID)
+      const msgs = yield* messages({ sessionID: input.sessionID })
+      const target = input.messageID ? msgs.findIndex((msg) => msg.info.id === input.messageID) : msgs.length
+      if (input.messageID && target < 0) {
+        return yield* new NotFoundError({ message: `Message not found: ${input.messageID}` })
+      }
+      const copied = msgs.slice(0, target < 0 ? msgs.length : target)
       const title = getForkedTitle(original.title)
       const session = yield* createNext({
         directory: ctx.directory,
         path: sessionPath(ctx.worktree, ctx.directory),
         workspaceID: original.workspaceID,
         title,
-        metadata: forkMetadata(original.metadata),
+        metadata: {
+          ...forkMetadata(original.metadata),
+          ...(input.sideChat ? { sideChat: { inheritedMessages: 0 } } : {}),
+        },
       })
-      const msgs = yield* messages({ sessionID: input.sessionID })
       const idMap = new Map<string, MessageID>()
-      const target = input.messageID ? msgs.findIndex((msg) => msg.info.id === input.messageID) : msgs.length
 
-      for (const msg of msgs.slice(0, target < 0 ? msgs.length : target)) {
+      for (const msg of copied) {
         const newID = MessageID.ascending()
         idMap.set(msg.info.id, newID)
 
@@ -802,6 +811,19 @@ export const layer: Layer.Layer<
           }
           yield* updatePart(p)
         }
+      }
+      if (input.sideChat) {
+        yield* setMetadata({
+          sessionID: session.id,
+          metadata: {
+            ...structuredClone(session.metadata),
+            sideChat: {
+              inheritedMessages: copied.length,
+              parentThreadId: input.sessionID,
+              ...(input.messageID ? { anchorMessageId: input.messageID } : {}),
+            },
+          },
+        })
       }
 
       if (input.btw) {
@@ -859,7 +881,7 @@ export const layer: Layer.Layer<
           } satisfies SessionV1.TextPart)
         }
       }
-      return session
+      return input.sideChat ? yield* get(session.id) : session
     })
 
     const patch = (sessionID: SessionID, info: Patch) =>

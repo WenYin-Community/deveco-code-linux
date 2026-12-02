@@ -57,6 +57,20 @@ describe("session action routes", () => {
         const fork = (yield* forked.json) as SessionNs.Info
         expect(fork.metadata).toEqual(next.metadata)
 
+        const sideChat = yield* requestInDirectory(`/session/${session.id}/fork`, test.directory, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ sideChat: true }),
+        })
+        expect(sideChat.status).toBe(200)
+        const side = (yield* sideChat.json) as SessionNs.Info
+        expect(side.id).not.toBe(fork.id)
+        expect(side.metadata).toEqual({
+          ...next.metadata,
+          sideChat: { inheritedMessages: 0, parentThreadId: session.id },
+        })
+        expect((yield* SessionNs.Service.use((svc) => svc.get(session.id))).metadata).toEqual(next.metadata)
+
         const reset = yield* requestInDirectory(`/session/${session.id}`, test.directory, {
           method: "PATCH",
           headers,
@@ -65,6 +79,7 @@ describe("session action routes", () => {
         expect(reset.status).toBe(200)
         expect(((yield* reset.json) as SessionNs.Info).metadata).toEqual({})
 
+        yield* SessionNs.Service.use((svc) => svc.remove(side.id).pipe(Effect.ignore))
         yield* SessionNs.Service.use((svc) => svc.remove(fork.id).pipe(Effect.ignore))
         yield* SessionNs.Service.use((svc) => svc.remove(session.id).pipe(Effect.ignore))
       }),

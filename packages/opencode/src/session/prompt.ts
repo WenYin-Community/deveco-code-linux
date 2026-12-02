@@ -16,6 +16,7 @@ import { SessionCompaction } from "./compaction"
  import { SessionSnip } from "./snip"
  import { TURN_TAG_SYSTEM_NOTE } from "./snip-shared"
 import { SystemPrompt } from "./system"
+import { SIDE_CHAT_SYSTEM_NOTE, SideChat } from "./side-chat"
 import { Instruction } from "./instruction"
 import { Plugin } from "../plugin"
 import { MAX_STEPS_PROMPT } from "@opencode-ai/core/session/runner/max-steps"
@@ -1496,6 +1497,7 @@ export const layer = Layer.effect(
               MessageV2.toModelMessagesEffect(msgs, model, { injectMessageIds: true }),
             ])
             const system = [...env, ...instructions, ...(skills ? [skills] : []), TURN_TAG_SYSTEM_NOTE]
+            if (SideChat.fromMetadata(session.metadata)) system.push(SIDE_CHAT_SYSTEM_NOTE)
             const goal = yield* goals.get(sessionID)
             if (goal?.status === "active") system.push(SessionGoal.systemPrompt(goal))
             // Only the agent that runs the goal is offered update_goal, and a loop

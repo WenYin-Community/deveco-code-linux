@@ -1,0 +1,265 @@
+package org.deveco.code.session.panel
+
+/**
+ * Pure tab/open-close rules of the extension panel (§6 R1–R5, §7.5, §8).
+ * Every function returns a new [PanelState]; nothing here touches Swing,
+ * Compose or the backend, so the acceptance rules are unit-testable.
+ */
+internal object PanelStateMachine {
+
+    /**
+     * Button 4 / tab-strip collapse toggle (R4, Codex semantics): closing keeps
+     * the tab set for R2; opening a never-opened session creates one blank tab
+     * (R1); reopening restores what was there (R2).
+     */
+    fun toggle(state: PanelState, newId: () -> String): PanelState {
+        // An "opened but empty" snapshot is not a usable panel. Treat the first
+        // click as an open instead of collapsing an invisible state, otherwise
+        // the click appears to do nothing until the user tries a second time.
+        if (state.opened && state.tabs.isNotEmpty()) {
+            return state.copy(opened = false, fullscreen = false)
+        }
+        return open(state, newId)
+    }
+
+    /**
+     * R1/R2 for the toggle button only: a session that never opened the panel
+     * gets exactly one blank tab, a collapsed one restores what it had.
+     * View buttons and reference clicks must not go through here, otherwise
+     * they would leave a stray blank tab behind (需求规则 1).
+     */
+    fun open(state: PanelState, newId: () -> String): PanelState {
+        if (state.opened && state.tabs.isNotEmpty()) return state
+        if (state.tabs.isNotEmpty()) return state.copy(opened = true)
+        val tab = PanelTab(newId(), PanelTabType.BLANK, PanelTitles.of(PanelTabType.BLANK))
+        return state.copy(opened = true, tabs = listOf(tab), activeTabId = tab.id)
+    }
+
+    /** R5: expand a collapsed panel while keeping its remembered tab set. */
+    private fun reveal(state: PanelState): PanelState = if (state.opened) state else state.copy(opened = true)
+
+    /**
+     * R5: a view button activates an existing tab of that type, otherwise it
+     * appends one. The panel opens first when collapsed.
+     */
+    fun openView(state: PanelState, type: PanelTabType, newId: () -> String): PanelState {
+        val openedState = reveal(state)
+        val existing = openedState.tabs.firstOrNull { it.type == type }
+        if (existing != null) {
+            val next = openedState.copy(activeTabId = existing.id)
+            return if (type == PanelTabType.BROWSER) recordBrowserTab(next, existing.id) else next
+        }
+        val tab = PanelTab(newId(), type, PanelTitles.of(type))
+        val next = openedState.copy(tabs = openedState.tabs + tab, activeTabId = tab.id)
+        return if (type == PanelTabType.BROWSER) recordBrowserTab(next, tab.id) else next
+    }
+
+    /** `+` button: a blank tab, always new (§7.5). */
+    fun newBlankTab(state: PanelState, newId: () -> String): PanelState {
+        val tab = PanelTab(newId(), PanelTabType.BLANK, PanelTitles.of(PanelTabType.BLANK))
+        return state.copy(opened = true, tabs = state.tabs + tab, activeTabId = tab.id)
+    }
+
+    /**
+     * A link the page itself opened (`target=_blank`, `window.open`) becomes a
+     * new browser tab in the panel instead of a popup window (v8.3). Appended
+     * after the current tab and activated, like a browser's own new tab.
+     */
+    fun newBrowserTab(state: PanelState, url: String, newId: () -> String, afterTabId: String? = null): PanelState {
+        val address = normalizeAddress(url) ?: return state
+        val tab = PanelTab(newId(), PanelTabType.BROWSER, PanelTitles.of(PanelTabType.BROWSER))
+        val anchor = state.tabs.indexOfFirst { it.id == afterTabId }.takeIf { it >= 0 }
+        val tabs = state.tabs.toMutableList()
+        if (anchor != null) tabs.add(anchor + 1, tab) else tabs.add(tab)
+        val next = state.copy(
+            opened = true,
+            tabs = tabs,
+            activeTabId = tab.id,
+            tabStates = state.tabStates + (tab.id to PanelTabState(url = address)),
+        )
+        return recordBrowserTab(next, tab.id)
+    }
+
+    /**
+     * §8: a new-tab card turns the current tab into that view in place; the
+     * tab id survives so its remembered scroll state does not leak into a
+     * different view kind.
+     */
+    fun openViewInTab(state: PanelState, tabId: String, type: PanelTabType, target: String? = null): PanelState {
+        val index = state.tabs.indexOfFirst { it.id == tabId }
+        if (index < 0) return state
+        val tabs = state.tabs.toMutableList()
+        val url = if (type == PanelTabType.BROWSER) target?.let(::normalizeAddress) else null
+        tabs[index] = tabs[index].copy(type = type, title = PanelTitles.of(type))
+        val next = state.copy(
+            tabs = tabs,
+            activeTabId = tabId,
+            tabStates = state.tabStates - tabId + (tabId to PanelTabState(url = url)),
+        )
+        return if (type == PanelTabType.BROWSER) recordBrowserTab(next, tabId) else next
+    }
+
+    /** Search turns into a file tab but remembers that Back must return to the search page. */
+    fun previewFile(state: PanelState, tabId: String, path: String): PanelState {
+        val index = state.tabs.indexOfFirst { it.id == tabId }
+        if (index < 0) return state
+        val previous = state.tabState(tabId)
+        val source = previous.previewSource ?: state.tabs[index].type
+        val tabs = state.tabs.toMutableList()
+        tabs[index] = tabs[index].copy(title = panelFileName(path))
+        return state.copy(
+            tabs = tabs,
+            tabStates = state.tabStates + (tabId to previous.copy(previewPath = path, previewSource = source)),
+        )
+    }
+
+    fun closeFilePreview(state: PanelState, tabId: String): PanelState {
+        val index = state.tabs.indexOfFirst { it.id == tabId }
+        if (index < 0) return state
+        val previous = state.tabState(tabId)
+        val source = previous.previewSource ?: state.tabs[index].type
+        val tabs = state.tabs.toMutableList()
+        tabs[index] = tabs[index].copy(type = source, title = PanelTitles.of(source))
+        return state.copy(
+            tabs = tabs,
+            tabStates = state.tabStates + (tabId to previous.copy(previewPath = null, previewSource = null)),
+        )
+    }
+
+    /** File pickers replace the preview within the same tab, preserving its source and title. */
+    fun replacePreviewFile(state: PanelState, tabId: String, path: String): PanelState {
+        if (state.tabs.none { it.id == tabId }) return state
+        return state.copy(
+            tabs = state.tabs.map { if (it.id == tabId) it.copy(title = panelFileName(path)) else it },
+            tabStates = state.tabStates + (tabId to state.tabState(tabId).copy(previewPath = path)),
+        )
+    }
+
+    /** §7.5: closing the active tab activates its right neighbour, else the left one. */
+    fun closeTab(state: PanelState, tabId: String): PanelState {
+        val index = state.tabs.indexOfFirst { it.id == tabId }
+        if (index < 0) return state
+        val tabs = state.tabs.filterNot { it.id == tabId }
+        val states = state.tabStates - tabId
+        // Last tab out closes the panel and remembers it (§6).
+        if (tabs.isEmpty()) {
+            return state.copy(
+                opened = false,
+                fullscreen = false,
+                tabs = tabs,
+                activeTabId = null,
+                tabStates = states,
+                browserHistory = emptyList(),
+                browserHistoryIndex = -1,
+            )
+        }
+        val active = if (state.activeTabId == tabId) {
+            tabs.getOrNull(index)?.id ?: tabs.last().id
+        } else {
+            state.activeTabId
+        }
+        val next = forgetBrowserTab(state.copy(tabs = tabs, activeTabId = active, tabStates = states), tabId)
+        val activeTab = next.tabs.firstOrNull { it.id == next.activeTabId }
+        return if (activeTab?.type == PanelTabType.BROWSER) recordBrowserTab(next, activeTab.id) else next
+    }
+
+    fun activate(state: PanelState, tabId: String): PanelState {
+        val tab = state.tabs.firstOrNull { it.id == tabId } ?: return state
+        val next = state.copy(activeTabId = tabId)
+        return if (tab.type == PanelTabType.BROWSER) recordBrowserTab(next, tabId) else next
+    }
+
+    /** True when Back on [tabId] can switch to the previous browser tab. */
+    fun browserCanGoBack(state: PanelState, tabId: String): Boolean = state.activeTabId == tabId &&
+        state.browserHistoryIndex > 0 &&
+        state.browserHistory.getOrNull(state.browserHistoryIndex) == tabId
+
+    /** True when Forward on [tabId] can switch to the next browser tab. */
+    fun browserCanGoForward(state: PanelState, tabId: String): Boolean = state.activeTabId == tabId &&
+        state.browserHistoryIndex >= 0 &&
+        state.browserHistoryIndex < state.browserHistory.lastIndex &&
+        state.browserHistory.getOrNull(state.browserHistoryIndex) == tabId
+
+    /** Switch to the previous browser tab; page-level CEF history is handled by the caller. */
+    fun browserBack(state: PanelState, tabId: String): PanelState {
+        if (!browserCanGoBack(state, tabId)) return state
+        val index = state.browserHistoryIndex - 1
+        return state.copy(activeTabId = state.browserHistory[index], browserHistoryIndex = index)
+    }
+
+    /** Switch to the next browser tab; the tab stays open. */
+    fun browserForward(state: PanelState, tabId: String): PanelState {
+        if (!browserCanGoForward(state, tabId)) return state
+        val index = state.browserHistoryIndex + 1
+        return state.copy(activeTabId = state.browserHistory[index], browserHistoryIndex = index)
+    }
+
+    /** A view reports its own title (page title, shell name); identity stays [PanelTab.id]. */
+    fun renameTab(state: PanelState, tabId: String, title: String): PanelState {
+        val index = state.tabs.indexOfFirst { it.id == tabId }
+        if (index < 0 || title.isBlank() || state.tabs[index].title == title) return state
+        if (state.tabState(tabId).previewPath != null) return state
+        val tabs = state.tabs.toMutableList()
+        tabs[index] = tabs[index].copy(title = title)
+        return state.copy(tabs = tabs)
+    }
+
+    /** P1 drag reorder; the order lives in the session's state. */
+    fun move(state: PanelState, from: Int, to: Int): PanelState {
+        if (from !in state.tabs.indices || to !in state.tabs.indices || from == to) return state
+        val tabs = state.tabs.toMutableList()
+        tabs.add(to, tabs.removeAt(from))
+        return state.copy(tabs = tabs)
+    }
+
+    fun updateTabState(state: PanelState, tabId: String, transform: (PanelTabState) -> PanelTabState): PanelState {
+        if (state.tabs.none { it.id == tabId }) return state
+        return state.copy(tabStates = state.tabStates + (tabId to transform(state.tabState(tabId))))
+    }
+
+    /**
+     * Records a browser tab as the current history entry. Re-activating a tab
+     * already in the stack moves the cursor instead of growing duplicates, so
+     * manual tab clicks and popup-opened tabs share the same Back/Forward path.
+     */
+    private fun recordBrowserTab(state: PanelState, tabId: String): PanelState {
+        if (state.tabs.firstOrNull { it.id == tabId }?.type != PanelTabType.BROWSER) return state
+        val existing = state.browserHistory.indexOfLast { it == tabId }
+        if (existing >= 0) {
+            return state.copy(activeTabId = tabId, browserHistoryIndex = existing)
+        }
+        val current = state.browserHistoryIndex.coerceIn(-1, state.browserHistory.lastIndex)
+        val history = state.browserHistory.take(current + 1) + tabId
+        return state.copy(
+            activeTabId = tabId,
+            browserHistory = history,
+            browserHistoryIndex = history.lastIndex,
+        )
+    }
+
+    /** Closing a tab removes its history entry and keeps the cursor on a live neighbour. */
+    private fun forgetBrowserTab(state: PanelState, tabId: String): PanelState {
+        val removed = state.browserHistory.indexOfLast { it == tabId }
+        if (removed < 0) return state
+        val history = state.browserHistory.filterNot { it == tabId }
+        val index = if (removed <
+            state.browserHistoryIndex
+        ) {
+            state.browserHistoryIndex - 1
+        } else {
+            state.browserHistoryIndex
+        }
+        return state.copy(
+            browserHistory = history,
+            browserHistoryIndex = index.coerceIn(-1, history.lastIndex),
+        )
+    }
+
+    /** §7.4: dragging is the only writer of the width, clamped to the configured range. */
+    fun resize(state: PanelState, proportion: Float): PanelState =
+        state.copy(proportion = proportion.coerceIn(PanelMetrics.MIN_PROPORTION, PanelMetrics.MAX_PROPORTION))
+
+    fun enterFullscreen(state: PanelState): PanelState = if (state.opened) state.copy(fullscreen = true) else state
+
+    fun exitFullscreen(state: PanelState): PanelState = state.copy(fullscreen = false)
+}

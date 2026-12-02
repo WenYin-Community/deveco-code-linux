@@ -45,6 +45,7 @@ import { ModelV2 } from "@opencode-ai/core/model"
 import { Provider } from "@/provider/provider"
 import type { Command } from "@/command"
 import { registerDisposer } from "@/effect/instance-registry"
+import { SIDE_CHAT_SYSTEM_NOTE, SideChat, type SideChatMetadata } from "@/session/side-chat"
 
 export const AuthMethodID = "opencode-login"
 
@@ -239,7 +240,7 @@ export function make(input: {
 
   const loadSession = Effect.fn("ACP.loadSession")(function* (params: LoadSessionRequest) {
     const snapshot = yield* directorySnapshot(params.cwd)
-    yield* request(
+    const info = yield* request(
       () => input.sdk.session.get({ directory: params.cwd, sessionID: params.sessionId }, { throwOnError: true }),
       "session",
     )
@@ -247,7 +248,8 @@ export function make(input: {
       () => input.sdk.session.messages({ directory: params.cwd, sessionID: params.sessionId }, { throwOnError: true }),
       "session",
     )
-    const restored = restoreFromMessages(messages.map((item) => item.info))
+    const sideChat = yield* sideChatBoundary(params.sessionId, info.metadata, messages.length)
+    const restored = restoreFromMessages(messages.slice(sideChat?.inheritedMessages ?? 0).map((item) => item.info))
     const model = restored.model ?? selectDefaultModel(snapshot)
     const state = yield* session.load({
       id: params.sessionId,
@@ -255,13 +257,14 @@ export function make(input: {
       mcpServers: params.mcpServers,
       model,
       variant: restored.variant ?? selectVariant(snapshot, model),
-      modeId: restored.modeId ?? (snapshot.availableModes.length > 0 ? snapshot.defaultModeID : undefined),
+      modeId: restored.modeId ?? defaultModeId(snapshot, sideChat),
+      sideChat,
     })
     sessionSnapshots.set(state.id, snapshot)
 
     yield* registerMcpServers(input.sdk, registeredMcp, params.cwd, state.id, params.mcpServers)
     yield* sendAvailableCommands(input.connection, state.id, snapshot)
-    yield* replayMessages(events, messages)
+    yield* replayMessages(events, messages, sideChat)
 
     const modes = modeState(snapshot, state.modeId)
     return {
@@ -322,7 +325,7 @@ export function make(input: {
 
   const resumeSession = Effect.fn("ACP.resumeSession")(function* (params: ResumeSessionRequest) {
     const snapshot = yield* directorySnapshot(params.cwd)
-    yield* request(
+    const info = yield* request(
       () => input.sdk.session.get({ directory: params.cwd, sessionID: params.sessionId }, { throwOnError: true }),
       "session",
     )
@@ -334,7 +337,8 @@ export function make(input: {
         ),
       "session",
     )
-    const restored = restoreFromMessages(messages.map((item) => item.info))
+    const sideChat = yield* sideChatBoundary(params.sessionId, info.metadata, messages.length)
+    const restored = restoreFromMessages(messages.slice(sideChat?.inheritedMessages ?? 0).map((item) => item.info))
     const model = restored.model ?? selectDefaultModel(snapshot)
     const state = yield* session.load({
       id: params.sessionId,
@@ -342,13 +346,14 @@ export function make(input: {
       mcpServers: params.mcpServers ?? [],
       model,
       variant: restored.variant ?? selectVariant(snapshot, model),
-      modeId: restored.modeId ?? (snapshot.availableModes.length > 0 ? snapshot.defaultModeID : undefined),
+      modeId: restored.modeId ?? defaultModeId(snapshot, sideChat),
+      sideChat,
     })
     sessionSnapshots.set(state.id, snapshot)
 
     yield* registerMcpServers(input.sdk, registeredMcp, params.cwd, state.id, params.mcpServers ?? [])
     yield* sendAvailableCommands(input.connection, state.id, snapshot)
-    yield* replayMessages(events, messages)
+    yield* replayMessages(events, messages, sideChat)
 
     const modes = modeState(snapshot, state.modeId)
     return {
@@ -561,6 +566,7 @@ export function make(input: {
                 },
                 ...(variant ? { variant } : {}),
                 parts,
+                ...(current.sideChat ? { system: SIDE_CHAT_SYSTEM_NOTE } : {}),
                 ...(modeId ? { agent: modeId } : {}),
                 directory: current.cwd,
               },
@@ -747,13 +753,26 @@ function makeUsageService(sdk: OpencodeClient) {
   })
 }
 
-function replayMessages(subscription: ACPEvent.Subscription | undefined, messages: SessionMessageResponse[]) {
+function replayMessages(
+  subscription: ACPEvent.Subscription | undefined,
+  messages: SessionMessageResponse[],
+  sideChat?: { inheritedMessages: number },
+) {
   if (!subscription) return Effect.void
+  const visible = messages.slice(sideChat?.inheritedMessages ?? 0)
   return Effect.promise(async () => {
-    for (const message of messages) {
+    for (const message of visible) {
       await subscription.replayMessage(message).catch(() => {})
     }
   })
+}
+
+function sideChatBoundary(sessionId: string, metadata: Record<string, unknown> | undefined, messageCount: number) {
+  const sideChat = SideChat.fromMetadata(metadata)
+  if (metadata?.sideChat !== undefined && (!sideChat || sideChat.inheritedMessages > messageCount)) {
+    return Effect.fail(new ACPError.InvalidSideChatBoundaryError({ sessionId }))
+  }
+  return Effect.succeed(sideChat)
 }
 
 type ConfigState = {
@@ -953,6 +972,12 @@ function configOptions(snapshot: Directory.Snapshot, session: ConfigState) {
 function knownModeId(snapshot: Directory.Snapshot, modeId: string | undefined) {
   if (snapshot.availableModes.length === 0) return undefined
   if (modeId && snapshot.availableModes.some((mode) => mode.id === modeId)) return modeId
+  return snapshot.defaultModeID
+}
+
+function defaultModeId(snapshot: Directory.Snapshot, sideChat: SideChatMetadata | undefined) {
+  if (snapshot.availableModes.length === 0) return undefined
+  if (sideChat && snapshot.availableModes.some((mode) => mode.id === "plan")) return "plan"
   return snapshot.defaultModeID
 }
 

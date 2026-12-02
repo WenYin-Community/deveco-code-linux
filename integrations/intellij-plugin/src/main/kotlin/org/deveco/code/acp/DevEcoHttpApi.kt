@@ -51,6 +51,8 @@ internal data class SessionStatusInfo(
     val next: Long? = null,
 )
 
+internal data class ForkedSession(val id: String, val inheritedMessages: Int?)
+
 /**
  * Minimal client for the DevEco Code HTTP endpoints that ACP does not expose:
  * session archive/diff, MCP server management, provider and model catalog, and
@@ -141,6 +143,8 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val deletions: Int,
         val beforeText: String?,
         val afterText: String?,
+        val status: String? = null,
+        val patch: String? = null,
     )
 
     data class SessionMessageTime(
@@ -198,6 +202,83 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         sendJson(path, "PATCH", body, "session unarchive")
     }
 
+    /**
+     * Copies the source session's history up to, but not including, [messageID].
+     * A normal branch omits [sideChat]; side chats additionally persist their
+     * inherited-message boundary.
+     */
+    fun forkSession(
+        sessionId: String,
+        directory: String,
+        messageID: String? = null,
+        sideChat: Boolean = true,
+    ): ForkedSession {
+        val path = "session/${encode(sessionId)}/fork?directory=${encQuery(directory)}"
+        val body = buildJsonObject {
+            if (messageID != null) put("messageID", messageID)
+            if (sideChat) put("sideChat", true)
+        }
+        val parsed = Json.parseToJsonElement(sendJson(path, "POST", body, "session fork")) as? JsonObject
+        val id = parsed?.str("id") ?: throw IOException("DevEco Code session fork returned no session id")
+        val inheritedMessages = if (sideChat) {
+            validSideChatBoundary(parsed)
+                ?: throw IOException("DevEco Code session fork returned an invalid side-chat boundary")
+        } else {
+            null
+        }
+        return ForkedSession(id, inheritedMessages)
+    }
+
+    /**
+     * Reverts the session to immediately before [messageId], restoring file snapshots.
+     * The backend keeps the revert pending until the next prompt, which is the
+     * "revert to this prompt" behavior.
+     */
+    fun revertMessage(
+        sessionId: String,
+        messageId: String,
+        directory: String,
+        partId: String? = null,
+    ) {
+        val body = buildJsonObject {
+            put("messageID", messageId)
+            if (partId != null) put("partID", partId)
+        }
+        val path = "session/${encode(sessionId)}/revert?directory=${encQuery(directory)}"
+        sendJson(path, "POST", body, "message revert")
+    }
+
+    fun unrevertSession(sessionId: String, directory: String) {
+        val path = "session/${encode(sessionId)}/unrevert?directory=${encQuery(directory)}"
+        postEmpty(path, "message unrevert")
+    }
+
+    fun setSessionTitle(sessionId: String, title: String, directory: String) {
+        val body = buildJsonObject { put("title", title) }
+        val path = "session/${encode(sessionId)}?directory=${encQuery(directory)}"
+        sendJson(path, "PATCH", body, "session title")
+    }
+
+    /** True while the session has a revert pending cleanup by the next prompt. */
+    fun sessionHasRevert(sessionId: String, directory: String): Boolean {
+        val path = "session/${encode(sessionId)}?directory=${encQuery(directory)}"
+        val parsed = Json.parseToJsonElement(get(path)) as? JsonObject ?: return false
+        return parsed["revert"] != null && parsed["revert"] !is JsonNull
+    }
+
+    /** The persisted branch boundary is needed when a panel-side controller is recreated. */
+    fun sideChatInheritedMessages(sessionId: String, directory: String): Int? {
+        val path = "session/${encode(sessionId)}?directory=${encQuery(directory)}"
+        val parsed = Json.parseToJsonElement(get(path)) as? JsonObject
+        val sideChat = parsed?.obj("metadata")?.obj("sideChat") ?: return null
+        val boundary = validSideChatBoundary(parsed)
+        if (boundary == null) throw IOException("DevEco Code session $sessionId has an invalid side-chat boundary")
+        return boundary
+    }
+
+    private fun validSideChatBoundary(session: JsonObject): Int? = session.obj("metadata")?.obj("sideChat")
+        ?.get("inheritedMessages")?.jsonPrimitive?.intOrNull?.takeIf { it >= 0 }
+
     /** Deletes a session; true when the backend confirms the delete. */
     fun deleteSession(sessionId: String, directory: String): Boolean {
         val response = delete("session/${encode(sessionId)}?directory=${encQuery(directory)}")
@@ -217,11 +298,53 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         return response.body()?.trim()?.toBooleanStrictOrNull() == true
     }
 
-    fun sessionDiff(sessionId: String, directory: String): List<FileEditDiff> {
-        val path = "session/${encode(sessionId)}/diff?directory=${encQuery(directory)}"
-        val response = get(path)
-        val parsed = Json.parseToJsonElement(response)
-        if (parsed !is JsonArray) return emptyList()
+    /**
+     * Turn diff by default (no query beyond directory, or an explicit messageID).
+     * [sessionScope] opts into the backend's whole-conversation range: without it
+     * the endpoint returns `[]`, so the extension panel must pass true.
+     */
+    fun sessionDiff(
+        sessionId: String,
+        directory: String,
+        messageId: String? = null,
+        sessionScope: Boolean = false,
+    ): List<FileEditDiff> {
+        val scopeQuery = when {
+            messageId != null -> "&messageID=${encQuery(messageId)}"
+            sessionScope -> "&scope=session"
+            else -> ""
+        }
+        val path = "session/${encode(sessionId)}/diff?directory=${encQuery(directory)}$scopeQuery"
+        return parseFileDiffs(get(path)) ?: emptyList()
+    }
+
+    /**
+     * Git worktree ranges (`git` | `unstaged` | `staged` | `committed` | `branch`).
+     * Null means the request failed; a project without git answers with an empty
+     * list, which the panel shows as "nothing here" rather than as an error.
+     */
+    fun vcsDiff(directory: String, mode: String): List<FileEditDiff>? {
+        val response = runCatching { get("vcs/diff?directory=${encQuery(directory)}&mode=${encQuery(mode)}") }
+            .onFailure { log.debug("vcs diff read failed for mode $mode", it) }
+            .getOrNull() ?: return null
+        return parseFileDiffs(response)
+    }
+
+    /** True when the project resolves to a git worktree (`/vcs` reports a branch). */
+    fun vcsHasWorktree(directory: String): Boolean? {
+        val response = runCatching { get("vcs?directory=${encQuery(directory)}") }
+            .onFailure { log.debug("vcs info read failed", it) }
+            .getOrNull() ?: return null
+        val parsed = runCatching { Json.parseToJsonElement(response) }.getOrNull() as? JsonObject ?: return null
+        // A detached HEAD reports no branch although the worktree exists; the
+        // caller only greys the entries out, never hides them, so the trade-off is
+        // a briefly disabled entry rather than a wrong "no changes" list.
+        return !parsed.str("branch").isNullOrBlank()
+    }
+
+    private fun parseFileDiffs(response: String): List<FileEditDiff>? {
+        val parsed = runCatching { Json.parseToJsonElement(response) }.getOrNull()
+        if (parsed !is JsonArray) return null
         return parsed.mapNotNull { item ->
             val file = item as? JsonObject ?: return@mapNotNull null
             val pathValue = file.str("file") ?: return@mapNotNull null
@@ -229,7 +352,7 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             val deletions = file["deletions"]?.jsonPrimitive?.intOrNull ?: -1
             val patch = file.str("patch")
             val texts = patchTexts(patch)
-            FileEditDiff(pathValue, additions, deletions, texts.first, texts.second)
+            FileEditDiff(pathValue, additions, deletions, texts.first, texts.second, file.str("status"), patch)
         }
     }
 
@@ -430,7 +553,9 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
      * giant read cannot blow up the renderer.
      */
     fun sessionTranscript(sessionId: String, directory: String): TranscriptResult {
-        val path = "session/${encode(sessionId)}/message?directory=${encQuery(directory)}&limit=$TRANSCRIPT_MESSAGE_LIMIT"
+        val path = "session/${encode(
+            sessionId,
+        )}/message?directory=${encQuery(directory)}&limit=$TRANSCRIPT_MESSAGE_LIMIT"
         return parseTranscript(get(path))
     }
 
@@ -472,11 +597,25 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         return if (errorText.isNullOrBlank()) {
             entries
         } else {
-            entries + TranscriptEntry("$messageId-error", role, TranscriptKind.ERROR, errorText, createdAt = created, completedAt = completed)
+            entries +
+                TranscriptEntry(
+                    "$messageId-error",
+                    role,
+                    TranscriptKind.ERROR,
+                    errorText,
+                    createdAt = created,
+                    completedAt = completed,
+                )
         }
     }
 
-    private fun transcriptEntry(messageId: String, role: String, part: JsonObject?, createdAt: Long, completedAt: Long): TranscriptEntry? {
+    private fun transcriptEntry(
+        messageId: String,
+        role: String,
+        part: JsonObject?,
+        createdAt: Long,
+        completedAt: Long,
+    ): TranscriptEntry? {
         if (part == null) return null
         val partId = part.str("id") ?: messageId
         return when (part.str("type")) {
@@ -484,25 +623,48 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             "text" -> if (part["ignored"]?.jsonPrimitive?.booleanOrNull == true) {
                 null
             } else {
-                part.str("text")?.let { TranscriptEntry(partId, role, TranscriptKind.TEXT, it, createdAt = createdAt, completedAt = completedAt) }
+                part.str("text")?.let {
+                    TranscriptEntry(
+                        partId,
+                        role,
+                        TranscriptKind.TEXT,
+                        it,
+                        createdAt = createdAt,
+                        completedAt = completedAt,
+                    )
+                }
             }
 
             "reasoning" -> part.str("text")
-                ?.let { TranscriptEntry(partId, role, TranscriptKind.REASONING, it, createdAt = createdAt, completedAt = completedAt) }
+                ?.let {
+                    TranscriptEntry(
+                        partId,
+                        role,
+                        TranscriptKind.REASONING,
+                        it,
+                        createdAt = createdAt,
+                        completedAt = completedAt,
+                    )
+                }
 
             "tool" -> transcriptToolEntry(partId, role, part, createdAt, completedAt)
+
             else -> null
         }
     }
 
-    private fun transcriptToolEntry(partId: String, role: String, part: JsonObject, createdAt: Long, completedAt: Long): TranscriptEntry? {
+    private fun transcriptToolEntry(
+        partId: String,
+        role: String,
+        part: JsonObject,
+        createdAt: Long,
+        completedAt: Long,
+    ): TranscriptEntry? {
         val state = part.obj("state") ?: return null
         val status = state.str("status") ?: "pending"
         val output = when (status) {
             "completed" -> state.str("output")
-
             "error" -> state.str("error")
-
             else -> null
         }
         val tool = TranscriptToolCall(
@@ -512,7 +674,15 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             input = state.obj("input")?.let { capTranscriptField(prettyJson(it)) },
             output = output?.let { capTranscriptField(it) },
         )
-        return TranscriptEntry(partId, role, TranscriptKind.TOOL, tool.title.orEmpty(), tool, createdAt = createdAt, completedAt = completedAt)
+        return TranscriptEntry(
+            partId,
+            role,
+            TranscriptKind.TOOL,
+            tool.title.orEmpty(),
+            tool,
+            createdAt = createdAt,
+            completedAt = completedAt,
+        )
     }
 
     private fun prettyJson(value: JsonElement): String =
@@ -1454,12 +1624,19 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         return stream
     }
 
-    private fun sendJson(path: String, method: String, body: JsonObject, operation: String, timeoutSeconds: Long = 30) {
+    private fun sendJson(
+        path: String,
+        method: String,
+        body: JsonObject,
+        operation: String,
+        timeoutSeconds: Long = 30,
+    ): String {
         val request = newRequest(path, Duration.ofSeconds(timeoutSeconds))
             .header("Content-Type", "application/json")
             .method(method, HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
         val response = client.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
         requireSuccess(response, operation)
+        return response.body()
     }
 
     private fun postEmpty(path: String, operation: String, timeoutSeconds: Long = 30) {
@@ -1487,34 +1664,6 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
 
     private fun encQuery(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8)
     private fun encode(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")
-
-    private fun patchTexts(patch: String?): Pair<String?, String?> {
-        if (patch.isNullOrBlank()) return null to null
-        val before = StringBuilder()
-        val after = StringBuilder()
-        var hunk = false
-        var previous = 0.toChar()
-        for (line in patch.lines()) {
-            if (line.startsWith("@@")) {
-                hunk = true
-                previous = 0.toChar()
-                continue
-            }
-            if (!hunk) continue
-            if (line == "\\ No newline at end of file") {
-                if ((previous == ' ' || previous == '-') && before.isNotEmpty()) before.setLength(before.length - 1)
-                if ((previous == ' ' || previous == '+') && after.isNotEmpty()) after.setLength(after.length - 1)
-                continue
-            }
-            if (line.isEmpty()) continue
-            previous = line[0]
-            val text = line.substring(1)
-            if (previous == ' ' || previous == '-') before.append(text).append('\n')
-            if (previous == ' ' || previous == '+') after.append(text).append('\n')
-        }
-        if (!hunk) return null to null
-        return before.toString() to after.toString()
-    }
 
     private fun skillScope(location: String, paths: CodePaths): SkillScope {
         val skill = try {
@@ -1676,6 +1825,35 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
 
     companion object {
         private val log = Logger.getInstance(DevEcoHttpApi::class.java)
+
+        /** Reconstructs the two sides of a unified patch for session diff and tool fallback views. */
+        internal fun patchTexts(patch: String?): Pair<String?, String?> {
+            if (patch.isNullOrBlank()) return null to null
+            val before = StringBuilder()
+            val after = StringBuilder()
+            var hunk = false
+            var previous = 0.toChar()
+            for (line in patch.lines()) {
+                if (line.startsWith("@@")) {
+                    hunk = true
+                    previous = 0.toChar()
+                    continue
+                }
+                if (!hunk) continue
+                if (line == "\\ No newline at end of file") {
+                    if ((previous == ' ' || previous == '-') && before.isNotEmpty()) before.setLength(before.length - 1)
+                    if ((previous == ' ' || previous == '+') && after.isNotEmpty()) after.setLength(after.length - 1)
+                    continue
+                }
+                if (line.isEmpty()) continue
+                previous = line[0]
+                val text = line.substring(1)
+                if (previous == ' ' || previous == '-') before.append(text).append('\n')
+                if (previous == ' ' || previous == '+') after.append(text).append('\n')
+            }
+            if (!hunk) return null to null
+            return before.toString() to after.toString()
+        }
 
         // The server heartbeats every 10s; two missed beats mean the socket lies.
         private const val HEARTBEAT_GRACE_MS = 30_000L

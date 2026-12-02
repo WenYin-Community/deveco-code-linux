@@ -430,6 +430,24 @@ class AcpClientService(val project: Project) : Disposable {
     internal fun sessionDiff(sessionId: String): List<DevEcoHttpApi.FileEditDiff> =
         shared.httpApi()?.sessionDiff(sessionId, workingDirectory()).orEmpty()
 
+    /** One prompt's diff, used to repair historic turn-card counts. */
+    internal fun sessionTurnDiff(sessionId: String, messageId: String): List<DevEcoHttpApi.FileEditDiff> =
+        shared.httpApi()?.sessionDiff(
+            sessionId,
+            workingDirectory(),
+            messageId = messageId,
+        ).orEmpty()
+
+    /** Whole-conversation diff (first step-start → newest step-finish) for the extension panel. */
+    internal fun sessionScopeDiff(sessionId: String): List<DevEcoHttpApi.FileEditDiff> =
+        shared.httpApi()?.sessionDiff(sessionId, workingDirectory(), sessionScope = true).orEmpty()
+
+    /** Git worktree range; null when this project has no git worktree to read. */
+    internal fun vcsDiff(mode: String): List<DevEcoHttpApi.FileEditDiff>? =
+        shared.httpApi()?.vcsDiff(workingDirectory(), mode)
+
+    /** Whether the project resolves to a git worktree; null while unknown. */
+    internal fun vcsHasWorktree(): Boolean? = shared.httpApi()?.vcsHasWorktree(workingDirectory())
     internal fun sessionMessages(sessionId: String): List<DevEcoHttpApi.SessionMessageTime> =
         shared.httpApi()?.sessionMessages(sessionId, workingDirectory()).orEmpty()
 
@@ -467,6 +485,14 @@ class AcpClientService(val project: Project) : Disposable {
 
     internal fun sessionChildren(parentId: String): List<DevEcoHttpApi.ChildSessionInfo> =
         requireHttpApi().sessionChildren(parentId, workingDirectory())
+
+    internal fun revertMessage(sessionId: String, messageId: String) {
+        requireHttpApi().revertMessage(sessionId, messageId, workingDirectory())
+    }
+
+    internal fun unrevertSession(sessionId: String) {
+        requireHttpApi().unrevertSession(sessionId, workingDirectory())
+    }
 
     fun isConnected(): Boolean = shared.isConnected()
 
@@ -570,6 +596,26 @@ class AcpClientService(val project: Project) : Disposable {
         return id
     }
 
+    /** HTTP fork never starts an ACP load, so no historical replay is left without a receiver. */
+    fun forkSession(
+        sourceSessionId: String,
+        messageID: String? = null,
+        sideChat: Boolean = true,
+    ): Pair<String, Int?> {
+        val api = requireHttpApi()
+        val forked = api.forkSession(sourceSessionId, workingDirectory(), messageID, sideChat)
+        return forked.id to forked.inheritedMessages
+    }
+
+    internal fun setSessionTitle(sessionId: String, title: String) {
+        requireHttpApi().setSessionTitle(sessionId, title, workingDirectory())
+    }
+
+    internal fun sessionHasRevert(sessionId: String): Boolean =
+        shared.httpApi()?.sessionHasRevert(sessionId, workingDirectory()) == true
+
+    internal fun sideChatInheritedMessages(sessionId: String): Int? =
+        shared.httpApi()?.sideChatInheritedMessages(sessionId, workingDirectory())
     fun isNewSession(sessionId: String): Boolean = newSessionIds.remove(sessionId)
 
     fun deleteSession(sessionId: String) {

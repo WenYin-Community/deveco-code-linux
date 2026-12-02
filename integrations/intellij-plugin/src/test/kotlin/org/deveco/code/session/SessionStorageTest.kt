@@ -7,6 +7,9 @@ import com.intellij.testFramework.LightPlatformTestCase
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.model.prompt.pathToPromptUri
+import org.deveco.code.session.panel.ChangeEntry
+import org.deveco.code.session.panel.ChangeStatus
+import org.deveco.code.session.panel.TurnChangeSnapshot
 import org.deveco.code.session.replay.ConversationReplay
 import org.deveco.code.util.PluginStateFiles
 import java.nio.file.Files
@@ -27,9 +30,10 @@ class SessionStorageTest : LightPlatformTestCase() {
         super.setUp()
         Files.deleteIfExists(PluginStateFiles.path(getProject(), "sessions.properties"))
         Files.deleteIfExists(PluginStateFiles.path(getProject(), "durations.properties"))
+        Files.deleteIfExists(PluginStateFiles.path(getProject(), "turn-changes-s1.json"))
         (getProject() as com.intellij.serviceContainer.ComponentManagerImpl).replaceServiceInstance(
             SessionViewStateStore::class.java,
-            SessionViewStateStore().also { viewStateStore = it },
+            SessionViewStateStore(getProject()).also { viewStateStore = it },
             testRootDisposable,
         )
     }
@@ -214,7 +218,10 @@ class SessionStorageTest : LightPlatformTestCase() {
     }
 
     fun testAttachmentsRoundTripWithEscaping() {
-        val items = listOf(attachment("a|b%2", "/tmp/x|y%z"), attachment("plain.txt", "/tmp/plain.txt"))
+        val escapedName = if (java.io.File.separatorChar == '/') "x|y%z.txt" else "x%y%z.txt"
+        val escapedPath =
+            java.io.File(java.nio.file.Files.createTempDirectory("attachment%dir").toFile(), escapedName).path
+        val items = listOf(attachment("a|b%2", escapedPath), attachment("plain.txt", tempFile().path))
 
         SessionStorage.saveAttachments(project(), "s1", mapOf(0 to items.subList(0, 1), 2 to items.subList(1, 2)))
 
@@ -361,6 +368,45 @@ class SessionStorageTest : LightPlatformTestCase() {
         assertTrue(SessionStorage.loadInterruptedIndices(project(), "s1").isEmpty())
     }
 
+    // --- Turn change cards ---
+
+    fun testUndoneTurnChangesKeepTheirCardSnapshot() {
+        val change = ChangeEntry(
+            path = "note.md",
+            status = ChangeStatus.MODIFIED,
+            additions = 1,
+            deletions = 0,
+            beforeText = "b8t\n",
+            afterText = "b8t\n111\n",
+            hasFullSnapshot = true,
+        )
+
+        SessionStorage.saveTurnChanges(
+            project(),
+            "s1",
+            mapOf(1 to TurnChangeSnapshot(listOf(change), fromTools = true, undone = true)),
+        )
+
+        val loaded = SessionStorage.loadTurnChanges(project(), "s1").getValue(1)
+        assertTrue(loaded.undone)
+        assertEquals(listOf(change), loaded.changes)
+    }
+
+    fun testLegacyTurnChangeWithoutCountsLoadsAsUnknown() {
+        val file = PluginStateFiles.path(project(), "turn-changes-s1.json")
+        Files.createDirectories(file.parent)
+        Files.writeString(
+            file,
+            """
+            [{"ordinal":0,"changes":[{"path":"note.md","status":"MODIFIED","hasFullSnapshot":false}]}]
+            """.trimIndent(),
+        )
+
+        val change = SessionStorage.loadTurnChanges(project(), "s1").getValue(0).changes.single()
+
+        assertEquals(-1, change.additions)
+        assertEquals(-1, change.deletions)
+    }
     // --- Teardown ---
 
     fun testDeleteLocalSessionClearsAllPersistedState() {

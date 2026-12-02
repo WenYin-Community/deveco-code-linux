@@ -3,6 +3,7 @@ package org.deveco.code.session.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -10,6 +11,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -32,6 +35,23 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.SpanStyle
@@ -41,7 +61,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.intellij.ide.util.PropertiesComponent
 import androidx.compose.ui.zIndex
 import com.intellij.openapi.project.Project
 import com.intellij.ui.JBColor
@@ -58,6 +77,9 @@ import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.SessionController
 import org.deveco.code.session.tool.parseTodoDockItems
+import org.deveco.code.session.model.findSessionResults
+import org.deveco.code.session.panel.PanelTabType
+import org.deveco.code.session.panel.TurnChangeSnapshot
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.MessageGroup
 import org.deveco.code.session.model.conversation.ToolItem
@@ -105,6 +127,13 @@ internal fun SessionScreen(
     onOpenFile: (ToolFileLocation) -> Unit,
     onViewportChanged: (SessionViewportState) -> Unit,
     onDraftChanged: (String) -> Unit,
+    turnChangesByPromptOrdinal: Map<Int, TurnChangeSnapshot> = emptyMap(),
+    onOpenPanelView: (PanelTabType, String?) -> Unit = { _, _ -> },
+    onOpenUrl: (String) -> Unit = { SessionLinkOpener.openExternally(it) },
+    onPromptBookmarksChanged: (Set<String>) -> Unit = {},
+    onViewedTurnsChanged: (Set<String>) -> Unit = {},
+    onFindQueryChanged: (String) -> Unit = {},
+    welcomeHero: (@Composable (Modifier) -> Unit)? = null,
 ) {
     // Tab switches dispose the Compose composition and rebuild it from scratch.
     // Reading the provider here (instead of a construction-time snapshot) makes
@@ -116,7 +145,22 @@ internal fun SessionScreen(
         CompositionLocalProvider(
             LocalImagePreview provides { bytes -> previewImageBytes = bytes },
         ) {
-            SessionContent(project, controller, restoredState, currentDraft, onOpenFile, onViewportChanged, onDraftChanged)
+            SessionContent(
+                project,
+                controller,
+                restoredState,
+                currentDraft,
+                onOpenFile,
+                onViewportChanged,
+                onDraftChanged,
+                turnChangesByPromptOrdinal,
+                onOpenPanelView,
+                onOpenUrl,
+                onPromptBookmarksChanged,
+                onViewedTurnsChanged,
+                onFindQueryChanged,
+                welcomeHero,
+            )
             previewImageBytes?.let { bytes ->
                 ImageViewerPopup(imageBytes = bytes, onDismiss = { previewImageBytes = null })
             }
@@ -133,6 +177,13 @@ private fun SessionContent(
     onOpenFile: (ToolFileLocation) -> Unit,
     onViewportChanged: (SessionViewportState) -> Unit,
     onDraftChanged: (String) -> Unit,
+    turnChangesByPromptOrdinal: Map<Int, TurnChangeSnapshot>,
+    onOpenPanelView: (PanelTabType, String?) -> Unit,
+    onOpenUrl: (String) -> Unit,
+    onPromptBookmarksChanged: (Set<String>) -> Unit,
+    onViewedTurnsChanged: (Set<String>) -> Unit,
+    onFindQueryChanged: (String) -> Unit,
+    welcomeHero: (@Composable (Modifier) -> Unit)?,
 ) {
     val messages = controller.conversationThread.items()
     val listState = rememberLazyListState()
@@ -146,6 +197,16 @@ private fun SessionContent(
     // increment/decrement around their scroll; readers test for zero.
     val autoScrolling = remember { mutableIntStateOf(0) }
     var contentLayoutVersion by remember { mutableIntStateOf(0) }
+    var promptBookmarks by remember { mutableStateOf(restoredState?.promptBookmarks.orEmpty()) }
+    var viewedTurnIds by remember { mutableStateOf(restoredState?.viewedTurnIds.orEmpty()) }
+    var findVisible by remember { mutableStateOf(false) }
+    var findQuery by remember { mutableStateOf(restoredState?.findQuery.orEmpty()) }
+    var findIndex by remember { mutableIntStateOf(0) }
+    var findFocusTick by remember { mutableIntStateOf(0) }
+    var composerFocusTick by remember { mutableIntStateOf(0) }
+    var highlightedGroupId by remember { mutableStateOf<String?>(null) }
+    var pinnedPromptId by remember { mutableStateOf<String?>(null) }
+    var findResultsQuery by remember { mutableStateOf(findQuery) }
     // `conversationThread.items()` returns a plain list snapshot, so it must be read inside the
     // derived block: capturing the list above would freeze the transcript at the first
     // composition and never observe appended/removed messages.
@@ -199,6 +260,115 @@ private fun SessionContent(
                 parent.text.isBlank() &&
                 parent.id !in terminalAnchorIds)
     }
+    val findResults = remember(groups, findResultsQuery) { findSessionResults(groups, findResultsQuery) }
+    LaunchedEffect(findResultsQuery, findResults.size) {
+        if (findResults.isEmpty()) {
+            findIndex = 0
+        } else if (findIndex > findResults.lastIndex) {
+            findIndex = findResults.lastIndex
+        }
+    }
+    LaunchedEffect(highlightedGroupId) {
+        val target = highlightedGroupId ?: return@LaunchedEffect
+        delay(1200)
+        if (highlightedGroupId == target) highlightedGroupId = null
+    }
+    LaunchedEffect(findQuery) {
+        delay(300)
+        findResultsQuery = findQuery
+        onFindQueryChanged(findQuery)
+    }
+    val viewportPromptId by remember(groups) {
+        derivedStateOf {
+            currentPromptIdAt(
+                groups = groups,
+                firstVisibleIndex = listState.firstVisibleItemIndex,
+                atBottom = listState.layoutInfo.visibleItemsInfo.isNotEmpty() &&
+                    !listState.canScrollForward,
+            )
+        }
+    }
+    val currentPromptId = pinnedPromptId ?: viewportPromptId
+    LaunchedEffect(groups) {
+        if (pinnedPromptId != null && groups.none { it.parent.id == pinnedPromptId }) {
+            pinnedPromptId = null
+        }
+    }
+    fun jumpToGroup(groupIndex: Int, thoughtId: String? = null, toolId: String? = null) {
+        if (groupIndex !in groups.indices) return
+        thoughtId?.let { controller.expandedThoughts[it] = true }
+        toolId?.let { controller.expandedTools[it] = true }
+        toolId?.let { controller.expandedTools["${it}_plain"] = true }
+        followTail = false
+        highlightedGroupId = groups[groupIndex].parent.id
+        scope.launch {
+            try {
+                withFrameNanos { }
+                withFrameNanos { }
+                autoScrolling.value += 1
+                try {
+                    listState.animateScrollToItem(groupIndex)
+                } finally {
+                    autoScrolling.value -= 1
+                }
+            } catch (_: CancellationException) {
+                // A newer navigation superseded this one.
+            }
+        }
+    }
+
+    fun closeFind() {
+        findVisible = false
+        findQuery = ""
+        findIndex = 0
+        composerFocusTick++
+    }
+
+    fun togglePromptBookmark(promptId: String) {
+        promptBookmarks = if (promptId in promptBookmarks) {
+            promptBookmarks - promptId
+        } else {
+            promptBookmarks + promptId
+        }
+        onPromptBookmarksChanged(promptBookmarks)
+    }
+    val promptByAnchor = remember(anchorGroups) {
+        val result = mutableMapOf<String, ConversationItem.User>()
+        var current: ConversationItem.User? = null
+        anchorGroups.forEach { group ->
+            when (val parent = group.parent) {
+                is ConversationItem.User -> {
+                    if (!parent.internalOnly) current = parent
+                    current?.let { result[parent.id] = it }
+                }
+                is ConversationItem.System -> if (parent.turnBoundary) current = null
+                else -> current?.let { result[parent.id] = it }
+            }
+        }
+        result
+    }
+    val promptOrdinalById = remember(groups) {
+        var ordinal = 0
+        buildMap {
+            groups.forEach { group ->
+                val prompt = group.parent as? ConversationItem.User
+                if (prompt != null && !prompt.internalOnly) put(prompt.id, ordinal++)
+            }
+        }
+    }
+    LaunchedEffect(groups.map { it.parent.id }, viewedTurnIds) {
+        val changed = promptByAnchor.entries.mapNotNull { (anchor, prompt) ->
+            if (anchor in viewedTurnIds || prompt.id in viewedTurnIds) return@mapNotNull null
+            val index = groups.indexOfFirst { it.parent.id == anchor }
+            anchor.takeIf {
+                index >= 0 && index <= (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1)
+            }
+        }.toSet()
+        if (changed.isNotEmpty()) {
+            viewedTurnIds += changed
+            onViewedTurnsChanged(viewedTurnIds)
+        }
+    }
     // Item keys in LazyColumn content order, feeding the scrollbar's persistent height cache.
     // Rebuilt on every composition: a remember/derivedStateOf cache here goes stale —
     // the lambda only reads plain locals (groups, controller.responding), so the derived
@@ -250,6 +420,7 @@ private fun SessionContent(
     LaunchedEffect(controller.sendTick) {
         if (controller.sendTick == 0 || controller.sendTick == seenSendTick || messages.isEmpty()) return@LaunchedEffect
         seenSendTick = controller.sendTick
+        pinnedPromptId = null
         followTail = true
         // Wait two frames so the newly added conversation item completes layout before we scroll.
         withFrameNanos { }
@@ -298,40 +469,23 @@ private fun SessionContent(
     )
 
     BoxWithConstraints(Modifier.fillMaxSize().background(editorBackground)) {
-        val totalWidth = maxWidth
-        val tabsOpen = controller.subagentTabs.isNotEmpty()
-        var panelWidth by remember { mutableStateOf(0.dp) }
-        // The pane must stay inside the window even when it is narrower than the
-        // preferred minimum: clamping against a fixed minimum would make
-        // coerceIn(min > max) throw, so the effective minimum shrinks with the
-        // maximum on narrow windows.
-        val maxPanelWidth = totalWidth * 0.7f
-        // First open takes 40% of the chat width; afterwards the last dragged
-        // width wins, restored from the IDE's persistent properties. Closing
-        // the last tab persists whatever width the pane had.
-        LaunchedEffect(tabsOpen, totalWidth) {
-            if (!tabsOpen) {
-                if (panelWidth > 0.dp) {
-                    PropertiesComponent.getInstance()
-                        .setValue(SUBAGENT_PANEL_WIDTH_KEY, panelWidth.value.toInt().toString())
-                }
-                return@LaunchedEffect
-            }
-            // The window may have narrowed since the pane was sized; re-clamp
-            // against the new maximum so the chat column is never squeezed out.
-            if (panelWidth > 0.dp) {
-                panelWidth = clampPanelWidth(panelWidth, maxPanelWidth)
-                return@LaunchedEffect
-            }
-            val saved = PropertiesComponent.getInstance().getInt(SUBAGENT_PANEL_WIDTH_KEY, 0)
-            panelWidth = if (saved > 0) {
-                clampPanelWidth(saved.dp, maxPanelWidth)
-            } else {
-                clampPanelWidth(totalWidth * 0.4f, maxPanelWidth)
-            }
-        }
         Row(Modifier.fillMaxSize()) {
-            Column(Modifier.weight(1f).fillMaxHeight()) {
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .onPreviewKeyEvent { event ->
+                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when {
+                            event.key == Key.F && (event.isCtrlPressed || event.isMetaPressed) -> {
+                                findVisible = true
+                                findFocusTick++
+                                true
+                            }
+                            else -> false
+                        }
+                    },
+            ) {
         Box(
             Modifier.fillMaxSize().padding(top = 12.dp, bottom = 12.dp).clipToBounds(),
             contentAlignment = Alignment.TopCenter,
@@ -389,7 +543,8 @@ private fun SessionContent(
                                 ) { placeable.place(0, 0) }
                             },
                     ) {
-                        SessionWelcomeHeroText(Modifier.padding(bottom = 32.dp))
+                        if (welcomeHero != null) welcomeHero(Modifier.padding(bottom = 32.dp))
+                        else SessionWelcomeHeroText(Modifier.padding(bottom = 32.dp))
                     }
                     Box(Modifier.fillMaxWidth().weight((1f - welcomeAnim.value).coerceAtLeast(0.001f))) {
                         MessageList(
@@ -407,6 +562,28 @@ private fun SessionContent(
                             onFollowTailChanged = { followTail = it },
                             autoScrolling = autoScrolling,
                             scope = scope,
+                            promptByAnchor = promptByAnchor,
+                            promptOrdinalById = promptOrdinalById,
+                            turnChangesByPromptOrdinal = turnChangesByPromptOrdinal,
+                            onOpenPanelView = onOpenPanelView,
+                            onOpenUrl = onOpenUrl,
+                            highlightedGroupId = highlightedGroupId,
+                            promptBookmarks = promptBookmarks,
+                            onTogglePromptBookmark = ::togglePromptBookmark,
+                        )
+                        if (findVisible) SessionFindPanel(
+                            query = findQuery,
+                            results = findResults,
+                            selectedIndex = findIndex,
+                            onQueryChange = { findQuery = it; findIndex = 0 },
+                            onSelectedIndexChange = { findIndex = it },
+                            onSelect = {
+                                findIndex = findResults.indexOf(it).coerceAtLeast(0)
+                                jumpToGroup(it.groupIndex, it.expandThoughtId, it.expandToolId)
+                                closeFind()
+                            },
+                            onClose = ::closeFind,
+                            selectAllTick = findFocusTick,
                         )
                         VerticalScrollbar(
                             adapter = scrollbarAdapter,
@@ -471,7 +648,10 @@ private fun SessionContent(
                     val runningSubagents = controller.subagentListItems()
                         .count { controller.subagentDisplayState(it) == SubagentState.RUNNING }
                     if (runningSubagents > 0) {
-                        SubagentRunningBanner(runningSubagents) { controller.openSubagentList() }
+                        SubagentRunningBanner(runningSubagents) {
+                            controller.openSubagentList()
+                            onOpenPanelView(PanelTabType.SUBAGENTS, null)
+                        }
                         Spacer(Modifier.height(8.dp))
                     }
                     SessionComposer(
@@ -482,27 +662,25 @@ private fun SessionContent(
                         accent = accent,
                         initialDraft = currentDraft,
                         onDraftChanged = onDraftChanged,
+                    focusRequestTick = composerFocusTick,
                     )
                     Spacer(Modifier.fillMaxWidth().weight(welcomeAnim.value.coerceAtLeast(0.001f)))
                 }
             }
+            PromptPianoRail(
+                groups = groups,
+                currentPromptId = currentPromptId,
+                bookmarks = promptBookmarks,
+                onJump = { item ->
+                    pinnedPromptId = item.messageId
+                    jumpToGroup(item.groupIndex)
+                },
+                onToggleBookmark = ::togglePromptBookmark,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(bottom = 12.dp),
+            )
         }
-            }
-            if (tabsOpen) {
-                SubagentPanelResizeHandle(
-                    onDrag = { delta ->
-                        panelWidth = clampPanelWidth(panelWidth - delta, maxPanelWidth)
-                    },
-                    onDragEnd = {
-                        PropertiesComponent.getInstance()
-                            .setValue(SUBAGENT_PANEL_WIDTH_KEY, panelWidth.value.toInt().toString())
-                    },
-                )
-                SubagentPane(
-                    controller = controller,
-                    width = panelWidth,
-                    onOpenFile = onOpenFile,
-                )
             }
         }
     }
@@ -699,6 +877,14 @@ private fun MessageList(
     onFollowTailChanged: (Boolean) -> Unit,
     autoScrolling: MutableState<Int>,
     scope: CoroutineScope,
+    promptByAnchor: Map<String, ConversationItem.User>,
+    promptOrdinalById: Map<String, Int>,
+    turnChangesByPromptOrdinal: Map<Int, TurnChangeSnapshot>,
+    onOpenPanelView: (PanelTabType, String?) -> Unit,
+    onOpenUrl: (String) -> Unit,
+    highlightedGroupId: String?,
+    promptBookmarks: Set<String>,
+    onTogglePromptBookmark: (String) -> Unit,
 ) {
     // User-message hover overlays hang below their item's bounds; a lifted id draws
     // that item above its neighbors so the overlay isn't covered by the next message.
@@ -734,9 +920,10 @@ private fun MessageList(
         itemsIndexed(groups, key = { _, group -> group.parent.id }) { groupIndex, group ->
             val isFirstGroup = groupIndex == 0
             val isLastGroup = groupIndex == groups.lastIndex
-            val footerAgent = anchors.agentByAnchorId[group.parent.id]?.let { agentId ->
-                anchorItemsById[agentId]
-            }
+            val footerAgent = anchors.agentByAnchorId[group.parent.id]
+                ?.let { agentId -> anchorItemsById[agentId] } as? ConversationItem.Assistant.Text
+            val promptItem = promptByAnchor[group.parent.id]
+            val changeSnapshot = promptItem?.id?.let(promptOrdinalById::get)?.let(turnChangesByPromptOrdinal::get)
             val terminalStatus = anchors.terminalStatusByAnchorId[group.parent.id]
             val showTurnFooter = terminalStatus != null ||
                 (footerAgent as? ConversationItem.Assistant.Text)?.isComplete == true
@@ -788,6 +975,13 @@ private fun MessageList(
             Box(
                 Modifier.fillMaxWidth().onSizeChanged { onContentLayoutChanged() }
                     .zIndex(if (liftedOverlayIds[group.parent.id] == true) 1f else 0f)
+                    .then(
+                        if (highlightedGroupId == group.parent.id) {
+                            Modifier.background(DevEcoTheme.linkAccent.copy(alpha = 0.08f))
+                        } else {
+                            Modifier
+                        },
+                    )
                     .padding(
                         start = DevEcoTheme.messageHorizontalPadding.dp,
                         end = DevEcoTheme.messageHorizontalPadding.dp,
@@ -819,7 +1013,10 @@ private fun MessageList(
                                 members = subagentMembers,
                                 expandedTools = controller.expandedTools,
                                 preserveScroll = preserveScroll,
-                                onOpenDetails = { controller.openSubagentDetails(it) },
+                                onOpenDetails = {
+                                    controller.openSubagentDetails(it)
+                                    onOpenPanelView(PanelTabType.SUBAGENTS, null)
+                                },
                                 stateOf = controller::subagentDisplayState,
                                 statusLine = controller::subagentDisplayStatusLine,
                             )
@@ -842,7 +1039,10 @@ private fun MessageList(
                                     onOpenFile,
                                     preserveScroll,
                                     controller = controller,
-                                    onOpenSubagentDetails = { controller.openSubagentDetails(it) },
+                                    onOpenSubagentDetails = {
+                                        controller.openSubagentDetails(it)
+                                        onOpenPanelView(PanelTabType.SUBAGENTS, null)
+                                    },
                                 )
                             }
                         } else if (hasChildren) {
@@ -868,7 +1068,10 @@ private fun MessageList(
                                         children = mergedChildren,
                                         textOverride = group.displayText,
                                         onOverlayLift = { lifted -> liftedOverlayIds[group.parent.id] = lifted },
-                                        onOpenSubagentDetails = { controller.openSubagentDetails(it) },
+                                        onOpenSubagentDetails = {
+                                            controller.openSubagentDetails(it)
+                                            onOpenPanelView(PanelTabType.SUBAGENTS, null)
+                                        },
                                     )
                                 }
                                 // Children rows - only show when expanded
@@ -906,6 +1109,7 @@ private fun MessageList(
                                                 expandedTools = controller.expandedTools,
                                                 onOpenFile = onOpenFile,
                                                 preserveScroll = preserveScroll,
+                                                onOpenUrl = onOpenUrl,
                                                 controller = controller,
                                             )
                                         }
@@ -924,11 +1128,15 @@ private fun MessageList(
                                 controller.expandedTools,
                                 onOpenFile,
                                 preserveScroll,
+                                onOpenUrl = onOpenUrl,
                                 controller = controller,
                                 children = mergedChildren,
                                 textOverride = group.displayText,
                                 onOverlayLift = { lifted -> liftedOverlayIds[group.parent.id] = lifted },
-                                onOpenSubagentDetails = { controller.openSubagentDetails(it) },
+                                onOpenSubagentDetails = {
+                                    controller.openSubagentDetails(it)
+                                    onOpenPanelView(PanelTabType.SUBAGENTS, null)
+                                },
                             )
                         }
                         if (showTurnFooter) {
@@ -938,6 +1146,21 @@ private fun MessageList(
                                 status = terminalStatus,
                                 muted = muted,
                                 modifier = Modifier.padding(top = DevEcoTheme.actionRowGap.dp),
+                                turnChanges = changeSnapshot?.changes.orEmpty(),
+                                onFork = promptItem?.let {
+                                    { controller.forkFromPrompt(it) }
+                                },
+                                onUndoChanges = promptItem?.takeIf {
+                                    !changeSnapshot?.changes.isNullOrEmpty()
+                                }?.let {
+                                    {
+                                        controller.undoTurnChanges(it, changeSnapshot?.changes.orEmpty())
+                                    }
+                                },
+                                undoInProgress = promptItem?.id?.let(controller.undoingTurnPromptIds::contains) == true,
+                                turnChangeUndone = changeSnapshot?.undone == true,
+                                onOpenChanges = { path -> onOpenPanelView(PanelTabType.CHANGES, path) },
+                                onOpenUrl = onOpenUrl,
                             )
                         }
                     }
@@ -1031,6 +1254,7 @@ private fun GroupedChildItem(
     expandedTools: MutableMap<String, Boolean>,
     onOpenFile: (ToolFileLocation) -> Unit,
     preserveScroll: ((() -> Unit) -> Unit),
+    onOpenUrl: (String) -> Unit,
     controller: SessionController? = null,
 ) {
     val isThought = item is ConversationItem.Assistant.Thought
@@ -1054,6 +1278,7 @@ private fun GroupedChildItem(
                 expandedTools,
                 onOpenFile,
                 preserveScroll,
+                onOpenUrl,
                 controller = controller,
                 showHeader = false,
                 isChild = true,
@@ -1078,6 +1303,7 @@ private fun GroupedChildItem(
                     expandedTools,
                     onOpenFile,
                     preserveScroll,
+                    onOpenUrl,
                     controller = controller,
                     showHeader = true,
                     isChild = true,
@@ -1101,6 +1327,7 @@ private fun GroupedChildItem(
                 expandedTools,
                 onOpenFile,
                 preserveScroll,
+                onOpenUrl,
                 controller = controller,
                 showHeader = true,
                 isChild = true,

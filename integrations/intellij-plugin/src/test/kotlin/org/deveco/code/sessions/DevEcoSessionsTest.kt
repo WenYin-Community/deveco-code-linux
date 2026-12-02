@@ -58,7 +58,7 @@ class DevEcoSessionsTest : LightPlatformTestCase() {
         )
         (project as ComponentManagerImpl).replaceServiceInstance(
             SessionViewStateStore::class.java,
-            SessionViewStateStore(),
+            SessionViewStateStore(getProject()),
             testRootDisposable,
         )
         (project as ComponentManagerImpl).replaceServiceInstance(

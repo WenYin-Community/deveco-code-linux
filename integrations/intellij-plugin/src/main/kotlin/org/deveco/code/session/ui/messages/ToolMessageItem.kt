@@ -45,6 +45,11 @@ import org.deveco.code.DevEcoIcons
 import org.deveco.code.session.model.ToolFileLocation
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.ToolItem
+import org.deveco.code.session.model.conversation.displayFileEdits
+import org.deveco.code.session.model.conversation.displayLine
+import org.deveco.code.session.model.conversation.displayLocation
+import org.deveco.code.session.model.conversation.displayPath
+import org.deveco.code.session.model.conversation.displayRange
 import org.deveco.code.session.model.conversation.kind
 import org.deveco.code.session.model.conversation.locations
 import org.deveco.code.session.model.conversation.rawInput
@@ -73,36 +78,16 @@ private fun looksLikeFilePath(path: String): Boolean {
     return false
 }
 
-private fun ToolItem.displayPath(): String? =
-    AcpToolInputParser.readOutputPath(rawOutput())
-        ?: locations().firstOrNull()?.path?.takeIf { it.isNotBlank() }
-        ?: AcpToolInputParser.readPath(rawInput())
-
-private fun ToolItem.displayLine(): Int? = locations().firstOrNull()?.line?.toInt()
-
-private fun ToolItem.displayRange(): Pair<Int?, Int?> {
-    val range = AcpToolInputParser.readRange(rawInput())
-    return range?.offset to range?.limit
-}
-
 private fun ToolItem.displayHeaderTitle(): String =
     native.title.takeIf { it.isNotBlank() }
         ?: kind()?.name?.lowercase()?.replace('_', ' ')
         ?: MyMessageBundle.message("session.tool.call")
 
-private fun ToolItem.displayFileEdits() =
-    (this as? ConversationItem.Assistant.ToolItem.FileMutation)?.fileEdits.orEmpty()
-
 private fun toolFileLocation(
     item: ToolItem,
     path: String = item.displayPath().orEmpty(),
     line: Int? = item.displayLine(),
-): ToolFileLocation = ToolFileLocation(
-    path = path,
-    line = line,
-    offset = item.displayRange().first,
-    limit = item.displayRange().second,
-)
+): ToolFileLocation = item.displayLocation(path).copy(line = line)
 
 /**
  * Children of a tool group that actually render as file rows: TOOL items whose
@@ -294,6 +279,7 @@ internal fun ToolItem(
     children: List<ToolItem> = emptyList(),
     isChild: Boolean = false,
     onOpenSubagentDetails: ((ConversationItem) -> Unit)? = null,
+    onOpenUrl: (String) -> Unit = {},
 ) {
     val expanded = expandedTools[item.id] ?: false
     val toolKind = item.kind()
@@ -646,7 +632,7 @@ internal fun ToolItem(
                         }
                     } else if (toolKind != ToolKind.READ) {
                         // READ tools should only show file paths, not raw text output
-                        ToolOutput(item, expandedTools, preserveScroll, processedText, onOpenFile)
+                        ToolOutput(item, expandedTools, preserveScroll, processedText, onOpenFile, onOpenUrl)
                     }
                     }
                 }
@@ -855,13 +841,14 @@ private fun ToolOutput(
     preserveScroll: ((() -> Unit) -> Unit),
     displayText: String,
     onOpenFile: (ToolFileLocation) -> Unit,
+    onOpenUrl: (String) -> Unit,
 ) {
-    val plainKey = "${item.id}_plain"
+    val plainKey = plainExpansionKey(item.id)
     when (item.kind()) {
         ToolKind.EDIT, ToolKind.DELETE -> DiffToolOutput(item, expandedTools, preserveScroll, onOpenFile)
         ToolKind.EXECUTE -> TerminalToolOutput(item)
-        ToolKind.SEARCH -> SearchToolOutput(item)
-        ToolKind.THINK -> ThinkToolOutput(item)
+        ToolKind.SEARCH -> SearchToolOutput(item, onOpenUrl)
+        ToolKind.THINK -> ThinkToolOutput(item, onOpenUrl)
         ToolKind.MOVE -> MoveToolOutput(item)
         ToolKind.FETCH, ToolKind.SWITCH_MODE -> InfoToolOutput(item)
         else -> PlainToolOutput(
@@ -940,7 +927,7 @@ private fun DiffToolOutput(
                 horizontal = DevEcoTheme.toolOutputPaddingH.dp,
                 vertical = 4.dp,
             )
-            .then(if (fileCount > 5) Modifier.verticalScroll(rememberScrollState()).heightIn(max = 160.dp) else Modifier),
+            .then(if (fileCount > 5) Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState()) else Modifier),
     ) {
         if (diffStats.isEmpty()) {
             // Try to extract file paths from non-diff text (e.g. "Edit applied successfully.\n/path/to/file")
@@ -1230,7 +1217,7 @@ private fun TerminalToolOutput(item: ToolItem) {
 
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
-private fun SearchToolOutput(item: ToolItem) {
+private fun SearchToolOutput(item: ToolItem, onOpenUrl: (String) -> Unit) {
     val filePaths = remember(item.id, item.text) {
         FileTreeParser.parseFilePaths(item.text)
     }
@@ -1278,6 +1265,7 @@ private fun SearchToolOutput(item: ToolItem) {
                         MarkdownWithCodeBlocks(
                             text = result,
                             modifier = Modifier.fillMaxWidth(),
+                            onUrlClick = onOpenUrl,
                         )
                         if (index < results.lastIndex) {
                             Spacer(Modifier.height(6.dp))
@@ -1420,7 +1408,7 @@ private fun SearchMatchRow(match: SearchMatch, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ThinkToolOutput(item: ToolItem) {
+private fun ThinkToolOutput(item: ToolItem, onOpenUrl: (String) -> Unit) {
     // Running subagent with no forwarded progress yet: the spinner row above
     // already signals activity — an empty "no output" box would be noise.
     // Memoized: thinkBody runs a full-text regex per item.
@@ -1451,6 +1439,7 @@ private fun ThinkToolOutput(item: ToolItem) {
             MarkdownWithCodeBlocks(
                 text = visibleBody,
                 modifier = Modifier.fillMaxWidth(),
+                onUrlClick = onOpenUrl,
             )
         }
     }
@@ -1522,6 +1511,8 @@ private fun InfoToolOutput(item: ToolItem) {
 
 private const val PLAIN_OUTPUT_DEFAULT_LINES = 10
 private const val PLAIN_OUTPUT_EXPANDED_LINES = 500
+
+internal fun plainExpansionKey(id: String) = "${id}_plain"
 
 @Composable
 private fun PlainToolOutput(text: String, expanded: Boolean, onToggle: () -> Unit) {

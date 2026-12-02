@@ -35,6 +35,7 @@ object DevEcoTheme {
     val linkAccent: Color get() = JBColor.namedColor("Link.activeForeground", 0x5B8DEF).toComposeColor()
     // Inline markdown chips: code spans get a filled rounded chip on the panel
     // background, links a filled rounded chip too (drawn from text layout geometry
+    val promptBookmark: Color get() = JBColor(0xC58A1D, 0xE0A94A).toComposeColor()
     // in MarkdownChipRenderer261.kt, mirrored as flat spans on the 243 line).
     val inlineCodeChipBg: Color get() = JBColor(0xDFE1E5, 0x393B40).toComposeColor()
     val inlineCodeChipText: Color get() = JBColor(0x000000, 0xFFFFFF).toComposeColor()

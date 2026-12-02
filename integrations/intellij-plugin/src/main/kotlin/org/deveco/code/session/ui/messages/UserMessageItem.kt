@@ -2,25 +2,39 @@ package org.deveco.code.session.ui.messages
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -29,6 +43,7 @@ import kotlinx.coroutines.delay
 import org.deveco.code.DevEcoIcons
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.session.EditingPrompt
 import org.deveco.code.session.SessionController
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.prompt.PromptPart
@@ -37,12 +52,16 @@ import org.deveco.code.session.model.prompt.promptPath
 import org.deveco.code.session.ui.composer.FileReferenceChipRow
 import org.deveco.code.session.ui.composer.LocalImagePreview
 import org.deveco.code.session.ui.composer.decodeToImageBitmap
+import org.deveco.code.session.ui.composer.resolveMentions
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.icon.PathIconKey
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
 
 private val CheckmarkIconKey = PathIconKey("/icons/checkmark.svg", DevEcoTheme::class.java)
+private const val USER_EDITOR_MAX_WIDTH_DP = 760
+private const val USER_EDITOR_MIN_HEIGHT_DP = 63
+private const val USER_EDITOR_MAX_HEIGHT_DP = 260
 
 @Composable
 internal fun UserMessage(
@@ -54,6 +73,13 @@ internal fun UserMessage(
 ) {
     // Server-side injections tagged audience=[assistant] are model-facing, not user-facing.
     if (item.internalOnly) return
+    if (controller != null) {
+        val editing = controller.editingPrompt?.takeIf { it.sourceLocalId == item.id }
+        if (editing != null) {
+            InlineUserMessageEditor(item, editing, controller)
+            return
+        }
+    }
     val clipboardManager = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
     var tick by remember { mutableStateOf(0) }
@@ -136,12 +162,23 @@ internal fun UserMessage(
                 }
                 val copyInteractionSource = remember { MutableInteractionSource() }
                 val copyHovered by copyInteractionSource.collectIsHoveredAsState()
+                val copyFocused by copyInteractionSource.collectIsFocusedAsState()
+                val editInteractionSource = remember { MutableInteractionSource() }
+                val editHovered by editInteractionSource.collectIsHoveredAsState()
+                val editFocused by editInteractionSource.collectIsFocusedAsState()
 
-                // Debounced visibility: show immediately when any of the three is hovered,
-                // hide after 500ms delay only when all three are unhovered
+                // Debounced visibility: show immediately when any action is hovered,
+                // hide after 500ms delay only when all of them are unhovered
                 var overlayVisible by remember { mutableStateOf(false) }
-                LaunchedEffect(isBubbleHovered, timestampHovered, copyHovered) {
-                    if (isBubbleHovered || timestampHovered || copyHovered) {
+                LaunchedEffect(
+                    isBubbleHovered,
+                    timestampHovered,
+                    copyHovered,
+                    copyFocused,
+                    editHovered,
+                    editFocused,
+                ) {
+                    if (isBubbleHovered || timestampHovered || copyHovered || copyFocused || editHovered || editFocused) {
                         overlayVisible = true
                     } else {
                         delay(500L)
@@ -221,18 +258,41 @@ internal fun UserMessage(
                             hoverTint = DevEcoTheme.linkAccent,
                             hoverBackground = DevEcoTheme.copyActionHoverBackground,
                             tooltipText = if (overlayVisible) MyMessageBundle.message("message.tooltip.copy") else null,
+                            contentDescription = MyMessageBundle.message("message.tooltip.copy"),
+                            interactionSource = copyInteractionSource,
                         ) { _ ->
                             if (copied) {
                                 Icon(
                                     key = CheckmarkIconKey,
-                                    contentDescription = "Copied",
+                                    contentDescription = null,
                                     tint = DevEcoTheme.green,
                                     modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
                                 )
                             } else {
                                 Icon(
                                     key = DevEcoIcons.iconKey("copy"),
-                                    contentDescription = "Copy",
+                                    contentDescription = null,
+                                    modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
+                                )
+                            }
+                        }
+                    }
+                    if (controller != null) {
+                        Spacer(Modifier.width(2.dp))
+                        Box(modifier = Modifier.hoverable(editInteractionSource)) {
+                            ActionButton(
+                                onClick = { controller.beginEditPrompt(item) },
+                                tint = DevEcoTheme.muted.copy(alpha = DevEcoTheme.mutedActionAlpha),
+                                hoverTint = DevEcoTheme.linkAccent,
+                                hoverBackground = DevEcoTheme.copyActionHoverBackground,
+                                enabled = controller.canEditPrompt(item),
+                                tooltipText = if (overlayVisible) MyMessageBundle.message("message.tooltip.edit") else null,
+                                contentDescription = MyMessageBundle.message("message.tooltip.edit"),
+                                interactionSource = editInteractionSource,
+                            ) { _ ->
+                                Icon(
+                                    key = DevEcoIcons.iconKey("edit"),
+                                    contentDescription = null,
                                     modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
                                 )
                             }
@@ -248,6 +308,197 @@ internal fun UserMessage(
             delay(COPIED_INDICATOR_MS)
             copied = false
         }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalTextApi::class)
+@Composable
+private fun InlineUserMessageEditor(
+    item: ConversationItem.User,
+    edit: EditingPrompt,
+    controller: SessionController,
+) {
+    val focusRequester = remember { FocusRequester() }
+    val fieldState = remember(item.id, edit.sourceServerId, controller.editRevision) {
+        TextFieldState(edit.text)
+    }
+    val scrollState = rememberScrollState()
+
+    LaunchedEffect(fieldState) {
+        fieldState.edit { selection = TextRange(fieldState.text.length) }
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    LaunchedEffect(fieldState) {
+        snapshotFlow { fieldState.text.toString() }.collect { controller.updateEditPromptText(it) }
+    }
+
+    LaunchedEffect(controller.editSubmitting) {
+        if (!controller.editSubmitting) runCatching { focusRequester.requestFocus() }
+    }
+
+    fun submit() {
+        if (!controller.canSubmitEditPrompt()) return
+        val text = fieldState.text.toString().trim()
+        if (text.isEmpty() && edit.attachments.isEmpty() && edit.fileReferences.isEmpty()) return
+        controller.submitEditedPrompt(resolveMentions(controller.project, text))
+    }
+
+    val hasContent = fieldState.text.isNotBlank() || edit.attachments.isNotEmpty() || edit.fileReferences.isNotEmpty()
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.Top,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = USER_EDITOR_MAX_WIDTH_DP.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(DevEcoTheme.userBubbleRadius.dp))
+                .background(DevEcoTheme.userBubbleBg)
+                .border(
+                    1.dp,
+                    DevEcoTheme.linkAccent.copy(alpha = 0.55f),
+                    RoundedCornerShape(DevEcoTheme.userBubbleRadius.dp),
+                )
+                .padding(
+                    horizontal = DevEcoTheme.userBubblePaddingH.dp,
+                    vertical = DevEcoTheme.userBubblePaddingV.dp,
+                ),
+        ) {
+            if (edit.attachments.isNotEmpty()) {
+                UserAttachmentChips(edit.attachments, controller)
+                if (edit.fileReferences.isNotEmpty() || fieldState.text.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                }
+            }
+            if (edit.fileReferences.isNotEmpty()) {
+                FileReferenceChipRow(
+                    fileRefs = edit.fileReferences,
+                    onRemove = { /* Attachments are sent as captured when editing began. */ },
+                    onClick = { fileRef ->
+                        val line = if (fileRef.hasLineRange) fileRef.startLine - 1 else 0
+                        controller.openFileAtLine(fileRef.path, line)
+                    },
+                    modifier = Modifier.padding(bottom = 6.dp),
+                    showRemove = false,
+                )
+            }
+            BasicTextField(
+                state = fieldState,
+                enabled = !controller.editSubmitting,
+                textStyle = TextStyle(
+                    color = DevEcoTheme.foreground,
+                    fontSize = 14.sp,
+                    lineHeight = 21.sp,
+                ),
+                cursorBrush = SolidColor(DevEcoTheme.linkAccent),
+                scrollState = scrollState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = USER_EDITOR_MIN_HEIGHT_DP.dp, max = USER_EDITOR_MAX_HEIGHT_DP.dp)
+                    .focusRequester(focusRequester)
+                    .onPreviewKeyEvent { event ->
+                        if (event.type != KeyEventType.KeyDown || controller.editSubmitting) {
+                            return@onPreviewKeyEvent false
+                        }
+                        when {
+                            event.key == Key.Escape -> {
+                                controller.cancelEditPrompt()
+                                true
+                            }
+                            (event.key == Key.Enter || event.key == Key.NumPadEnter) && event.isShiftPressed -> {
+                                val selection = fieldState.selection
+                                fieldState.edit {
+                                    replace(selection.min, selection.max, "\n")
+                                    this.selection = TextRange(selection.min + 1)
+                                }
+                                true
+                            }
+                            (event.key == Key.Enter || event.key == Key.NumPadEnter) &&
+                                fieldState.composition == null &&
+                                !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed -> {
+                                submit()
+                                true
+                            }
+                            else -> false
+                        }
+                    },
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (controller.editSubmitting) {
+                    Text(
+                        text = MyMessageBundle.message("session.edit.progress"),
+                        color = DevEcoTheme.muted,
+                        fontSize = 11.sp,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                InlineEditButton(
+                    label = MyMessageBundle.message("session.edit.cancel"),
+                    primary = false,
+                    enabled = !controller.editSubmitting,
+                ) {
+                    controller.cancelEditPrompt()
+                }
+                Spacer(Modifier.width(8.dp))
+                InlineEditButton(
+                    label = MyMessageBundle.message("session.message.send"),
+                    primary = true,
+                    enabled = !controller.editSubmitting && controller.canSubmitEditPrompt() && hasContent,
+                ) {
+                    submit()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InlineEditButton(
+    label: String,
+    primary: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val background = when {
+        !enabled -> if (primary) DevEcoTheme.linkAccent.copy(alpha = 0.25f) else Color.Transparent
+        primary && hovered -> DevEcoTheme.pressedAccent
+        primary -> DevEcoTheme.linkAccent
+        hovered -> DevEcoTheme.copyActionHoverBackground
+        else -> Color.Transparent
+    }
+    val foreground = when {
+        !enabled -> DevEcoTheme.muted.copy(alpha = 0.5f)
+        primary -> DevEcoTheme.onAccent
+        hovered -> DevEcoTheme.linkAccent
+        else -> DevEcoTheme.muted
+    }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(background)
+            .hoverable(interactionSource, enabled = enabled)
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = foreground,
+            fontSize = 12.sp,
+            fontWeight = if (primary) FontWeight.Medium else FontWeight.Normal,
+        )
     }
 }
 

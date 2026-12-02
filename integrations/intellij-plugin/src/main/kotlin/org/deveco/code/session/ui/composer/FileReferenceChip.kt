@@ -40,6 +40,7 @@ internal fun FileReferenceChipRow(
     onRemove: (FileReference) -> Unit,
     onClick: (FileReference) -> Unit,
     modifier: Modifier = Modifier,
+    showRemove: Boolean = true,
     trailing: @Composable FlowRowScope.() -> Unit = {},
 ) {
     FlowRow(
@@ -61,6 +62,7 @@ internal fun FileReferenceChipRow(
                     fileRef = fileRef,
                     onRemove = { onRemove(fileRef) },
                     onClick = { onClick(fileRef) },
+                    showRemove = showRemove,
                 )
             }
         }
@@ -76,6 +78,7 @@ private fun ChipContent(
     fileRef: FileReference,
     onRemove: () -> Unit,
     onClick: () -> Unit,
+    showRemove: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val backgroundColor = DevEcoTheme.fileRefChipBg
@@ -108,20 +111,22 @@ private fun ChipContent(
                 fontFamily = FontFamily.Monospace,
             )
         }
-        Spacer(Modifier.width(4.dp))
-        Box(
-            modifier = Modifier
-                .size(14.dp)
-                .clip(RoundedCornerShape(3.dp))
-                .clickable { onRemove() },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                key = AllIconsKeys.Actions.Close,
-                contentDescription = "Remove file reference",
-                modifier = Modifier.size(10.dp),
-                tint = Color(0xFF64748B),
-            )
+        if (showRemove) {
+            Spacer(Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .size(14.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .clickable { onRemove() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    key = AllIconsKeys.Actions.Close,
+                    contentDescription = "Remove file reference",
+                    modifier = Modifier.size(10.dp),
+                    tint = Color(0xFF64748B),
+                )
+            }
         }
     }
 }

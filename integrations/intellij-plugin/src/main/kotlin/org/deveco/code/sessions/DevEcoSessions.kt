@@ -73,6 +73,7 @@ import org.deveco.code.session.editor.SessionEditorRegistry
 import org.deveco.code.session.editor.SessionTabPolicy
 import org.deveco.code.session.editor.placeChatTabFirst
 import org.deveco.code.session.editor.revealChatTab
+import org.deveco.code.session.editor.windowOf
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.sessions.ui.CollapsibleMenu
 import org.deveco.code.sessions.ui.ConfigTab
@@ -85,10 +86,12 @@ import org.deveco.code.sessions.ui.showRenameDialog
 import org.jetbrains.jewel.ui.component.Text
 
 @Composable
-private fun rememberSelectedSessionId(project: Project): MutableState<String?> {
+private fun rememberSelectedSessionId(project: Project, hostEditor: SessionFileEditor?): MutableState<String?> {
     val state = remember {
         mutableStateOf(
-            (FileEditorManager.getInstance(project).selectedFiles.firstOrNull {
+            // A detached window's session list must highlight the conversation its own
+            // editor renders; the manager's selection can point at the main frame.
+            hostEditor?.sessionFile?.sessionId ?: (FileEditorManager.getInstance(project).selectedFiles.firstOrNull {
                 it is SessionVirtualFile
             } as? SessionVirtualFile)?.sessionId,
         )
@@ -195,18 +198,18 @@ private fun rememberSessionHandlers(
 
 @Composable
 @OptIn(UnstableApi::class)
-fun DevEcoSessions(project: Project) {
-    AuthenticatedDevEcoSessions(project)
+fun DevEcoSessions(project: Project, hostEditor: SessionFileEditor? = null) {
+    AuthenticatedDevEcoSessions(project, hostEditor)
 }
 
 @Composable
 @OptIn(UnstableApi::class)
-private fun AuthenticatedDevEcoSessions(project: Project) {
+private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFileEditor?) {
     val service = remember(project) { project.getService(AcpClientService::class.java) }
     val actions = remember(project) { DevEcoSessionActions.forProject(project) }
     var state by remember { mutableStateOf(SessionsUiState()) }
     var refreshKey by remember { mutableStateOf(0) }
-    var selectedSessionId by rememberSelectedSessionId(project)
+    var selectedSessionId by rememberSelectedSessionId(project, hostEditor)
     var firstLoad by remember { mutableStateOf(true) }
 
     var menuCollapsed by remember { mutableStateOf(false) }
@@ -258,11 +261,16 @@ private fun AuthenticatedDevEcoSessions(project: Project) {
         // with (DevEcoGenie restores lastActiveSessionId on connect).
         if (firstLoad) {
             firstLoad = false
-            val last = SessionStorage.lastActiveSessionId(project)
-            if (last != null) {
-                project.runInEdt {
-                    val item = state.sessions.firstOrNull { it.info.sessionId.value == last }
-                    if (item != null) ops.openSession(last, item.info.title ?: last, focusEditor = false)
+            // A detached window's list must not re-open anything: its editor already
+            // renders a conversation, and a second restore could re-bind it or open
+            // a competing tab in the main frame.
+            if (hostEditor == null) {
+                val last = SessionStorage.lastActiveSessionId(project)
+                if (last != null) {
+                    project.runInEdt {
+                        val item = state.sessions.firstOrNull { it.info.sessionId.value == last }
+                        if (item != null) ops.openSession(last, item.info.title ?: last, focusEditor = false)
+                    }
                 }
             }
         }
@@ -310,7 +318,12 @@ private fun AuthenticatedDevEcoSessions(project: Project) {
             callbacks = SessionListCallbacks(
                 onOpen = { session ->
                     selectedSessionId = session.sessionId.value
-                    ops.openSession(session.sessionId.value, session.title ?: session.sessionId.value, focusEditor = false)
+                    ops.openSession(
+                        session.sessionId.value,
+                        session.title ?: session.sessionId.value,
+                        focusEditor = false,
+                        hostEditor = hostEditor,
+                    )
                 },
                 onStop = { session ->
                     val id = session.sessionId.value
@@ -333,11 +346,10 @@ private fun AuthenticatedDevEcoSessions(project: Project) {
                     if (id == actions.lastJumpSessionId) {
                         actions.lastJumpSessionId = null
                     }
-                    val mgr = FileEditorManager.getInstance(project)
                     // Close the chat tab only if it is the one rendering this session.
-                    mgr.openFiles.filterIsInstance<SessionVirtualFile>()
-                        .filter { it.sessionId == id }
-                        .forEach { mgr.closeFile(it) }
+                    // The manager's closeFile resolves windows itself, including a
+                    // floating editor container hosting the tab.
+                    ops.closeChatTabsOf(id)
                     // Archived sessions leave the visible list; drop any cached controller
                     // so it is not re-attached with stale content later.
                     SessionControllerRegistry.getInstance(project).evict(id)
@@ -536,8 +548,17 @@ internal class SessionOps(
     // FileEditorManager selection events because the tab itself never changes.
     var onSessionActivated: ((String) -> Unit)? = null
 
-    fun openSession(id: String, title: String, focusEditor: Boolean = true) {
+    fun openSession(
+        id: String,
+        title: String,
+        focusEditor: Boolean = true,
+        hostEditor: SessionFileEditor? = null,
+    ) {
         val mgr = FileEditorManager.getInstance(project)
+        // Callers that do not name a host (toolbar actions, the bridge) still target
+        // the detached window while one is open: the main-frame list is hidden then,
+        // and opening there would strand the detached chat.
+        val host = hostEditor ?: SessionEditorRegistry.getInstance(project).detachedChatEditor()
         val normalized = if (SessionTitlePolicy.isUntitled(title)) MyMessageBundle.message("session.new.title") else title
         val registry = SessionEditorRegistry.getInstance(project)
         val live = registry.editors()
@@ -563,8 +584,11 @@ internal class SessionOps(
         }
         if (live.isEmpty()) {
             // Opening (or reopening) the chat always starts at the first tab of the
-            // leftmost group; selecting it later keeps whatever position it has.
-            placeChatTabFirst(project, file, focusEditor)
+            // leftmost group; selecting it later keeps whatever position it has. A
+            // session list inside a detached window reopens the chat in that window:
+            // placing it in the main frame would empty the detached window, which
+            // then auto-closes and takes the session list with it.
+            placeChatTabFirst(project, file, focusEditor, host?.let { windowOf(project, it) })
         } else {
             val revealTarget = registry.attachedChatEditor() ?: currentEditor
             if (revealTarget != null) revealChatTab(project, file, revealTarget, focusEditor)
@@ -629,6 +653,18 @@ internal class SessionOps(
 
     fun markInteracted(sessionId: String) {
         SessionStorage.markInteracted(project, sessionId)
+    }
+
+    /**
+     * Closes every chat tab rendering [sessionId], wherever it lives: the manager's
+     * openFiles/closeFile aggregate all splitters, including floating editor
+     * containers, so a dragged-out tab closes in its own window.
+     */
+    fun closeChatTabsOf(sessionId: String) {
+        val mgr = FileEditorManager.getInstance(project)
+        mgr.openFiles.filterIsInstance<SessionVirtualFile>()
+            .filter { it.sessionId == sessionId }
+            .forEach { mgr.closeFile(it) }
     }
 
     fun stopSession(id: String) {
@@ -746,11 +782,8 @@ internal class SessionOps(
     ) {
         SessionStorage.deleteLocalSession(project, sessionId)
         project.runInEdt {
-            val mgr = FileEditorManager.getInstance(project)
             // Close the chat tab only if it is the one rendering the deleted session.
-            mgr.openFiles.filterIsInstance<SessionVirtualFile>()
-                .filter { it.sessionId == sessionId }
-                .forEach { mgr.closeFile(it) }
+            closeChatTabsOf(sessionId)
             // Drop the cached controller so a deleted session is never re-attached.
             SessionControllerRegistry.getInstance(project).evict(sessionId)
             onStateChange {
@@ -766,6 +799,7 @@ internal class SessionOps(
     fun createNewSession(
         onStateChange: ((SessionsUiState) -> SessionsUiState) -> Unit,
         onRefresh: () -> Unit,
+        hostEditor: SessionFileEditor? = null,
     ): Boolean {
         onStateChange {
             it.copy(status = MyMessageBundle.message("toolwindow.deveco.status.creating"), busy = true, error = null)
@@ -787,7 +821,12 @@ internal class SessionOps(
                         // the tab opens, so the constructed or re-bound editor consumes a
                         // keyed handoff instead of leaving the slot to a later editor.
                         sessionActions.rekeyNextSessionHandoff(existing)
-                        openSession(existing, MyMessageBundle.message("toolwindow.deveco.new.title"), focusEditor = false)
+                        openSession(
+                            existing,
+                            MyMessageBundle.message("toolwindow.deveco.new.title"),
+                            focusEditor = false,
+                            hostEditor = hostEditor,
+                        )
                         onRefresh()
                     }
                     return@executeOnPooledThread
@@ -816,7 +855,12 @@ internal class SessionOps(
                         )
                     }
                     sessionActions.rekeyNextSessionHandoff(id)
-                    openSession(id, MyMessageBundle.message("toolwindow.deveco.new.title"), focusEditor = false)
+                    openSession(
+                        id,
+                        MyMessageBundle.message("toolwindow.deveco.new.title"),
+                        focusEditor = false,
+                        hostEditor = hostEditor,
+                    )
                     onRefresh()
                 }
             } catch (e: LinkageError) {
@@ -831,7 +875,12 @@ internal class SessionOps(
                     project.runInEdt {
                         onStateChange { it.copy(busy = false, error = null) }
                         sessionActions.rekeyNextSessionHandoff(orphan.sessionId.value)
-                        openSession(orphan.sessionId.value, MyMessageBundle.message("toolwindow.deveco.new.title"), focusEditor = false)
+                        openSession(
+                            orphan.sessionId.value,
+                            MyMessageBundle.message("toolwindow.deveco.new.title"),
+                            focusEditor = false,
+                            hostEditor = hostEditor,
+                        )
                         onRefresh()
                     }
                 } else {

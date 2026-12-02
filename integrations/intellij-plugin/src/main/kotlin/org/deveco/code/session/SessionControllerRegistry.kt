@@ -190,6 +190,7 @@ internal class SessionControllerRegistry(private val project: Project) : Disposa
     private fun disposeDetached(sessionId: String) {
         if (disposed) return
         val controller = controllers[sessionId] ?: return
+        if (attachCounts.containsKey(sessionId)) return
         if (!controller.detached || controller.isTurnActive || service().isSessionRunning(sessionId)) return
         retention.remove(sessionId)
         if (controllers.remove(sessionId, controller)) controller.dispose()

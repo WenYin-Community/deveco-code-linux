@@ -286,8 +286,9 @@ internal fun ComposerContent(
                     // arguments: run on selection. Prompt-style server commands insert
                     // instead so the user can add arguments before sending.
                     "compact" -> {
-                        if (controller.ready) controller.sendPrompt("/compact")
-                        setInputText("")
+                        if (controller.ready && controller.sendPrompt("/compact")) {
+                            setInputText("")
+                        }
                     }
                     "new" -> {
                         setInputText("")

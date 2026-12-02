@@ -1,6 +1,7 @@
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { NodeHttpServer, NodeServices } from "@effect/platform-node"
 import { Flag } from "@opencode-ai/core/flag/flag"
+import { $ } from "bun"
 import { describe, expect } from "bun:test"
 import { Config, Context, Effect, FileSystem, Layer, Path } from "effect"
 import { HttpClient, HttpClientRequest, HttpRouter, HttpServer } from "effect/unstable/http"
@@ -260,6 +261,44 @@ describe("instance HttpApi", () => {
       expect(yield* diff.json).toContainEqual(
         expect.objectContaining({ file: "changed.txt", additions: 1, status: "added" }),
       )
+    }),
+  )
+
+  it.live("separates staged, unstaged and committed ranges", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped({ git: true })
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const run = (command: string[]) => Effect.promise(() => $`git ${command}`.cwd(dir).quiet())
+
+      // staged.txt: index only; committed.txt: its own commit, then modified in
+      // the worktree; unstaged.txt: untracked.
+      yield* fs.writeFileString(path.join(dir, "staged.txt"), "staged\n")
+      yield* run(["add", "staged.txt"])
+      yield* fs.writeFileString(path.join(dir, "committed.txt"), "first\n")
+      yield* run(["add", "committed.txt"])
+      // Commit that one path only: a bare `git commit` would also take the
+      // staged.txt entry, leaving nothing in the index to compare.
+      yield* run(["commit", "-m", "add committed", "--", "committed.txt"])
+      yield* fs.writeFileString(path.join(dir, "committed.txt"), "second\n")
+      yield* fs.writeFileString(path.join(dir, "unstaged.txt"), "dirty\n")
+
+      const read = (mode: string) =>
+        HttpClientRequest.get(InstancePaths.vcsDiff)
+          .pipe(HttpClientRequest.setUrlParam("mode", mode), directoryHeader(dir), HttpClient.execute)
+          .pipe(Effect.flatMap((response) => response.json))
+
+      const [staged, unstaged, committed] = yield* Effect.all([read("staged"), read("unstaged"), read("committed")], {
+        concurrency: "unbounded",
+      })
+
+      const files = (rows: unknown) => (rows as { file: string }[]).map((item) => item.file).sort()
+
+      expect(files(staged)).toEqual(["staged.txt"])
+      // committed.txt is modified in the worktree, so it is unstaged too;
+      // untracked files belong to the unstaged side.
+      expect(files(unstaged)).toEqual(["committed.txt", "unstaged.txt"])
+      expect(files(committed)).toEqual(["committed.txt"])
     }),
   )
 })
