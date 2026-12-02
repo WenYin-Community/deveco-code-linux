@@ -1172,23 +1172,35 @@ export const layer = Layer.effect(
     // finishAuth dies with "No pending OAuth flow" (review finding). The
     // payload is unique per call, so a restart after a cancel serializes
     // behind the dying flow instead of joining it.
+    //
+    // The generation is snapshotted at ADMISSION, before the queue, and both
+    // of the inner's checks read that snapshot: a removeAuth landing while
+    // the request WAITS behind an in-flight flow must still cancel it —
+    // sampling at execution time would read the post-cancel generation, and
+    // the queued start would run as if never cancelled, delivering a live
+    // flow nobody is left to finish (review finding).
     let authStartSeq = 0
     const authStart = Effect.fn("MCP.authStart")(function* (mcpName: string) {
       const authKey = yield* authCoalesceKey(mcpName)
+      const admitted = oauthGenerations.get(authKey) ?? 0
       const bridge = yield* EffectBridge.make()
       return yield* Effect.tryPromise({
-        try: () => McpCoalesce.singleFlight(authKey, `authStart:${++authStartSeq}`, () => bridge.promise(authStartInner(mcpName))),
+        try: () => McpCoalesce.singleFlight(authKey, `authStart:${++authStartSeq}`, () => bridge.promise(authStartInner(mcpName, admitted))),
         catch: (error) => (error instanceof NotFoundError ? error : new Error(String(error))),
       }).pipe(
         Effect.catch((error) => (error instanceof NotFoundError ? Effect.fail(error) : Effect.die(error))),
       )
     })
 
-    const authStartInner = Effect.fn("MCP.authStart")(function* (mcpName: string) {
+    const authStartInner = Effect.fn("MCP.authStart")(function* (mcpName: string, admitted: number) {
       const authKey = yield* authCoalesceKey(mcpName)
-      const generation = oauthGenerations.get(authKey) ?? 0
+      // Cancelled between admission and execution — a removeAuth landed while
+      // this start sat in the queue. Abort BEFORE startAuth binds the
+      // listener, writes the oauthState or registers the transport: the
+      // cancelled request must leave nothing behind at all.
+      if ((oauthGenerations.get(authKey) ?? 0) !== admitted) return { authorizationUrl: "", oauthState: "" }
       const result = yield* startAuth(mcpName)
-      const cancelled = (oauthGenerations.get(authKey) ?? 0) !== generation
+      const cancelled = (oauthGenerations.get(authKey) ?? 0) !== admitted
       if (result.authorizationUrl && !cancelled) return result
       const client = "client" in result ? result.client : undefined
       yield* Effect.tryPromise(() => client?.close() ?? Promise.resolve()).pipe(Effect.ignore)
@@ -1214,17 +1226,21 @@ export const layer = Layer.effect(
       // instead of the bridge rejection dying as a defect / HTTP 500
       // (review finding); anything unexpected stays a defect.
       const key = yield* authCoalesceKey(mcpName)
+      // Admission snapshot like authStart's: a removeAuth landing while this
+      // request WAITS behind an in-flight flow must still cancel it once the
+      // queue grants the slot.
+      const admitted = oauthGenerations.get(key) ?? 0
       const bridge = yield* EffectBridge.make()
       return yield* Effect.tryPromise({
         try: () =>
-          McpCoalesce.singleFlight(key, "authenticate", () => bridge.promise(authenticateInner(key, mcpName))),
+          McpCoalesce.singleFlight(key, "authenticate", () => bridge.promise(authenticateInner(key, mcpName, admitted))),
         catch: (error) => (error instanceof NotFoundError ? error : new Error(String(error))),
       }).pipe(
         Effect.catch((error) => (error instanceof NotFoundError ? Effect.fail(error) : Effect.die(error))),
       )
     })
 
-    const authenticateInner = Effect.fn("MCP.authenticateInner")(function* (authKey: string, mcpName: string) {
+    const authenticateInner = Effect.fn("MCP.authenticateInner")(function* (authKey: string, mcpName: string, admitted: number) {
       // Hold the callback-server lease for the whole flow: pendingAuths alone
       // cannot keep the listener alive between ensureRunning and the wait
       // registration, and another flow completing in that gap would stop it
@@ -1232,7 +1248,13 @@ export const layer = Layer.effect(
       // exit of this body.
       McpOAuthCallback.beginAuthFlow()
       return yield* Effect.gen(function* () {
-        const generation = oauthGenerations.get(authKey) ?? 0
+        // Cancelled between admission and execution — a removeAuth landed
+        // while this request sat queued behind another flow. Abort before the
+        // lease-holding body starts a browser flow for a request the user
+        // already cancelled.
+        if ((oauthGenerations.get(authKey) ?? 0) !== admitted) {
+          return { status: "failed", error: "Authorization cancelled" } satisfies Status
+        }
         // The lease above is this flow's own: report it to startAuth so the
         // port-conflict check counts only OTHER flows (see startAuth).
         const started = yield* startAuth(mcpName, true).pipe(Effect.exit)
@@ -1252,7 +1274,7 @@ export const layer = Layer.effect(
         // never reached waitForCallback, so cancelPending had nothing to reject —
         // the generation is the only record of it. Abort here instead of opening
         // the browser and waiting out the full 5-minute window (review finding).
-        if ((oauthGenerations.get(authKey) ?? 0) !== generation) {
+        if ((oauthGenerations.get(authKey) ?? 0) !== admitted) {
           const staleClient = "client" in result ? result.client : undefined
           yield* Effect.tryPromise(() => staleClient?.close() ?? Promise.resolve()).pipe(Effect.ignore)
           yield* auth.clearOAuthState(mcpName)

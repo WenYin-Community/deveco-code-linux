@@ -450,6 +450,129 @@ mcpTest.instance(
 )
 
 mcpTest.instance(
+  "a cancel landing while a restart is queued kills it before it starts",
+  () =>
+    Effect.gen(function* () {
+      yield* withCallbackStop
+
+      const outcome = yield* MCP.Service.use((mcp) =>
+        Effect.gen(function* () {
+          yield* mcp.add("queued-cancel-server", {
+            type: "remote",
+            url: "https://example.com/mcp",
+            oauth: { callbackPort: 18019 },
+          })
+
+          // The old manual start parks inside its startAuth...
+          armStartGate()
+          const oldGate = startGate!
+          const oldFlow = yield* mcp.authStart("queued-cancel-server").pipe(Effect.forkChild)
+          yield* Effect.promise(() => oldGate.entered)
+          disarmStartGate()
+
+          // ...the user cancels and DOES restart — the restart queues behind
+          // the still-parked old flow through the shared single-flight
+          // serialization...
+          yield* mcp.removeAuth("queued-cancel-server")
+          const queuedFlow = yield* mcp.authStart("queued-cancel-server").pipe(Effect.forkChild)
+          yield* Effect.sleep("500 millis")
+
+          // ...then cancels the restart too, while it is still waiting in
+          // the queue. When the old flow settles and the queued restart
+          // finally runs, its admission predates that cancel — it must abort
+          // BEFORE startAuth instead of sampling the post-cancel generation
+          // at execution time and delivering a live flow for a request the
+          // user cancelled (review finding).
+          yield* mcp.removeAuth("queued-cancel-server")
+          oldGate.release()
+
+          const oldResult = yield* awaitWithTimeout(
+            Fiber.join(oldFlow),
+            "Timed out waiting for the cancelled old manual authStart",
+            "5 seconds",
+          )
+          expect(oldResult.authorizationUrl).toBe("")
+
+          const queuedResult = yield* awaitWithTimeout(
+            Fiber.join(queuedFlow),
+            "Timed out waiting for the cancelled queued authStart",
+            "5 seconds",
+          )
+          // No URL, and no residue: the queued restart never bound the
+          // listener, wrote the oauthState or registered a transport.
+          expect(queuedResult.authorizationUrl).toBe("")
+          expect(queuedResult.oauthState).toBe("")
+          const late = yield* mcp.finishAuth("queued-cancel-server", "code")
+          expect(late).toHaveProperty("error", "No pending OAuth flow for MCP server: queued-cancel-server")
+          const state = yield* McpAuth.Service.use((a) => a.getOAuthState("queued-cancel-server")).pipe(
+            Effect.provide(McpAuth.defaultLayer),
+          )
+          expect(state).toBeUndefined()
+          expect(McpOAuthCallback.isRunning()).toBe(false)
+        }),
+      )
+      return outcome
+    }),
+  { config: { mcp: {} } },
+)
+
+mcpTest.instance(
+  "a cancel landing while an authenticate is queued behind a manual start kills it too",
+  () =>
+    Effect.gen(function* () {
+      yield* withCallbackStop
+
+      const outcome = yield* MCP.Service.use((mcp) =>
+        Effect.gen(function* () {
+          yield* mcp.add("queued-cancel-auto-server", {
+            type: "remote",
+            url: "https://example.com/mcp",
+            oauth: { callbackPort: 18020 },
+          })
+
+          // A manual start parks inside its startAuth; the auto authenticate
+          // queues behind it through the shared single-flight serialization.
+          armStartGate()
+          const oldGate = startGate!
+          const oldFlow = yield* mcp.authStart("queued-cancel-auto-server").pipe(Effect.forkChild)
+          yield* Effect.promise(() => oldGate.entered)
+          disarmStartGate()
+
+          yield* mcp.removeAuth("queued-cancel-auto-server")
+          const queuedFlow = yield* mcp.authenticate("queued-cancel-auto-server").pipe(Effect.forkChild)
+          yield* Effect.sleep("500 millis")
+
+          // The queued authenticate is cancelled while still waiting: like
+          // the manual restart above, it must abort before its body starts a
+          // browser flow for a request the user already cancelled.
+          yield* mcp.removeAuth("queued-cancel-auto-server")
+          oldGate.release()
+
+          const oldResult = yield* awaitWithTimeout(
+            Fiber.join(oldFlow),
+            "Timed out waiting for the cancelled old manual authStart",
+            "5 seconds",
+          )
+          expect(oldResult.authorizationUrl).toBe("")
+
+          const queuedResult = yield* awaitWithTimeout(
+            Fiber.join(queuedFlow),
+            "Timed out waiting for the cancelled queued authenticate",
+            "5 seconds",
+          )
+          expect(queuedResult.status).toBe("failed")
+          expect(queuedResult).toHaveProperty("error", "Authorization cancelled")
+          // The aborted authenticate never reached the browser step.
+          expect(openCalledWith).toBeUndefined()
+          expect(McpOAuthCallback.isRunning()).toBe(false)
+        }),
+      )
+      return outcome
+    }),
+  { config: { mcp: {} } },
+)
+
+mcpTest.instance(
   "an authenticate flow rebinds a listener the manual auth flow left behind",
   () =>
     Effect.gen(function* () {
