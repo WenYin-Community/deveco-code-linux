@@ -41,6 +41,7 @@ function makeGate(): Gate {
 
 let startGate: Gate | undefined
 let finishGate: Gate | undefined
+let defsGate: Gate | undefined
 
 // Direct-connect mode: when set, the transport's start() succeeds without
 // the OAuth dance — the startAuth direct-connect branch (existing
@@ -63,6 +64,10 @@ function disarmStartGate() {
 
 function armFinishGate() {
   finishGate = makeGate()
+}
+
+function armDefsGate() {
+  defsGate = makeGate()
 }
 
 // Mock the transport constructors
@@ -107,6 +112,7 @@ void mock.module("@modelcontextprotocol/sdk/client/sse.js", () => ({
 void mock.module("@modelcontextprotocol/sdk/client/index.js", () => ({
   Client: class MockClient {
     setRequestHandler() {}
+    setNotificationHandler() {}
 
     async connect(transport: { start: () => Promise<void> }) {
       await transport.start()
@@ -118,6 +124,17 @@ void mock.module("@modelcontextprotocol/sdk/client/index.js", () => ({
 
     getServerCapabilities() {
       return { tools: {} }
+    }
+
+    // Gateable tool listing so a test can cancel the flow while the
+    // direct-connect branch runs its defs round trip.
+    async listTools() {
+      const gate = defsGate
+      if (gate) {
+        gate.signal()
+        await gate.released
+      }
+      return { tools: [{ name: "test_tool", inputSchema: { type: "object", properties: {} } }] }
     }
   },
 }))
@@ -131,6 +148,7 @@ beforeEach(() => {
   openCalledWith = undefined
   startGate = undefined
   finishGate = undefined
+  defsGate = undefined
   connectSucceeds = false
   closedClients.length = 0
 })
@@ -564,6 +582,54 @@ mcpTest.instance(
           expect(queuedResult).toHaveProperty("error", "Authorization cancelled")
           // The aborted authenticate never reached the browser step.
           expect(openCalledWith).toBeUndefined()
+          expect(McpOAuthCallback.isRunning()).toBe(false)
+        }),
+      )
+      return outcome
+    }),
+  { config: { mcp: {} } },
+)
+
+mcpTest.instance(
+  "a cancel landing while a direct-connect authenticate lists tools loses the store",
+  () =>
+    Effect.gen(function* () {
+      yield* withCallbackStop
+
+      const outcome = yield* MCP.Service.use((mcp) =>
+        Effect.gen(function* () {
+          yield* mcp.add("direct-cancel-server", {
+            type: "remote",
+            url: "https://example.com/mcp",
+            oauth: { callbackPort: 18021 },
+          })
+
+          // Existing credentials satisfy the connect; the flow parks inside
+          // the defs listing that precedes the store.
+          connectSucceeds = true
+          armDefsGate()
+          const flow = yield* mcp.authenticate("direct-cancel-server").pipe(Effect.forkChild)
+          yield* Effect.promise(() => defsGate!.entered)
+
+          // The user cancels while the listing runs: the connection must not
+          // be stored afterwards — the cancel wins over the late store, the
+          // in-memory twin of finishAuthFlow's post-exchange re-remove.
+          yield* mcp.removeAuth("direct-cancel-server")
+          defsGate!.release()
+
+          const result = yield* awaitWithTimeout(
+            Fiber.join(flow),
+            "Timed out waiting for the cancelled direct-connect authenticate",
+            "5 seconds",
+          )
+          expect(result.status).toBe("failed")
+          expect(result).toHaveProperty("error", "Authorization cancelled")
+          // The cancelled connection was closed, not stored.
+          expect(closedClients).toHaveLength(1)
+          const state = yield* McpAuth.Service.use((a) => a.getOAuthState("direct-cancel-server")).pipe(
+            Effect.provide(McpAuth.defaultLayer),
+          )
+          expect(state).toBeUndefined()
           expect(McpOAuthCallback.isRunning()).toBe(false)
         }),
       )

@@ -1300,6 +1300,16 @@ export const layer = Layer.effect(
             return { status: "failed", error: "Failed to get tools" } satisfies Status
           }
 
+          // A removeAuth can land while the defs listing runs (a real network
+          // round trip): the cancel must win — close the connection instead
+          // of storing it, the in-memory twin of finishAuthFlow's post-exchange
+          // re-remove.
+          if ((oauthGenerations.get(authKey) ?? 0) !== admitted) {
+            yield* Effect.tryPromise(() => client?.close() ?? Promise.resolve()).pipe(Effect.ignore)
+            yield* auth.clearOAuthState(mcpName)
+            return { status: "failed", error: "Authorization cancelled" } satisfies Status
+          }
+
           const s = yield* InstanceState.get(state)
           yield* auth.clearOAuthState(mcpName)
           return yield* storeClient(s, mcpName, client, listed, mcpConfig.timeout)
