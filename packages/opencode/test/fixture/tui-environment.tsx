@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-import { AnnouncementsProvider } from "@opencode-ai/tui/context/announcements"
+import { NotificationsProvider } from "@opencode-ai/tui/context/notifications"
 import {
   TuiPathsProvider,
   TuiStartupProvider,
@@ -29,7 +29,7 @@ export function TestTuiContexts(
     >
       <TuiTerminalEnvironmentProvider value={{ platform: "linux" }}>
         <TuiStartupProvider value={{ skipInitialLoading: false }}>
-          <AnnouncementsProvider>{props.children}</AnnouncementsProvider>
+          <NotificationsProvider>{props.children}</NotificationsProvider>
         </TuiStartupProvider>
       </TuiTerminalEnvironmentProvider>
     </TuiPathsProvider>

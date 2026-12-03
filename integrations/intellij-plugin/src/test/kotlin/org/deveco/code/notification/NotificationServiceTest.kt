@@ -1,4 +1,4 @@
-package org.deveco.code.announcement
+package org.deveco.code.notification
 
 import com.intellij.openapi.util.Disposer
 import com.intellij.testFramework.LightPlatformTestCase
@@ -14,25 +14,25 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
-class AnnouncementServiceTest : LightPlatformTestCase() {
+class NotificationServiceTest : LightPlatformTestCase() {
     fun testLanguageChangeWaitsForTheScheduledRefresh() {
-        val directory = Files.createTempDirectory("announcement-language")
+        val directory = Files.createTempDirectory("notification-language")
         val marker = directory.resolve("product-agreement.json")
-        val store = AnnouncementStore(directory.resolve("cache"))
+        val store = NotificationStore(directory.resolve("cache"))
         val requests = LinkedBlockingQueue<String>()
         val language = AtomicReference("en")
         val releaseFirst = CountDownLatch(1)
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val executor = Executors.newCachedThreadPool()
         server.executor = executor
-        server.createContext("/announcement") { exchange ->
+        server.createContext("/notification") { exchange ->
             exchange.use {
                 val requested = exchange.requestHeaders.getFirst("lang")
                 requests.add(requested)
                 if (requested == "en") check(releaseFirst.await(15, TimeUnit.SECONDS))
                 val bytes = """{
                     "code":200,
-                    "body":[{"announcementId":"shared","title":"$requested title","content":"$requested","publishTime":1}]
+                    "body":[{"notificationId":"shared","title":"$requested title","content":"$requested","publishTime":1}]
                 }""".toByteArray()
                 runCatching {
                     exchange.sendResponseHeaders(200, bytes.size.toLong())
@@ -41,10 +41,10 @@ class AnnouncementServiceTest : LightPlatformTestCase() {
             }
         }
         server.start()
-        val http = AnnouncementHttp({ URI.create("http://127.0.0.1:${server.address.port}/announcement") }, { "test" })
+        val http = NotificationHttp({ URI.create("http://127.0.0.1:${server.address.port}/notification") }, { "test" })
         val service =
-            AnnouncementService(marker, store, http, currentLanguage = language::get, refreshInterval = 1000L) {
-                AnnouncementAgreement.ACCEPTED
+            NotificationService(marker, store, http, currentLanguage = language::get, refreshInterval = 1000L) {
+                NotificationAgreement.ACCEPTED
             }
         try {
             service.projectOpened(project)
@@ -70,23 +70,23 @@ class AnnouncementServiceTest : LightPlatformTestCase() {
     }
 
     fun testLocalConsentGatesQueriesAndDiscardsAnInFlightResponse() {
-        val directory = Files.createTempDirectory("announcement-service")
+        val directory = Files.createTempDirectory("notification-service")
         val marker = directory.resolve("product-agreement.json")
-        val store = AnnouncementStore(directory.resolve("cache"))
-        val checks = LinkedBlockingQueue<AnnouncementAgreement>()
-        val agreement = StudioAnnouncementAgreement(marker)
+        val store = NotificationStore(directory.resolve("cache"))
+        val checks = LinkedBlockingQueue<NotificationAgreement>()
+        val agreement = StudioNotificationAgreement(marker)
         val requests = LinkedBlockingQueue<Int>()
         val requestCount = AtomicInteger()
         val releaseFirst = CountDownLatch(1)
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/announcement") { exchange ->
+        server.createContext("/notification") { exchange ->
             exchange.use {
                 val request = requestCount.incrementAndGet()
                 requests.add(request)
                 if (request == 1) check(releaseFirst.await(15, TimeUnit.SECONDS))
                 val body = """{
                     "code":200,
-                    "body":[{"announcementId":"id-$request","title":"Announcement $request","content":"Test","publishTime":1}]
+                    "body":[{"notificationId":"id-$request","title":"Notification $request","content":"Test","publishTime":1}]
                 }"""
                 val bytes = body.toByteArray()
                 runCatching {
@@ -96,8 +96,8 @@ class AnnouncementServiceTest : LightPlatformTestCase() {
             }
         }
         server.start()
-        val http = AnnouncementHttp({ URI.create("http://127.0.0.1:${server.address.port}/announcement") }, { "test" })
-        val service = AnnouncementService(marker, store, http, currentLanguage = { "en" }) {
+        val http = NotificationHttp({ URI.create("http://127.0.0.1:${server.address.port}/notification") }, { "test" })
+        val service = NotificationService(marker, store, http, currentLanguage = { "en" }) {
             agreement.status().also { checks.add(it) }
         }
         try {
@@ -107,7 +107,7 @@ class AnnouncementServiceTest : LightPlatformTestCase() {
                 Files.move(temporary, marker, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             }
 
-            fun awaitCheck(expected: AnnouncementAgreement) {
+            fun awaitCheck(expected: NotificationAgreement) {
                 val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
                 while (true) {
                     val observed = checks.poll((deadline - System.nanoTime()).coerceAtLeast(0), TimeUnit.NANOSECONDS)
@@ -117,24 +117,24 @@ class AnnouncementServiceTest : LightPlatformTestCase() {
             }
 
             service.projectOpened(project)
-            awaitCheck(AnnouncementAgreement.NOT_SIGNED)
+            awaitCheck(NotificationAgreement.NOT_SIGNED)
             assertNull(requests.poll(200, TimeUnit.MILLISECONDS))
 
             markSigned()
-            awaitCheck(AnnouncementAgreement.ACCEPTED)
+            awaitCheck(NotificationAgreement.ACCEPTED)
             assertEquals(1, requests.poll(10, TimeUnit.SECONDS))
             markSigned("outdated")
-            awaitCheck(AnnouncementAgreement.NOT_SIGNED)
+            awaitCheck(NotificationAgreement.NOT_SIGNED)
             releaseFirst.countDown()
             assertNull(requests.poll(200, TimeUnit.MILLISECONDS))
             assertTrue(store.load().items.isEmpty())
 
             markSigned()
-            awaitCheck(AnnouncementAgreement.ACCEPTED)
+            awaitCheck(NotificationAgreement.ACCEPTED)
             assertEquals(2, requests.poll(10, TimeUnit.SECONDS))
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
             while (store.load().items.isEmpty() && System.nanoTime() < deadline) Thread.sleep(10)
-            assertEquals(listOf("Announcement 2"), store.load().forLanguage("en").items.map { it.title })
+            assertEquals(listOf("Notification 2"), store.load().forLanguage("en").items.map { it.title })
         } finally {
             releaseFirst.countDown()
             Disposer.dispose(service)

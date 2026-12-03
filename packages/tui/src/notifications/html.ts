@@ -33,19 +33,19 @@ const hidden = new Set(["script", "style", "noscript", "template", "head", "ifra
 const markdown = new Marked({ gfm: false })
 const markdownStyles = /<(?:h[1-6]|strong|em|pre|code|blockquote|[ou]l|a)(?=[\s>])/
 
-type AnnouncementText = { text: string; attributes?: number; fg?: RGBA; href?: string }
+type NotificationText = { text: string; attributes?: number; fg?: RGBA; href?: string }
 
-function announcementHref(href: string | undefined) {
+function notificationHref(href: string | undefined) {
   if (!href || !/^https?:\/\/[^/]/i.test(href) || /[\\\s\x00-\x1f\x7f-\x9f]/.test(href)) return
   const url = URL.parse(href)
   if (url && !url.username && !url.password) return url.href
 }
 
-export function announcementBody(content: string, codeColor: RGBA): AnnouncementText[] {
+export function notificationBody(content: string, codeColor: RGBA): NotificationText[] {
   const html = markdown.parse(content, { async: false })
   if (!markup.test(content) && !markdownStyles.test(html)) return [{ text: content }]
 
-  const chunks: AnnouncementText[] = []
+  const chunks: NotificationText[] = []
   const styles: { attributes: number; code: boolean; pre: boolean; href?: string }[] = [
     { attributes: TextAttributes.NONE, code: false, pre: false },
   ]
@@ -90,7 +90,7 @@ export function announcementBody(content: string, codeColor: RGBA): Announcement
         return
       }
       const parent = styles[styles.length - 1]
-      const href = tag === "a" ? announcementHref(attrs.href) : parent.href
+      const href = tag === "a" ? notificationHref(attrs.href) : parent.href
       styles.push({
         attributes:
           parent.attributes | (attributes.get(tag) ?? TextAttributes.NONE) | (href ? TextAttributes.UNDERLINE : 0),

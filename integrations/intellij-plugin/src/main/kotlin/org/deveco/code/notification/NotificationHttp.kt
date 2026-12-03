@@ -1,4 +1,4 @@
-package org.deveco.code.announcement
+package org.deveco.code.notification
 
 import org.deveco.code.acp.CliBinaryExtractor
 import java.net.URI
@@ -10,12 +10,12 @@ import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
-internal class AnnouncementHttp(private val endpoint: () -> URI, private val version: () -> String) {
+internal class NotificationHttp(private val endpoint: () -> URI, private val version: () -> String) {
     private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
 
     @Volatile private var pending: CompletableFuture<HttpResponse<String>>? = null
 
-    fun fetch(language: String): AnnouncementResponse {
+    fun fetch(language: String): NotificationResponse {
         val clientVersion = URLEncoder.encode(version(), Charsets.UTF_8)
         val uri = URI.create("${endpoint()}?clientName=deveco-code&clientVersion=$clientVersion")
         val request = HttpRequest.newBuilder(uri)
@@ -29,9 +29,9 @@ internal class AnnouncementHttp(private val endpoint: () -> URI, private val ver
         try {
             val response = future.get(10, TimeUnit.SECONDS)
             require(response.statusCode() in 200..299) {
-                "Announcement request failed with HTTP ${response.statusCode()}"
+                "Notification request failed with HTTP ${response.statusCode()}"
             }
-            return AnnouncementResponse.parse(response.body())
+            return NotificationResponse.parse(response.body())
         } finally {
             future.cancel(true)
             pending = null
@@ -44,7 +44,7 @@ internal class AnnouncementHttp(private val endpoint: () -> URI, private val ver
     }
 
     companion object {
-        fun endpoint(): URI = URI.create("https://cn.devecostudio.huawei.com/sse/codeGenie/announcement")
+        fun endpoint(): URI = URI.create("https://cn.devecostudio.huawei.com/sse/codeGenie/notification")
 
         fun installedVersion(): String {
             val process = ProcessBuilder(

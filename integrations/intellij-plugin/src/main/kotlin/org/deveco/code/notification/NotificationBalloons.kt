@@ -1,4 +1,4 @@
-package org.deveco.code.announcement
+package org.deveco.code.notification
 
 import com.intellij.icons.AllIcons
 import com.intellij.ide.BrowserUtil
@@ -26,10 +26,10 @@ import java.awt.Rectangle
 import javax.swing.SwingUtilities
 import javax.swing.event.HyperlinkEvent
 
-private val log = logger<AnnouncementBalloons>()
+private val log = logger<NotificationBalloons>()
 
-/** Owns this project's announcement entries in the IDE's native balloon layout. EDT only. */
-internal class AnnouncementBalloons(
+/** Owns this project's notification entries in the IDE's native balloon layout. EDT only. */
+internal class NotificationBalloons(
     val frame: IdeFrame,
     private val layout: BalloonLayoutImpl,
     private val dismiss: (String) -> Unit,
@@ -42,15 +42,15 @@ internal class AnnouncementBalloons(
         layout.addListener(layoutChanged)
     }
 
-    fun show(unread: Map<String, Announcement>) {
-        visible.keys.filterNot(unread::containsKey).forEach { announcementId -> visible.remove(announcementId)?.hide() }
+    fun show(unread: Map<String, Notification>) {
+        visible.keys.filterNot(unread::containsKey).forEach { notificationId -> visible.remove(notificationId)?.hide() }
         val limit = Registry.intValue("ide.notification.visible.count", 2).coerceAtLeast(1)
         val project = frame.project ?: return
         val height = SwingUtilities.getRootPane(frame.component)?.layeredPane?.height ?: return
         if (height <= 0) return
 
-        for ((announcementId, announcement) in unread) {
-            if (announcementId in visible) continue
+        for ((notificationId, notification) in unread) {
+            if (notificationId in visible) continue
             val count = layout.balloonCount
             if (count >= limit) break
             val data = BalloonLayoutData.createEmpty().apply {
@@ -60,23 +60,23 @@ internal class AnnouncementBalloons(
             val icon = project.getServiceIfCreated(ToolWindowManager::class.java)?.getToolWindow("DevEco Code")?.icon
                 ?: IconLoader.getIcon(
                     if (JBColor.isBright()) "/icons/icon-light.svg" else "/icons/icon-dark.svg",
-                    AnnouncementBalloons::class.java,
+                    NotificationBalloons::class.java,
                 )
-            val notification = NotificationGroupManager.getInstance().getNotificationGroup("DevEco Code Announcements")
+            val notification = NotificationGroupManager.getInstance().getNotificationGroup("DevEco Code Notifications")
                 .createNotification(
                     StringUtil.escapeXmlEntities(
-                        announcement.title.ifBlank { MyMessageBundle.message("announcement.balloon.title") },
+                        notification.title.ifBlank { MyMessageBundle.message("notification.balloon.title") },
                     ),
-                    announcement.balloonHtml,
+                    notification.balloonHtml,
                     NotificationType.INFORMATION,
                 )
                 .setIcon(icon)
                 .setListener { _, event ->
                     if (event.eventType != HyperlinkEvent.EventType.ACTIVATED) return@setListener
-                    val uri = announcementLink(event.description) ?: return@setListener
+                    val uri = notificationLink(event.description) ?: return@setListener
                     ApplicationManager.getApplication().executeOnPooledThread {
                         runCatching { BrowserUtil.browse(uri) }.onFailure {
-                            log.warn("Could not open announcement link", it)
+                            log.warn("Could not open notification link", it)
                         }
                     }
                 }
@@ -86,15 +86,15 @@ internal class AnnouncementBalloons(
             val otherCount = (count - visible.size).coerceAtLeast(0)
             val otherHeight = layout.topBalloonComponent?.height?.coerceAtLeast(JBUI.scale(80)) ?: JBUI.scale(80)
             val occupied = visible.values.sumOf { it.preferredSize.height } + otherCount * otherHeight
-            // Leave space for the layout's insets. An announcement without room stays unread in the queue.
+            // Leave space for the layout's insets. A notification without room stays unread in the queue.
             if (occupied + balloon.preferredSize.height > height - JBUI.scale(32)) {
                 Disposer.dispose(balloon)
                 break
             }
             balloon.setActionProvider(
                 CloseAction(balloon) {
-                    if (visible[announcementId] === balloon) {
-                        dismiss(announcementId)
+                    if (visible[notificationId] === balloon) {
+                        dismiss(notificationId)
                         balloon.hide(true)
                     }
                 },
@@ -102,10 +102,10 @@ internal class AnnouncementBalloons(
             balloon.addListener(object : JBPopupListener {
                 override fun onClosed(event: LightweightWindowEvent) {
                     // The IDE can also remove a balloon when the window shrinks or another notification arrives.
-                    visible.remove(announcementId, balloon)
+                    visible.remove(notificationId, balloon)
                 }
             })
-            visible[announcementId] = balloon
+            visible[notificationId] = balloon
             data.groupId = null
             layout.add(balloon, data)
         }
@@ -122,7 +122,7 @@ internal class AnnouncementBalloons(
         private val button = balloon.ActionButton(
             AllIcons.Ide.Notification.Close,
             AllIcons.Ide.Notification.CloseHover,
-            MyMessageBundle.message("announcement.balloon.close"),
+            MyMessageBundle.message("notification.balloon.close"),
         ) { close() }
         private val insets = balloon.shadowBorderInsets
 

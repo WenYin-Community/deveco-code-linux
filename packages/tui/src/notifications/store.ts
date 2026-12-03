@@ -1,29 +1,29 @@
 import path from "path"
 import { Flock } from "@opencode-ai/core/util/flock"
 import { readJson, writeJsonAtomic } from "../util/persistence"
-import { limitAnnouncementCache, mergeAnnouncements, type Announcement, type AnnouncementCache } from "./model"
+import { limitNotificationCache, mergeNotifications, type Notification, type NotificationCache } from "./model"
 
-export function announcementCachePath(state: string) {
-  return path.join(state, "announcements.json")
+export function notificationCachePath(state: string) {
+  return path.join(state, "notifications.json")
 }
 
 function lockKey(file: string) {
-  return `tui-announcements:${file}`
+  return `tui-notifications:${file}`
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
 }
 
-async function readCache(file: string): Promise<AnnouncementCache> {
+async function readCache(file: string): Promise<NotificationCache> {
   const entries = await readJson<unknown>(file).catch((error: unknown) => {
     if (error instanceof SyntaxError || asRecord(error).code === "ENOENT") return
     throw error
   })
   const cache = Object.fromEntries(
-    Object.entries(asRecord(entries)).flatMap(([announcementId, value]) => {
+    Object.entries(asRecord(entries)).flatMap(([notificationId, value]) => {
       const item = asRecord(value)
-      if (!announcementId.trim() || typeof item.read !== "boolean") return []
+      if (!notificationId.trim() || typeof item.read !== "boolean") return []
       if (typeof item.publishTime !== "number" || !Number.isSafeInteger(item.publishTime) || item.publishTime < 0)
         return []
       const translations = Object.entries(asRecord(item.translations)).flatMap(([language, value]) => {
@@ -34,36 +34,36 @@ async function readCache(file: string): Promise<AnnouncementCache> {
       if (!translations.length || translations.length !== Object.keys(asRecord(item.translations)).length) return []
       return [
         [
-          announcementId,
+          notificationId,
           { publishTime: item.publishTime, read: item.read, translations: Object.fromEntries(translations) },
         ] as const,
       ]
     }),
   )
-  const limited = limitAnnouncementCache(cache)
+  const limited = limitNotificationCache(cache)
   if (Object.keys(cache).length > 100) await writeJsonAtomic(file, limited)
   return limited
 }
 
-export async function loadAnnouncementCache(file: string) {
+export async function loadNotificationCache(file: string) {
   return Flock.withLock(lockKey(file), () => readCache(file))
 }
 
-export async function commitAnnouncementResponse(file: string, items: Announcement[], language: string) {
+export async function commitNotificationResponse(file: string, items: Notification[], language: string) {
   return Flock.withLock(lockKey(file), async () => {
-    const next = mergeAnnouncements(await readCache(file), items, language)
+    const next = mergeNotifications(await readCache(file), items, language)
     await writeJsonAtomic(file, next)
     return next
   })
 }
 
-export async function markAnnouncementRead(file: string, announcementId: string) {
+export async function markNotificationRead(file: string, notificationId: string) {
   return Flock.withLock(lockKey(file), async () => {
     const cache = await readCache(file)
-    const item = Object.hasOwn(cache, announcementId) ? cache[announcementId] : undefined
+    const item = Object.hasOwn(cache, notificationId) ? cache[notificationId] : undefined
     if (!item) return false
     if (!item.read) {
-      cache[announcementId] = { ...item, read: true }
+      cache[notificationId] = { ...item, read: true }
       await writeJsonAtomic(file, cache)
     }
     return true

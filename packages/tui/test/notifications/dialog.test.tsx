@@ -6,11 +6,11 @@ import { testRender, useRenderer } from "@opentui/solid"
 import { expect, jest, test } from "bun:test"
 import path from "node:path"
 import { onCleanup, onMount } from "solid-js"
-import { AnnouncementBrowser } from "../../src/announcements/browser"
-import { announcementCachePath, loadAnnouncementCache } from "../../src/announcements/store"
-import { DialogAnnouncements } from "../../src/component/dialog-announcements"
+import { NotificationBrowser } from "../../src/notifications/browser"
+import { notificationCachePath, loadNotificationCache } from "../../src/notifications/store"
+import { DialogNotifications } from "../../src/component/dialog-notifications"
 import { TuiConfigProvider } from "../../src/config"
-import { AnnouncementsProvider, useAnnouncements } from "../../src/context/announcements"
+import { NotificationsProvider, useNotifications } from "../../src/context/notifications"
 import { KVProvider } from "../../src/context/kv"
 import { ThemeProvider } from "../../src/context/theme"
 import { I18nProvider } from "../../src/i18n"
@@ -21,10 +21,10 @@ import { tmpdir } from "../fixture/fixture"
 import { TestTuiContexts } from "../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
 
-const first = { announcementId: "one", title: "First title", content: "first body", publishTime: 2 }
+const first = { notificationId: "one", title: "First title", content: "first body", publishTime: 2 }
 const markdownLink = "https://example.invalid/markdown"
 const second = {
-  announcementId: "two",
+  notificationId: "two",
   title: "Second title",
   content:
     "## Markdown heading\n\n**Formatted Markdown**\n\n" +
@@ -34,9 +34,9 @@ const second = {
 const updated = { ...first, content: "updated body" }
 const htmlLink = "https://example.invalid/html?channel=$preview"
 const third = {
-  announcementId: "three",
+  notificationId: "three",
   title: "Third title",
-  content: "<p><strong>Formatted announcement</strong></p>" + `<ol><li><a href="${htmlLink}">First step</a></li></ol>`,
+  content: "<p><strong>Formatted notification</strong></p>" + `<ol><li><a href="${htmlLink}">First step</a></li></ol>`,
   publishTime: 4,
 }
 
@@ -46,12 +46,12 @@ async function mount(root: string, width: number) {
   await Bun.write(path.join(state, "kv.json"), JSON.stringify({ language: "en" }))
   const config = createTuiResolvedConfig()
 
-  function OpenAnnouncements() {
+  function OpenNotifications() {
     const dialog = useDialog()
-    const announcements = useAnnouncements()
+    const notifications = useNotifications()
     onMount(() => {
-      announcements.setAgreement({ accepted: true, upload: { state: "local" } })
-      dialog.replace(() => <DialogAnnouncements replace={dialog.replace} />)
+      notifications.setAgreement({ accepted: true, upload: { state: "local" } })
+      dialog.replace(() => <DialogNotifications replace={dialog.replace} />)
     })
     return null
   }
@@ -69,11 +69,11 @@ async function mount(root: string, width: number) {
                 <I18nProvider>
                   <ThemeProvider mode="dark">
                     <ToastProvider>
-                      <AnnouncementsProvider>
+                      <NotificationsProvider>
                         <DialogProvider>
-                          <OpenAnnouncements />
+                          <OpenNotifications />
                         </DialogProvider>
-                      </AnnouncementsProvider>
+                      </NotificationsProvider>
                     </ToastProvider>
                   </ThemeProvider>
                 </I18nProvider>
@@ -89,9 +89,9 @@ async function mount(root: string, width: number) {
   return {
     ...app,
     read: async () =>
-      Object.entries(await loadAnnouncementCache(announcementCachePath(state)))
+      Object.entries(await loadNotificationCache(notificationCachePath(state)))
         .filter(([, item]) => item.read)
-        .map(([announcementId]) => announcementId),
+        .map(([notificationId]) => notificationId),
     async frameWith(text: string, ready = () => true) {
       const end = Date.now() + 2000
       do {
@@ -106,7 +106,7 @@ async function mount(root: string, width: number) {
 }
 
 test.each([70, 120])(
-  "opens a separate detail and marks only viewed announcements as read at %i columns",
+  "opens a separate detail and marks only viewed notifications as read at %i columns",
   async (width) => {
     await using tmp = await tmpdir()
     let items = [first, second]
@@ -140,7 +140,7 @@ test.each([70, 120])(
       return handle
     }) as typeof setTimeout)
     const app = await mount(tmp.path, width)
-    const open = jest.spyOn(AnnouncementBrowser, "open").mockResolvedValue(true)
+    const open = jest.spyOn(NotificationBrowser, "open").mockResolvedValue(true)
     const textPosition = (frame: string, text: string) => {
       const lines = frame.split("\n")
       const y = lines.findIndex((line) => line.includes(text))
@@ -168,7 +168,7 @@ test.each([70, 120])(
       expect(detail).not.toContain("Refresh")
       app.mockInput.pressArrow("left")
       expect(await app.frameWith("1 unread")).toContain("○ First title")
-      expect(await app.read()).toEqual([first.announcementId])
+      expect(await app.read()).toEqual([first.notificationId])
 
       await app.mockInput.pressKey("HOME")
       app.mockInput.pressEnter()
@@ -193,11 +193,11 @@ test.each([70, 120])(
       expect(back).toContain("○ First title")
       expect(back).toContain("● Second title")
       expect(back).toContain("● Third title")
-      expect(await app.read()).toEqual([first.announcementId])
+      expect(await app.read()).toEqual([first.notificationId])
       await app.mockInput.pressKey("HOME")
       app.mockInput.pressEnter()
       const formatted = await app.frameWith("1. First step")
-      expect(formatted).toContain("Formatted announcement")
+      expect(formatted).toContain("Formatted notification")
       expect(formatted).not.toContain("<strong>")
       const link = textPosition(formatted, "First step")
       const text = Renderable.renderablesByNumber.get(app.renderer.hitTest(link.x, link.y))
@@ -207,7 +207,7 @@ test.each([70, 120])(
           : undefined
       expect(style?.fg?.equals(RGBA.fromHex("#60a5fa"))).toBe(true)
       expect((style?.attributes ?? 0) & TextAttributes.UNDERLINE).toBe(TextAttributes.UNDERLINE)
-      await clickText(formatted, "Formatted announcement")
+      await clickText(formatted, "Formatted notification")
       expect(open).not.toHaveBeenCalled()
       await clickText(formatted, "First step")
       expect(open.mock.calls).toEqual([[htmlLink]])

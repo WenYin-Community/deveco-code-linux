@@ -1,10 +1,10 @@
 import { MouseButton, RGBA, TextAttributes, TextRenderable, type MouseEvent } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { createMemo, For, onMount, type JSX } from "solid-js"
-import { AnnouncementBrowser } from "../announcements/browser"
-import { announcementBody } from "../announcements/html"
-import type { Announcement } from "../announcements/model"
-import { useAnnouncements } from "../context/announcements"
+import { NotificationBrowser } from "../notifications/browser"
+import { notificationBody } from "../notifications/html"
+import type { Notification } from "../notifications/model"
+import { useNotifications } from "../context/notifications"
 import { useTheme } from "../context/theme"
 import { useI18n } from "../i18n"
 import { useBindings } from "../keymap"
@@ -12,9 +12,9 @@ import { useDialog } from "../ui/dialog"
 import { DialogSelect } from "../ui/dialog-select"
 import { useToast } from "../ui/toast"
 
-const announcementLinkBlue = { dark: RGBA.fromHex("#60a5fa"), light: RGBA.fromHex("#1d4ed8") }
+const notificationLinkBlue = { dark: RGBA.fromHex("#60a5fa"), light: RGBA.fromHex("#1d4ed8") }
 
-export function DialogAnnouncements(props: {
+export function DialogNotifications(props: {
   current?: string
   openSingleUnread?: boolean
   replace: (render: () => JSX.Element) => void
@@ -22,30 +22,30 @@ export function DialogAnnouncements(props: {
   const { t } = useI18n()
   const { theme } = useTheme()
   const dialog = useDialog()
-  const announcements = useAnnouncements()
-  if (props.openSingleUnread && announcements.unread() === 1) {
-    const item = announcements.items().find((item) => !item.read)
-    if (item) return <AnnouncementDetail item={item} replace={props.replace} />
+  const notifications = useNotifications()
+  if (props.openSingleUnread && notifications.unread() === 1) {
+    const item = notifications.items().find((item) => !item.read)
+    if (item) return <NotificationDetail item={item} replace={props.replace} />
   }
 
   onMount(() => dialog.setSize("medium"))
 
   const options = createMemo(() =>
-    announcements.items().map((item) => ({
+    notifications.items().map((item) => ({
       title: `${item.read ? "○" : "●"} ${item.title}`,
       description: new Date(item.publishTime).toLocaleString(),
-      value: item.announcementId,
+      value: item.notificationId,
     })),
   )
   const current = createMemo(() => {
     if (props.current !== undefined) return props.current
-    const unread = announcements.items().find((item) => !item.read)
-    return unread && unread.announcementId
+    const unread = notifications.items().find((item) => !item.read)
+    return unread && unread.notificationId
   })
 
   return (
     <DialogSelect
-      title={`${t("dialog.announcements_title")} (${t("dialog.announcements_unread", { count: announcements.unread() })})`}
+      title={`${t("dialog.notifications_title")} (${t("dialog.notifications_unread", { count: notifications.unread() })})`}
       options={options()}
       current={current()}
       preserveSelection
@@ -53,29 +53,29 @@ export function DialogAnnouncements(props: {
       renderFilter={false}
       emptyView={
         <box paddingLeft={4} paddingRight={4}>
-          <text fg={theme.textMuted}>{t("dialog.announcements_empty")}</text>
+          <text fg={theme.textMuted}>{t("dialog.notifications_empty")}</text>
         </box>
       }
       onSelect={(option) => {
-        const item = announcements.items().find((item) => item.announcementId === option.value)
+        const item = notifications.items().find((item) => item.notificationId === option.value)
         if (!item) return
-        props.replace(() => <AnnouncementDetail item={item} replace={props.replace} />)
+        props.replace(() => <NotificationDetail item={item} replace={props.replace} />)
       }}
       footerHints={[{ title: "Enter", label: t("dialog.action_select") }]}
     />
   )
 }
 
-function AnnouncementDetail(props: { item: Announcement; replace: (render: () => JSX.Element) => void }) {
+function NotificationDetail(props: { item: Notification; replace: (render: () => JSX.Element) => void }) {
   const { t } = useI18n()
   const { theme, mode } = useTheme()
   const dialog = useDialog()
   const toast = useToast()
-  const announcements = useAnnouncements()
+  const notifications = useNotifications()
   const dimensions = useTerminalDimensions()
-  const body = createMemo(() => announcementBody(props.item.content, theme.markdownCode))
-  const announcementId = props.item.announcementId
-  const back = () => props.replace(() => <DialogAnnouncements current={announcementId} replace={props.replace} />)
+  const body = createMemo(() => notificationBody(props.item.content, theme.markdownCode))
+  const notificationId = props.item.notificationId
+  const back = () => props.replace(() => <DialogNotifications current={notificationId} replace={props.replace} />)
   let pressedLink: string | undefined
 
   function linkAt(event: MouseEvent) {
@@ -99,18 +99,18 @@ function AnnouncementDetail(props: { item: Announcement; replace: (render: () =>
     const href = pressedLink
     pressedLink = undefined
     if (event.button !== MouseButton.LEFT || !href || href !== linkAt(event)) return
-    void AnnouncementBrowser.open(href)
+    void NotificationBrowser.open(href)
       .catch(() => false)
       .then((opened) => {
-        if (!opened) toast.show({ message: t("dialog.announcements_link_failed"), variant: "error" })
+        if (!opened) toast.show({ message: t("dialog.notifications_link_failed"), variant: "error" })
       })
   }
 
   onMount(() => {
     dialog.setSize("xlarge")
-    void announcements
-      .markRead(announcementId)
-      .catch(() => toast.show({ message: t("dialog.announcements_read_failed"), variant: "error" }))
+    void notifications
+      .markRead(notificationId)
+      .catch(() => toast.show({ message: t("dialog.notifications_read_failed"), variant: "error" }))
   })
 
   useBindings(() => ({
@@ -156,7 +156,7 @@ function AnnouncementDetail(props: { item: Announcement; replace: (render: () =>
             {(chunk) => {
               const attributes = chunk.attributes ?? TextAttributes.NONE
               const style = () => ({
-                fg: chunk.href ? announcementLinkBlue[mode()] : chunk.fg,
+                fg: chunk.href ? notificationLinkBlue[mode()] : chunk.fg,
                 bold: (attributes & TextAttributes.BOLD) !== 0,
                 italic: (attributes & TextAttributes.ITALIC) !== 0,
                 underline: (attributes & TextAttributes.UNDERLINE) !== 0,

@@ -2,7 +2,7 @@ import { useI18n } from "@opencode-ai/tui/i18n"
 import { createEffect, createMemo, createRenderEffect, createResource, createSignal, onCleanup, Show, type ParentProps } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useSync, providerRevision } from "@opencode-ai/tui/context/sync"
-import { useAnnouncements } from "@opencode-ai/tui/context/announcements"
+import { useNotifications } from "@opencode-ai/tui/context/notifications"
 import { useSDK } from "@opencode-ai/tui/context/sdk"
 import { useTheme } from "@opencode-ai/tui/context/theme"
 import { useBindings } from "@opencode-ai/tui/keymap"
@@ -27,7 +27,7 @@ export function AgreementPanel(props: {
 }) {
   const { t, lng } = useI18n()
   const sdk = useSDK()
-  const announcements = useAnnouncements()
+  const notifications = useNotifications()
   const { theme } = useTheme()
   const [state, setState] = createStore({ checked: false, busy: false, error: "" })
   const [agreement, { refetch }] = createResource(async () => {
@@ -92,7 +92,7 @@ export function AgreementPanel(props: {
       setState("checked", false)
       return
     }
-    announcements.setAgreement(agreement.error ? undefined : agreement())
+    notifications.setAgreement(agreement.error ? undefined : agreement())
     props.onComplete?.()
   }
 
@@ -289,7 +289,7 @@ export function AgreementReviewDialog(props: { onComplete: () => void }) {
   const { t } = useI18n()
   const { theme } = useTheme()
   const sdk = useSDK()
-  const announcements = useAnnouncements()
+  const notifications = useNotifications()
   const [state, setState] = createStore({ checked: false, busy: false, error: "" })
   const [agreement, { refetch }] = createResource(async () => {
     const result = await sdk.client.global.productAgreement({ throwOnError: true })
@@ -308,7 +308,7 @@ export function AgreementReviewDialog(props: { onComplete: () => void }) {
         { version: current.version, accepted: true, serviceRevision: current.upload.revision },
         { throwOnError: true },
       )
-      announcements.setAgreement(result.data)
+      notifications.setAgreement(result.data)
       props.onComplete()
     } catch (error) {
       setState("error", error instanceof Error ? error.message : t("account.update_failed"))
@@ -403,7 +403,7 @@ export function ProductAgreementGate(props: ParentProps<{ home: boolean; onConse
   const { t } = useI18n()
   const { theme } = useTheme()
   const sdk = useSDK()
-  const announcements = useAnnouncements()
+  const notifications = useNotifications()
   const dialog = useDialog()
   const [agreement, { refetch }] = createResource(
     () => (props.home ? undefined : providerRevision(sync.data)),
@@ -415,7 +415,7 @@ export function ProductAgreementGate(props: ParentProps<{ home: boolean; onConse
   )
   createRenderEffect(() => {
     if (props.home) return
-    if (!agreement.loading) announcements.setAgreement(agreement.error ? undefined : agreement())
+    if (!agreement.loading) notifications.setAgreement(agreement.error ? undefined : agreement())
     if (agreement.loading || !agreementAllowed(agreement)) onCleanup(dialog.blockAutomatic())
   })
   createEffect(() => {

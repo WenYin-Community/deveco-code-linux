@@ -1,42 +1,42 @@
-import { fetchAnnouncements } from "./client"
-import { announcementsForLanguage, type Announcement, type AnnouncementCache } from "./model"
-import { announcementCachePath, commitAnnouncementResponse, loadAnnouncementCache, markAnnouncementRead } from "./store"
+import { fetchNotifications } from "./client"
+import { notificationsForLanguage, type Notification, type NotificationCache } from "./model"
+import { notificationCachePath, commitNotificationResponse, loadNotificationCache, markNotificationRead } from "./store"
 
-export interface AnnouncementState {
-  items: Announcement[]
+export interface NotificationState {
+  items: Notification[]
   promptVersion: number
 }
 
 const backoff = [30_000, 60_000, 120_000, 300_000]
 
-export function createAnnouncementService(input: {
+export function createNotificationService(input: {
   stateDir: string
   language: string
-  onChange: (state: AnnouncementState) => void
-  fetcher?: (signal: AbortSignal, language: string) => Promise<Announcement[]>
+  onChange: (state: NotificationState) => void
+  fetcher?: (signal: AbortSignal, language: string) => Promise<Notification[]>
 }) {
-  const cacheFile = announcementCachePath(input.stateDir)
-  const fetcher = input.fetcher ?? fetchAnnouncements
+  const cacheFile = notificationCachePath(input.stateDir)
+  const fetcher = input.fetcher ?? fetchNotifications
   let language = input.language
-  let cache: AnnouncementCache = {}
+  let cache: NotificationCache = {}
   const prompted = new Set<string>()
-  let state: AnnouncementState = { items: [], promptVersion: 0 }
+  let state: NotificationState = { items: [], promptVersion: 0 }
   let inflight: Promise<void> | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let controller: AbortController | undefined
   let failures = 0
   let disposed = false
 
-  function publish(next: AnnouncementState) {
+  function publish(next: NotificationState) {
     if (disposed) return
     state = next
     input.onChange(next)
   }
 
-  function promptUnread(items: Announcement[]) {
+  function promptUnread(items: Notification[]) {
     const fresh = items.filter((item) => {
-      if (item.read || prompted.has(item.announcementId)) return false
-      prompted.add(item.announcementId)
+      if (item.read || prompted.has(item.notificationId)) return false
+      prompted.add(item.notificationId)
       return true
     })
     if (fresh.length === 0) return
@@ -60,11 +60,11 @@ export function createAnnouncementService(input: {
   }
 
   async function start() {
-    const loaded = await loadAnnouncementCache(cacheFile)
+    const loaded = await loadNotificationCache(cacheFile)
     if (disposed) return
     cache = loaded
     publish({
-      items: announcementsForLanguage(cache, language),
+      items: notificationsForLanguage(cache, language),
       promptVersion: 0,
     })
     promptUnread(state.items)
@@ -82,20 +82,20 @@ export function createAnnouncementService(input: {
         if (disposed) return
         const items = await fetcher(active.signal, requestedLanguage)
         if (disposed) return
-        const persisted = await commitAnnouncementResponse(cacheFile, items, requestedLanguage)
+        const persisted = await commitNotificationResponse(cacheFile, items, requestedLanguage)
         if (disposed) return
         failures = 0
         // A read can reach the UI while a refresh is resuming after releasing the file lock.
         cache = Object.fromEntries(
-          Object.entries(persisted).map(([announcementId, item]) => [
-            announcementId,
-            cache[announcementId]?.read ? { ...item, read: true } : item,
+          Object.entries(persisted).map(([notificationId, item]) => [
+            notificationId,
+            cache[notificationId]?.read ? { ...item, read: true } : item,
           ]),
         )
-        prompted.forEach((announcementId) => {
-          if (!Object.hasOwn(cache, announcementId)) prompted.delete(announcementId)
+        prompted.forEach((notificationId) => {
+          if (!Object.hasOwn(cache, notificationId)) prompted.delete(notificationId)
         })
-        const merged = announcementsForLanguage(cache, language)
+        const merged = notificationsForLanguage(cache, language)
         publish({
           ...state,
           items: merged,
@@ -114,13 +114,13 @@ export function createAnnouncementService(input: {
     return inflight
   }
 
-  async function markRead(announcementId: string) {
-    if (disposed || cache[announcementId]?.read) return
-    if (!(await markAnnouncementRead(cacheFile, announcementId)) || disposed) return
-    if (Object.hasOwn(cache, announcementId)) cache[announcementId] = { ...cache[announcementId]!, read: true }
+  async function markRead(notificationId: string) {
+    if (disposed || cache[notificationId]?.read) return
+    if (!(await markNotificationRead(cacheFile, notificationId)) || disposed) return
+    if (Object.hasOwn(cache, notificationId)) cache[notificationId] = { ...cache[notificationId]!, read: true }
     publish({
       ...state,
-      items: announcementsForLanguage(cache, language),
+      items: notificationsForLanguage(cache, language),
     })
   }
 
@@ -138,7 +138,7 @@ export function createAnnouncementService(input: {
   function setLanguage(next: string) {
     if (disposed || language === next) return
     language = next
-    publish({ items: announcementsForLanguage(cache, language), promptVersion: 0 })
+    publish({ items: notificationsForLanguage(cache, language), promptVersion: 0 })
   }
 
   return {

@@ -3,13 +3,13 @@ import { mkdtemp } from "fs/promises"
 import os from "os"
 import path from "path"
 import { Flock } from "@opencode-ai/core/util/flock"
-import { announcementsForLanguage, type Announcement } from "../../src/announcements/model"
-import { createAnnouncementService } from "../../src/announcements/service"
-import { announcementCachePath, loadAnnouncementCache } from "../../src/announcements/store"
+import { notificationsForLanguage, type Notification } from "../../src/notifications/model"
+import { createNotificationService } from "../../src/notifications/service"
+import { notificationCachePath, loadNotificationCache } from "../../src/notifications/store"
 
 let scenario = "single"
 let requests = 0
-const firstAnnouncement = { announcementId: "one", title: "one", content: "first", publishTime: 1, read: false }
+const firstNotification = { notificationId: "one", title: "one", content: "first", publishTime: 1, read: false }
 
 beforeEach(() => {
   scenario = "single"
@@ -19,19 +19,19 @@ beforeEach(() => {
 async function setup() {
   const dir = await mkdtemp(path.join(os.tmpdir(), "ann-service-"))
   Flock.setGlobal({ state: dir })
-  const cacheFile = announcementCachePath(dir)
+  const cacheFile = notificationCachePath(dir)
   const changes: number[] = []
-  const service = createAnnouncementService({
+  const service = createNotificationService({
     stateDir: dir,
     language: "en",
     onChange: (state) => changes.push(state.promptVersion),
     fetcher: async () => {
       requests++
-      if (scenario === "failure") throw new Error("Announcement request failed")
-      if (scenario === "update") return [{ ...firstAnnouncement, content: "new body" }]
+      if (scenario === "failure") throw new Error("Notification request failed")
+      if (scenario === "update") return [{ ...firstNotification, content: "new body" }]
       if (scenario === "batch")
-        return [{ ...firstAnnouncement, announcementId: "two", content: "second", publishTime: 2 }]
-      return [firstAnnouncement]
+        return [{ ...firstNotification, notificationId: "two", content: "second", publishTime: 2 }]
+      return [firstNotification]
     },
   })
   await service.start()
@@ -48,7 +48,7 @@ function deferred<T>() {
 
 function controllableFetcher() {
   const started = deferred<void>()
-  const result = deferred<Announcement[]>()
+  const result = deferred<Notification[]>()
   return {
     started: started.promise,
     resolve: result.resolve,
@@ -59,7 +59,7 @@ function controllableFetcher() {
   }
 }
 
-describe("announcement service", () => {
+describe("notification service", () => {
   test("language changes preserve the scheduled query and use the new language on its next run", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "ann-language-timer-"))
     Flock.setGlobal({ state: dir })
@@ -82,7 +82,7 @@ describe("announcement service", () => {
         })
       return handle
     }) as unknown as typeof setTimeout)
-    const service = createAnnouncementService({
+    const service = createNotificationService({
       stateDir: dir,
       language: "en",
       onChange: (state) => {
@@ -90,13 +90,13 @@ describe("announcement service", () => {
       },
       fetcher: async (_signal, language) => {
         languages.push(language)
-        return [{ ...firstAnnouncement, content: language === "zh" ? "中文" : "first" }]
+        return [{ ...firstNotification, content: language === "zh" ? "中文" : "first" }]
       },
     })
     try {
       await service.start()
       await service.refresh()
-      await service.markRead(firstAnnouncement.announcementId)
+      await service.markRead(firstNotification.notificationId)
       expect(scheduled).toHaveLength(1)
       service.setLanguage("zh")
       expect(languages).toEqual(["en"])
@@ -105,9 +105,9 @@ describe("announcement service", () => {
       scheduled[0]!()
       await translated.promise
       expect(languages).toEqual(["en", "zh"])
-      expect(service.state.items).toEqual([{ ...firstAnnouncement, content: "中文", read: true }])
+      expect(service.state.items).toEqual([{ ...firstNotification, content: "中文", read: true }])
       expect(service.state.promptVersion).toBe(0)
-      expect(await loadAnnouncementCache(announcementCachePath(dir))).toEqual({
+      expect(await loadNotificationCache(notificationCachePath(dir))).toEqual({
         one: {
           publishTime: 1,
           read: true,
@@ -124,7 +124,7 @@ describe("announcement service", () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "ann-language-flight-"))
     Flock.setGlobal({ state: dir })
     const pending = controllableFetcher()
-    const service = createAnnouncementService({
+    const service = createNotificationService({
       stateDir: dir,
       language: "en",
       onChange: () => {},
@@ -135,21 +135,21 @@ describe("announcement service", () => {
       const refresh = service.refresh()
       await pending.started
       service.setLanguage("zh")
-      pending.resolve([firstAnnouncement])
+      pending.resolve([firstNotification])
       await refresh
       expect(service.state.items).toEqual([])
-      expect(await loadAnnouncementCache(announcementCachePath(dir))).toEqual({
+      expect(await loadNotificationCache(notificationCachePath(dir))).toEqual({
         one: { publishTime: 1, read: false, translations: { en: { title: "one", content: "first" } } },
       })
     } finally {
       service.stop()
     }
   })
-  test("updates content without prompting for a read announcementId and prompts for a new announcementId", async () => {
+  test("updates content without prompting for a read notificationId and prompts for a new notificationId", async () => {
     const { service, cacheFile } = await setup()
     await service.refresh()
     const original = service.state.items[0]!
-    await service.markRead(original.announcementId)
+    await service.markRead(original.notificationId)
     service.ackPrompt(service.state.promptVersion)
 
     scenario = "update"
@@ -163,8 +163,8 @@ describe("announcement service", () => {
     expect(service.state.items[1]).toEqual({ ...original, content: "new body", read: true })
     expect(service.state.items[0]?.read).toBe(false)
     expect(service.state.promptVersion).toBeGreaterThan(0)
-    const saved = await loadAnnouncementCache(cacheFile)
-    expect(announcementsForLanguage(saved, "en")).toEqual(service.state.items)
+    const saved = await loadNotificationCache(cacheFile)
+    expect(notificationsForLanguage(saved, "en")).toEqual(service.state.items)
     service.stop()
   })
 
@@ -178,17 +178,17 @@ describe("announcement service", () => {
   test("keeps the last successful cache when the request fails", async () => {
     const { service, cacheFile, changes } = await setup()
     await service.refresh()
-    const cached = await loadAnnouncementCache(cacheFile)
+    const cached = await loadNotificationCache(cacheFile)
     const previousChanges = changes.length
     scenario = "failure"
     await service.refresh()
     expect(changes).toHaveLength(previousChanges)
-    expect(service.state.items).toEqual(announcementsForLanguage(cached, "en"))
-    expect(await loadAnnouncementCache(cacheFile)).toEqual(cached)
+    expect(service.state.items).toEqual(notificationsForLanguage(cached, "en"))
+    expect(await loadNotificationCache(cacheFile)).toEqual(cached)
     service.stop()
   })
 
-  test("does not prompt again for an announcement already shown in this session", async () => {
+  test("does not prompt again for a notification already shown in this session", async () => {
     const { service } = await setup()
     await service.refresh()
     const first = service.state.promptVersion
@@ -202,9 +202,9 @@ describe("announcement service", () => {
   test("does not persist a response that resolves after stop", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "ann-service-"))
     Flock.setGlobal({ state: dir })
-    const cacheFile = announcementCachePath(dir)
+    const cacheFile = notificationCachePath(dir)
     const fetch = controllableFetcher()
-    const service = createAnnouncementService({
+    const service = createNotificationService({
       stateDir: dir,
       language: "en",
       onChange: () => {},
@@ -214,8 +214,8 @@ describe("announcement service", () => {
     const refresh = service.refresh()
     await fetch.started
     service.stop()
-    fetch.resolve([firstAnnouncement])
+    fetch.resolve([firstNotification])
     await refresh
-    expect(await loadAnnouncementCache(cacheFile)).toEqual({})
+    expect(await loadNotificationCache(cacheFile)).toEqual({})
   })
 })

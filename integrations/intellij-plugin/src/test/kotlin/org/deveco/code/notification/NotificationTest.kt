@@ -1,4 +1,4 @@
-package org.deveco.code.announcement
+package org.deveco.code.notification
 
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
@@ -19,39 +19,39 @@ import javax.swing.text.html.HTML
 import javax.swing.text.html.HTMLDocument
 import javax.swing.text.html.HTMLEditorKit
 
-class AnnouncementTest {
-    private val first = Announcement("one", "新功能上线", "欢迎体验", 1763059200000)
-    private fun cachedItem(item: Announcement) = CachedAnnouncement(
+class NotificationTest {
+    private val first = Notification("one", "新功能上线", "欢迎体验", 1763059200000)
+    private fun cachedItem(item: Notification) = CachedNotification(
         item.publishTime,
         item.read,
-        mapOf("en" to AnnouncementTranslation(item.title, item.content)),
+        mapOf("en" to NotificationTranslation(item.title, item.content)),
     )
-    private fun payload(item: Announcement) = JsonObject().apply {
-        addProperty("announcementId", item.announcementId)
+    private fun payload(item: Notification) = JsonObject().apply {
+        addProperty("notificationId", item.notificationId)
         addProperty("title", item.title)
         addProperty("content", item.content)
         addProperty("publishTime", item.publishTime)
     }.toString()
-    private fun response(body: String) = AnnouncementResponse.parse("""{"code":200,"body":$body}""")
+    private fun response(body: String) = NotificationResponse.parse("""{"code":200,"body":$body}""")
 
-    @Test fun `concurrent language queries persist one announcementId without redundant fields`() {
-        val directory = Files.createTempDirectory("announcement-languages")
-        val store = AnnouncementStore(directory)
+    @Test fun `concurrent language queries persist one notificationId without redundant fields`() {
+        val directory = Files.createTempDirectory("notification-languages")
+        val store = NotificationStore(directory)
         assertTrue(store.load().items.isEmpty())
-        store.save(AnnouncementResponse(listOf(first)), "zh")
+        store.save(NotificationResponse(listOf(first)), "zh")
         val english = first.copy(title = "English title", content = "English body")
         val pool = Executors.newFixedThreadPool(3)
         try {
             listOf(
-                pool.submit { store.save(AnnouncementResponse(listOf(english)), "en") },
-                pool.submit { store.save(AnnouncementResponse(listOf(first)), "zh") },
-                pool.submit { store.markRead(first.announcementId) },
+                pool.submit { store.save(NotificationResponse(listOf(english)), "en") },
+                pool.submit { store.save(NotificationResponse(listOf(first)), "zh") },
+                pool.submit { store.markRead(first.notificationId) },
             ).forEach { it.get() }
-            val saved = JsonParser.parseString(Files.readString(directory.resolve("announcements.json"))).asJsonObject
-            assertEquals(setOf(first.announcementId), saved.keySet())
+            val saved = JsonParser.parseString(Files.readString(directory.resolve("notifications.json"))).asJsonObject
+            assertEquals(setOf(first.notificationId), saved.keySet())
             assertEquals(
                 setOf("publishTime", "read", "translations"),
-                saved.getAsJsonObject(first.announcementId).keySet(),
+                saved.getAsJsonObject(first.notificationId).keySet(),
             )
             val cached = store.load()
             assertEquals(listOf(english.copy(read = true)), cached.forLanguage("en").items)
@@ -64,72 +64,72 @@ class AnnouncementTest {
         }
     }
 
-    @Test fun `different announcement IDs with identical titles and timestamps remain separate`() {
-        val second = first.copy(announcementId = "two")
+    @Test fun `different notification IDs with identical titles and timestamps remain separate`() {
+        val second = first.copy(notificationId = "two")
         val repeated = first.copy(content = "Last response wins")
         val merged = response("[${payload(first)},${payload(second)},${payload(repeated)}]").merge(emptyMap(), "en")
         assertEquals(
-            mapOf(first.announcementId to cachedItem(repeated), second.announcementId to cachedItem(second)),
+            mapOf(first.notificationId to cachedItem(repeated), second.notificationId to cachedItem(second)),
             merged,
         )
         assertEquals(merged, response("[]").merge(merged, "en"))
     }
 
-    @Test fun `announcementId is required without a title and time fallback`() {
-        for (announcementId in listOf("null", "1", "true", "\"\"", "\"  \"")) {
+    @Test fun `notificationId is required without a title and time fallback`() {
+        for (notificationId in listOf("null", "1", "true", "\"\"", "\"  \"")) {
             val obj = JsonParser.parseString(payload(first)).asJsonObject
-            obj.add("announcementId", JsonParser.parseString(announcementId))
+            obj.add("notificationId", JsonParser.parseString(notificationId))
             assertThrows(Exception::class.java) { response("[$obj]") }
         }
         val missing = JsonParser.parseString(payload(first)).asJsonObject.apply {
-            remove("announcementId")
+            remove("notificationId")
         }
         assertThrows(Exception::class.java) { response("[${payload(first)},$missing]") }
     }
 
-    @Test fun `cache retains the newest 100 complete announcement IDs regardless of language or read state`() {
-        val directory = Files.createTempDirectory("announcement-limit")
-        val store = AnnouncementStore(directory)
-        val items = (0..99).map { first.copy(announcementId = "id-$it", publishTime = it.toLong(), read = it == 99) }
-        store.save(AnnouncementResponse(items.reversed()), "en")
-        store.save(AnnouncementResponse(items.map { it.copy(title = "中文标题") }), "zh")
-        val newest = first.copy(announcementId = "newest", publishTime = 100)
-        store.save(AnnouncementResponse(listOf(newest)), "en")
+    @Test fun `cache retains the newest 100 complete notification IDs regardless of language or read state`() {
+        val directory = Files.createTempDirectory("notification-limit")
+        val store = NotificationStore(directory)
+        val items = (0..99).map { first.copy(notificationId = "id-$it", publishTime = it.toLong(), read = it == 99) }
+        store.save(NotificationResponse(items.reversed()), "en")
+        store.save(NotificationResponse(items.map { it.copy(title = "中文标题") }), "zh")
+        val newest = first.copy(notificationId = "newest", publishTime = 100)
+        store.save(NotificationResponse(listOf(newest)), "en")
         val saved = store.load()
         assertEquals(100, saved.items.size)
         assertFalse(saved.items.containsKey("id-0"))
         assertTrue(saved.items.getValue("id-99").read)
         assertEquals(setOf("en", "zh"), saved.items.getValue("id-1").translations.keys)
-        val json = JsonParser.parseString(Files.readString(directory.resolve("announcements.json"))).asJsonObject
+        val json = JsonParser.parseString(Files.readString(directory.resolve("notifications.json"))).asJsonObject
         assertEquals(100, json.size())
         assertFalse(json.has("id-0"))
-        assertEquals(saved, store.save(AnnouncementResponse(listOf(items.first())), "en"))
+        assertEquals(saved, store.save(NotificationResponse(listOf(items.first())), "en"))
         assertEquals(saved, store.markRead("id-0"))
     }
 
-    @Test fun `empty queries preserve cached announcements and unknown read announcement IDs create no records`() {
-        val store = AnnouncementStore(Files.createTempDirectory("announcement-empty"))
-        val second = first.copy(announcementId = "two", publishTime = first.publishTime + 1)
-        store.save(AnnouncementResponse(listOf(first, second)), "en")
+    @Test fun `empty queries preserve cached notifications and unknown read notification IDs create no records`() {
+        val store = NotificationStore(Files.createTempDirectory("notification-empty"))
+        val second = first.copy(notificationId = "two", publishTime = first.publishTime + 1)
+        store.save(NotificationResponse(listOf(first, second)), "en")
         store.save(response("[]"), "en")
-        store.markRead(first.announcementId)
+        store.markRead(first.notificationId)
         val loaded = store.load()
         assertEquals(listOf(second, first.copy(read = true)), loaded.forLanguage("en").items)
-        assertEquals(setOf(second.announcementId), loaded.forLanguage("en").unread.keys)
+        assertEquals(setOf(second.notificationId), loaded.forLanguage("en").unread.keys)
         assertEquals(loaded, store.markRead("missing"))
     }
 
     @Test fun `HTTP sends an unauthenticated GET with the installed client version`() {
         assertEquals(
-            URI.create("https://cn.devecostudio.huawei.com/sse/codeGenie/announcement"),
-            AnnouncementHttp.endpoint(),
+            URI.create("https://cn.devecostudio.huawei.com/sse/codeGenie/notification"),
+            NotificationHttp.endpoint(),
         )
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         var query = emptyList<String>()
         var method: String? = null
         var authorization: String? = null
         var language: String? = null
-        server.createContext("/sse/codeGenie/announcement") { exchange ->
+        server.createContext("/sse/codeGenie/notification") { exchange ->
             query = exchange.requestURI.rawQuery.orEmpty().split('&').map { URLDecoder.decode(it, Charsets.UTF_8) }
             method = exchange.requestMethod
             authorization = exchange.requestHeaders.getFirst("Authorization")
@@ -139,8 +139,8 @@ class AnnouncementTest {
             exchange.responseBody.use { it.write(bytes) }
         }
         server.start()
-        val http = AnnouncementHttp(
-            { URI.create("http://127.0.0.1:${server.address.port}/sse/codeGenie/announcement") },
+        val http = NotificationHttp(
+            { URI.create("http://127.0.0.1:${server.address.port}/sse/codeGenie/notification") },
             { "1.2.3+test" },
         )
         try {
@@ -156,10 +156,10 @@ class AnnouncementTest {
     }
 
     @Test fun `failed HTTP and invalid responses are rejected before a cache write`() {
-        val directory = Files.createTempDirectory("announcement-test")
-        val store = AnnouncementStore(directory)
-        store.save(AnnouncementResponse(listOf(first)), "en")
-        store.markRead(first.announcementId)
+        val directory = Files.createTempDirectory("notification-test")
+        val store = NotificationStore(directory)
+        store.save(NotificationResponse(listOf(first)), "en")
+        store.markRead(first.notificationId)
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         var status = 200
         var response = "{"
@@ -169,14 +169,14 @@ class AnnouncementTest {
             exchange.responseBody.use { it.write(bytes) }
         }
         server.start()
-        val http = AnnouncementHttp({ URI.create("http://127.0.0.1:${server.address.port}/") }, { "1.2.3" })
+        val http = NotificationHttp({ URI.create("http://127.0.0.1:${server.address.port}/") }, { "1.2.3" })
         try {
             listOf(200 to "{", 500 to "{}", 200 to """{"code":500,"body":[]}""", 200 to """{"code":200}""").forEach {
                 status = it.first
                 response = it.second
                 assertThrows(Exception::class.java) { store.save(http.fetch("en"), "en") }
                 assertEquals(
-                    mapOf(first.announcementId to cachedItem(first.copy(read = true))),
+                    mapOf(first.notificationId to cachedItem(first.copy(read = true))),
                     store.load().items,
                 )
                 assertTrue(store.load().forLanguage("en").unread.isEmpty())
@@ -190,7 +190,7 @@ class AnnouncementTest {
     @Test
     fun `balloon renders HTML that uses only wrapper tags`() {
         for (tag in listOf("div", "span", "font")) {
-            val html = announcementBalloonHtml("""<$tag style="color:red">Update &amp; news</$tag>""")
+            val html = notificationBalloonHtml("""<$tag style="color:red">Update &amp; news</$tag>""")
             val editor = HTMLEditorKit()
             val document = editor.createDefaultDocument() as HTMLDocument
             editor.read(StringReader(html), document, 0)
@@ -201,7 +201,7 @@ class AnnouncementTest {
 
     @Test
     fun `balloon keeps HTML table rows and cells distinct`() {
-        val html = announcementBalloonHtml(
+        val html = notificationBalloonHtml(
             """<table style="width:900px"><thead><tr><th>Title</th><th>Status</th></tr></thead>""" +
                 "<tbody><tr><td>Release</td><td>Ready</td></tr></tbody></table>",
         )
@@ -214,7 +214,7 @@ class AnnouncementTest {
     @Test
     fun `balloon markup keeps emphasis code lists and quotes`() {
         val html = first.copy(
-            content = "<p><strong>公告</strong> <em>本地验证</em></p>" +
+            content = "<p><strong>通知</strong> <em>本地验证</em></p>" +
                 "<ol><li><code>GUI</code></li><li>检查换行</li></ol><blockquote>引用</blockquote>",
         ).balloonHtml
         assertTrue(html.contains("<ol><li><code>GUI</code></li><li>检查换行</li></ol>"))

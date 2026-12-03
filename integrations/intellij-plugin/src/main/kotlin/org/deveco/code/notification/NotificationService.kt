@@ -1,4 +1,4 @@
-package org.deveco.code.announcement
+package org.deveco.code.notification
 
 import com.intellij.DynamicBundle
 import com.intellij.openapi.Disposable
@@ -28,34 +28,34 @@ import java.util.concurrent.TimeUnit
 import javax.swing.SwingUtilities
 import kotlin.random.Random
 
-class AnnouncementStartup : ProjectActivity {
+class NotificationStartup : ProjectActivity {
     override suspend fun execute(project: Project) {
-        AnnouncementService.instance().projectOpened(project)
+        NotificationService.instance().projectOpened(project)
     }
 }
 
-class AnnouncementService internal constructor(
+class NotificationService internal constructor(
     private val agreementFile: Path,
-    private val store: AnnouncementStore,
-    private val http: AnnouncementHttp,
+    private val store: NotificationStore,
+    private val http: NotificationHttp,
     private val currentLanguage: () -> String = { DynamicBundle.getLocale().language },
     private val refreshInterval: Long = TimeUnit.MINUTES.toMillis(30),
-    private val agreementStatus: () -> AnnouncementAgreement = StudioAnnouncementAgreement(agreementFile)::status,
+    private val agreementStatus: () -> NotificationAgreement = StudioNotificationAgreement(agreementFile)::status,
 ) : Disposable {
     constructor() : this(
         devecoStorageRoot.resolve("state/product-agreement.json"),
-        AnnouncementStore(PluginStateFiles.globalPath("announcements")),
-        AnnouncementHttp(AnnouncementHttp::endpoint, lazy(AnnouncementHttp::installedVersion)::value),
+        NotificationStore(PluginStateFiles.globalPath("notifications")),
+        NotificationHttp(NotificationHttp::endpoint, lazy(NotificationHttp::installedVersion)::value),
     )
 
     private val worker = ScheduledThreadPoolExecutor(1, { task ->
-        Thread(task, "DevEco announcements").apply { isDaemon = true }
+        Thread(task, "DevEco notifications").apply { isDaemon = true }
     }).apply {
         setExecuteExistingDelayedTasksAfterShutdownPolicy(false)
         removeOnCancelPolicy = true
     }
     private val network = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "DevEco announcement HTTP").apply { isDaemon = true }
+        Thread(task, "DevEco notification HTTP").apply { isDaemon = true }
     }
     private var watcher: WatchService? = null
     private var started = false
@@ -64,17 +64,17 @@ class AnnouncementService internal constructor(
     private var scheduled: ScheduledFuture<*>? = null
     private var failures = 0
     private val dismissing = mutableSetOf<String>()
-    private var balloons: AnnouncementBalloons? = null
+    private var balloons: NotificationBalloons? = null
     private var balloonLanguage: String? = null
 
     @Volatile private var language = currentLanguage()
 
     @Volatile private var disposed = false
 
-    @Volatile private var agreement: AnnouncementAgreement? = null
+    @Volatile private var agreement: NotificationAgreement? = null
 
-    @Volatile private var state = AnnouncementState()
-    private var cache = AnnouncementCache()
+    @Volatile private var state = NotificationState()
+    private var cache = NotificationCache()
 
     init {
         ApplicationManager.getApplication().messageBus.connect(this).subscribe(
@@ -144,30 +144,30 @@ class AnnouncementService internal constructor(
         if (disposed) return
         val project = openedProject?.takeUnless { it.isDisposed }
             ?: ProjectManager.getInstance().openProjects.firstOrNull { !it.isDisposed }
-        val next = if (project != null) agreementStatus() else AnnouncementAgreement.NOT_SIGNED
+        val next = if (project != null) agreementStatus() else NotificationAgreement.NOT_SIGNED
         val nextLanguage = currentLanguage()
         if (language != nextLanguage) {
             language = nextLanguage
             publish(cache)
         }
         if (disposed || agreement == next) return
-        log.info("Announcement agreement: ${agreement ?: "UNCHECKED"} -> $next")
+        log.info("Notification agreement: ${agreement ?: "UNCHECKED"} -> $next")
         agreement = next
         agreementGeneration++
         scheduled?.cancel(false)
         inFlight?.cancel(true)
         inFlight = null
-        if (next != AnnouncementAgreement.ACCEPTED) {
+        if (next != NotificationAgreement.ACCEPTED) {
             onEdt(::render)
             return
         }
         failures = 0
-        publish(runCatching { store.load() }.getOrElse { AnnouncementCache() })
+        publish(runCatching { store.load() }.getOrElse { NotificationCache() })
         refresh()
     }
 
     private fun refresh() {
-        if (agreement != AnnouncementAgreement.ACCEPTED || inFlight != null) return
+        if (agreement != NotificationAgreement.ACCEPTED || inFlight != null) return
         val generation = agreementGeneration
         val requestedLanguage = language
         synchronized(this) {
@@ -179,7 +179,7 @@ class AnnouncementService internal constructor(
         }
     }
 
-    private fun completeRefresh(generation: Long, requestedLanguage: String, response: Result<AnnouncementResponse>) {
+    private fun completeRefresh(generation: Long, requestedLanguage: String, response: Result<NotificationResponse>) {
         if (disposed || agreementGeneration != generation) return
         inFlight = null
         try {
@@ -204,24 +204,24 @@ class AnnouncementService internal constructor(
     }
 
     @Synchronized
-    private fun dismiss(announcementId: String) {
-        if (disposed || agreement != AnnouncementAgreement.ACCEPTED || !dismissing.add(announcementId)) return
+    private fun dismiss(notificationId: String) {
+        if (disposed || agreement != NotificationAgreement.ACCEPTED || !dismissing.add(notificationId)) return
         onEdt(::render)
         worker.execute {
             try {
-                if (agreement == AnnouncementAgreement.ACCEPTED) publish(store.markRead(announcementId))
+                if (agreement == NotificationAgreement.ACCEPTED) publish(store.markRead(notificationId))
             } catch (_: Exception) {
-                // Keep the announcement unread if the dismissal could not be saved.
+                // Keep the notification unread if the dismissal could not be saved.
             } finally {
                 onEdt {
-                    dismissing.remove(announcementId)
+                    dismissing.remove(notificationId)
                     render()
                 }
             }
         }
     }
 
-    private fun publish(next: AnnouncementCache) {
+    private fun publish(next: NotificationCache) {
         if (disposed) return
         cache = next
         state = next.forLanguage(language)
@@ -236,7 +236,7 @@ class AnnouncementService internal constructor(
             balloons = null
             balloonLanguage = currentLanguage
         }
-        if (agreement != AnnouncementAgreement.ACCEPTED) {
+        if (agreement != NotificationAgreement.ACCEPTED) {
             balloons?.detach()
             balloons = null
             return
@@ -264,7 +264,7 @@ class AnnouncementService internal constructor(
         val focused = IdeFocusManager.getGlobalInstance().lastFocusedFrame
         val frame = focused?.takeIf { it in frames } ?: frames.firstOrNull() ?: return
         val layout = frame.balloonLayout as? BalloonLayoutImpl ?: return
-        balloons = AnnouncementBalloons(frame, layout, ::dismiss) { onEdt(::render) }.apply { show(unread) }
+        balloons = NotificationBalloons(frame, layout, ::dismiss) { onEdt(::render) }.apply { show(unread) }
     }
 
     private fun onEdt(action: () -> Unit) {
@@ -291,9 +291,9 @@ class AnnouncementService internal constructor(
     }
 
     companion object {
-        private val log = logger<AnnouncementService>()
+        private val log = logger<NotificationService>()
 
-        fun instance(): AnnouncementService =
-            ApplicationManager.getApplication().getService(AnnouncementService::class.java)
+        fun instance(): NotificationService =
+            ApplicationManager.getApplication().getService(NotificationService::class.java)
     }
 }

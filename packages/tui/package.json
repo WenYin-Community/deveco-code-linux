@@ -14,7 +14,7 @@
     "./builtins": "./src/feature-plugins/builtins.ts",
     "./config": "./src/config/index.tsx",
     "./context/args": "./src/context/args.tsx",
-    "./context/announcements": "./src/context/announcements.tsx",
+    "./context/notifications": "./src/context/notifications.tsx",
     "./context/epilogue": "./src/context/epilogue.tsx",
     "./context/event": "./src/context/event.ts",
     "./context/exit": "./src/context/exit.tsx",

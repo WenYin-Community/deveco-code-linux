@@ -23,7 +23,7 @@ const SUB_TABS = ["overview", "models"] as const
 // its active color, the other layer's selected tab dims to #CCCCCC.
 const TOP_TAB_BG = RGBA.fromHex("#AFD7FF")
 const SUB_TAB_BG = RGBA.fromHex("#FFAF60")
-// Hyperlink blue, matching the announcement dialog's link colour per mode.
+// Hyperlink blue, matching the notification dialog's link colour per mode.
 const creditDetailsBlue = { dark: RGBA.fromHex("#60a5fa"), light: RGBA.fromHex("#1d4ed8") }
 const UNFOCUSED_TAB_BG = RGBA.fromHex("#CCCCCC")
 const TAB_BLOCK_FG = RGBA.fromHex("#000000")

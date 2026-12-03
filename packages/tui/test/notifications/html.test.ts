@@ -1,20 +1,20 @@
 import { RGBA, TextAttributes } from "@opentui/core"
 import { expect, test } from "bun:test"
-import { announcementBody } from "../../src/announcements/html"
+import { notificationBody } from "../../src/notifications/html"
 
 const codeColor = RGBA.fromHex("#11aa22")
 
 test("renders HTML that uses only wrapper tags", () => {
   for (const tag of ["div", "span", "font"]) {
-    const body = announcementBody(`<${tag} style="color:red">Update &amp; news</${tag}>`, codeColor)
+    const body = notificationBody(`<${tag} style="color:red">Update &amp; news</${tag}>`, codeColor)
     expect(body.map((chunk) => chunk.text).join("")).toBe("Update & news")
   }
-  const blocks = announcementBody("<div>First</div><div>Second</div>", codeColor)
+  const blocks = notificationBody("<div>First</div><div>Second</div>", codeColor)
   expect(blocks.map((chunk) => chunk.text).join("")).toBe("First\nSecond")
 })
 
 test("keeps HTML table rows and cells distinct", () => {
-  const body = announcementBody(
+  const body = notificationBody(
     "<table>\n<thead><tr><th>Title</th> <th>Status</th></tr></thead>\n" +
       "<tbody><tr><td>Release</td><td>Ready</td></tr><tr><td>Patch</td><td></td></tr></tbody></table>",
     codeColor,
@@ -23,7 +23,7 @@ test("keeps HTML table rows and cells distinct", () => {
 })
 
 test("renders HTML as styled terminal text with ordered lists and quotes", () => {
-  const body = announcementBody(
+  const body = notificationBody(
     "<p><strong>Bold</strong> and <em>italic</em> &amp; <code>code</code></p>" +
       "<ol><li><p>First</p></li><li>Second</li></ol><blockquote>One<br>Two</blockquote>",
     codeColor,
@@ -37,7 +37,7 @@ test("renders HTML as styled terminal text with ordered lists and quotes", () =>
 })
 
 test("keeps nested styles and web links while dropping hidden elements and unsafe links", () => {
-  const body = announcementBody(
+  const body = notificationBody(
     '<p><b onclick="ignored"><i>Both</i></b>' +
       '<script>hidden</script><style>also hidden</style><img src="https://example.invalid/a">' +
       ' <a href="https://example.invalid/b?x=1&amp;y=2"><em>Link label</em></a>' +
@@ -58,7 +58,7 @@ test("keeps nested styles and web links while dropping hidden elements and unsaf
 })
 
 test("renders Markdown headings, emphasis, code, lists, quotes, and links", () => {
-  const body = announcementBody(
+  const body = notificationBody(
     "## Markdown\n\n**bold** and *italic* with `<strong>`\n\n1. First\n2. Second\n\n> [Quote](http://example.invalid/doc)",
     codeColor,
   )
@@ -77,7 +77,7 @@ test("renders Markdown headings, emphasis, code, lists, quotes, and links", () =
   ).toBe("<strong>")
 })
 
-test("keeps line breaks and literal angle brackets in plain announcements", () => {
-  const body = "Plain announcement\nList<String>\n1 < 2"
-  expect(announcementBody(body, codeColor)).toEqual([{ text: body }])
+test("keeps line breaks and literal angle brackets in plain notifications", () => {
+  const body = "Plain notification\nList<String>\n1 < 2"
+  expect(notificationBody(body, codeColor)).toEqual([{ text: body }])
 })

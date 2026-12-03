@@ -7,7 +7,7 @@ const loadWindowsShell = () =>
   })
 let windowsShell: ReturnType<typeof loadWindowsShell> | undefined
 
-export const AnnouncementBrowser = {
+export const NotificationBrowser = {
   async open(href: string): Promise<boolean> {
     if (process.platform === "win32") {
       windowsShell ??= loadWindowsShell()
