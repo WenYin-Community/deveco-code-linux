@@ -652,7 +652,11 @@ internal class JcefBrowser : Disposable {
         if (disposed) return
         disposed = true
         listeners.clear()
-        runOnEdt { runCatching { browser.dispose() } }
+        runOnEdt {
+            val component = browser.component
+            component.parent?.remove(component)
+            runCatching { browser.dispose() }
+        }
     }
 
     companion object {
