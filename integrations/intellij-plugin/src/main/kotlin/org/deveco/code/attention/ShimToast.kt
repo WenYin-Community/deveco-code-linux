@@ -1,9 +1,7 @@
 package org.deveco.code.attention
 
-import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.diagnostic.logger
-import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.util.SystemInfo
 import com.sun.jna.Callback
 import com.sun.jna.Library
@@ -12,7 +10,6 @@ import com.sun.jna.Native
 import com.sun.jna.Pointer
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -45,10 +42,11 @@ internal interface ToastSink {
 /**
  * JNA binding for `notify_shim.dll`.
  *
- * The DLL is extracted once per plugin version under
- * `%LOCALAPPDATA%\deveco\native\<version>` (Windows locks a loaded DLL, so the
- * path must change on upgrade). All WinRT calls run on one daemon thread: IDE
- * threads can be STA, and WinRT must not be initialized from the EDT.
+ * The DLL ships beside the plugin jars at `native/win32-x64/notify_shim.dll`;
+ * the copy embedded in the plugin jar is extracted to a content-addressed cache
+ * when the loose file is missing or cannot be loaded. All WinRT calls run on one
+ * daemon thread: IDE threads can be STA, and WinRT must not be initialized from
+ * the EDT.
  */
 internal class ShimToast internal constructor(
     private val library: ShimLibrary,
@@ -251,19 +249,12 @@ internal class ShimToast internal constructor(
         private const val STALL_MS = 10_000L
         private const val DLL_NAME = "notify_shim.dll"
         private const val DLL_RESOURCE = "/native/win32-x64/notify_shim.dll"
-        private const val PLUGIN_ID = "org.deveco.code.deveco-code-jetbrains-plugin"
 
         // Header contract (native/notify/include/notify_shim.h): bump for a
         // breaking change; additive exports do not need a new version.
         private const val DEV_NOTIFY_API_VERSION = 2
 
-        fun nativeDirectory(localAppData: Path, pluginVersion: String): Path =
-            localAppData.resolve("deveco").resolve("native").resolve(pluginVersion)
-
         fun available(isWindows: Boolean, is64Bit: Boolean): Boolean = isWindows && is64Bit
-
-        internal fun shouldExtract(existing: ByteArray?, resource: ByteArray): Boolean =
-            existing == null || !existing.contentEquals(resource)
 
         /**
          * A DLL built for another ABI must not be called: JNA resolves methods
@@ -283,11 +274,11 @@ internal class ShimToast internal constructor(
          * support library" and the shim silently fails.
          * Must run before the first JNA class is touched.
          */
-        private fun prepareJna(base: Path): Boolean {
+        private fun prepareJna(): Boolean {
             if (jnaPrepared) return true
             synchronized(this) {
                 if (jnaPrepared) return true
-                val dir = platformJnaDir() ?: extractJnaDispatch(base)
+                val dir = platformJnaDir() ?: extractJnaDispatch()
                 if (dir == null) {
                     log.warn("toast shim jna dispatch library not found")
                     return false
@@ -311,7 +302,7 @@ internal class ShimToast internal constructor(
         private fun jnaArch(): String =
             if (System.getProperty("os.arch").lowercase() in setOf("aarch64", "arm64")) "aarch64" else "amd64"
 
-        private fun extractJnaDispatch(base: Path): Path? = runCatching {
+        private fun extractJnaDispatch(): Path? = runCatching {
             // JNA's own resource layout, unrelated to our native/notify dist naming.
             val resourceArch = if (jnaArch() == "amd64") "win32-x86-64" else "win32-aarch64"
             val bytes =
@@ -319,7 +310,7 @@ internal class ShimToast internal constructor(
                     .getResourceAsStream("/com/sun/jna/$resourceArch/jnidispatch.dll")
                     ?.use { it.readBytes() }
                     ?: return null
-            val dir = base.resolve("jna")
+            val dir = nativeCacheRoot().resolve("jna")
             Files.createDirectories(dir)
             Files.write(dir.resolve("jnidispatch.dll"), bytes)
             dir
@@ -332,22 +323,75 @@ internal class ShimToast internal constructor(
         private var jnaPrepared = false
 
         /** Returns null when the shim cannot be used; callers must fall back. */
-        fun open(identity: () -> Unit = { WindowsToastIdentity.ensure() }): ShimToast? {
+        fun open(
+            identity: () -> Unit = { WindowsToastIdentity.ensure() },
+            // Test seam; production tries the loose file, then the jar copy.
+            resolveLibrary: () -> ResolvedNativeLibrary? = {
+                resolveNativeLibrary(DLL_RESOURCE, DLL_NAME, "win32-x64")
+            },
+        ): ShimToast? {
             if (!available(SystemInfo.isWindows, SystemInfo.is64Bit)) return null
-            val localAppData = System.getenv("LOCALAPPDATA")?.takeIf { it.isNotBlank() } ?: return null
             return runCatching {
-                val version =
-                    runCatching { PluginManagerCore.getPlugin(PluginId.getId(PLUGIN_ID))?.version }
+                if (!prepareJna()) return null
+                val resolved =
+                    resolveLibrary() ?: run {
+                        log.warn(
+                            "toast shim not found plugin=${shortPath(pluginDirectoryFromDescriptor()?.toString())} " +
+                                "codeSource=${codeSourceLocation()?.toString()?.substringAfterLast('/') ?: "none"}",
+                        )
+                        log.debug(
+                            "toast shim lookup plugin=${pluginDirectoryFromDescriptor()} " +
+                                "codeSource=${codeSourceLocation()}",
+                        )
+                        return null
+                    }
+                fun load(candidate: ResolvedNativeLibrary): ShimLibrary? =
+                    runCatching { Native.load(candidate.path.toString(), ShimLibrary::class.java) }
+                        .onFailure {
+                            log.warn(
+                                "toast shim load failed source=${candidate.source.label} " +
+                                    "path=${shortPath(candidate.path.toString())}",
+                                it,
+                            )
+                        }
                         .getOrNull()
-                        ?: "dev"
-                val base = nativeDirectory(Path.of(localAppData), version)
-                if (!prepareJna(base)) return null
-                val dll = extractBestEffort(base.resolve(DLL_NAME)) ?: return null
-                val library = Native.load(dll.toString(), ShimLibrary::class.java)
-                if (!apiSupported(library)) {
-                    log.warn("toast shim ABI mismatch; toast backend disabled")
+
+                var effective = resolved
+                var retried = false
+                val library =
+                    run {
+                        val primary = load(resolved)
+                        if (primary != null && apiSupported(primary)) return@run primary
+                        if (resolved.source == NativeLibrarySource.PLUGIN_LOOSE) {
+                            // The loose file exists but cannot be used: a
+                            // repackaged or policy-blocked install may still
+                            // carry a valid copy inside the plugin jar.
+                            retried = true
+                            log.warn(
+                                "toast shim unusable source=${resolved.source.label} reason=" +
+                                    (if (primary == null) "load-failed" else "abi-mismatch") +
+                                    "; retrying jar fallback",
+                            )
+                            bundledNativeLibrary(DLL_RESOURCE, DLL_NAME, "win32-x64")?.let { path ->
+                                effective = ResolvedNativeLibrary(path, NativeLibrarySource.PLUGIN_JAR)
+                                load(effective)?.takeIf { apiSupported(it) }
+                            }
+                        } else {
+                            null
+                        }
+                    }
+                if (library == null) {
+                    log.warn(
+                        if (retried) {
+                            "toast shim unavailable after fallback; toast backend disabled"
+                        } else {
+                            "toast shim unavailable; toast backend disabled"
+                        },
+                    )
                     return null
                 }
+                log.info("toast shim source=${effective.source.label} path=${shortPath(effective.path.toString())}")
+                log.debug("toast shim effective source=${effective.source.label} path=${effective.path}")
                 val executor =
                     Executors.newSingleThreadExecutor { runnable ->
                         Thread(runnable, "deveco-toast-shim").apply { isDaemon = true }
@@ -370,37 +414,6 @@ internal class ShimToast internal constructor(
                     }
                 }
             }.onFailure { log.warn("toast shim unavailable", it) }.getOrNull()
-        }
-
-        /**
-         * Writes the DLL only when the installed copy differs. A second IDE
-         * process has the same versioned file mapped, so a replace fails with a
-         * sharing violation; that run then uses a unique sibling directory.
-         */
-        private fun extractBestEffort(target: Path): Path? {
-            val bytes =
-                ShimToast::class.java.getResourceAsStream(DLL_RESOURCE)?.use { it.readBytes() }
-                    ?: return null
-            val existing = runCatching { Files.readAllBytes(target) }.getOrNull()
-            if (!shouldExtract(existing, bytes)) return target
-            val versionDir = target.parent
-            val candidates =
-                listOf(
-                    target,
-                    versionDir.parent.resolve("${versionDir.fileName}-${System.nanoTime()}").resolve(DLL_NAME),
-                )
-            for (candidate in candidates) {
-                val written =
-                    runCatching {
-                        Files.createDirectories(candidate.parent)
-                        val temp = Files.createTempFile(candidate.parent, "notify_shim", ".dll")
-                        Files.write(temp, bytes)
-                        Files.move(temp, candidate, StandardCopyOption.REPLACE_EXISTING)
-                    }
-                if (written.isSuccess) return candidate
-                log.warn("toast shim could not write $candidate", written.exceptionOrNull())
-            }
-            return null
         }
     }
 }

@@ -85,6 +85,9 @@ function logWatcherUnavailable(message: string, error: unknown): void {
  * macOS and Linux.
  */
 export function startAuthWatcher(): void {
+  // Unit tests set this flag so credential writes from fixtures cannot trigger
+  // ensureValidToken() behind a test's back. Dedicated watcher tests clear it.
+  if (process.env.OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER === "true") return
   if (authWatcher) return
   const file = authFilePath()
   try {

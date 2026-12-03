@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, setSystemTime, spyOn, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, mock, setSystemTime, spyOn, test } from "bun:test"
 import { Global } from "@opencode-ai/core/global"
 import { LocalCrypto } from "@/security/local-crypto"
 import {
@@ -598,6 +598,20 @@ describe("login reporting on a changed JWT", () => {
 
 
 describe("auth watcher", () => {
+  // The unit-test workflow disables file watchers globally; these tests own the
+  // watcher and must opt back in.
+  let savedWatchFlag: string | undefined
+
+  beforeEach(() => {
+    savedWatchFlag = process.env.OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER
+    delete process.env.OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER
+  })
+
+  afterEach(() => {
+    if (savedWatchFlag === undefined) delete process.env.OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER
+    else process.env.OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER = savedWatchFlag
+  })
+
   test("a credential write is reported once, not once per emitted event", async () => {
     await using tmp = await tmpdir()
     Global.Path.data = tmp.path

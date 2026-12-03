@@ -8,6 +8,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -52,14 +53,6 @@ class ShimToastTest {
     }
 
     @Test
-    fun `builds a versioned native directory under LOCALAPPDATA`() {
-        assertEquals(
-            Path.of("C:/Users/x/AppData/Local/deveco/native/1.2.3").toString(),
-            ShimToast.nativeDirectory(Path.of("C:/Users/x/AppData/Local"), "1.2.3").toString(),
-        )
-    }
-
-    @Test
     fun `reports unavailable outside windows x64`() {
         assertFalse(ShimToast.available(isWindows = false, is64Bit = true))
         assertFalse(ShimToast.available(isWindows = true, is64Bit = false))
@@ -70,14 +63,6 @@ class ShimToastTest {
     fun `appends the jna boot path without dropping an existing one`() {
         assertEquals("C:\\a", ShimToast.mergeJnaBootPath(null, Path.of("C:\\a")))
         assertEquals("C:\\a;C:\\b", ShimToast.mergeJnaBootPath("C:\\a", Path.of("C:\\b")))
-    }
-
-    @Test
-    fun `extracts only when the installed copy differs`() {
-        assertTrue(ShimToast.shouldExtract(existing = null, resource = byteArrayOf(1, 2)))
-        assertFalse(ShimToast.shouldExtract(existing = byteArrayOf(1, 2), resource = byteArrayOf(1, 2)))
-        // Same size, different bytes: a size check would keep a stale DLL.
-        assertTrue(ShimToast.shouldExtract(existing = byteArrayOf(1, 2), resource = byteArrayOf(1, 3)))
     }
 
     @Test
@@ -193,12 +178,38 @@ class ShimToastTest {
     }
 
     @Test
-    fun `loads the bundled dll on windows x64`() {
+    fun `loads the bundled jar shim on windows x64`() {
         assumeTrue(SystemInfo.isWindows && SystemInfo.is64Bit)
-        // Bind the real DLL without running the AUMID identity: that path writes
-        // HKCU and deletes the Start Menu shortcut, which a unit test must not do.
-        val toast = ShimToast.open(identity = {})
+        // Force the jar copy: a test sandbox may contain the loose file too, and
+        // the point of this case is the embedded fallback.
+        val jarShim = bundledNativeLibrary("/native/win32-x64/notify_shim.dll", "notify_shim.dll", "win32-x64")
+        assertNotNull(jarShim)
+        // Bind without the AUMID identity: that path writes HKCU and deletes the
+        // Start Menu shortcut, which a unit test must not do.
+        val toast = ShimToast.open(
+            identity = {},
+            resolveLibrary = { ResolvedNativeLibrary(jarShim!!, NativeLibrarySource.PLUGIN_JAR) },
+        )
         assertNotNull(toast)
         toast!!.close()
+    }
+
+    @Test
+    fun `falls back to the jar when the loose dll cannot load`() {
+        assumeTrue(SystemInfo.isWindows && SystemInfo.is64Bit)
+        val corrupt = Files.createTempFile("deveco-loose-", ".dll")
+        try {
+            // Simulate an existing-but-unusable loose file (locked, corrupt,
+            // wrong ABI): loading it fails, so open() must retry the jar copy.
+            Files.write(corrupt, byteArrayOf(1, 2, 3))
+            val toast = ShimToast.open(
+                identity = {},
+                resolveLibrary = { ResolvedNativeLibrary(corrupt, NativeLibrarySource.PLUGIN_LOOSE) },
+            )
+            assertNotNull(toast)
+            toast!!.close()
+        } finally {
+            Files.deleteIfExists(corrupt)
+        }
     }
 }

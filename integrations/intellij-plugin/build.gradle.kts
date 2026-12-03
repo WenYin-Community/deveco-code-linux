@@ -6,9 +6,11 @@ import org.objectweb.asm.Opcodes
 import java.security.MessageDigest
 import java.util.zip.ZipFile
 import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 import com.diffplug.spotless.extra.wtp.EclipseWtpFormatterStep
+import org.gradle.api.tasks.testing.Test
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
 import org.jetbrains.intellij.platform.gradle.tasks.PatchPluginXmlTask
 
@@ -373,6 +375,8 @@ val verifyNativeShim =
 
 tasks.matching { it.name == "processResources" }.configureEach { dependsOn(verifyNativeShim) }
 
+val nativePrebuiltDir = layout.projectDirectory.dir("../../native/notify/prebuilt")
+
 tasks.named<ProcessResources>("processResources") {
     // Capture plain files instead of the build script in the configuration-cache action.
     val licensingFiles = repositoryLicenseFiles
@@ -381,17 +385,73 @@ tasks.named<ProcessResources>("processResources") {
         licensingFiles.forEach { require(it.isFile) { "Required licensing file is missing: $it" } }
     }
     from(tasks.named<BuildLocalCliTask>("bundleLocalCli").flatMap { it.cliResourceDir }) { into("cli") }
-    // Shared in-process notification shims (Windows DLL, macOS dylib). The
-    // source of truth and the build scripts live in native/notify so the CLI
-    // packaging pipeline ships the exact same binaries.
-    from(rootProject.file("../../native/notify/prebuilt")) {
+    // Fallback copy inside the plugin jar. The loose tree beside the jars is
+    // preferred at runtime; this copy keeps packages working when a downstream
+    // repackager drops non-lib files or the plugin runs from an exploded
+    // classpath.
+    from(nativePrebuiltDir) {
         into("native")
-        // Provenance file for the dist directory, not a runtime resource.
         exclude("SHA256SUMS")
     }
     from(rootProject.file("../..")) {
         include(repositoryLicensePaths)
         into("META-INF/deveco")
+    }
+}
+
+// Ship the notification shims both ways: loose files beside the plugin jars
+// (`<plugin>/native/<platform>/...`, the preferred runtime path) and inside the
+// plugin jar (the fallback used when a package lost the loose tree). The
+// runtime resolves the loose file from the installed plugin directory (plugin
+// descriptor first, class-path location as fallback), then extracts the jar
+// copy into the content-addressed cache. `buildPlugin` archives the prepared
+// sandbox, so wiring `prepareSandbox` covers both the zip and runIde.
+tasks.withType<org.jetbrains.intellij.platform.gradle.tasks.PrepareSandboxTask>().configureEach {
+    from(nativePrebuiltDir) {
+        into("${project.name}/native")
+        exclude("SHA256SUMS")
+    }
+}
+
+// The runtime resolves the shims from these exact loose paths, so a package
+// without them would silently disable desktop notifications. Fail the build
+// instead of shipping such a package.
+tasks.named<Zip>("buildPlugin") {
+    doLast {
+        val archive = archiveFile.get().asFile
+        val expected =
+            listOf(
+                "native/darwin/libnotify_shim.dylib",
+                "native/win32-x64/notify_shim.dll",
+            )
+        val pluginJarPattern = Regex("(?:.*/)?lib/deveco-code-jetbrains-plugin-[^/]+\\.jar$")
+        ZipFile(archive).use { zip ->
+            val names = zip.entries().asSequence().map { it.name }.toSet()
+            expected.forEach { relative ->
+                check(names.any { it.endsWith("/$relative") }) {
+                    "buildPlugin is missing $relative in ${archive.name}; " +
+                        "check the PrepareSandboxTask native copy"
+                }
+            }
+            // The jar copy is the runtime fallback, so a package that only
+            // carries the loose tree is incomplete.
+            val pluginJar =
+                zip.entries().asSequence().firstOrNull { pluginJarPattern.matches(it.name) }
+                    ?: error("buildPlugin zip has no plugin implementation jar: ${archive.name}")
+            val found = mutableSetOf<String>()
+            ZipInputStream(zip.getInputStream(pluginJar)).use { input ->
+                while (found.size < expected.size) {
+                    val entry = input.nextEntry ?: break
+                    if (entry.name in expected) found += entry.name
+                }
+            }
+            expected.forEach { relative ->
+                check(relative in found) {
+                    "buildPlugin jar is missing $relative in ${archive.name}; " +
+                        "check processResources(i.e. nativePrebuiltDir)"
+                }
+            }
+        }
     }
 }
 

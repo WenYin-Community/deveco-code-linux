@@ -1,9 +1,7 @@
 package org.deveco.code.attention
 
-import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.diagnostic.logger
-import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.util.SystemInfo
 import com.sun.jna.Callback
 import com.sun.jna.Library
@@ -11,7 +9,6 @@ import com.sun.jna.Native
 import com.sun.jna.Pointer
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
@@ -34,8 +31,7 @@ private const val MAX_ACTIONS = 4
 
 private const val APP_NAME = "DevEco Code"
 private const val DYLIB_NAME = "libnotify_shim.dylib"
-private const val DYLIB_RESOURCE = "/native/darwin/$DYLIB_NAME"
-private const val PLUGIN_ID = "org.deveco.code.deveco-code-jetbrains-plugin"
+private const val DYLIB_RESOURCE = "/native/darwin/libnotify_shim.dylib"
 
 /** ABI version the host was built against (native/notify/include/notify_shim.h). */
 private const val MAC_API_VERSION = 2
@@ -344,29 +340,71 @@ internal class MacToastNotifier(
         }
     }
 
-    /** Loads the committed dylib from the plugin resources and binds it. */
+    /** Loads the dylib beside the jars, retrying the jar copy if it cannot be used. */
     private object MacShim {
         fun open(callback: MacNotifyCallback): MacNotifyLibrary? {
             if (!SystemInfo.isMac) return null
-            val version =
-                runCatching { PluginManagerCore.getPlugin(PluginId.getId(PLUGIN_ID))?.version }
-                    .getOrNull()
-                    ?: "dev"
-            val base = Path.of(PathManager.getSystemPath(), "deveco", "native", version)
-            if (!prepareJna(base)) return null
-            val dylib = extractBestEffort(base.resolve(DYLIB_NAME)) ?: return null
-            val lib = Native.load(
-                dylib.toString(),
-                MacNotifyLibrary::class.java,
-                mapOf(Library.OPTION_STRING_ENCODING to "UTF-8"),
-            )
-            if (!macApiSupported(lib)) {
-                // The extraction above always writes the jar's own bytes, so a
-                // mismatch means the packaged dylib was not rebuilt with this
-                // host; calling into it would use an ABI it was not built for.
-                log.warn("mac notify shim ABI mismatch; notification backend disabled")
+            if (!prepareJna()) return null
+            val resolved =
+                resolveNativeLibrary(DYLIB_RESOURCE, DYLIB_NAME, "darwin") ?: run {
+                    log.warn(
+                        "mac notify shim not found plugin=${shortPath(pluginDirectoryFromDescriptor()?.toString())} " +
+                            "codeSource=${codeSourceLocation()?.toString()?.substringAfterLast('/') ?: "none"}",
+                    )
+                    log.debug(
+                        "mac notify shim lookup plugin=${pluginDirectoryFromDescriptor()} " +
+                            "codeSource=${codeSourceLocation()}",
+                    )
+                    return null
+                }
+            fun load(candidate: ResolvedNativeLibrary): MacNotifyLibrary? =
+                runCatching {
+                    Native.load(
+                        candidate.path.toString(),
+                        MacNotifyLibrary::class.java,
+                        mapOf(Library.OPTION_STRING_ENCODING to "UTF-8"),
+                    )
+                }.onFailure {
+                    log.warn(
+                        "mac notify shim load failed source=${candidate.source.label} " +
+                            "path=${shortPath(candidate.path.toString())}",
+                        it,
+                    )
+                }.getOrNull()
+
+            var effective = resolved
+            var retried = false
+            val lib =
+                run {
+                    val primary = load(resolved)
+                    if (primary != null && macApiSupported(primary)) return@run primary
+                    if (resolved.source == NativeLibrarySource.PLUGIN_LOOSE) {
+                        retried = true
+                        log.warn(
+                            "mac notify shim unusable source=${resolved.source.label} reason=" +
+                                (if (primary == null) "load-failed" else "abi-mismatch") +
+                                "; retrying jar fallback",
+                        )
+                        bundledNativeLibrary(DYLIB_RESOURCE, DYLIB_NAME, "darwin")?.let { path ->
+                            effective = ResolvedNativeLibrary(path, NativeLibrarySource.PLUGIN_JAR)
+                            load(effective)?.takeIf { macApiSupported(it) }
+                        }
+                    } else {
+                        null
+                    }
+                }
+            if (lib == null) {
+                log.warn(
+                    if (retried) {
+                        "mac notify shim unavailable after fallback; notification backend disabled"
+                    } else {
+                        "mac notify shim unavailable; notification backend disabled"
+                    },
+                )
                 return null
             }
+            log.info("mac notify shim source=${effective.source.label} path=${shortPath(effective.path.toString())}")
+            log.debug("mac notify shim effective source=${effective.source.label} path=${effective.path}")
             lib.DevNotifySetCallback(callback, null)
             return lib
         }
@@ -377,11 +415,11 @@ internal class MacToastNotifier(
          * `-Djna.nosys=true`. Point JNA's boot path at it before the first
          * Native call.
          */
-        private fun prepareJna(base: Path): Boolean {
+        private fun prepareJna(): Boolean {
             if (jnaPrepared) return true
             synchronized(this) {
                 if (jnaPrepared) return true
-                val dir = platformJnaDir() ?: extractJnaDispatch(base) ?: return false
+                val dir = platformJnaDir() ?: extractJnaDispatch() ?: return false
                 val existing = System.getProperty("jna.boot.library.path")
                 System.setProperty(
                     "jna.boot.library.path",
@@ -399,57 +437,18 @@ internal class MacToastNotifier(
             return Path.of(home, "lib", "jna", arch).takeIf { Files.isDirectory(it) }
         }
 
-        private fun extractJnaDispatch(base: Path): Path? = runCatching {
+        private fun extractJnaDispatch(): Path? = runCatching {
             val arch = if (isArm()) "aarch64" else "x86-64"
             val bytes =
                 MacToastNotifier::class.java
                     .getResourceAsStream("/com/sun/jna/darwin-$arch/libjnidispatch.jnilib")
                     ?.use { it.readBytes() }
                     ?: return null
-            val dir = base.resolve("jna")
+            val dir = nativeCacheRoot().resolve("jna")
             Files.createDirectories(dir)
             Files.write(dir.resolve("libjnidispatch.jnilib"), bytes)
             dir
         }.getOrNull()
-
-        /**
-         * Writes the dylib when the extracted copy differs. A second IDE process
-         * may hold the same file mapped, so a refused replace falls back to a
-         * unique sibling directory instead of failing the notification path.
-         */
-        private fun extractBestEffort(target: Path): Path? {
-            val bytes =
-                MacToastNotifier::class.java.getResourceAsStream(DYLIB_RESOURCE)?.use { it.readBytes() }
-                    ?: return null
-            if (sameContent(target, bytes)) return target
-            val versionDir = target.parent
-            val candidates =
-                listOf(
-                    target,
-                    versionDir.parent.resolve("${versionDir.fileName}-${System.nanoTime()}").resolve(DYLIB_NAME),
-                )
-            for (candidate in candidates) {
-                val written =
-                    runCatching {
-                        Files.createDirectories(candidate.parent)
-                        val temp = Files.createTempFile(candidate.parent, "notify_shim", ".dylib")
-                        Files.write(temp, bytes)
-                        Files.move(temp, candidate, StandardCopyOption.REPLACE_EXISTING)
-                    }
-                if (written.isSuccess) return candidate
-                log.warn("mac notify shim could not write $candidate", written.exceptionOrNull())
-            }
-            return null
-        }
-
-        /**
-         * Size alone is not enough: a rebuilt dylib can keep its size while the
-         * development plugin version stays at `1.0.0-SNAPSHOT`.
-         */
-        private fun sameContent(target: Path, bytes: ByteArray): Boolean = runCatching {
-            Files.size(target) == bytes.size.toLong() &&
-                Files.readAllBytes(target).contentEquals(bytes)
-        }.getOrDefault(false)
 
         private fun isArm(): Boolean = System.getProperty("os.arch").lowercase() in setOf("aarch64", "arm64")
 

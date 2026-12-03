@@ -238,6 +238,22 @@ jobs:
               echo "ERROR: ACP jar is missing from $(basename "$zipfile")"
               exit 1
             fi
+            if ! grep -Eq '(^|/)native/darwin/libnotify_shim\.dylib$' <<< "$entries"; then
+              echo "ERROR: macOS notification shim is missing from $(basename "$zipfile")"
+              exit 1
+            fi
+            if ! grep -Eq '(^|/)native/win32-x64/notify_shim\.dll$' <<< "$entries"; then
+              echo "ERROR: Windows notification shim is missing from $(basename "$zipfile")"
+              exit 1
+            fi
+            if ! grep -Eq '(^|/)native/darwin/libnotify_shim\.dylib$' <<< "$plugin_entries"; then
+              echo "ERROR: macOS notification shim fallback is missing from the plugin jar: $(basename "$zipfile")"
+              exit 1
+            fi
+            if ! grep -Eq '(^|/)native/win32-x64/notify_shim\.dll$' <<< "$plugin_entries"; then
+              echo "ERROR: Windows notification shim fallback is missing from the plugin jar: $(basename "$zipfile")"
+              exit 1
+            fi
           done
 
       - name: 校验安装包内的许可证
