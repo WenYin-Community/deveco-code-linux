@@ -843,6 +843,109 @@ mcpTest.instance(
 )
 
 mcpTest.instance(
+  "a cancel landing while finishAuth's completion connect runs loses the store",
+  () =>
+    Effect.gen(function* () {
+      yield* withCallbackStop
+
+      const outcome = yield* MCP.Service.use((mcp) =>
+        Effect.gen(function* () {
+          yield* mcp.add("complete-cancel-server", {
+            type: "remote",
+            url: "https://example.com/mcp",
+            oauth: { callbackPort: 18027 },
+          })
+
+          // A manual flow completes the browser dance; the completion's
+          // create connect succeeds with the pre-cancel tokens.
+          const started = yield* mcp.authStart("complete-cancel-server")
+          expect(started.authorizationUrl).toContain("auth.example.com")
+          connectSucceeds = true
+
+          armStartGate()
+          const completionGate = startGate!
+          const flow = yield* mcp.finishAuth("complete-cancel-server", "code").pipe(Effect.forkChild)
+          yield* Effect.promise(() => completionGate.entered)
+
+          // The user cancels while the completion connect is still in
+          // flight: the connection it produces must not be stored.
+          yield* mcp.removeAuth("complete-cancel-server")
+          completionGate.release()
+
+          const result = yield* awaitWithTimeout(
+            Fiber.join(flow),
+            "Timed out waiting for the cancelled finishAuth",
+            "5 seconds",
+          )
+          expect(result.status).toBe("failed")
+          expect(result).toHaveProperty("error", "Authorization cancelled")
+          // The fresh connection was closed, not stored, and the row keeps
+          // its pre-flow status.
+          expect(closedClients).toHaveLength(1)
+          const entry = yield* McpAuth.Service.use((a) => a.get("complete-cancel-server")).pipe(
+            Effect.provide(McpAuth.defaultLayer),
+          )
+          expect(entry).toBeUndefined()
+          const st = yield* mcp.status()
+          expect(st["complete-cancel-server"]?.status).toBe("needs_auth")
+          expect(McpOAuthCallback.isRunning()).toBe(false)
+        }),
+      )
+      return outcome
+    }),
+  { config: { mcp: {} } },
+)
+
+mcpTest.instance(
+  "a cancel landing while the completion's connect re-runs the dance wipes what it resurrects",
+  () =>
+    Effect.gen(function* () {
+      yield* withCallbackStop
+
+      const outcome = yield* MCP.Service.use((mcp) =>
+        Effect.gen(function* () {
+          yield* mcp.add("complete-dance-server", {
+            type: "remote",
+            url: "https://example.com/mcp",
+            oauth: { callbackPort: 18028 },
+          })
+
+          const started = yield* mcp.authStart("complete-dance-server")
+          expect(started.authorizationUrl).toContain("auth.example.com")
+
+          // The completion's connect re-runs the 401 dance (the cancel had
+          // removed the fresh tokens): the dance re-writes the verifier and
+          // re-registers a transport AFTER the cancel.
+          armStartGate()
+          const completionGate = startGate!
+          const flow = yield* mcp.finishAuth("complete-dance-server", "code").pipe(Effect.forkChild)
+          yield* Effect.promise(() => completionGate.entered)
+          yield* mcp.removeAuth("complete-dance-server")
+          completionGate.release()
+
+          const result = yield* awaitWithTimeout(
+            Fiber.join(flow),
+            "Timed out waiting for the cancelled finishAuth",
+            "5 seconds",
+          )
+          // The cancelled completion reports cancelled, and its terminal
+          // re-removes what the late dance resurrected instead of leaving
+          // the entry (and the pending transport) behind.
+          expect(result.status).toBe("failed")
+          expect(result).toHaveProperty("error", "Authorization cancelled")
+          const entry = yield* McpAuth.Service.use((a) => a.get("complete-dance-server")).pipe(
+            Effect.provide(McpAuth.defaultLayer),
+          )
+          expect(entry).toBeUndefined()
+          expect(McpOAuthCallback.isRunning()).toBe(false)
+        }),
+      )
+      return outcome
+    }),
+  { config: { mcp: {} } },
+)
+
+mcpTest.instance(
   "an authenticate flow rebinds a listener the manual auth flow left behind",
   () =>
     Effect.gen(function* () {

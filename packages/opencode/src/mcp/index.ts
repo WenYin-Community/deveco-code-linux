@@ -712,13 +712,30 @@ export const layer = Layer.effect(
       return s.clients
     })
 
-    const createAndStore = Effect.fn("MCP.createAndStore")(function* (name: string, mcp: ConfigMCPV1.Info) {
+    const createAndStore = Effect.fn("MCP.createAndStore")(function* (name: string, mcp: ConfigMCPV1.Info, stale?: () => boolean) {
       const s = yield* InstanceState.get(state)
       const result = yield* create(name, mcp)
 
-      s.status[name] = result.status
-      s.connecting.delete(name)
+      // A cancel landing anywhere during create's connect (seconds-wide —
+      // the exchange finished, the user cancelled, the connection went
+      // through with the pre-cancel tokens anyway) must not store what it
+      // produced: bail before ANY state write, close the fresh connection,
+      // and re-remove the entry the cancelling removeAuth already removed —
+      // a failed connect re-ran the 401 dance, which re-writes the verifier
+      // and re-registers the transport after the cancel. storeClient's own
+      // guard covers the last synchronous hop.
+      if (stale && stale()) {
+        const fresh = result.mcpClient
+        if (fresh) yield* Effect.tryPromise(() => fresh.close()).pipe(Effect.ignore)
+        yield* auth.remove(name).pipe(Effect.ignore)
+        const transportKey = yield* authCoalesceKey(name)
+        pendingOAuthTransports.delete(transportKey)
+        return { status: "failed", error: "Authorization cancelled" } satisfies Status
+      }
+
       if (!result.mcpClient) {
+        s.status[name] = result.status
+        s.connecting.delete(name)
         yield* closeClient(s, name)
         delete s.clients[name]
         // No live client means no trustworthy tool list: drop the cached
@@ -729,7 +746,7 @@ export const layer = Layer.effect(
         return result.status
       }
 
-      return yield* storeClient(s, name, result.mcpClient, result.defs!, mcp.timeout)
+      return yield* storeClient(s, name, result.mcpClient, result.defs!, mcp.timeout, stale)
     })
 
     // The single-flight table is process-global while MCP state is per-instance
@@ -1492,7 +1509,12 @@ export const layer = Layer.effect(
 
       const mcpConfig = yield* requireMcpConfig(mcpName)
 
-      return yield* createAndStore(mcpName, mcpConfig)
+      // The exchange wrote fresh tokens and this completion still has to run
+      // a full create connect (seconds): a removeAuth landing in that window
+      // must still win — createAndStore validates the generation after the
+      // connect and refuses to store what the cancelled flow produced
+      // (review finding).
+      return yield* createAndStore(mcpName, mcpConfig, () => (oauthGenerations.get(authKey) ?? 0) !== generation)
     })
 
     const removeAuth = Effect.fn("MCP.removeAuth")(function* (mcpName: string) {
