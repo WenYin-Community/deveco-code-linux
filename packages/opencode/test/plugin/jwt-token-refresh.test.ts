@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, setSystemTime, test } from "bun:test"
+import { afterEach, describe, expect, mock, setSystemTime, spyOn, test } from "bun:test"
 import { Global } from "@opencode-ai/core/global"
 import { LocalCrypto } from "@/security/local-crypto"
 import {
@@ -6,8 +6,11 @@ import {
   DevEcoAuthPlugin,
   devecoAuth,
   ensureValidToken,
+  startAuthWatcher,
+  stopAuthWatcher,
 } from "@/plugin/deveco"
 import { loginService } from "@/plugin/deveco/login-service"
+import * as usageReport from "@/plugin/deveco/usage-report"
 import { tokenStorage } from "@/plugin/deveco/token-storage"
 import { tmpdir } from "../fixture/fixture"
 
@@ -17,6 +20,7 @@ const originalLoginRefresh = loginService.refreshToken
 const originalLoadToken = tokenStorage.loadToken
 const originalUserInfo = (loginService as any).userInfo
 const originalFetch = globalThis.fetch
+let reportLoginStatusSpy: ReturnType<typeof spyOn> | undefined
 
 type RefreshResult = { accessToken: string; refreshToken: string; isRealName: boolean } | null
 type AuthState = { type: string; access: string; refresh: string; expires: number }
@@ -70,7 +74,10 @@ afterEach(() => {
   tokenStorage.loadToken = originalLoadToken
   ;(loginService as any).userInfo = originalUserInfo
   __resetTokenRefreshState()
+  stopAuthWatcher()
   mock.restore()
+  reportLoginStatusSpy?.mockRestore()
+  reportLoginStatusSpy = undefined
   globalThis.fetch = originalFetch
   setSystemTime()
 })
@@ -541,5 +548,103 @@ describe("auth-plugin fetch interceptor — jwtToken 刷新后请求处理", () 
       expect(deveco.expires).toBeGreaterThan(Date.now())
       expect(deveco.access).toBe("new-access")
     })
+  })
+})
+
+describe("login reporting on a changed JWT", () => {
+  test("reports once when the JWT changes between two authentications", async () => {
+    await using tmp = await tmpdir()
+    Global.Path.data = tmp.path
+    await seedAuth({ type: "oauth", access: "at-1", refresh: "r1", expires: Date.now() + 60_000 })
+    mockLoadToken(async () => "jwt-a")
+    const report = (reportLoginStatusSpy = spyOn(usageReport, "reportLoginStatus")).mockResolvedValue(true)
+
+    expect(await ensureValidToken()).toBe("at-1")
+    expect(report).not.toHaveBeenCalled()
+
+    mockLoadToken(async () => "jwt-b")
+    expect(await ensureValidToken()).toBe("at-1")
+    expect(report).toHaveBeenCalledTimes(1)
+  })
+
+  test("an access-token rotation keeps the JWT and never reports a login", async () => {
+    await using tmp = await tmpdir()
+    Global.Path.data = tmp.path
+    await seedAuth({ type: "oauth", access: "expired", refresh: "r1", expires: Date.now() - 1 })
+    mockLoadToken(async () => "jwt-a")
+    const report = (reportLoginStatusSpy = spyOn(usageReport, "reportLoginStatus")).mockResolvedValue(true)
+    mockDevecoRefresh(async () => ({ accessToken: "at-2", refreshToken: "r2", isRealName: true }))
+
+    expect(await ensureValidToken()).toBe("at-2")
+    expect(await ensureValidToken()).toBe("at-2")
+    expect(report).not.toHaveBeenCalled()
+  })
+
+  test("the first observation never reports, so startup reporting is not duplicated", async () => {
+    await using tmp = await tmpdir()
+    Global.Path.data = tmp.path
+    const report = (reportLoginStatusSpy = spyOn(usageReport, "reportLoginStatus")).mockResolvedValue(true)
+
+    expect(await ensureValidToken()).toBeNull()
+    expect(report).not.toHaveBeenCalled()
+
+    await seedAuth({ type: "oauth", access: "at-1", refresh: "r1", expires: Date.now() + 60_000 })
+    mockLoadToken(async () => "jwt-a")
+    expect(await ensureValidToken()).toBe("at-1")
+    expect(report).not.toHaveBeenCalled()
+  })
+})
+
+
+
+describe("auth watcher", () => {
+  test("a credential write is reported once, not once per emitted event", async () => {
+    await using tmp = await tmpdir()
+    Global.Path.data = tmp.path
+    await seedAuth({ type: "oauth", access: "at-1", refresh: "r1", expires: Date.now() + 60_000 })
+    mockLoadToken(async () => "jwt-a")
+    const report = (reportLoginStatusSpy = spyOn(usageReport, "reportLoginStatus")).mockResolvedValue(true)
+
+    // Prime the observation so the next write counts as a change.
+    expect(await ensureValidToken()).toBe("at-1")
+    startAuthWatcher()
+
+    // One atomic write emits several events; only one report may survive.
+    mockLoadToken(async () => "jwt-b")
+    for (let i = 0; i < 3; i++) {
+      await seedAuth({ type: "oauth", access: "at-2", refresh: "r1", expires: Date.now() + 60_000 })
+    }
+    await Bun.sleep(600)
+
+    expect(report).toHaveBeenCalledTimes(1)
+  })
+
+  test("an engine-side token refresh keeps the JWT and is never reported", async () => {
+    await using tmp = await tmpdir()
+    Global.Path.data = tmp.path
+    await seedAuth({ type: "oauth", access: "at-1", refresh: "r1", expires: Date.now() + 60_000 })
+    mockLoadToken(async () => "jwt-a")
+    const report = (reportLoginStatusSpy = spyOn(usageReport, "reportLoginStatus")).mockResolvedValue(true)
+    expect(await ensureValidToken()).toBe("at-1")
+    startAuthWatcher()
+
+    await seedAuth({ type: "oauth", access: "at-2", refresh: "r1", expires: Date.now() + 60_000 })
+    await Bun.sleep(600)
+
+    expect(report).not.toHaveBeenCalled()
+  })
+
+  test("concurrent observations of the same new JWT report exactly once", async () => {
+    await using tmp = await tmpdir()
+    Global.Path.data = tmp.path
+    await seedAuth({ type: "oauth", access: "at-1", refresh: "r1", expires: Date.now() + 60_000 })
+    mockLoadToken(async () => "jwt-a")
+    const report = (reportLoginStatusSpy = spyOn(usageReport, "reportLoginStatus")).mockResolvedValue(true)
+    expect(await ensureValidToken()).toBe("at-1")
+
+    mockLoadToken(async () => "jwt-b")
+    await Promise.all([ensureValidToken(), ensureValidToken(), ensureValidToken()])
+
+    expect(report).toHaveBeenCalledTimes(1)
   })
 })

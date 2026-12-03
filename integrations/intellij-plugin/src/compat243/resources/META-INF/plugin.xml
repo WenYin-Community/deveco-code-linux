@@ -23,7 +23,6 @@
   <depends>com.intellij.modules.platform</depends>
   <!-- Hard dependency: DevEco Code is disabled together with CodeGenie. -->
   <depends>com.huawei.deveco.intelligent-assistant</depends>
-  <depends optional="true" config-file="hos-login-integration.xml">com.huawei.harmony</depends>
   <resource-bundle>messages.MyMessageBundle</resource-bundle>
 
   <!-- Extensions defined by the plugin.

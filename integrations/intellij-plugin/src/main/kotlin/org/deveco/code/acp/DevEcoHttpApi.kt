@@ -1439,52 +1439,6 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         requireSuccess(response, "model deletion")
     }
 
-    fun setHostCredentials(jwt: String, accessToken: String, directory: String): Boolean {
-        require(jwt.isNotBlank() && accessToken.isNotBlank()) { "Host JWT and access token are required" }
-        val body = buildJsonObject {
-            put("jwt", jwt)
-            put("accessToken", accessToken)
-        }
-        val result = sendJsonForResult("auth/deveco/host", "PUT", body, "DevEco Studio authentication sync")
-        check(Json.parseToJsonElement(result).jsonPrimitive.booleanOrNull == true) {
-            "DevEco Studio rejected the host credentials"
-        }
-        disposeInstance(directory)
-        return true
-    }
-
-    fun refreshHostToken(jwt: String, expectedAccess: String, directory: String): String? {
-        val body = buildJsonObject {
-            put("jwt", jwt)
-            put("expectedAccess", expectedAccess)
-        }
-        val result = sendJsonForResult(
-            "auth/deveco/host/refresh?directory=${encQuery(directory)}",
-            "POST",
-            body,
-            "DevEco Studio access token refresh",
-        )
-        val accessToken = Json.parseToJsonElement(result).jsonPrimitive.contentOrNull
-        if (accessToken != null) disposeInstance(directory)
-        return accessToken
-    }
-
-    fun reportLogin(providerId: String, jwt: String, accessToken: String) {
-        require(providerId == "deveco") { "Only DevEco interactive login can be reported" }
-        val result = sendJsonForResult(
-            "auth/${encode(providerId)}/login",
-            "POST",
-            buildJsonObject {
-                put("jwt", jwt)
-                put("accessToken", accessToken)
-            },
-            "interactive login report",
-        )
-        check(Json.parseToJsonElement(result).jsonPrimitive.booleanOrNull == true) {
-            "DevEco Studio login report was rejected"
-        }
-    }
-
     fun removeAuthentication(providerId: String, directory: String) {
         require(providerId.isNotBlank()) { "Provider is required" }
         val response = delete("auth/${encode(providerId)}")

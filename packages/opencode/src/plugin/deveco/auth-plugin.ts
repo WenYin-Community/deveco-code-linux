@@ -57,6 +57,11 @@ export async function DevEcoAuthPlugin(input: PluginInput): Promise<Hooks> {
       // fail startup, and the promise never rejects.
       void devecoAuth.syncCountryRegion()
       const { reportLoginStatus } = await import("./usage-report")
+      const { startAuthWatcher } = await import("./token-refresh")
+      // The host rewrites auth.json without telling this long-lived engine, so
+      // the watcher is what makes a fresh login reach the cloud while no
+      // request is in flight. Idempotent: config can run more than once.
+      startAuthWatcher()
       // The reporter itself skips signed-out startup, so an unauthenticated
       // launch neither reads credentials nor logs a failure.
       startupReport ??= reportLoginStatus()

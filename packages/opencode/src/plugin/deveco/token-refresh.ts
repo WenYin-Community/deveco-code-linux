@@ -1,11 +1,11 @@
 import fs from "fs"
+import path from "path"
 import { LocalCrypto } from "@/security/local-crypto"
 import { logInfo, logWarn } from "./log"
 import { devecoAuth } from "./auth"
 import { authFilePath, loadDevecoAuthEntry, saveAuthToDisk } from "./storage"
 import { ACCESS_TOKEN_EXPIRES_MS } from "./types"
 import { tokenStorage } from "./token-storage"
-import { HostCredentials } from "./host-credentials"
 
 /** Module-level dedup: concurrent callers share a single in-flight refresh. */
 let refreshAccess: string | undefined
@@ -13,6 +13,119 @@ let refreshPromise: Promise<string | null> | null = null
 /** Timestamp of last refresh failure; cooldown prevents rapid retries when refresh token is invalid. */
 let lastRefreshFailedAt = 0
 const REFRESH_COOLDOWN_MS = 30_000
+
+/**
+ * JWT observed by the previous authentication. The IDE host rewrites auth.json
+ * and token.enc on a fresh login without notifying this long-lived engine
+ * process, so a changed JWT is the only signal that the account signed in
+ * again. Access-token rotation alone never lands here: a refresh keeps the JWT.
+ */
+let observedJwt: string | undefined
+
+/** Serializes login observation so concurrent callers cannot both see the old JWT. */
+let observing: Promise<void> | undefined
+
+/**
+ * Reports a login once when the JWT differs from the previous observation.
+ * Never throws: a failed report must not turn a working credential into a
+ * null token, and the caller runs inside ensureValidToken's try/catch.
+ *
+ * Concurrent callers share one observation: without this, two calls that both
+ * read the old `observedJwt` before either writes it would each report the same
+ * login.
+ */
+function reportObservedLogin(): Promise<void> {
+  if (observing) return observing
+  observing = observe().finally(() => {
+    observing = undefined
+  })
+  return observing
+}
+
+/**
+ * Coalesces the 2-4 events one atomic credential write emits (tmp create,
+ * tmp write, rename). Without a delay the same write would be read mid-flight
+ * and could observe a half-written file.
+ */
+const WATCH_DEBOUNCE_MS = 300
+
+let authWatcher: fs.FSWatcher | undefined
+let authWatchDebounce: NodeJS.Timeout | undefined
+
+/**
+ * Watches the credential directory so a host login is reported while the
+ * engine is otherwise idle. The watcher only wakes the existing JWT
+ * comparison; it never decides on its own what counts as a login.
+ *
+ * The directory is watched rather than the file: writeAuthToDisk() replaces
+ * auth.json by rename, and a watch bound to the old inode goes silent on
+ * macOS and Linux.
+ */
+export function startAuthWatcher(): void {
+  if (authWatcher) return
+  const file = authFilePath()
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    authWatcher = fs.watch(path.dirname(file), (_eventType, filename) => {
+      if (filename !== "auth.json" && filename !== "auth.json.tmp") return
+      clearTimeout(authWatchDebounce)
+      authWatchDebounce = setTimeout(() => {
+        void ensureValidToken()
+      }, WATCH_DEBOUNCE_MS)
+      authWatchDebounce.unref?.()
+    })
+    authWatcher.on("error", (error) => {
+      logWarn("auth watcher failed; login reporting falls back to the next authentication", {
+        service: "deveco",
+        error: error instanceof Error ? error.message : String(error),
+      })
+      stopAuthWatcher()
+    })
+  } catch (error) {
+    logWarn("auth watcher unavailable; login reporting falls back to the next authentication", {
+      service: "deveco",
+      error: error instanceof Error ? error.message : String(error),
+    })
+    authWatcher = undefined
+  }
+}
+
+export function stopAuthWatcher(): void {
+  clearTimeout(authWatchDebounce)
+  authWatchDebounce = undefined
+  authWatcher?.close()
+  authWatcher = undefined
+}
+
+async function observe() {
+  try {
+    const jwt = (await tokenStorage.loadToken()) ?? undefined
+    if (jwt && observedJwt !== undefined && observedJwt !== jwt) {
+      const { reportLoginStatus } = await import("./usage-report")
+      void reportLoginStatus(Date.now())
+    }
+    observedJwt = jwt
+  } catch (error) {
+    logWarn("login observation failed", {
+      service: "deveco",
+      error: error instanceof Error ? error.message : String(error),
+    })
+  }
+}
+
+// Owns the in-flight refresh so concurrent callers share it. Failure marks the
+// cooldown only while this access token is still the one being refreshed.
+function startRefresh(access: string): Promise<string | null> {
+  return doRefreshToken(access)
+    .catch((error) => {
+      if (refreshAccess === access) lastRefreshFailedAt = Date.now()
+      logWarn("Token refresh or persistence failed", { service: "deveco", error: error instanceof Error ? error.message : String(error) })
+      return null
+    })
+    .finally(() => {
+      if (refreshAccess === access) refreshPromise = null
+    })
+}
 
 async function doRefreshToken(expectedAccess: string): Promise<string | null> {
   logInfo("ensureValidToken: token expired, refreshing", { service: "deveco" })
@@ -77,14 +190,6 @@ function loadOAuthEntry(): StoredAuth | undefined {
   return deveco as StoredAuth
 }
 
-/** Host-managed credentials never refresh here; the IDE owns them and only validates on demand. */
-async function hostManagedToken(deveco: StoredAuth, options?: { expectedAccess: string }): Promise<string | null | undefined> {
-  if (!HostCredentials.configured(deveco)) return undefined
-  if (!options) return (await HostCredentials.valid()) ?? null
-  const jwt = typeof deveco.jwt === "string" ? deveco.jwt : ""
-  return (await HostCredentials.valid({ jwt, expectedAccess: options.expectedAccess })) ?? null
-}
-
 /**
  * Ensure the deveco access token is valid. If expired, refresh it and persist to disk.
  * Returns a valid access token string, or null if no auth is available or refresh fails.
@@ -96,8 +201,7 @@ export async function ensureValidToken(options?: { expectedAccess: string }): Pr
   try {
     const deveco = loadOAuthEntry()
     if (!deveco) return null
-    const hosted = await hostManagedToken(deveco, options)
-    if (hosted !== undefined) return hosted
+    await reportObservedLogin()
 
     if (refreshAccess !== deveco.access) {
       refreshAccess = deveco.access
@@ -115,13 +219,7 @@ export async function ensureValidToken(options?: { expectedAccess: string }): Pr
     }
 
     if (!refreshPromise) {
-      refreshPromise = doRefreshToken(deveco.access).catch((error) => {
-        if (refreshAccess === deveco.access) lastRefreshFailedAt = Date.now()
-        logWarn("Token refresh or persistence failed", { service: "deveco", error: error instanceof Error ? error.message : String(error) })
-        return null
-      }).finally(() => {
-        if (refreshAccess === deveco.access) refreshPromise = null
-      })
+      refreshPromise = startRefresh(deveco.access)
     }
     return refreshPromise
   } catch (err) {
@@ -135,4 +233,5 @@ export function __resetTokenRefreshState() {
   refreshAccess = undefined
   refreshPromise = null
   lastRefreshFailedAt = 0
+  observedJwt = undefined
 }

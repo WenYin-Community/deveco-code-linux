@@ -294,13 +294,7 @@ export function toLLMEvents(
       })
 
     case "error":
-      return Effect.suspend(() => {
-        const error = creditStreamError(event.error)
-        if (error) return Effect.fail(error)
-        const deferred = deferredCreditError(state, event.error)
-        if (deferred) return Effect.fail(deferred)
-        return Effect.fail(event.error)
-      })
+      return streamErrorEffect(state, event)
 
     case "abort":
     case "source":
@@ -331,6 +325,21 @@ function deferredCreditError(state: ReturnType<typeof adapterState>, message: un
   const raw = creditStreamError(state.creditError)
   const matched = raw?.error && typeof raw.error === "object" && (raw.error as { message?: unknown }).message === message
   return matched ? raw : undefined
+}
+
+// The error event carries either a credit failure (surfaced immediately or
+// deferred from an earlier raw chunk) or a plain provider error.
+function streamErrorEffect(
+  state: ReturnType<typeof adapterState>,
+  event: Extract<AISDKEvent, { type: "error" }>,
+): Effect.Effect<ReadonlyArray<LLMEvent>, unknown> {
+  return Effect.suspend(() => {
+    const credit = creditStreamError(event.error)
+    if (credit) return Effect.fail(credit)
+    const deferred = deferredCreditError(state, event.error)
+    if (deferred) return Effect.fail(deferred)
+    return Effect.fail(event.error)
+  })
 }
 
 export * as LLMAISDK from "./ai-sdk"

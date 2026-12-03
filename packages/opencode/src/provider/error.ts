@@ -120,6 +120,37 @@ function creditStreamError(body: StreamErrorBody): ParsedStreamError | undefined
   }
 }
 
+// Gateway error codes whose only variation is the message and the retry flag.
+// `fromBody` keeps the upstream message when the gateway sends one, which is
+// what the two passthrough cases (invalid_prompt, server errors) relied on.
+const CODE_MESSAGES: Record<string, { type: "context_overflow" | "api_error"; message: string; isRetryable?: boolean; fromBody?: boolean }> = {
+  context_length_exceeded: { type: "context_overflow", message: "Input exceeds context window of this model" },
+  insufficient_quota: { type: "api_error", message: "Quota exceeded. Check your plan and billing details.", isRetryable: false },
+  insufficient_credit: { type: "api_error", message: "Credits exhausted", isRetryable: false, fromBody: true },
+  CreditExhausted: { type: "api_error", message: "Credits exhausted", isRetryable: false, fromBody: true },
+  usage_not_included: {
+    type: "api_error",
+    message: "To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus.",
+    isRetryable: false,
+  },
+  invalid_prompt: { type: "api_error", message: "Invalid prompt.", isRetryable: false, fromBody: true },
+  server_is_overloaded: { type: "api_error", message: "Server error.", isRetryable: true, fromBody: true },
+  server_error: { type: "api_error", message: "Server error.", isRetryable: true, fromBody: true },
+}
+
+function codeStreamError(code: unknown, body: StreamErrorBody, responseBody: string): ParsedStreamError | undefined {
+  const preset = typeof code === "string" ? CODE_MESSAGES[code] : undefined
+  if (!preset) return undefined
+  const upstream = preset.fromBody && typeof body.error?.message === "string" ? body.error.message : undefined
+  if (preset.type === "context_overflow") return { type: "context_overflow", message: preset.message, responseBody }
+  return {
+    type: "api_error",
+    message: upstream ?? preset.message,
+    isRetryable: preset.isRetryable ?? false,
+    responseBody,
+  }
+}
+
 export function parseStreamError(input: unknown): ParsedStreamError | undefined {
   const raw = json(input)
   const body = typeof raw?.message === "string" ? (json(raw.message) ?? raw) : raw
@@ -130,51 +161,7 @@ export function parseStreamError(input: unknown): ParsedStreamError | undefined 
   const credit = creditStreamError(body)
   if (credit) return credit
 
-  switch (body?.error?.code) {
-    case "context_length_exceeded":
-      return {
-        type: "context_overflow",
-        message: "Input exceeds context window of this model",
-        responseBody,
-      }
-    case "insufficient_quota":
-      return {
-        type: "api_error",
-        message: "Quota exceeded. Check your plan and billing details.",
-        isRetryable: false,
-        responseBody,
-      }
-    case "insufficient_credit":
-    case "CreditExhausted":
-      return {
-        type: "api_error",
-        message: typeof body.error?.message === "string" ? body.error.message : "Credits exhausted",
-        isRetryable: false,
-        responseBody,
-      }
-    case "usage_not_included":
-      return {
-        type: "api_error",
-        message: "To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus.",
-        isRetryable: false,
-        responseBody,
-      }
-    case "invalid_prompt":
-      return {
-        type: "api_error",
-        message: typeof body?.error?.message === "string" ? body?.error?.message : "Invalid prompt.",
-        isRetryable: false,
-        responseBody,
-      }
-    case "server_is_overloaded":
-    case "server_error":
-      return {
-        type: "api_error",
-        message: typeof body?.error?.message === "string" ? body?.error?.message : "Server error.",
-        isRetryable: true,
-        responseBody,
-      }
-  }
+  return codeStreamError(body.error?.code, body, responseBody)
 }
 
 export type ParsedAPICallError =

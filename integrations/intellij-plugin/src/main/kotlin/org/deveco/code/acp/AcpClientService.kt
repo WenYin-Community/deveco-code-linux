@@ -219,19 +219,6 @@ class AcpClientService(val project: Project) : Disposable {
 
     fun connectionState(): SharedAcpBackend.ConnectionState = shared.connectionState()
 
-    fun reportHostLogin(jwt: String, accessToken: String) {
-        syncHostCredentials(jwt, accessToken)
-        requireHttpApi().reportLogin("deveco", jwt, accessToken)
-    }
-
-    internal fun syncHostCredentials(jwt: String, accessToken: String) =
-        requireHttpApi().setHostCredentials(jwt, accessToken, workingDirectory()).also { refreshInstance() }
-
-    internal fun refreshHostToken(jwt: String, expectedAccess: String): String? =
-        requireHttpApi().refreshHostToken(jwt, expectedAccess, workingDirectory()).also { access ->
-            if (access != null) refreshInstance()
-        }
-
     fun statusText(): String = shared.statusText()
 
     fun reconnect(): Boolean {

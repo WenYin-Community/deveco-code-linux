@@ -1,5 +1,4 @@
 import { httpClient } from "./http-client"
-import { HostCredentials } from "./host-credentials"
 import { logInfo, logWarn } from "./log"
 import { hasDevecoOAuthEntry } from "./storage"
 import { ensureValidToken } from "./token-refresh"
@@ -97,18 +96,3 @@ export function reportLoginStatus(loginTime = Date.now()) {
   })
 }
 
-export async function reportHostLoginStatus(jwt: string, accessToken: string) {
-  if (!HostCredentials.matches({ jwt, access: accessToken })) {
-    logWarn("host login report skipped because credentials were not synchronized", { service: "deveco" })
-    return false
-  }
-  return bestEffort(
-    "login",
-    "/codeGenie/credit/reportLogin",
-    {
-      loginTime: new Date().toISOString().slice(0, 19).replace("T", " "),
-      clientType: devecoClientType(),
-    },
-    accessToken,
-  )
-}
