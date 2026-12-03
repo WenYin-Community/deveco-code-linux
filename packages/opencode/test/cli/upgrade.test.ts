@@ -1,13 +1,23 @@
 import { describe, expect, test } from "bun:test"
+import fs from "node:fs"
+import path from "path"
+import { Global } from "@opencode-ai/core/global"
+import { InstallationChannel } from "@opencode-ai/core/installation/version"
+import { Flock } from "@opencode-ai/core/util/flock"
 import {
   checkPendingUpgrade,
   checkUpgradeBackground,
   decideUpgrade,
   isNewerVersion,
   isStateFresh,
+  readKvForWrite,
+  readUpgradeChannelState,
+  writeUpgradeChannelState,
+  writeUpgradeState,
 } from "../../src/cli/upgrade"
 import type { UpgradeState } from "../../src/cli/upgrade"
 import type { Method } from "../../src/installation"
+import { tmpdir } from "../fixture/fixture"
 
 describe("decideUpgrade", () => {
   const base = {
@@ -99,5 +109,251 @@ describe("checkPendingUpgrade", () => {
 describe("checkUpgradeBackground", () => {
   test("is an async function", () => {
     expect(typeof checkUpgradeBackground).toBe("function")
+  })
+})
+
+describe("readUpgradeChannelState", () => {
+  const alphaPending: UpgradeState = { pending_version: "0.4.0-alpha.2", checked_at: 1 }
+
+  test("returns the pending state stored for the channel", () => {
+    const kv = { upgrade_channels: { alpha: alphaPending } }
+    expect(readUpgradeChannelState(kv, "alpha")).toEqual(alphaPending)
+  })
+
+  test("does not inherit the legacy shared upgrade key", () => {
+    const kv = { upgrade: { pending_version: "0.4.0-alpha.1", checked_at: 1 } }
+    expect(readUpgradeChannelState(kv, "alpha")).toBeUndefined()
+    expect(readUpgradeChannelState(kv, "latest")).toBeUndefined()
+  })
+
+  test("returns undefined when only another channel has a pending version", () => {
+    const kv = { upgrade_channels: { stable: { pending_version: "9.9.9", checked_at: 1 } } }
+    expect(readUpgradeChannelState(kv, "alpha")).toBeUndefined()
+  })
+
+  test("returns undefined for missing or corrupt state", () => {
+    expect(readUpgradeChannelState({}, "alpha")).toBeUndefined()
+    expect(readUpgradeChannelState({ upgrade_channels: "corrupt" }, "alpha")).toBeUndefined()
+    expect(readUpgradeChannelState({ upgrade_channels: { alpha: "corrupt" } }, "alpha")).toBeUndefined()
+  })
+
+  test("returns undefined for an array-shaped upgrade_channels", () => {
+    expect(readUpgradeChannelState({ upgrade_channels: ["corrupt"] }, "alpha")).toBeUndefined()
+  })
+})
+
+describe("writeUpgradeChannelState", () => {
+  test("writes only the channel entry and preserves everything else", () => {
+    const kv: Record<string, unknown> = {
+      language: "zh",
+      upgrade: { pending_version: "0.2.6", checked_at: 1 },
+      upgrade_channels: { stable: { pending_version: "0.3.1-stable", checked_at: 2 } },
+    }
+    writeUpgradeChannelState(kv, "alpha", { pending_version: "0.4.0-alpha.1", checked_at: 3 })
+    expect(kv).toEqual({
+      language: "zh",
+      upgrade: { pending_version: "0.2.6", checked_at: 1 },
+      upgrade_channels: {
+        stable: { pending_version: "0.3.1-stable", checked_at: 2 },
+        alpha: { pending_version: "0.4.0-alpha.1", checked_at: 3 },
+      },
+    })
+  })
+
+  test("creates upgrade_channels on legacy-only kv without touching the legacy key", () => {
+    const kv: Record<string, unknown> = { upgrade: { checked_at: 1 } }
+    writeUpgradeChannelState(kv, "alpha", { checked_at: 2 })
+    expect(readUpgradeChannelState(kv, "alpha")).toEqual({ checked_at: 2 })
+    expect(kv.upgrade).toEqual({ checked_at: 1 })
+  })
+
+  test("replaces a corrupt upgrade_channels value", () => {
+    const kv: Record<string, unknown> = { upgrade_channels: "corrupt" }
+    writeUpgradeChannelState(kv, "alpha", { checked_at: 1 })
+    expect(readUpgradeChannelState(kv, "alpha")).toEqual({ checked_at: 1 })
+  })
+
+  test("replaces an array-shaped upgrade_channels value so the write survives serialization", () => {
+    const kv: Record<string, unknown> = { language: "zh", upgrade_channels: ["corrupt"] }
+    writeUpgradeChannelState(kv, "alpha", { checked_at: 1 })
+    expect(kv.upgrade_channels).toEqual({ alpha: { checked_at: 1 } })
+    expect(kv.language).toBe("zh")
+  })
+
+  test("keeps channel entries isolated across writes", () => {
+    const kv: Record<string, unknown> = {}
+    writeUpgradeChannelState(kv, "alpha", { pending_version: "0.4.0-alpha.1", checked_at: 1 })
+    writeUpgradeChannelState(kv, "stable", { pending_version: "0.3.2", checked_at: 2 })
+    writeUpgradeChannelState(kv, "alpha", { checked_at: 3 })
+    expect(readUpgradeChannelState(kv, "alpha")).toEqual({ checked_at: 3 })
+    expect(readUpgradeChannelState(kv, "stable")).toEqual({ pending_version: "0.3.2", checked_at: 2 })
+  })
+})
+
+describe("readKvForWrite", () => {
+  test("bootstraps an empty store when the file is missing", async () => {
+    await using tmp = await tmpdir()
+    expect(await readKvForWrite(path.join(tmp.path, "absent.json"))).toEqual({})
+  })
+
+  test("quarantines a corrupt store and rebuilds fresh", async () => {
+    await using tmp = await tmpdir()
+    const file = path.join(tmp.path, "kv.json")
+    const corrupt = '{"upgrade_channels": {"alpha"'
+    await Bun.write(file, corrupt)
+    expect(await readKvForWrite(file)).toEqual({})
+    const quarantined = fs.readdirSync(tmp.path).filter((name) => name.startsWith("kv.json.corrupt-"))
+    expect(quarantined.length).toBe(1)
+    expect(fs.readFileSync(path.join(tmp.path, quarantined[0]!), "utf-8")).toBe(corrupt)
+    expect(fs.existsSync(file)).toBe(false)
+  })
+
+  test("quarantines an empty store instead of treating it as missing", async () => {
+    await using tmp = await tmpdir()
+    const file = path.join(tmp.path, "kv.json")
+    await Bun.write(file, "")
+    expect(await readKvForWrite(file)).toEqual({})
+    const quarantined = fs.readdirSync(tmp.path).filter((name) => name.startsWith("kv.json.corrupt-"))
+    expect(quarantined.length).toBe(1)
+    expect(fs.statSync(path.join(tmp.path, quarantined[0]!)).size).toBe(0)
+  })
+
+  test("quarantines valid JSON with a wrong shape", async () => {
+    await using tmp = await tmpdir()
+    const file = path.join(tmp.path, "kv.json")
+    await Bun.write(file, "null")
+    expect(await readKvForWrite(file)).toEqual({})
+    expect(fs.readdirSync(tmp.path).filter((name) => name.startsWith("kv.json.corrupt-")).length).toBe(1)
+  })
+
+  test("returns a healthy multi-tenant store as-is without quarantining", async () => {
+    await using tmp = await tmpdir()
+    const file = path.join(tmp.path, "kv.json")
+    const healthy = { language: "zh", analytics_enabled: false, upgrade_channels: { alpha: { checked_at: 1 } } }
+    await Bun.write(file, JSON.stringify(healthy))
+    expect(await readKvForWrite(file)).toEqual(healthy)
+    expect(fs.readdirSync(tmp.path).filter((name) => name.startsWith("kv.json.corrupt-")).length).toBe(0)
+  })
+
+  test("skips the write when the store cannot be read for unknown reasons", async () => {
+    await using tmp = await tmpdir()
+    const file = path.join(tmp.path, "kv.json")
+    fs.mkdirSync(file) // a directory at the file path fails the read with EISDIR
+    expect(await readKvForWrite(file)).toBeUndefined()
+    expect(fs.readdirSync(tmp.path).filter((name) => name.startsWith("kv.json.corrupt-")).length).toBe(0)
+  })
+})
+
+describe("writeUpgradeState", () => {
+  const state: UpgradeState = { pending_version: "0.3.0-alpha.2", checked_at: 1796172345000 }
+
+  // writeUpgradeState resolves the store and lock directory from global state;
+  // point both at the temp dir and restore the caller's value afterwards.
+  async function withGlobalState<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+    const previous = Global.Path.state
+    Global.Path.state = dir
+    Flock.setGlobal({ state: dir })
+    try {
+      return await fn()
+    } finally {
+      Global.Path.state = previous
+    }
+  }
+
+  test("preserves every other tenant and updates only its channel entry", async () => {
+    await using tmp = await tmpdir()
+    await withGlobalState(tmp.path, async () => {
+      const file = path.join(tmp.path, "kv.json")
+      await Bun.write(
+        file,
+        JSON.stringify(
+          {
+            language: "zh",
+            analytics_enabled: false,
+            crash_upload_enabled: false,
+            upgrade: { checked_at: 1796080000000 },
+          },
+          null,
+          2,
+        ),
+      )
+      await writeUpgradeState(state)
+      const kv = JSON.parse(fs.readFileSync(file, "utf-8"))
+      expect(kv.language).toBe("zh")
+      expect(kv.analytics_enabled).toBe(false)
+      expect(kv.crash_upload_enabled).toBe(false)
+      expect(kv.upgrade).toEqual({ checked_at: 1796080000000 })
+      expect(readUpgradeChannelState(kv, InstallationChannel)).toEqual(state)
+      expect(fs.readdirSync(tmp.path).filter((name) => name.startsWith("kv.json.corrupt-")).length).toBe(0)
+    })
+  })
+
+  test("quarantines a corrupt store and rebuilds a fresh one", async () => {
+    await using tmp = await tmpdir()
+    await withGlobalState(tmp.path, async () => {
+      const file = path.join(tmp.path, "kv.json")
+      const corrupt = '{"language": "zh", "analytics_enabled": false, "upgrade_chann'
+      await Bun.write(file, corrupt)
+      await writeUpgradeState(state)
+      const kv = JSON.parse(fs.readFileSync(file, "utf-8"))
+      expect(readUpgradeChannelState(kv, InstallationChannel)).toEqual(state)
+      expect(kv.language).toBeUndefined() // tenant keys only survive in the quarantine copy
+      const quarantined = fs.readdirSync(tmp.path).filter((name) => name.startsWith("kv.json.corrupt-"))
+      expect(quarantined.length).toBe(1)
+      expect(fs.readFileSync(path.join(tmp.path, quarantined[0]!), "utf-8")).toBe(corrupt)
+      expect(fs.readdirSync(tmp.path).filter((name) => name.endsWith(".tmp")).length).toBe(0)
+    })
+  })
+
+  test("leaves an unreadable store untouched and writes nothing", async () => {
+    await using tmp = await tmpdir()
+    await withGlobalState(tmp.path, async () => {
+      const file = path.join(tmp.path, "kv.json")
+      fs.mkdirSync(file) // a directory at the file path fails the read with EISDIR
+      await writeUpgradeState(state)
+      // Only the lock directory appeared; no quarantine, no temp, no replacement.
+      const entries = fs.readdirSync(tmp.path).filter((name) => name !== "locks")
+      expect(entries).toEqual(["kv.json"])
+      expect(fs.statSync(file).isDirectory()).toBe(true)
+    })
+  })
+
+  test("keeps the corrupt store in place when the quarantine rename fails", async () => {
+    await using tmp = await tmpdir()
+    await withGlobalState(tmp.path, async () => {
+      const file = path.join(tmp.path, "kv.json")
+      const corrupt = '{"upgrade_chann'
+      await Bun.write(file, corrupt)
+      // Freeze the quarantine name and occupy it with a directory so the
+      // rename fails deterministically, independent of filesystem permissions.
+      const target = `${file}.corrupt-1796172345123`
+      const originalNow = Date.now
+      try {
+        Date.now = () => 1796172345123
+        fs.mkdirSync(target)
+        fs.writeFileSync(path.join(target, "keep"), "x")
+        await writeUpgradeState(state)
+      } finally {
+        Date.now = originalNow
+      }
+      // No evidence preserved means no rebuild: the corrupt bytes stay put.
+      expect(fs.readFileSync(file, "utf-8")).toBe(corrupt)
+      expect(fs.existsSync(path.join(target, "keep"))).toBe(true)
+      expect(fs.readdirSync(tmp.path).filter((name) => name.endsWith(".tmp")).length).toBe(0)
+    })
+  })
+
+  test("heals an array-shaped channels store so the write survives serialization", async () => {
+    await using tmp = await tmpdir()
+    await withGlobalState(tmp.path, async () => {
+      const file = path.join(tmp.path, "kv.json")
+      await Bun.write(file, JSON.stringify({ language: "zh", upgrade_channels: ["corrupt"] }, null, 2))
+      await writeUpgradeState(state)
+      // Without the array guard the channel key is set on the array and
+      // dropped by JSON.stringify: the write silently vanishes on disk.
+      const kv = JSON.parse(fs.readFileSync(file, "utf-8"))
+      expect(kv.language).toBe("zh")
+      expect(readUpgradeChannelState(kv, InstallationChannel)).toEqual(state)
+    })
   })
 })

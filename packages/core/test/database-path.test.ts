@@ -51,3 +51,14 @@ describe("Flag.DEVECO_DB regression guard", () => {
     })
   })
 })
+
+describe("channel shared-database regression guard", () => {
+  test("database.ts source keeps alpha in the shared-database channel whitelist", () => {
+    const source = Bun.file(path.join(import.meta.dir, "../src/database/database.ts")).text()
+    return source.then((text) => {
+      // Drops "alpha" from this list and alpha users silently lose their
+      // history to a fresh deveco-alpha.db — nothing else fails.
+      expect(text).toContain('["alpha", "latest", "beta", "prod"]')
+    })
+  })
+})

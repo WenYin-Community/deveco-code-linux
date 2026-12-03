@@ -52,7 +52,7 @@ export function path() {
     return join(Global.Path.data, Flag.DEVECO_DB)
   }
   if (
-    ["latest", "beta", "prod"].includes(InstallationChannel) ||
+    ["alpha", "latest", "beta", "prod"].includes(InstallationChannel) ||
     process.env.DEVECO_DISABLE_CHANNEL_DB === "1" ||
     process.env.DEVECO_DISABLE_CHANNEL_DB === "true"
   )

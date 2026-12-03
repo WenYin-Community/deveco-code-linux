@@ -2,7 +2,7 @@ import { Config } from "@/config/config"
 import { AppRuntime } from "@/effect/app-runtime"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { Installation } from "@/installation"
-import { InstallationVersion } from "@opencode-ai/core/installation/version"
+import { InstallationChannel, InstallationVersion } from "@opencode-ai/core/installation/version"
 import * as prompts from "@clack/prompts"
 import { errorMessage } from "@/util/error"
 import { t } from "@/cli/i18n"
@@ -48,25 +48,81 @@ export function isNewerVersion(current: string, candidate: string) {
   return semver.gt(candidate, current)
 }
 
+export function readUpgradeChannelState(kv: Record<string, unknown>, channel: string): UpgradeState | undefined {
+  const channels = kv.upgrade_channels
+  if (typeof channels !== "object" || channels === null || Array.isArray(channels)) return undefined
+  const state = (channels as Record<string, unknown>)[channel]
+  if (typeof state === "object" && state !== null) return state as UpgradeState
+  return undefined
+}
+
 function readUpgradeState(): UpgradeState | undefined {
   try {
     const kvPath = path.join(Global.Path.state, "kv.json")
     const content = fs.readFileSync(kvPath, "utf-8")
     const kv = JSON.parse(content) as Record<string, unknown>
-    const upgrade = kv.upgrade
-    if (typeof upgrade === "object" && upgrade !== null) return upgrade as UpgradeState
+    return readUpgradeChannelState(kv, InstallationChannel)
   } catch {}
 }
 
-async function writeUpgradeState(state: UpgradeState) {
+export function writeUpgradeChannelState(kv: Record<string, unknown>, channel: string, state: UpgradeState) {
+  const existing = kv.upgrade_channels
+  // Array-shaped channels is corrupt data: keys set on an array are dropped
+  // by JSON.stringify, so the write would silently vanish. Replace it.
+  const channels = (typeof existing === "object" && existing !== null && !Array.isArray(existing) ? existing : {}) as Record<
+    string,
+    UpgradeState
+  >
+  kv.upgrade_channels = channels
+  channels[channel] = state
+}
+
+export async function writeUpgradeState(state: UpgradeState) {
   const file = path.join(Global.Path.state, "kv.json")
   await Flock.withLock(`tui-kv:${file}`, async () => {
-    const kv = await Filesystem.readJson<Record<string, unknown>>(file).catch(() => ({} as Record<string, unknown>))
-    kv.upgrade = state
+    const kv = await readKvForWrite(file)
+    // Read failed for an unknown reason: skip this round rather than rebuild
+    // the shared store from scratch — the next background check retries.
+    if (kv === undefined) return
+    writeUpgradeChannelState(kv, InstallationChannel, state)
     const temp = `${file}.${process.pid}.tmp`
     await Bun.write(temp, JSON.stringify(kv, null, 2))
     await fs.promises.rename(temp, file)
   })
+}
+
+/**
+ * Read the shared kv.json store for a read-modify-write update.
+ *
+ * - missing file → `{}` (first run; a fresh store is correct)
+ * - corrupt store → the old file is renamed to `kv.json.corrupt-<ts>` for
+ *   inspection, then `{}` is returned, so the upgrade mechanism keeps working
+ *   and the previous content survives on disk
+ * - any other read failure → `undefined`; the caller must skip the write,
+ *   because rebuilding from an empty store would silently reset every other
+ *   feature's keys in kv.json (analytics opt-out, language, crash upload)
+ */
+export async function readKvForWrite(file: string): Promise<Record<string, unknown> | undefined> {
+  try {
+    const parsed = await Filesystem.readJson<unknown>(file)
+    if (isKvRecord(parsed)) return parsed
+  } catch (error) {
+    if (Filesystem.isEnoent(error)) return {}
+    if (!(error instanceof SyntaxError)) return undefined
+  }
+  // Corrupt (JSON.parse threw, or the file holds valid JSON with the wrong
+  // shape): quarantine and start fresh. If the quarantine rename itself
+  // fails, skip — never overwrite content we could not preserve.
+  try {
+    await fs.promises.rename(file, `${file}.corrupt-${Date.now()}`)
+  } catch {
+    return undefined
+  }
+  return {}
+}
+
+function isKvRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
 function readKVSkippedVersion(): string | undefined {
@@ -119,7 +175,7 @@ export async function checkPendingUpgrade() {
   }
 
   const isUnknown = method === "unknown"
-  await runUpgradeWithInterrupt(isUnknown ? "npm" : method, isUnknown ? "latest" : state.pending_version)
+  await runUpgradeWithInterrupt(isUnknown ? "npm" : method, isUnknown ? InstallationChannel : state.pending_version)
 }
 
 export async function checkUpgradeBackground() {
