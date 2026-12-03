@@ -9,7 +9,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.ScrollbarStyle
+import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.scrollBy
@@ -18,9 +21,11 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -30,8 +35,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -47,33 +56,52 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.intellij.openapi.ui.popup.JBPopup
+import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.ui.awt.RelativePoint
+import com.intellij.ui.JBColor
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.deveco.code.DevEcoIcons
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.platform.devEcoComposePanel
 import org.deveco.code.session.ui.messages.ActionButton
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.Tooltip
+import org.jetbrains.jewel.bridge.toComposeColor
+import org.jetbrains.jewel.ui.icon.PathIconKey
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
+import java.awt.BorderLayout
+import java.awt.Dimension
+import java.awt.Rectangle
+import javax.swing.JComponent
+import javax.swing.JPanel
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -90,6 +118,15 @@ private val FULLSCREEN_EXIT_MIN_WIDTH = 88.dp
 private val FULLSCREEN_EXIT_HEIGHT = 28.dp
 private val TAB_WHEEL_STEP = 20.dp
 private const val TAB_WHEEL_SMOOTHING = 0.14f
+private val TAB_MENU_WIDTH = 200.dp
+private val TAB_MENU_SEARCH_HEIGHT = 32.dp
+private val TAB_MENU_SEARCH_DIVIDER = 1.dp
+private val TAB_MENU_ROW_HEIGHT = 30.dp
+private val TAB_MENU_VERTICAL_PADDING = 8.dp
+private val TAB_MENU_MIN_HEIGHT = 40.dp
+private val TAB_MENU_MAX_HEIGHT = 320.dp
+private val TAB_MENU_MAX_LIST_HEIGHT = TAB_MENU_MAX_HEIGHT - TAB_MENU_SEARCH_HEIGHT - TAB_MENU_SEARCH_DIVIDER
+private val TAB_MENU_ANCHOR_GAP = 2.dp
 private const val TAB_DRAG_SCALE = 0.025f
 private val TAB_DRAG_LIFT = 1.dp
 private val TAB_DRAG_SHADOW = 7.dp
@@ -97,6 +134,7 @@ private val TAB_REORDER_SPEC = spring<Float>(
     dampingRatio = 0.8f,
     stiffness = Spring.StiffnessMedium,
 )
+private val TabListCheckmarkIconKey = PathIconKey("/icons/checkmark.svg", DevEcoTheme::class.java)
 // The panel itself never shrinks below 360dp; this keeps the strip from
 // overflowing if Compose is laid out before the Swing splitter's clamp lands.
 internal val TAB_STRIP_MIN_WIDTH = 360.dp
@@ -210,6 +248,10 @@ internal fun PanelTabStrip(
             modifier = Modifier.weight(1f),
         )
         Spacer(Modifier.width(TAB_STRIP_INSET))
+        if (tabs.size > 1) {
+            PanelTabListAction(tabs, activeTabId, onActivate)
+            Spacer(Modifier.width(TAB_GAP))
+        }
         PanelPlusAction(MyMessageBundle.message("panel.tabs.new"), onNewTab)
         Spacer(Modifier.width(TAB_GAP))
         if (fullscreen) {
@@ -505,6 +547,324 @@ internal fun PanelAction(
             contentDescription = tooltip,
             modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
             tint = color,
+        )
+    }
+}
+
+/**
+ * Overflow affordance for a crowded strip: lists every tab so one that scrolled
+ * out of view is still a single click away. Only present with multiple tabs.
+ */
+@Composable
+private fun PanelTabListAction(
+    tabs: List<PanelTab>,
+    activeTabId: String?,
+    onActivate: (String) -> Unit,
+) {
+    val host = LocalPanelSwingHost.current
+    val density = LocalDensity.current
+    var anchor by remember { mutableStateOf<Rect?>(null) }
+    var popup by remember { mutableStateOf<JBPopup?>(null) }
+    DisposableEffect(Unit) {
+        onDispose { popup?.cancel() }
+    }
+    Box(Modifier.onGloballyPositioned { anchor = it.boundsInWindow() }) {
+        ActionButton(
+            onClick = {
+                val bounds = anchor
+                if (host != null && bounds != null) {
+                    popup?.cancel()
+                    popup = showTabListPopup(
+                        host = host,
+                        anchor = tabListPopupAnchor(bounds, density.density),
+                        tabs = tabs,
+                        activeTabId = activeTabId,
+                        width = TAB_MENU_WIDTH.value.roundToInt(),
+                        height = (
+                            TAB_MENU_SEARCH_HEIGHT +
+                                TAB_MENU_SEARCH_DIVIDER +
+                                (TAB_MENU_ROW_HEIGHT * tabs.size + TAB_MENU_VERTICAL_PADDING)
+                                    .coerceIn(TAB_MENU_MIN_HEIGHT, TAB_MENU_MAX_LIST_HEIGHT)
+                            ).value.roundToInt(),
+                        anchorGap = TAB_MENU_ANCHOR_GAP.value.roundToInt(),
+                        onActivate = onActivate,
+                    )
+                }
+            },
+            tint = DevEcoTheme.foreground,
+            hoverTint = DevEcoTheme.linkAccent,
+            tooltipText = MyMessageBundle.message("panel.tabs.list"),
+        ) { color ->
+            ChevronDownGlyph(Modifier.size(DevEcoTheme.actionIconSize.dp), color)
+        }
+    }
+}
+
+/**
+ * Compose reports window bounds in device pixels, while JBPopup and Swing use
+ * logical points. Convert before right-aligning the menu to its anchor.
+ */
+internal fun tabListPopupAnchor(anchor: Rect, density: Float) = Rect(
+    left = anchor.left / density,
+    top = anchor.top / density,
+    right = anchor.right / density,
+    bottom = anchor.bottom / density,
+)
+
+@Composable
+private fun PanelTabListMenu(
+    tabs: List<PanelTab>,
+    activeTabId: String?,
+    onActivate: (String) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    val filteredTabs = remember(tabs, query) { filterPanelTabs(tabs, query) }
+    val scrollState = rememberScrollState()
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        focusRequester.requestFocus()
+    }
+    LaunchedEffect(query) { scrollState.scrollTo(0) }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(panelBackground, RoundedCornerShape(6.dp))
+            .border(1.dp, DevEcoTheme.popupBorder, RoundedCornerShape(6.dp)),
+    ) {
+        PanelTabSearchField(
+            query = query,
+            onQueryChange = { query = it },
+            focusRequester = focusRequester,
+        )
+        Box(Modifier.fillMaxWidth().height(TAB_MENU_SEARCH_DIVIDER).background(DevEcoTheme.popupBorder))
+        Box(Modifier.weight(1f)) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
+                    .padding(vertical = 4.dp),
+            ) {
+                if (filteredTabs.isEmpty()) {
+                    Text(
+                        MyMessageBundle.message("panel.tabs.search.empty"),
+                        color = DevEcoTheme.muted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                } else {
+                    filteredTabs.forEach { tab ->
+                        PanelTabListItem(
+                            tab = tab,
+                            active = tab.id == activeTabId,
+                        ) {
+                            onActivate(tab.id)
+                        }
+                    }
+                }
+            }
+            if (scrollState.maxValue > 0) {
+                VerticalScrollbar(
+                    adapter = rememberScrollbarAdapter(scrollState),
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .padding(end = 2.dp),
+                    style = ScrollbarStyle(
+                        minimalHeight = 16.dp,
+                        thickness = 6.dp,
+                        shape = RoundedCornerShape(3.dp),
+                        hoverDurationMillis = 300,
+                        unhoverColor = JBColor(0x33000000, 0x33FFFFFF).toComposeColor(),
+                        hoverColor = JBColor(0x66000000, 0x66FFFFFF).toComposeColor(),
+                    ),
+                )
+            }
+        }
+    }
+}
+
+internal fun filterPanelTabs(tabs: List<PanelTab>, query: String): List<PanelTab> {
+    if (query.isBlank()) return tabs
+    return tabs.filter { it.title.contains(query.trim(), ignoreCase = true) }
+}
+
+@Composable
+private fun PanelTabSearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    focusRequester: FocusRequester,
+) {
+    Box(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(24.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(DevEcoTheme.inputBackground)
+                .border(1.dp, DevEcoTheme.popupBorder, RoundedCornerShape(4.dp))
+                .padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(AllIconsKeys.Actions.Search, null, Modifier.size(12.dp), tint = DevEcoTheme.muted)
+            Spacer(Modifier.width(6.dp))
+            Box(Modifier.weight(1f)) {
+                if (query.isEmpty()) {
+                    Text(
+                        MyMessageBundle.message("panel.tabs.search"),
+                        color = DevEcoTheme.muted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = TextStyle(color = DevEcoTheme.foreground, fontSize = 11.sp),
+                    cursorBrush = SolidColor(DevEcoTheme.accent),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+                )
+            }
+            if (query.isNotEmpty()) {
+                Box(
+                    Modifier
+                        .size(16.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .clickable { onQueryChange("") },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        AllIconsKeys.Windows.Close,
+                        MyMessageBundle.message("panel.tabs.search.clear"),
+                        Modifier.size(9.dp),
+                        tint = DevEcoTheme.muted,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Compose popups share the panel's Skia canvas, which the terminal and browser
+ * SwingPanels paint over, so the tab menu uses a native JBPopup anchored to the
+ * panel's Swing host instead.
+ */
+private fun showTabListPopup(
+    host: JComponent,
+    anchor: Rect,
+    tabs: List<PanelTab>,
+    activeTabId: String?,
+    width: Int,
+    height: Int,
+    anchorGap: Int,
+    onActivate: (String) -> Unit,
+): JBPopup {
+    lateinit var popup: JBPopup
+    val menu = devEcoComposePanel {
+        PanelTabListMenu(tabs, activeTabId) { id ->
+            popup.cancel()
+            onActivate(id)
+        }
+    }.apply {
+        isOpaque = false
+    }
+    // ComposePanel derives its preferred size from the scene, which is unbounded
+    // inside a popup. A fixed-size Swing wrapper gives JBPopup the compact menu
+    // bounds while the Compose content fills it.
+    val menuContainer = JPanel(BorderLayout()).apply {
+        isOpaque = false
+        preferredSize = Dimension(width, height)
+        minimumSize = Dimension(width, height)
+        maximumSize = Dimension(width, height)
+        add(menu, BorderLayout.CENTER)
+    }
+    popup = JBPopupFactory.getInstance()
+        .createComponentPopupBuilder(menuContainer, menu)
+        .setRequestFocus(true)
+        .setResizable(false)
+        .setMovable(false)
+        .setShowBorder(false)
+        .setCancelOnClickOutside(true)
+        .setCancelOnOtherWindowOpen(true)
+        .createPopup()
+    val bounds = tabListPopupBounds(anchor, width, height, anchorGap)
+    popup.setSize(Dimension(width, height))
+    popup.show(RelativePoint(host, bounds.location))
+    return popup
+}
+
+internal fun tabListPopupBounds(
+    anchor: Rect,
+    width: Int,
+    height: Int,
+    anchorGap: Int,
+) = Rectangle(
+    anchor.right.roundToInt() - width,
+    anchor.bottom.roundToInt() + anchorGap,
+    width,
+    height,
+)
+
+@Composable
+private fun PanelTabListItem(tab: PanelTab, active: Boolean, onClick: () -> Unit) {
+    var hovered by remember { mutableStateOf(false) }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(TAB_MENU_ROW_HEIGHT)
+            .background(if (hovered) DevEcoTheme.hover else Color.Transparent)
+            .hoverable { hovered = it }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TabTypeIcon(tab.type, Modifier.size(14.dp), if (active) DevEcoTheme.foreground else DevEcoTheme.muted)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            tab.title,
+            color = if (active) DevEcoTheme.foreground else DevEcoTheme.muted,
+            fontSize = 12.sp,
+            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 220.dp),
+        )
+        if (active) {
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                key = TabListCheckmarkIconKey,
+                contentDescription = null,
+                modifier = Modifier.size(12.dp),
+                tint = DevEcoTheme.accent,
+            )
+        }
+    }
+}
+
+/** Downward chevron drawn to the same stroke weight as the strip's plus glyph. */
+@Composable
+private fun ChevronDownGlyph(modifier: Modifier, tint: Color) {
+    Canvas(modifier) {
+        val stroke = size.minDimension * 0.12f
+        val insetX = size.width * 0.22f
+        val topY = size.height * 0.36f
+        val bottomY = size.height * 0.66f
+        drawLine(
+            color = tint,
+            start = Offset(insetX, topY),
+            end = Offset(size.width / 2f, bottomY),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = tint,
+            start = Offset(size.width / 2f, bottomY),
+            end = Offset(size.width - insetX, topY),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
         )
     }
 }

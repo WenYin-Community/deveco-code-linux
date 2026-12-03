@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,6 +33,15 @@ import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
+import javax.swing.JComponent
+
+/**
+ * The Swing component hosting the panel's Compose scene. Compose popups render
+ * into the same Skia canvas and are painted over by SwingPanel interop (the
+ * terminal, the browser), so menus that must float above those tabs are shown
+ * as native JBPopups anchored to this host instead.
+ */
+internal val LocalPanelSwingHost = staticCompositionLocalOf<JComponent?> { null }
 
 /** Shared empty state (§9.4 / §10.2 / §11.3 / §13.4): icon, headline, hint. */
 @Composable

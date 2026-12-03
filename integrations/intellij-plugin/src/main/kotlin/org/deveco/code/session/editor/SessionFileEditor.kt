@@ -44,6 +44,7 @@ import org.deveco.code.session.model.parseSessionLink
 import org.deveco.code.session.model.prompt.PromptDraft
 import org.deveco.code.session.panel.ExtensionPanel
 import org.deveco.code.session.panel.JcefBrowser
+import org.deveco.code.session.panel.LocalPanelSwingHost
 import org.deveco.code.session.panel.PanelDataStore
 import org.deveco.code.session.panel.PanelFullscreen
 import org.deveco.code.session.panel.PanelHeaderActions
@@ -407,21 +408,23 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
     // Panel host (§7.1): replaces the single-preview second component. It reads
     // the live panelState mirror, so opening/closing tabs never rebuilds the
     // conversation's composition.
-    private val panelHost = devEcoComposePanel {
-        key(currentSession.value) {
-            val state = panelRenderState.value
-            if (state.opened && state.tabs.isNotEmpty()) {
-                ExtensionPanel(
-                    project = project,
-                    controller = controller,
-                    store = ensurePanelStore(),
-                    sideChats = sideChats.value,
-                    hosts = panelHosts.value,
-                    state = state,
-                    onState = ::updatePanel,
-                    onOpenFile = { location -> controller.openFileAtLine(location.path, location.line ?: 0) },
-                    newId = ::newPanelId,
-                )
+    private val panelHost: JComponent = devEcoComposePanel {
+        CompositionLocalProvider(LocalPanelSwingHost provides this@SessionFileEditor.panelHost) {
+            key(currentSession.value) {
+                val state = panelRenderState.value
+                if (state.opened && state.tabs.isNotEmpty()) {
+                    ExtensionPanel(
+                        project = project,
+                        controller = controller,
+                        store = ensurePanelStore(),
+                        sideChats = sideChats.value,
+                        hosts = panelHosts.value,
+                        state = state,
+                        onState = ::updatePanel,
+                        onOpenFile = { location -> controller.openFileAtLine(location.path, location.line ?: 0) },
+                        newId = ::newPanelId,
+                    )
+                }
             }
         }
     }.apply {

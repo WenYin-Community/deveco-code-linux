@@ -1,8 +1,9 @@
 package org.deveco.code.session.panel
 
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import androidx.compose.ui.unit.dp
 
 /** Wheel input is fractional on trackpads, so whole steps must accumulate. */
 internal class TabStripLayoutTest {
@@ -68,5 +69,43 @@ internal class TabStripLayoutTest {
         assertEquals(0, tabReorderTarget(centerPx = -80f, tabWidthPx = 100f, gapPx = 4f, tabCount = 4))
         assertEquals(3, tabReorderTarget(centerPx = 5000f, tabWidthPx = 100f, gapPx = 4f, tabCount = 4))
         assertEquals(0, tabReorderTarget(centerPx = 10f, tabWidthPx = 100f, gapPx = 4f, tabCount = 0))
+    }
+
+    @Test
+    fun `tab list popup right aligns below its anchor`() {
+        val bounds = tabListPopupBounds(
+            anchor = Rect(left = 500f, top = 20f, right = 540f, bottom = 60f),
+            width = 200,
+            height = 68,
+            anchorGap = 2,
+        )
+
+        assertEquals(340, bounds.x)
+        assertEquals(62, bounds.y)
+        assertEquals(200, bounds.width)
+        assertEquals(68, bounds.height)
+    }
+
+    @Test
+    fun `tab list popup anchor converts device pixels to Swing points`() {
+        val anchor = tabListPopupAnchor(
+            anchor = Rect(left = 884f, top = 12f, right = 932f, bottom = 60f),
+            density = 2f,
+        )
+
+        assertEquals(Rect(left = 442f, top = 6f, right = 466f, bottom = 30f), anchor)
+    }
+
+    @Test
+    fun `tab list search filters titles case insensitively`() {
+        val tabs = listOf(
+            PanelTab("terminal", PanelTabType.TERMINAL, "Terminal"),
+            PanelTab("files", PanelTabType.PROJECT_FILES, "Project Files"),
+            PanelTab("chat", PanelTabType.SIDE_CHAT, "Side Chat"),
+        )
+
+        assertEquals(listOf("terminal"), filterPanelTabs(tabs, "term").map { it.id })
+        assertEquals(listOf("files"), filterPanelTabs(tabs, " FILE ").map { it.id })
+        assertEquals(tabs, filterPanelTabs(tabs, ""))
     }
 }
