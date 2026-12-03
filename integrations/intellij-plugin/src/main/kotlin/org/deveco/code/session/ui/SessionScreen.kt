@@ -207,7 +207,6 @@ private fun SessionContent(
     var findIndex by remember { mutableIntStateOf(0) }
     var findFocusTick by remember { mutableIntStateOf(0) }
     var composerFocusTick by remember { mutableIntStateOf(0) }
-    var highlightedGroupId by remember { mutableStateOf<String?>(null) }
     var pinnedPromptId by remember { mutableStateOf<String?>(null) }
     var findResultsQuery by remember { mutableStateOf(findQuery) }
     // `conversationThread.items()` returns a plain list snapshot, so it must be read inside the
@@ -271,11 +270,6 @@ private fun SessionContent(
             findIndex = findResults.lastIndex
         }
     }
-    LaunchedEffect(highlightedGroupId) {
-        val target = highlightedGroupId ?: return@LaunchedEffect
-        delay(1200)
-        if (highlightedGroupId == target) highlightedGroupId = null
-    }
     LaunchedEffect(findQuery) {
         delay(300)
         findResultsQuery = findQuery
@@ -303,7 +297,6 @@ private fun SessionContent(
         toolId?.let { controller.expandedTools[it] = true }
         toolId?.let { controller.expandedTools["${it}_plain"] = true }
         followTail = false
-        highlightedGroupId = groups[groupIndex].parent.id
         scope.launch {
             try {
                 withFrameNanos { }
@@ -570,7 +563,6 @@ private fun SessionContent(
                             turnChangesByPromptOrdinal = turnChangesByPromptOrdinal,
                             onOpenPanelView = onOpenPanelView,
                             onOpenUrl = onOpenUrl,
-                            highlightedGroupId = highlightedGroupId,
                             promptBookmarks = promptBookmarks,
                             onTogglePromptBookmark = ::togglePromptBookmark,
                         )
@@ -887,7 +879,6 @@ private fun MessageList(
     turnChangesByPromptOrdinal: Map<Int, TurnChangeSnapshot>,
     onOpenPanelView: (PanelTabType, String?) -> Unit,
     onOpenUrl: (String) -> Unit,
-    highlightedGroupId: String?,
     promptBookmarks: Set<String>,
     onTogglePromptBookmark: (String) -> Unit,
 ) {
@@ -980,13 +971,6 @@ private fun MessageList(
             Box(
                 Modifier.fillMaxWidth().onSizeChanged { onContentLayoutChanged() }
                     .zIndex(if (liftedOverlayIds[group.parent.id] == true) 1f else 0f)
-                    .then(
-                        if (highlightedGroupId == group.parent.id) {
-                            Modifier.background(DevEcoTheme.linkAccent.copy(alpha = 0.08f))
-                        } else {
-                            Modifier
-                        },
-                    )
                     .padding(
                         start = DevEcoTheme.messageHorizontalPadding.dp,
                         end = DevEcoTheme.messageHorizontalPadding.dp,

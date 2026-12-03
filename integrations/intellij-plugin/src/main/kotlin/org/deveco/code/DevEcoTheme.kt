@@ -38,6 +38,7 @@ object DevEcoTheme {
     val promptBookmark: Color get() = JBColor(0xC58A1D, 0xE0A94A).toComposeColor()
     // in MarkdownChipRenderer261.kt, mirrored as flat spans on the 243 line).
     val inlineCodeChipBg: Color get() = JBColor(0xDFE1E5, 0x393B40).toComposeColor()
+    val inlineCodeBg: Color get() = JBColor(0xF1F2F4, 0x2D2F33).toComposeColor()
     val inlineCodeChipText: Color get() = JBColor(0x000000, 0xFFFFFF).toComposeColor()
     val linkChipBg: Color get() = JBColor(0xDCE4F0, 0x2B2E33).toComposeColor()
     val danger: Color get() = JBColor(0xE53935, 0xE57373).toComposeColor()
@@ -47,6 +48,8 @@ object DevEcoTheme {
     val popupBackground: Color get() = JBColor(0xF2F2F2, 0x2B2B2B).toComposeColor()
     val popupBorder: Color get() = JBColor(0x999999, 0x3C3C3C).toComposeColor()
     val tooltipShadow: Color get() = JBColor(0x1B1F26, 0x000000).toComposeColor()
+    val actionTooltipBackground: Color get() = JBColor(0xF5F5F5, 0x2B2B2B).toComposeColor()
+    val actionTooltipForeground: Color get() = JBColor(0x1E1F22, 0xDFE1E5).toComposeColor()
     val dropdownSelected: Color get() = JBColor(0xE0E0E0, 0x3D3D3D).toComposeColor()
     val dropdownHover: Color get() = JBColor(0xE8E8E8, 0x353535).toComposeColor()
     val onAccent: Color get() = JBColor(0x1E1F22, 0xFFFFFF).toComposeColor()

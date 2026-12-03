@@ -74,60 +74,6 @@ internal fun AgentMessage(
                 onUrlClick = onOpenUrl,
             )
         }
-        val lastCode = remember(item.text) { lastCodeBlock(item.text) }
-        if (item.isComplete && lastCode != null) {
-            LastCodeBlockCopyAction(lastCode)
-        }
-    }
-}
-
-@Composable
-private fun LastCodeBlockCopyAction(code: String) {
-    val clipboardManager = LocalClipboardManager.current
-    var copied by remember(code) { mutableStateOf(false) }
-    LaunchedEffect(copied) {
-        if (copied) {
-            delay(COPIED_INDICATOR_MS)
-            copied = false
-        }
-    }
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-        horizontalArrangement = Arrangement.End,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (copied) {
-            Text(
-                text = MyMessageBundle.message("codeblock.copied"),
-                color = DevEcoTheme.mutedGray,
-                fontSize = 11.sp,
-                modifier = Modifier.padding(end = 6.dp),
-            )
-        }
-        Row(
-            modifier = Modifier
-                .height(24.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .clickable {
-                    clipboardManager.setText(AnnotatedString(code))
-                    copied = true
-                }
-                .padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                key = if (copied) CheckmarkIconKey else CopyIconKey,
-                contentDescription = MyMessageBundle.message("codeblock.copy.last"),
-                tint = if (copied) DevEcoTheme.green else DevEcoTheme.mutedGray,
-                modifier = Modifier.size(13.dp),
-            )
-            Spacer(Modifier.width(4.dp))
-            Text(
-                text = MyMessageBundle.message("codeblock.copy.last"),
-                color = DevEcoTheme.mutedGray,
-                fontSize = 11.sp,
-            )
-        }
     }
 }
 
