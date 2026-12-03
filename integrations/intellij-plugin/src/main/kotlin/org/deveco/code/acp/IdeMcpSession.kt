@@ -145,8 +145,8 @@ internal class IdeMcpSession(private val project: Project) : Disposable {
             "open_file_in_editor",
             "create_new_file",
             "replace_text_in_file",
-            "faultLog_context",
-            "oaLog_context",
+            "get_faultLog_dep_file_paths",
+            "get_oaLog_dep_file_paths",
         )
     }
 }
