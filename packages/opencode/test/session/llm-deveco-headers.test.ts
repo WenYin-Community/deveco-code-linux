@@ -23,7 +23,7 @@ describe("deveco proxy headers", () => {
   })
 
   test("development builds bypass credit admission for built-in model requests", () => {
-    const headers = deveco({ sessionID: "ses_main", messageID: "msg_abc" }, undefined)
+    const headers = deveco({ sessionID: "ses_main", messageID: "msg_abc", agentName: "build" }, undefined)
     if (development) expect(headers["X-DevEco-Credit-Debug"]).toBe("deveco-code-tui-debug")
     else expect(headers).not.toHaveProperty("X-DevEco-Credit-Debug")
   })
