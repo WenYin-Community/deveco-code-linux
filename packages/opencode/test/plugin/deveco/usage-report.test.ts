@@ -5,14 +5,25 @@ import { Global } from "@opencode-ai/core/global"
 import { Runtime } from "@opencode-ai/core/runtime"
 import { LocalCrypto } from "@/security/local-crypto"
 import { __resetTokenRefreshState } from "@/plugin/deveco/token-refresh"
-import { reportLoginStatus, reportSessionTitle } from "@/plugin/deveco/usage-report"
+import {
+  __resetLoginReports,
+  __setLoginReportIntervalMs,
+  reportLoginStatus,
+  reportSessionTitle,
+} from "@/plugin/deveco/usage-report"
 import { devecoClientType, gatewayOrigin } from "@/plugin/deveco/types"
+import { tokenStorage } from "@/plugin/deveco/token-storage"
 import { registerForkSession, unregisterForkSession } from "@/plugin/memory/util/forkManager"
 import { __resetCreditsCache } from "@/stats/stats"
 
 const originalDataDir = Global.Path.data
 const originalAnalyticsSource = { ...Runtime.current.analyticsSource }
+const originalLoadToken = tokenStorage.loadToken
 const fetchSpy = spyOn(globalThis, "fetch")
+
+function mockJwt(jwt: string | null) {
+  tokenStorage.loadToken = (async () => jwt) as typeof originalLoadToken
+}
 
 async function seedValidAuth(dir: string) {
   await Bun.write(
@@ -36,14 +47,18 @@ function titleCalls() {
 afterEach(() => {
   Global.Path.data = originalDataDir
   Object.assign(Runtime.current.analyticsSource, originalAnalyticsSource)
+  tokenStorage.loadToken = originalLoadToken
   fetchSpy.mockReset()
   __resetTokenRefreshState()
+  __resetLoginReports()
   unregisterForkSession("ses_memory_fork")
 })
 
 afterAll(() => {
   Global.Path.data = originalDataDir
+  tokenStorage.loadToken = originalLoadToken
   __resetTokenRefreshState()
+  __resetLoginReports()
   __resetCreditsCache()
   fetchSpy.mockRestore()
 })
@@ -259,5 +274,91 @@ describe("login status reporting", () => {
     fetchSpy.mockRejectedValueOnce(new Error("timeout"))
     expect(await reportLoginStatus()).toBe(false)
     expect(reportCalls()).toHaveLength(5)
+  })
+
+  describe("collapses independent triggers of the same login", () => {
+    function stubSuccess() {
+      fetchSpy.mockImplementation((() =>
+        Promise.resolve(Response.json({ code: 200, message: "success" }))) as unknown as typeof fetch)
+    }
+
+    test("T1 startup report and T3 explicit OAuth report send one request", async () => {
+      await using tmp = await (await import("../../fixture/fixture")).tmpdir()
+      Global.Path.data = tmp.path
+      await seedValidAuth(tmp.path)
+      stubSuccess()
+      mockJwt("jwt-login")
+
+      // The engine starts while the login is finishing: startup reports, then
+      // the OAuth callback reports the same credentials.
+      expect(await reportLoginStatus()).toBe(true)
+      expect(await reportLoginStatus(Date.now() + 3_000)).toBe(true)
+      expect(reportCalls()).toHaveLength(1)
+    })
+
+    test("T1, T2 and the auth.json watcher together send one request", async () => {
+      await using tmp = await (await import("../../fixture/fixture")).tmpdir()
+      Global.Path.data = tmp.path
+      await seedValidAuth(tmp.path)
+      stubSuccess()
+      mockJwt("jwt-login")
+
+      expect(await reportLoginStatus()).toBe(true)
+      expect(await reportLoginStatus()).toBe(true)
+      expect(await reportLoginStatus()).toBe(true)
+      expect(reportCalls()).toHaveLength(1)
+    })
+
+    test("concurrent triggers of the same JWT send one request", async () => {
+      await using tmp = await (await import("../../fixture/fixture")).tmpdir()
+      Global.Path.data = tmp.path
+      await seedValidAuth(tmp.path)
+      stubSuccess()
+      mockJwt("jwt-login")
+
+      const results = await Promise.all([reportLoginStatus(), reportLoginStatus(), reportLoginStatus()])
+      expect(results).toEqual([true, true, true])
+      expect(reportCalls()).toHaveLength(1)
+    })
+
+    test("a new JWT reports again, so an account switch is never swallowed", async () => {
+      await using tmp = await (await import("../../fixture/fixture")).tmpdir()
+      Global.Path.data = tmp.path
+      await seedValidAuth(tmp.path)
+      stubSuccess()
+
+      mockJwt("jwt-account-a")
+      expect(await reportLoginStatus()).toBe(true)
+      mockJwt("jwt-account-b")
+      expect(await reportLoginStatus()).toBe(true)
+      expect(reportCalls()).toHaveLength(2)
+    })
+
+    test("the same JWT reports again once the dedup window has elapsed", async () => {
+      await using tmp = await (await import("../../fixture/fixture")).tmpdir()
+      Global.Path.data = tmp.path
+      await seedValidAuth(tmp.path)
+      stubSuccess()
+      mockJwt("jwt-login")
+      __setLoginReportIntervalMs(50)
+
+      expect(await reportLoginStatus()).toBe(true)
+      await Bun.sleep(80)
+      expect(await reportLoginStatus()).toBe(true)
+      expect(reportCalls()).toHaveLength(2)
+    })
+
+    test("a failed request releases its JWT so a later trigger can retry", async () => {
+      await using tmp = await (await import("../../fixture/fixture")).tmpdir()
+      Global.Path.data = tmp.path
+      await seedValidAuth(tmp.path)
+      mockJwt("jwt-login")
+      fetchSpy.mockResolvedValueOnce(new Response("offline", { status: 503 }))
+      stubSuccess()
+
+      expect(await reportLoginStatus()).toBe(false)
+      expect(await reportLoginStatus()).toBe(true)
+      expect(reportCalls()).toHaveLength(2)
+    })
   })
 })

@@ -1,10 +1,31 @@
 import { httpClient } from "./http-client"
 import { logInfo, logWarn } from "./log"
 import { hasDevecoOAuthEntry } from "./storage"
+import { tokenStorage } from "./token-storage"
 import { ensureValidToken } from "./token-refresh"
 import { devecoClientType, gatewayOrigin } from "./types"
 
 const titleReports = new Map<string, Promise<boolean>>()
+
+/**
+ * Several independent triggers can observe the same login: startup reporting,
+ * the TUI / engine OAuth explicit report, the auth.json watcher and the lazy
+ * JWT comparison. They share one outcome, so the reporter itself collapses
+ * them by JWT. A fresh JWT (new login or account switch) always reports.
+ */
+const reportedJwts = new Map<string, number>()
+let reportSameJwtIntervalMs = 60_000
+
+/** Test-only: forget reported JWTs so unit tests can isolate the dedup window. */
+export function __resetLoginReports() {
+  reportedJwts.clear()
+  reportSameJwtIntervalMs = 60_000
+}
+
+/** Test-only: shorten the dedup window so a unit test can observe its expiry. */
+export function __setLoginReportIntervalMs(ms: number) {
+  reportSameJwtIntervalMs = ms
+}
 
 // A signed-out user has no OAuth entry at all. Returning early keeps the
 // best-effort reporters from reading/decrypting credentials, building Promise
@@ -87,12 +108,24 @@ export function reportSessionTitle(sessionID: string, title: string) {
   })
 }
 
-/** Called after credentials are durable, either at startup or after a new login. */
-export function reportLoginStatus(loginTime = Date.now()) {
+/**
+ * Called after credentials are durable, either at startup or after a new login.
+ * A failed request releases its JWT so a later trigger can retry; a sent or
+ * disabled report keeps the JWT for the dedup window.
+ */
+export async function reportLoginStatus(loginTime = Date.now()) {
   if (!hasDevecoOAuthEntry()) return signedOut()
-  return bestEffort("login", "/codeGenie/credit/reportLogin", {
+  const jwt = (await tokenStorage.loadToken()) ?? undefined
+  if (jwt) {
+    const last = reportedJwts.get(jwt)
+    if (last !== undefined && Date.now() - last < reportSameJwtIntervalMs) return true
+    reportedJwts.set(jwt, Date.now())
+  }
+  const sent = await bestEffort("login", "/codeGenie/credit/reportLogin", {
     loginTime: new Date(loginTime).toISOString().slice(0, 19).replace("T", " "),
     clientType: devecoClientType(),
   })
+  if (!sent && jwt) reportedJwts.delete(jwt)
+  return sent
 }
 
