@@ -422,6 +422,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                         state = state,
                         onState = ::updatePanel,
                         onOpenFile = { location -> controller.openFileAtLine(location.path, location.line ?: 0) },
+                        onOpenUrl = ::openSessionLink,
                         newId = ::newPanelId,
                     )
                 }

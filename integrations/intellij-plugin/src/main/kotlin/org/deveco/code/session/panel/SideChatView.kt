@@ -28,11 +28,8 @@ import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.AcpClientService
 import org.deveco.code.session.SessionController
 import org.deveco.code.session.editor.SessionEditorRegistry
-import org.deveco.code.session.model.SessionLinkTarget
 import org.deveco.code.session.model.SessionViewState
 import org.deveco.code.session.model.ToolFileLocation
-import org.deveco.code.session.model.parseSessionLink
-import org.deveco.code.session.ui.SessionLinkOpener
 import org.deveco.code.session.ui.SessionScreen
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
@@ -55,6 +52,7 @@ internal fun SideChatView(
     controllers: SideChatControllers,
     tabState: PanelTabState,
     onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
+    onOpenUrl: (String) -> Unit,
 ) {
     val sessionId = tabState.sideChatSessionId
     if (sessionId == null) {
@@ -100,7 +98,7 @@ internal fun SideChatView(
         SideChatElsewhere { registry.chatEditor()?.switchTo(sessionId) }
         return
     }
-    SideChatSession(project, owner, controllers, sessionId, tabState, onTabState)
+    SideChatSession(project, owner, controllers, sessionId, tabState, onTabState, onOpenUrl)
 }
 
 @Composable
@@ -129,6 +127,7 @@ private fun SideChatSession(
     sessionId: String,
     tabState: PanelTabState,
     onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
+    onOpenUrl: (String) -> Unit,
 ) {
     val controller = remember(sessionId) {
         controllers.acquire(sessionId, tabState.sideChatInheritedMessages).also {
@@ -160,18 +159,7 @@ private fun SideChatSession(
             onOpenFile = { item: ToolFileLocation ->
                 if (item.path.isNotBlank()) owner.openFileAtLine(item.path, item.line ?: 0)
             },
-            onOpenUrl = { raw ->
-                val target = parseSessionLink(raw)
-                if (target is SessionLinkTarget.File) {
-                    owner.openFileAtLine(
-                        target.path,
-                        ((target.line ?: 1) - 1).coerceAtLeast(0),
-                        target.endLine?.minus(1),
-                    )
-                } else {
-                    SessionLinkOpener.openExternally(raw)
-                }
-            },
+            onOpenUrl = onOpenUrl,
             onViewportChanged = { viewport ->
                 onTabState {
                     it.copy(

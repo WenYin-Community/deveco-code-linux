@@ -281,19 +281,23 @@ internal fun UserMessage(
                     if (controller != null) {
                         Spacer(Modifier.width(2.dp))
                         Box(modifier = Modifier.hoverable(editInteractionSource)) {
+                            val editBlockedReason = controller.editPromptBlockedReason(item)
                             ActionButton(
                                 onClick = { controller.beginEditPrompt(item) },
                                 tint = DevEcoTheme.muted.copy(alpha = DevEcoTheme.mutedActionAlpha),
                                 hoverTint = DevEcoTheme.linkAccent,
                                 hoverBackground = DevEcoTheme.copyActionHoverBackground,
-                                enabled = controller.canEditPrompt(item),
+                                enabled = editBlockedReason == null,
                                 tooltipText = if (overlayVisible) MyMessageBundle.message("message.tooltip.edit") else null,
+                                disabledTooltipText = editBlockedReason?.let { MyMessageBundle.message(it) }
+                                    ?.takeIf { overlayVisible },
                                 contentDescription = MyMessageBundle.message("message.tooltip.edit"),
                                 interactionSource = editInteractionSource,
-                            ) { _ ->
+                            ) { color ->
                                 Icon(
                                     key = DevEcoIcons.iconKey("edit"),
                                     contentDescription = null,
+                                    tint = color,
                                     modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
                                 )
                             }
@@ -320,7 +324,7 @@ private fun InlineUserMessageEditor(
     controller: SessionController,
 ) {
     val focusRequester = remember { FocusRequester() }
-    val fieldState = remember(item.id, edit.sourceServerId, controller.editRevision) {
+    val fieldState = remember(edit.sourceLocalId, controller.editRevision) {
         TextFieldState(edit.text)
     }
     val scrollState = rememberScrollState()

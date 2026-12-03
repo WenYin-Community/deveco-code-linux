@@ -673,6 +673,7 @@ internal fun ActionButton(
     hoverTint: Color,
     enabled: Boolean = true,
     tooltipText: String? = null,
+    disabledTooltipText: String? = null,
     contentDescription: String? = tooltipText,
     hoverBackground: Color? = null,
     interactionSource: MutableInteractionSource? = null,
@@ -718,8 +719,9 @@ internal fun ActionButton(
     // Platform-native tooltip: Jewel's IntUi bridge feeds it the IDE's own show
     // delays, ToolTip.* colors and corner radius, so timing, placement and look
     // match the Swing tooltips elsewhere in the IDE.
-    if (enabled && tooltipText != null) {
-        Tooltip(tooltip = { Text(tooltipText, fontSize = 12.sp) }) { button() }
+    val effectiveTooltip = if (enabled) tooltipText else disabledTooltipText
+    if (effectiveTooltip != null) {
+        Tooltip(tooltip = { Text(effectiveTooltip, fontSize = 12.sp) }) { button() }
     } else {
         button()
 }

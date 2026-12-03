@@ -42,6 +42,7 @@ internal fun ExtensionPanel(
     state: PanelState,
     onState: ((PanelState) -> PanelState) -> Unit,
     onOpenFile: (ToolFileLocation) -> Unit,
+    onOpenUrl: (String) -> Unit,
     newId: () -> String,
 ) {
     val focus = FocusRequester()
@@ -88,6 +89,7 @@ internal fun ExtensionPanel(
                         mounted = tab.type in mountedTabTypes(state.activeTab),
                         onState = onState,
                         onOpenFile = onOpenFile,
+                        onOpenUrl = onOpenUrl,
                         newId = newId,
                     )
                 }
@@ -141,6 +143,7 @@ private fun PanelTabContent(
     mounted: Boolean,
     onState: ((PanelState) -> PanelState) -> Unit,
     onOpenFile: (ToolFileLocation) -> Unit,
+    onOpenUrl: (String) -> Unit,
     newId: () -> String,
 ) {
     val tabState = state.tabState(tab.id)
@@ -211,7 +214,7 @@ private fun PanelTabContent(
         }
 
         PanelTabType.SIDE_CHAT -> if (visible) {
-            SideChatView(project, controller, sideChats, tabState, onTabState)
+            SideChatView(project, controller, sideChats, tabState, onTabState, onOpenUrl)
         }
 
         PanelTabType.PROJECT_FILES -> if (visible) {

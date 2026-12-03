@@ -148,7 +148,6 @@ internal fun reconcilePools(
 
 internal data class EditingPrompt(
     val sourceLocalId: String,
-    val sourceServerId: String,
     val text: String,
     val contextParts: List<PromptPart>,
     val attachments: List<PromptPart>,
@@ -549,15 +548,27 @@ internal class SessionController(
         elicitationQuestions.cancelPending()
     }
 
-    fun canEditPrompt(prompt: ConversationItem.User): Boolean {
-        if (prompt.internalOnly) return false
-        val sourceId = conversationThread.sourceMessageId(prompt) ?: return false
-        if (sourceId.isBlank()) return false
-        if (prompt.text.isBlank() && prompt.attachments.isEmpty() && prompt.fileReferences.isEmpty()) return false
-        if (!ready || sessionLoading || memoryLimitReached || disposed) return false
-        if (isTurnActive || serverTurn || editSubmitting || isSideChat) return false
-        if (chatSession.pendingPromptDraft != null || revertPending) return false
-        return editingPrompt?.let { it.sourceLocalId == prompt.id } != false
+    fun canEditPrompt(prompt: ConversationItem.User): Boolean = editPromptBlockedReason(prompt) == null
+
+    /**
+     * Returns the reason editing is unavailable, as a message key. The source
+     * message id is deliberately not required here: restored sessions can lose
+     * the local-to-server origin mapping, and the submit path resolves it from
+     * the visible server snapshot by ordinal as a fallback.
+     */
+    fun editPromptBlockedReason(prompt: ConversationItem.User): String? {
+        if (prompt.internalOnly) return "message.tooltip.edit.disabled"
+        if (prompt.text.isBlank() && prompt.attachments.isEmpty() && prompt.fileReferences.isEmpty()) {
+            return "message.tooltip.edit.disabled"
+        }
+        if (!ready || sessionLoading) return "session.status.loading"
+        if (memoryLimitReached || disposed) return "message.tooltip.edit.disabled"
+        if (editSubmitting || isTurnActive || serverTurn) return "session.action.error.busy"
+        if (isSideChat) return "message.tooltip.edit.disabled"
+        if (chatSession.pendingPromptDraft != null) return "session.action.error.edit.pending"
+        if (revertPending) return "session.action.error.edit.revert"
+        if (editingPrompt?.sourceLocalId?.let { it != prompt.id } == true) return "message.tooltip.edit.disabled"
+        return null
     }
 
     fun canSubmitEditPrompt(): Boolean {
@@ -570,10 +581,8 @@ internal class SessionController(
 
     fun beginEditPrompt(prompt: ConversationItem.User) {
         if (!canEditPrompt(prompt)) return
-        val sourceId = conversationThread.sourceMessageId(prompt)?.takeIf { it.isNotBlank() } ?: return
         editingPrompt = EditingPrompt(
             sourceLocalId = prompt.id,
-            sourceServerId = sourceId,
             text = prompt.text,
             contextParts = prompt.input.prompt.contextParts,
             attachments = prompt.attachments,
@@ -620,7 +629,7 @@ internal class SessionController(
         editSubmitting = true
         ApplicationManager.getApplication().executeOnPooledThread {
             runCatching {
-                deleteEditedPromptAndLater(edit)
+                deleteEditedPromptAndLater(edit, source)
             }.onSuccess {
                 project.runInEdt {
                     if (disposed || project.isDisposed) return@runInEdt
@@ -668,14 +677,19 @@ internal class SessionController(
         return true
     }
 
-    private fun deleteEditedPromptAndLater(edit: EditingPrompt) {
+    private fun deleteEditedPromptAndLater(edit: EditingPrompt, sourcePrompt: ConversationItem.User) {
         if (service.sessionHasRevert(sessionId)) {
             revertPending = true
             throw EditPromptException("session.action.error.edit.revert")
         }
         val snapshot = visibleServerSnapshot()
-        val targetIndex = snapshot.indexOfFirst { it.id == edit.sourceServerId && it.role == "user" }
-        val targetOrdinal = visibleServerUsers(snapshot).indexOfFirst { it.id == edit.sourceServerId }
+        // Source ids can be missing after restoring an older transcript. Reuse
+        // the same ordinal-based fallback as fork/undo instead of leaving the
+        // edit action permanently disabled in the UI.
+        val serverPrompt = resolveServerPrompt(sourcePrompt, snapshot)
+            ?: throw EditPromptException("session.action.error.edit.source")
+        val targetIndex = snapshot.indexOfFirst { it.id == serverPrompt.id && it.role == "user" }
+        val targetOrdinal = visibleServerUsers(snapshot).indexOfFirst { it.id == serverPrompt.id }
         if (targetIndex < 0 || targetOrdinal < 0) {
             throw EditPromptException("session.action.error.edit.source")
         }
