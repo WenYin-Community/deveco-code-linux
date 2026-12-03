@@ -180,6 +180,47 @@ class CodeBlockLanguageTest {
     }
 
     @Test
+    fun `unwraps an unfinished markdown document fence while streaming`() {
+        val markdown = "```markdown\n" +
+            "# 标题\n\n" +
+            "正文仍在生成"
+
+        assertEquals(
+            "# 标题\n\n正文仍在生成",
+            unwrapMarkdownDocumentFence(markdown, allowUnclosed = true),
+        )
+    }
+
+    @Test
+    fun `streams markdown inside an unfinished document fence as blocks become complete`() {
+        val partial = "```markdown\n" +
+            "# 标题\n\n" +
+            "正文\n\n" +
+            "```ts\n" +
+            "const value = 1\n" +
+            "```\n\n" +
+            "后续内容"
+
+        val blocks = parseMarkdownBlocks(
+            unwrapMarkdownDocumentFence(partial, allowUnclosed = true),
+        )
+
+        assertEquals(
+            listOf(MarkdownBlock.Type.TEXT, MarkdownBlock.Type.CODE, MarkdownBlock.Type.TEXT),
+            blocks.map { it.type },
+        )
+        assertEquals("ts", blocks[1].language)
+        assertEquals("const value = 1", blocks[1].content)
+    }
+
+    @Test
+    fun `keeps unfinished markdown fences intact outside streaming`() {
+        val markdown = "```markdown\n# 标题\n\n正文仍在生成"
+
+        assertEquals(markdown, unwrapMarkdownDocumentFence(markdown))
+    }
+
+    @Test
     fun `does not unwrap ordinary code fences`() {
         val markdown = "```ts\nconst answer = 42\n```"
 

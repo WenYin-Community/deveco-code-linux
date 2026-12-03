@@ -79,13 +79,17 @@ internal fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
     return blocks
 }
 
-internal fun unwrapMarkdownDocumentFence(text: String): String {
+internal fun unwrapMarkdownDocumentFence(
+    text: String,
+    allowUnclosed: Boolean = false,
+): String {
     val firstLineEnd = text.indexOf('\n').let { if (it < 0) text.length else it }
     val opening = parseMarkdownFenceOpening(text.substring(0, firstLineEnd).trimEnd('\r')) ?: return text
     if (fenceLanguageToken(opening.info)?.lowercase() !in MARKDOWN_FENCE_LANGUAGES) return text
 
     val contentStart = if (firstLineEnd < text.length) firstLineEnd + 1 else text.length
-    val fenceEnd = findMarkdownFenceEnd(text, contentStart, opening) ?: return text
+    val fenceEnd = findMarkdownFenceEnd(text, contentStart, opening)
+        ?: return if (allowUnclosed) text.substring(contentStart) else text
     val content = text.substring(contentStart, fenceEnd.contentEnd).trimEnd('\r', '\n')
     val trailing = text.substring(fenceEnd.closeLineEnd).trim()
     return if (trailing.isEmpty()) content else "$content\n\n$trailing"
@@ -96,12 +100,15 @@ internal fun MarkdownWithCodeBlocks(
     text: String,
     modifier: Modifier = Modifier,
     selectable: Boolean = false,
+    streaming: Boolean = false,
     onUrlClick: ((String) -> Unit)? = null,
     project: Project? = null,
     onLinkClick: ((String) -> Boolean)? = null,
     onOpenExternal: ((String) -> Unit)? = null,
 ) {
-    val displayText = remember(text) { unwrapMarkdownDocumentFence(text) }
+    val displayText = remember(text, streaming) {
+        unwrapMarkdownDocumentFence(text, allowUnclosed = streaming)
+    }
     val blocks = remember(displayText) { parseMarkdownBlocks(displayText) }
     val effectiveProject = project ?: LocalMarkdownProject.current
     val effectiveOnUrlClick: (String) -> Unit = remember(

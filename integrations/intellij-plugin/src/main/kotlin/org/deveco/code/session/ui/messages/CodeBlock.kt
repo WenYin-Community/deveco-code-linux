@@ -26,6 +26,7 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -288,6 +289,7 @@ private fun IconButton(
     content: @Composable () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val focusManager = LocalFocusManager.current
     val hovered by interactionSource.collectIsHoveredAsState()
     val focused by interactionSource.collectIsFocusedAsState()
     val shape = RoundedCornerShape(4.dp)
@@ -317,7 +319,10 @@ private fun IconButton(
                     indication = null,
                     onClickLabel = tooltipText,
                     role = Role.Button,
-                    onClick = onClick,
+                    onClick = {
+                        onClick()
+                        focusManager.clearFocus()
+                    },
                 ),
             contentAlignment = Alignment.Center,
         ) {

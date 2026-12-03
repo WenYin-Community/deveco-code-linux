@@ -41,6 +41,7 @@ import org.deveco.code.DevEcoIcons
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.SessionController
+import org.deveco.code.session.model.conversation.AssistantContentState
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.TurnTerminalStatus
 import org.deveco.code.session.model.isCreditExhaustedError
@@ -71,6 +72,7 @@ internal fun AgentMessage(
             MarkdownWithCodeBlocks(
                 text = item.text,
                 modifier = Modifier.fillMaxWidth(),
+                streaming = item.state is AssistantContentState.Streaming,
                 onUrlClick = onOpenUrl,
             )
         }
