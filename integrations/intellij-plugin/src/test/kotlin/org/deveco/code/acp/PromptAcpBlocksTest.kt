@@ -1,6 +1,7 @@
 package org.deveco.code.acp
 
 import com.agentclientprotocol.model.ContentBlock
+import com.agentclientprotocol.model.EmbeddedResourceResource
 import org.deveco.code.session.model.prompt.Prompt
 import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.model.prompt.pathToPromptUri
@@ -48,6 +49,28 @@ internal class PromptAcpBlocksTest {
         val link = blocks[1] as ContentBlock.ResourceLink
         assertEquals("workspace.json", link.name)
         assertEquals(uri, link.uri)
+    }
+
+    @Test
+    fun `embedded text keeps its URL and line range`() {
+        val uri = pathToPromptUri("/tmp/Main.kt", 12..18)
+        val prompt = Prompt(
+            listOf(
+                PromptPart.Resource.Text(
+                    uri = uri,
+                    text = "selected code",
+                    name = "Main.kt",
+                    mimeType = "text/x-kotlin",
+                ),
+            ),
+        )
+
+        val resource = prompt.toAcpBlocks().single() as ContentBlock.Resource
+        val contents = resource.resource as EmbeddedResourceResource.TextResourceContents
+
+        assertEquals(uri, contents.uri)
+        assertEquals("selected code", contents.text)
+        assertEquals("text/x-kotlin", contents.mimeType)
     }
 
     @Test

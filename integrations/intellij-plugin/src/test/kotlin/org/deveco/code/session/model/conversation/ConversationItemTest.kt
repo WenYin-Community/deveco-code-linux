@@ -6,6 +6,8 @@ import com.agentclientprotocol.model.ToolCallContent
 import com.agentclientprotocol.model.ToolCallId
 import com.agentclientprotocol.model.ToolCallStatus
 import com.agentclientprotocol.model.ToolKind
+import org.deveco.code.session.model.prompt.Prompt
+import org.deveco.code.session.model.prompt.PromptPart
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -98,6 +100,24 @@ internal class ConversationItemTest {
         )
 
         assertSame(item, item.reduceToolUpdate(update))
+    }
+
+    @Test
+    fun `user display text prefers the plugin cache over expanded prompt text`() {
+        val user = ConversationItem.user(
+            id = "legacy-user",
+            text = "cached question",
+            pluginCachedDisplayText = "cached question",
+        ).copy(
+            input = ConversationInput.text("legacy-user", "cached question").copy(
+                prompt = Prompt(
+                    parts = listOf(PromptPart.Text("cached question")),
+                    expandedTextSnapshot = "expanded server body",
+                ),
+            ),
+        )
+
+        assertEquals("cached question", user.displayText)
     }
 
     @Test

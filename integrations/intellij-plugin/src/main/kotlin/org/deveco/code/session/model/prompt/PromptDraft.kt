@@ -132,6 +132,17 @@ internal class PromptDraft {
         )
     }
 
+    fun addFileAttachment(path: String, name: String, mimeType: String, content: String) {
+        addContextPart(
+            PromptPart.Resource.Text(
+                uri = pathToPromptUri(path),
+                text = content,
+                name = name,
+                mimeType = mimeType,
+            ),
+        )
+    }
+
     fun addEditorSelection(path: String, startLine: Int, endLine: Int, selectedText: String) {
         require(selectedText.isNotEmpty()) { "Editor selection snapshot cannot be empty" }
         require(startLine > 0 && endLine >= startLine) { "Editor selection line range is invalid" }

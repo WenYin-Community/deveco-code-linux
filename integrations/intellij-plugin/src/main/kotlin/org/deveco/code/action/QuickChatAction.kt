@@ -38,11 +38,13 @@ class QuickChatAction :
         val document = editor.document
         val startLine = document.getLineNumber(selection.selectionStart) + 1
         val endLine = document.getLineNumber(selection.selectionEnd) + 1
+        val selectedText = selection.selectedText?.takeIf { it.isNotEmpty() } ?: return
 
         val fileRef = FileReference(
             path = virtualFile.path,
             startLine = startLine,
             endLine = endLine,
+            selectedText = selectedText,
         )
 
         activateToolWindow(project)

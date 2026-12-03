@@ -210,18 +210,33 @@ private fun renderUserSnapshot(
     ordinalPayloadAllowed: Boolean,
 ): List<ConversationItem> {
     val visibleText = message.parts
-        .filter { it.type == "text" && !it.data.bool("ignored") && !it.data.bool("synthetic") }
+        .filter {
+            it.type == "text" &&
+                !it.data.bool("ignored") &&
+                !it.data.bool("synthetic") &&
+                it.devecoResourceUri() == null
+        }
         .mapNotNull { it.data.str("text") }
         .filter { it.isNotBlank() }
         .joinToString("\n\n")
     val internalText = if (ordinal == null) {
         message.parts
-            .filter { it.type == "text" && !it.data.bool("ignored") }
+            .filter {
+                it.type == "text" &&
+                    !it.data.bool("ignored") &&
+                    it.devecoResourceUri() == null
+            }
             .mapNotNull { it.data.str("text") }
             .filter { it.isNotBlank() }
             .joinToString("\n\n")
     } else {
         ""
+    }
+    val pluginCachedDisplayText = if (ordinal == null) {
+        null
+    } else {
+        localUser?.pluginCachedDisplayText
+            ?: originalTexts.takeIf { ordinalPayloadAllowed && localUser == null }?.get(ordinal)
     }
     val originalText = if (ordinal == null) {
         null
@@ -232,17 +247,22 @@ private fun renderUserSnapshot(
     val restoredSkillText = if (ordinal == null) null else restoreTypedText(visibleText)
     val typedText = when {
         ordinal == null -> restoreTypedText(internalText) ?: internalText
+        pluginCachedDisplayText != null -> pluginCachedDisplayText
         originalText != null -> originalText
         restoredSkillText != null -> restoredSkillText
         else -> visibleText
     }
     val expandedTextSnapshot = ordinal?.let {
-        visibleText.takeIf { value ->
-            restoredSkillText == null && value.isNotBlank() && value != typedText
+        visibleText.takeIf {
+            pluginCachedDisplayText == null &&
+                restoredSkillText == null &&
+                it.isNotBlank() &&
+                it != typedText
         }
     }
     val userAttachments = localUser?.attachments?.takeIf { it.isNotEmpty() }
         ?: (if (ordinalPayloadAllowed) ordinal?.let { attachments[it] }.orEmpty() else emptyList())
+            .ifEmpty { message.parts.mapNotNull(DevEcoHttpApi.SessionPart::toDevecoResourceAttachment) }
     val userFileReferences = localUser?.fileReferences?.takeIf { it.isNotEmpty() }
         ?: (if (ordinalPayloadAllowed) ordinal?.let { fileReferences[it] }.orEmpty() else emptyList())
     val user = if (typedText.isNotBlank() || userAttachments.isNotEmpty() || userFileReferences.isNotEmpty()) {
@@ -267,7 +287,11 @@ private fun renderUserSnapshot(
             createdAt = message.createdAt,
         )
         listOf(
-            ConversationItem.user(input, internalOnly = ordinal == null)
+            ConversationItem.user(
+                input = input,
+                internalOnly = ordinal == null,
+                pluginCachedDisplayText = pluginCachedDisplayText,
+            )
                 .also { origins[it.id] = message.id },
         )
     } else {
@@ -418,6 +442,16 @@ internal fun DevEcoHttpApi.SessionMessageTime.hasVisibleUserParts(): Boolean = r
     (part.type == "text" || part.type == "file") &&
         !part.data.bool("synthetic") &&
         !part.data.bool("ignored")
+}
+
+private fun DevEcoHttpApi.SessionPart.devecoResourceUri(): String? =
+    data.obj("metadata")?.obj("deveco")?.str("uri")
+
+private fun DevEcoHttpApi.SessionPart.toDevecoResourceAttachment(): PromptPart.Resource.Text? {
+    if (type != "text" || data.bool("synthetic") || data.bool("ignored")) return null
+    val uri = devecoResourceUri() ?: return null
+    val text = data.str("text")?.takeIf { it.isNotEmpty() } ?: return null
+    return PromptPart.Resource.Text(uri = uri, text = text)
 }
 
 /**

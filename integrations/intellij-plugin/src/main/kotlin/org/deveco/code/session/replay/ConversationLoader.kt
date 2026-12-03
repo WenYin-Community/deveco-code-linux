@@ -19,9 +19,11 @@ import org.deveco.code.session.model.SnapshotPlan
 import org.deveco.code.session.model.conversation.ConversationInput
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.planSessionSnapshot
+import org.deveco.code.session.model.prompt.Prompt
 import org.deveco.code.session.model.prompt.PromptAudience
 import org.deveco.code.session.model.prompt.PromptDraft
 import org.deveco.code.session.model.prompt.PromptPart
+import org.deveco.code.session.model.prompt.toFileReferences
 import org.deveco.code.session.model.prompt.withTextAudience
 
 @OptIn(UnstableApi::class)
@@ -104,10 +106,11 @@ internal class ConversationLoader(
             baseInput = replayed.input,
             typedText = typedText,
             expandedTextSnapshot = serverText.takeIf {
-                restoredSkillText == null && it.isNotBlank() && it != typedText
+                originalText == null && restoredSkillText == null && it.isNotBlank() && it != typedText
             },
             attachments = attachments,
             fileRefs = fileRefs,
+            pluginCachedDisplayText = originalText,
             internalOnly = internalOnly,
             sourceMessageId = messageId,
         )
@@ -123,15 +126,22 @@ internal class ConversationLoader(
         expandedTextSnapshot: String?,
         attachments: List<PromptPart>,
         fileRefs: List<FileReference>,
+        pluginCachedDisplayText: String?,
         internalOnly: Boolean,
         sourceMessageId: String?,
     ): ConversationItem.User {
+        val replayContext = selectReplayContext(
+            serverPrompt = baseInput?.prompt,
+            cachedAttachments = attachments,
+            cachedFileReferences = fileRefs,
+        )
         val prompt = PromptDraft().apply {
             this.text = typedText
-            baseInput?.prompt?.contextParts.orEmpty().forEach(::addContextPart)
-            attachments.forEach(::addContextPart)
-            fileRefs.forEach(::addFileReference)
-            val leadingPart = baseInput?.prompt?.userVisibleParts?.firstOrNull()
+            replayContext.attachments.forEach(::addContextPart)
+            replayContext.fileReferences.forEach(::addFileReference)
+            val leadingPart = replayContext.attachments.firstOrNull()
+                ?: replayContext.fileReferences.firstOrNull()
+                ?: baseInput?.prompt?.userVisibleParts?.firstOrNull()
             if (leadingPart != null && leadingPart !is PromptPart.Text) {
                 putTextAfterContext()
             }
@@ -146,7 +156,12 @@ internal class ConversationLoader(
             ).copy(
             prompt = prompt,
         )
-        return conversation.upsertUser(input, internalOnly, sourceMessageId)
+        return conversation.upsertUser(
+            input = input,
+            internalOnly = internalOnly,
+            sourceMessageId = sourceMessageId,
+            pluginCachedDisplayText = pluginCachedDisplayText,
+        )
     }
 
     fun resetAnonymousUserReplay() {
@@ -508,3 +523,21 @@ internal class ConversationLoader(
         serverMessageCache = emptyList()
     }
 }
+
+internal data class ReplayContextSelection(
+    val attachments: List<PromptPart>,
+    val fileReferences: List<FileReference>,
+)
+
+/**
+ * Legacy plugin decorations are a complete display source when present. Server context is only
+ * the fallback, so replay never combines the same attachment from both sources.
+ */
+internal fun selectReplayContext(
+    serverPrompt: Prompt?,
+    cachedAttachments: List<PromptPart>,
+    cachedFileReferences: List<FileReference>,
+): ReplayContextSelection = ReplayContextSelection(
+    attachments = cachedAttachments.ifEmpty { serverPrompt?.attachmentParts.orEmpty() },
+    fileReferences = cachedFileReferences.ifEmpty { serverPrompt?.toFileReferences().orEmpty() },
+)

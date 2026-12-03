@@ -143,8 +143,13 @@ internal class ConversationThread(
         internalOnly: Boolean = false,
         delivery: PromptDelivery? = null,
         sourceMessageId: String? = null,
+        pluginCachedDisplayText: String? = null,
     ): ConversationItem.User = append(
-        ConversationItem.user(input = input, internalOnly = internalOnly),
+        ConversationItem.user(
+            input = input,
+            internalOnly = internalOnly,
+            pluginCachedDisplayText = pluginCachedDisplayText,
+        ),
         delivery,
         sourceMessageId,
     ) as ConversationItem.User
@@ -202,6 +207,7 @@ internal class ConversationThread(
         input: ConversationInput,
         internalOnly: Boolean = false,
         sourceMessageId: String? = null,
+        pluginCachedDisplayText: String? = null,
     ): ConversationItem.User = inTransaction {
         // One session's transcript is small and this only runs while replaying
         // user chunks; the linear scan avoids a parallel index that would have
@@ -224,12 +230,17 @@ internal class ConversationThread(
                     input
                 },
                 internalOnly = internalOnly,
+                pluginCachedDisplayText = pluginCachedDisplayText ?: existing.pluginCachedDisplayText,
             )
             replaceMessageAt(existing.id, replacement)
             sourceMessageId?.let { putOrigin(replacement.id, it) }
             return@inTransaction replacement
         }
-        val user = ConversationItem.user(input = input, internalOnly = internalOnly)
+        val user = ConversationItem.user(
+            input = input,
+            internalOnly = internalOnly,
+            pluginCachedDisplayText = pluginCachedDisplayText,
+        )
         appendInternal(user)
         sourceMessageId?.let { putOrigin(user.id, it) }
         user

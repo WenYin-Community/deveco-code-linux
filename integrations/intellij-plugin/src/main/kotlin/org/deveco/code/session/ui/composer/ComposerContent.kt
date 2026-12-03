@@ -71,10 +71,15 @@ import org.jetbrains.jewel.ui.component.Text
 import java.awt.Desktop
 import java.awt.KeyboardFocusManager
 import java.awt.event.KeyEvent
+import java.io.FileInputStream
 import java.net.URI
+import java.nio.charset.StandardCharsets
+import java.nio.file.Path
 import javax.swing.SwingUtilities
 
 private val log = Logger.getInstance("ComposerContent")
+
+internal const val MAX_EXTERNAL_RESOURCE_BYTES = 16 * 1024
 
 private const val OPENCODE_TERMS_URL = "https://legal.cloud.huawei.com/terms/scope/huawei/deveco-code/terms.htm?code=CN&language=zh-CN&branchid=0&contenttag=default"
 private const val OPENCODE_PRIVACY_URL = "https://legal.cloud.huawei.com/terms/scope/huawei/deveco-code/privacy-statement.htm?code=CN&language=zh-CN&branchid=0&contenttag=default"
@@ -264,6 +269,27 @@ internal fun ComposerContent(
         }
     }
 
+    fun addExternalFileAttachment(path: String, name: String) {
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val content = runCatching { readExternalResourceText(path) }
+                .onFailure { log.warn("Failed to read external attachment: $name, path=$path", it) }
+                .getOrNull()
+            ApplicationManager.getApplication().invokeLater {
+                if (!composerActive()) return@invokeLater
+                if (content == null) {
+                    com.intellij.openapi.ui.Messages.showErrorDialog(
+                        project,
+                        MyMessageBundle.message("composer.attachment.file.failed", name),
+                        MyMessageBundle.message("composer.attachment.file.failed.title"),
+                    )
+                    return@invokeLater
+                }
+                draft.addFileAttachment(path, name, detectMimeType(name), content)
+                runCatching { focusRequester.requestFocus() }
+            }
+        }
+    }
+
     fun selectSlashItem(item: SlashItem): Boolean {
         // Guarded: an unattached FocusRequester throws, and an exception escaping this
         // handler aborts the key dispatch with the popup state half-applied.
@@ -350,6 +376,9 @@ internal fun ComposerContent(
                 val path = vfile.path
 
                 if (isSupportedImageFile(vfile.name)) addImageAttachment(path, vfile.name)
+                else if (isSupportedTextFile(vfile.name) && isOutsideProject(project.basePath, path)) {
+                    addExternalFileAttachment(path, vfile.name)
+                }
                 else draft.addFileMention(path)
             }
             runCatching { focusRequester.requestFocus() }
@@ -901,6 +930,34 @@ private fun ComposerFooter() {
             }
         }
     }
+}
+
+internal fun isOutsideProject(basePath: String?, path: String): Boolean {
+    if (basePath.isNullOrBlank()) return true
+    return runCatching {
+        !Path.of(path).toAbsolutePath().normalize()
+            .startsWith(Path.of(basePath).toAbsolutePath().normalize())
+    }.getOrDefault(true)
+}
+
+internal fun readExternalResourceText(path: String): String {
+    val bytes = ByteArray(MAX_EXTERNAL_RESOURCE_BYTES + 1)
+    val count = FileInputStream(path).use { input ->
+        var total = 0
+        while (total < bytes.size) {
+            val read = input.read(bytes, total, bytes.size - total)
+            if (read < 0) break
+            total += read
+        }
+        total
+    }
+    val content = String(bytes, 0, minOf(count, MAX_EXTERNAL_RESOURCE_BYTES), StandardCharsets.UTF_8)
+    if (content.isEmpty()) return "(empty file)"
+    if (count <= MAX_EXTERNAL_RESOURCE_BYTES) return content
+    return "# File content truncated\n\n" +
+        "The file is larger than ${MAX_EXTERNAL_RESOURCE_BYTES / 1024} KiB. " +
+        "Only the first ${MAX_EXTERNAL_RESOURCE_BYTES / 1024} KiB is included.\n\n" +
+        content
 }
 
 private object AboveAnchorPopupPositionProvider : PopupPositionProvider {

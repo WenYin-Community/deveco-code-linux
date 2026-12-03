@@ -602,7 +602,7 @@ internal class SessionSnapshotTest {
     }
 
     @Test
-    fun `user rendering keeps restored display text attachments and file references`() {
+    fun `user rendering prefers plugin cached display text with attachments and file references`() {
         val attachment = PromptPart.Image("/tmp/diagram.png", "diagram.png", "image/png")
         val reference = FileReference(
             java.nio.file.Path.of("src/Main.ets").toAbsolutePath().toString(),
@@ -618,9 +618,49 @@ internal class SessionSnapshotTest {
 
         val message = rendered.filterIsInstance<ConversationItem.User>().single()
         assertEquals("original prompt", message.text)
-        assertEquals("expanded prompt body", message.displayText)
+        assertEquals("original prompt", message.displayText)
+        assertEquals("original prompt", message.pluginCachedDisplayText)
         assertEquals(listOf(attachment), message.attachments)
         assertEquals(listOf(reference), message.fileReferences)
+    }
+
+    @Test
+    fun `snapshot restores external resource without leaking its text into the prompt body`() {
+        val id = "u-resource"
+        val uri = "file:///tmp/workspace.json"
+        val content = """{"currentWorkspaceId":"ws_default"}"""
+        val rendered = renderSessionSnapshot(
+            snapshot = listOf(
+                user(
+                    id = id,
+                    created = 10,
+                    parts = listOf(
+                        text("$id-text", id, "这几个文件分别是什么功能呢？"),
+                        DevEcoHttpApi.SessionPart(
+                            id = "$id-resource",
+                            messageID = id,
+                            type = "text",
+                            data = buildJsonObject {
+                                put("type", "text")
+                                put("text", content)
+                                putJsonObject("metadata") {
+                                    putJsonObject("deveco") {
+                                        put("uri", uri)
+                                    }
+                                }
+                            },
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        val message = rendered.filterIsInstance<ConversationItem.User>().single()
+        assertEquals("这几个文件分别是什么功能呢？", message.text)
+        assertEquals("这几个文件分别是什么功能呢？", message.displayText)
+        val attachment = message.attachments.single() as PromptPart.Resource.Text
+        assertEquals(uri, attachment.uri)
+        assertEquals(content, attachment.text)
     }
 
     @Test
@@ -638,7 +678,8 @@ internal class SessionSnapshotTest {
 
         val message = rendered.filterIsInstance<ConversationItem.User>().single()
         assertEquals("typed prompt", message.text)
-        assertEquals("expanded prompt body", message.displayText)
+        assertEquals("typed prompt", message.displayText)
+        assertEquals("typed prompt", message.pluginCachedDisplayText)
         assertEquals(references, message.fileReferences)
         assertEquals(
             listOf("first range", "second range"),

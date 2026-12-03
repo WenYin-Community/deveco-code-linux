@@ -192,6 +192,7 @@ class ActionsTest : LightPlatformTestCase() {
         assertEquals(virtualFile.path, reference!!.path)
         assertEquals(2, reference.startLine)
         assertEquals(2, reference.endLine)
+        assertEquals("second", reference.selectedText)
     }
 
     fun testQuickChatActionRequiresASelection() {

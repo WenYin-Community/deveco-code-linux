@@ -99,7 +99,7 @@ describe("acp content conversion", () => {
     ])
   })
 
-  test("resource with text becomes a text part", () => {
+  test("resource text stores its URI in DevEco metadata", () => {
     expect(
       contentBlockToParts({
         type: "resource",
@@ -109,7 +109,40 @@ describe("acp content conversion", () => {
           text: "context",
         },
       }),
-    ).toEqual([{ type: "text", text: "context" }])
+    ).toEqual([
+      {
+        type: "text",
+        text: "context",
+        metadata: {
+          deveco: {
+            uri: "file:///tmp/context.txt",
+          },
+        },
+      },
+    ])
+  })
+
+  test("resource with a line range preserves the URL fragment", () => {
+    expect(
+      contentBlockToParts({
+        type: "resource",
+        resource: {
+          uri: "file:///tmp/main.ts#L12-L18",
+          mimeType: "text/typescript",
+          text: "selected code",
+        },
+      }),
+    ).toEqual([
+      {
+        type: "text",
+        text: "selected code",
+        metadata: {
+          deveco: {
+            uri: "file:///tmp/main.ts#L12-L18",
+          },
+        },
+      },
+    ])
   })
 
   test("resource with blob and mimeType becomes a data URL file part", () => {
@@ -159,6 +192,33 @@ describe("acp content conversion", () => {
 })
 
 describe("acp replay conversion", () => {
+  test("replays text resources with their URL", () => {
+    expect(
+      partsToContentChunks([
+        {
+          type: "text",
+          text: "selected code",
+          metadata: {
+            deveco: {
+              uri: "file:///tmp/main.ts#L12-L18",
+            },
+          },
+        },
+      ]),
+    ).toEqual([
+      {
+        content: {
+          type: "resource",
+          resource: {
+            uri: "file:///tmp/main.ts#L12-L18",
+            mimeType: "text/plain",
+            text: "selected code",
+          },
+        },
+      },
+    ])
+  })
+
   test("replays text audience annotations", () => {
     expect(partsToContentChunks([{ type: "text", text: "cached", synthetic: true }])).toEqual([
       {

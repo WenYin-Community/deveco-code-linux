@@ -30,6 +30,19 @@ internal class PromptDraftTest {
     }
 
     @Test
+    fun `external attachment stores content with its resource URL`() {
+        val draft = PromptDraft().apply {
+            addFileAttachment("/tmp/notes.txt", "notes.txt", "text/plain", "attached notes")
+        }
+
+        val part = draft.parts.single() as PromptPart.Resource.Text
+        assertEquals(pathToPromptUri("/tmp/notes.txt"), part.uri)
+        assertEquals("attached notes", part.text)
+        assertEquals("notes.txt", part.name)
+        assertEquals("text/plain", part.mimeType)
+    }
+
+    @Test
     fun `file attachment and file mention deduplicate by path`() {
         val draft = PromptDraft().apply {
             addFileMention("/tmp/workspace.json")

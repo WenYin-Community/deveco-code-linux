@@ -40,10 +40,19 @@ internal sealed interface ConversationItem {
         return reduceConversationToolItem(tool, update)
     }
 
-    data class User(val input: ConversationInput, val internalOnly: Boolean = false) : ConversationItem {
+    data class User(
+        val input: ConversationInput,
+        val internalOnly: Boolean = false,
+        /**
+         * User-authored display text restored from legacy plugin-side prompt artifacts.
+         * This is an independent display source, not a merge with the server prompt.
+         */
+        val pluginCachedDisplayText: String? = null,
+    ) : ConversationItem {
         override val id: String get() = input.id
         override val text: String get() = input.prompt.text
-        val displayText: String get() = input.prompt.displayText
+        val displayText: String
+            get() = pluginCachedDisplayText?.takeIf { it.isNotBlank() } ?: input.prompt.displayText
         val attachments: List<PromptPart> get() = input.prompt.attachmentParts
         val fileReferences: List<FileReference> get() = input.fileReferences
         override val createdAt: Long get() = input.createdAt
@@ -312,14 +321,21 @@ internal sealed interface ConversationItem {
             internalOnly: Boolean = false,
             createdAt: Long = java.lang.System.currentTimeMillis(),
             completedAt: Long = 0,
+            pluginCachedDisplayText: String? = null,
         ): User = user(
             input = ConversationInput.text(id = id, text = text, createdAt = createdAt),
             internalOnly = internalOnly,
+            pluginCachedDisplayText = pluginCachedDisplayText,
         )
 
-        fun user(input: ConversationInput, internalOnly: Boolean = false): User = User(
+        fun user(
+            input: ConversationInput,
+            internalOnly: Boolean = false,
+            pluginCachedDisplayText: String? = null,
+        ): User = User(
             input = input,
             internalOnly = internalOnly,
+            pluginCachedDisplayText = pluginCachedDisplayText,
         )
 
         fun agent(
