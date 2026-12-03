@@ -3,6 +3,7 @@ package org.deveco.code.session.ui.composer
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.testFramework.LightPlatformTestCase
+import org.deveco.code.session.model.configuration.ModelChoice
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -85,6 +86,18 @@ class MentionPopupTest : LightPlatformTestCase() {
             computeMentionItems("@cursor", 7, getProject()),
             computeMentionItems("@cursor", 100, getProject()),
         )
+    }
+
+    fun testTextOnlyModelRejectsImageMentionWithoutConvertingToFileReference() {
+        val textOnly = ModelChoice(
+            id = "text-only",
+            name = "Text only",
+            providerId = "deveco",
+            modelId = "glm-5.1",
+        )
+
+        assertEquals(MentionAttachmentAction.REJECT_IMAGE, mentionAttachmentAction("diagram.png", textOnly))
+        assertEquals(MentionAttachmentAction.FILE_REFERENCE, mentionAttachmentAction("notes.txt", textOnly))
     }
 
     // --- VFS search ---

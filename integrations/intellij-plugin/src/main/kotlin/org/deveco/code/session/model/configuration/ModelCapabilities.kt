@@ -15,6 +15,8 @@ internal object ModelCapabilities {
     // Bundled text-only models: no image input, so image attachments are off.
     private val TEXT_ONLY_MODEL_IDS = setOf("glm-5.1", "glm-5.3")
 
+    fun supportsImages(model: ModelChoice?): Boolean = model == null || supportsImages(model.providerId, model.modelId)
+
     fun supportsImages(providerId: String, modelId: String): Boolean =
         providerId.lowercase() !in DEVECO_PROVIDER_IDS || modelId.lowercase() !in TEXT_ONLY_MODEL_IDS
 }

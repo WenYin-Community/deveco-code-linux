@@ -15,44 +15,87 @@ import com.intellij.openapi.vfs.VirtualFile
 import org.deveco.code.MyMessageBundle
 import java.awt.Component
 import java.awt.KeyboardFocusManager
+import java.util.concurrent.atomic.AtomicBoolean
 
 private val log = Logger.getInstance("AttachmentFileChooser")
+
+internal class AttachmentFileChooserGate {
+    private val active = AtomicBoolean(true)
+    private val inFlight = AtomicBoolean(false)
+
+    val isActive: Boolean get() = active.get()
+
+    fun tryBegin(): Boolean {
+        if (!active.get()) return false
+        if (!inFlight.compareAndSet(false, true)) return false
+        if (active.get()) return true
+        inFlight.set(false)
+        return false
+    }
+
+    fun finish() {
+        inFlight.set(false)
+    }
+
+    fun dispose() {
+        active.set(false)
+        finish()
+    }
+}
 
 internal fun requestAttachmentFileChooser(
     project: Project,
     imagesOnly: Boolean,
     focusOwner: Component?,
+    gate: AttachmentFileChooserGate,
+    isOwnerActive: () -> Boolean,
     onFilesSelected: (Array<VirtualFile>) -> Unit,
 ) {
-    if (project.isDisposed) return
+    if (!isOwnerActive() || !gate.tryBegin()) return
     ApplicationManager.getApplication().executeOnPooledThread {
-        if (project.isDisposed) return@executeOnPooledThread
+        if (!isOwnerActive()) {
+            gate.finish()
+            return@executeOnPooledThread
+        }
 
         // Passing null makes the platform restore last_opened_file_path, which may have
         // fallen out of the VFS cache and force PersistentFS work on the EDT.
-        val initialDirectory = resolveAttachmentChooserInitialDirectory(project)
+        val initialDirectory = runCatching { resolveAttachmentChooserInitialDirectory(project) }.getOrNull()
         if (initialDirectory == null) {
-            log.warn("Cannot resolve an initial directory for the attachment file chooser")
+            gate.finish()
+            if (isOwnerActive()) log.warn("Cannot resolve an initial directory for the attachment file chooser")
             return@executeOnPooledThread
         }
 
         ApplicationManager.getApplication().invokeLater {
-            if (project.isDisposed) return@invokeLater
+            if (!isOwnerActive()) {
+                gate.finish()
+                return@invokeLater
+            }
+            val actionFinished = AtomicBoolean(false)
             val action = createAttachmentFileChooserAction(
                 project = project,
                 imagesOnly = imagesOnly,
                 initialDirectory = initialDirectory,
                 onFilesSelected = onFilesSelected,
+                isOwnerActive = isOwnerActive,
+                onFinished = {
+                    actionFinished.set(true)
+                    gate.finish()
+                },
             )
             val currentFocusOwner = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
             val actionPlace = focusOwner?.takeIf { it.isShowing } ?: currentFocusOwner
-            ActionManager.getInstance().tryToExecute(
-                action,
-                null,
-                actionPlace,
-                ActionPlaces.UNKNOWN,
-                true,
-            )
+            runCatching {
+                ActionManager.getInstance().tryToExecute(
+                    action,
+                    null,
+                    actionPlace,
+                    ActionPlaces.UNKNOWN,
+                    true,
+                )
+            }.onFailure { gate.finish() }.getOrThrow()
+            if (!actionFinished.get()) gate.finish()
         }
     }
 }
@@ -82,6 +125,9 @@ internal fun createAttachmentFileChooserAction(
     imagesOnly: Boolean,
     initialDirectory: VirtualFile,
     onFilesSelected: (Array<VirtualFile>) -> Unit,
+    isOwnerActive: () -> Boolean = { true },
+    onFinished: () -> Unit = {},
+    isProjectActive: () -> Boolean = { !project.isDisposed },
     chooseFiles: (FileChooserDescriptor, Project, VirtualFile) -> Array<VirtualFile> =
         { descriptor, targetProject, toSelect ->
             FileChooser.chooseFiles(descriptor, targetProject, toSelect)
@@ -90,8 +136,13 @@ internal fun createAttachmentFileChooserAction(
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
 
     override fun actionPerformed(event: AnActionEvent) {
-        if (project.isDisposed) return
-        onFilesSelected(chooseFiles(createDescriptor(imagesOnly), project, initialDirectory))
+        try {
+            if (!isProjectActive() || !isOwnerActive()) return
+            val files = chooseFiles(createDescriptor(imagesOnly), project, initialDirectory)
+            if (isProjectActive() && isOwnerActive()) onFilesSelected(files)
+        } finally {
+            onFinished()
+        }
     }
 }
 

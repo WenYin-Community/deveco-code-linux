@@ -369,6 +369,7 @@ internal class SessionController(
     private val stopped get() = conversationThread.isStopped
     @Volatile
     private var disposed = false
+    internal val isDisposed: Boolean get() = disposed
     // Compose state: the position-restore effect watches it so a load attempt that
     // ends without ready can release the restoringPosition mute (which would
     // otherwise block follow-tail forever). Also read on the EDT by the session

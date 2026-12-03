@@ -106,6 +106,12 @@ internal fun ComposerContent(
     compact: Boolean = false,
 ) {
     val draft = controller.chatSession.draft
+    val imageAttachmentsSupported = ModelCapabilities.supportsImages(controller.selectedModel)
+    val attachmentChooserGate = remember(controller.sessionId) { AttachmentFileChooserGate() }
+    DisposableEffect(controller.sessionId) {
+        onDispose { attachmentChooserGate.dispose() }
+    }
+    fun composerActive() = !project.isDisposed && !controller.isDisposed && attachmentChooserGate.isActive
     val interactionSource = remember { MutableInteractionSource() }
     val textColor = DevEcoTheme.foreground
     val caretColor = JBColor.namedColor("TextField.caretForeground", 0xDFE1E5).toComposeColor()
@@ -304,12 +310,29 @@ internal fun ComposerContent(
     fun selectMentionItem(item: MentionItem): Boolean {
         val atIndex = input.lastIndexOf('@')
         if (atIndex < 0) return false
+        val action = mentionAttachmentAction(item.name, controller.selectedModel)
+        if (action == MentionAttachmentAction.REJECT_IMAGE) {
+            mentionDismissed = true
+            if (!project.isDisposed) {
+                com.intellij.openapi.ui.Messages.showWarningDialog(
+                    project,
+                    MyMessageBundle.message("composer.attachment.image.unsupported"),
+                    MyMessageBundle.message("composer.attachment.image"),
+                )
+            }
+            runCatching { focusRequester.requestFocus() }
+            return true
+        }
         val newText = input.substring(0, atIndex)
         setInputText(newText)
-        if (isSupportedImageFile(item.name)) addImageAttachment(item.path, item.name)
-        else draft.addFileReference(FileReference(path = item.path, startLine = 0, endLine = 0))
+        when (action) {
+            MentionAttachmentAction.IMAGE -> addImageAttachment(item.path, item.name)
+            MentionAttachmentAction.FILE_REFERENCE ->
+                draft.addFileReference(FileReference(path = item.path, startLine = 0, endLine = 0))
+            MentionAttachmentAction.REJECT_IMAGE -> return false
+        }
         mentionDismissed = true
-        focusRequester.requestFocus()
+        runCatching { focusRequester.requestFocus() }
         return true
     }
 
@@ -318,7 +341,10 @@ internal fun ComposerContent(
             project = project,
             imagesOnly = imagesOnly,
             focusOwner = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner,
+            gate = attachmentChooserGate,
+            isOwnerActive = ::composerActive,
         ) { files ->
+            if (!composerActive()) return@requestAttachmentFileChooser
             files.forEach { vfile ->
                 if (vfile.isDirectory) return@forEach
                 val path = vfile.path
@@ -326,7 +352,7 @@ internal fun ComposerContent(
                 if (isSupportedImageFile(vfile.name)) addImageAttachment(path, vfile.name)
                 else draft.addFileMention(path)
             }
-            focusRequester.requestFocus()
+            runCatching { focusRequester.requestFocus() }
         }
     }
 
@@ -639,9 +665,7 @@ internal fun ComposerContent(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         AddAttachmentButton(
                             muted = muted,
-                            imageEnabled = controller.selectedModel?.let {
-                                ModelCapabilities.supportsImages(it.providerId, it.modelId)
-                            } ?: true,
+                            imageEnabled = imageAttachmentsSupported,
                             onSelectFile = { requestFileChooser(false) },
                             onSelectImage = { requestFileChooser(true) },
                         )

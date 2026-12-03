@@ -22,6 +22,8 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtilCore
 import org.deveco.code.DevEcoTheme
+import org.deveco.code.session.model.configuration.ModelCapabilities
+import org.deveco.code.session.model.configuration.ModelChoice
 import org.deveco.code.session.ui.messages.FileIcon
 import org.jetbrains.jewel.ui.component.Text
 
@@ -31,6 +33,19 @@ private val MENTION_POPUP_MAX_WIDTH = 450.dp
 // --- Mention (file context) support ---
 
 internal data class MentionItem(val name: String, val path: String, val relativePath: String)
+
+internal enum class MentionAttachmentAction {
+    IMAGE,
+    FILE_REFERENCE,
+    REJECT_IMAGE,
+}
+
+internal fun mentionAttachmentAction(fileName: String, model: ModelChoice?): MentionAttachmentAction =
+    when {
+        !isSupportedImageFile(fileName) -> MentionAttachmentAction.FILE_REFERENCE
+        ModelCapabilities.supportsImages(model) -> MentionAttachmentAction.IMAGE
+        else -> MentionAttachmentAction.REJECT_IMAGE
+    }
 
 private val MENTION_EXCLUDE_DIRS = setOf(
     ".gradle", "build", ".idea", "s", ".git", "node_modules", ".cxx", "oh_modules",
