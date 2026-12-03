@@ -98,6 +98,7 @@ import org.deveco.code.session.ui.composer.TodoDock
 import org.deveco.code.session.ui.composer.ImageViewerPopup
 import org.deveco.code.session.ui.composer.LocalImagePreview
 import org.deveco.code.session.ui.messages.ElicitationDialog
+import org.deveco.code.session.ui.messages.MessageTimeFormatter
 import org.deveco.code.session.ui.messages.SubagentsGroup
 import org.deveco.code.session.ui.messages.SubagentState
 import org.deveco.code.session.ui.messages.TurnFooter
@@ -544,6 +545,7 @@ private fun SessionContent(
                     }
                     Box(Modifier.fillMaxWidth().weight((1f - welcomeAnim.value).coerceAtLeast(0.001f))) {
                         MessageList(
+                            projectBasePath = project.basePath,
                             groups = groups,
                             anchors = anchors,
                             anchorItemsById = anchorItemsById,
@@ -657,7 +659,8 @@ private fun SessionContent(
                         accent = accent,
                         initialDraft = currentDraft,
                         onDraftChanged = onDraftChanged,
-                    focusRequestTick = composerFocusTick,
+                        onOpenUrl = onOpenUrl,
+                        focusRequestTick = composerFocusTick,
                     )
                     Spacer(Modifier.fillMaxWidth().weight(welcomeAnim.value.coerceAtLeast(0.001f)))
                 }
@@ -860,6 +863,7 @@ private fun SessionRestorePositionEffect(
 
 @Composable
 private fun MessageList(
+    projectBasePath: String?,
     groups: List<MessageGroup>,
     anchors: TurnFooterAnchors,
     anchorItemsById: Map<String, ConversationItem>,
@@ -987,6 +991,31 @@ private fun MessageList(
             ) {
                 SelectionContainer {
                     Column {
+                        // Turn duration sits at the start of the reply (like Codex),
+                        // not in the footer: it is a property of the whole turn, and
+                        // the footer only sees the last assistant text message.
+                        anchors.turnDurationByAnchorId[group.parent.id]?.let { durationMs ->
+                            if (durationMs > 0) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        // The group Box already applies messageHorizontalPadding; a
+                                        // second inset here would push the label right of the reply body.
+                                        .padding(bottom = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = MyMessageBundle.message(
+                                            "session.turn.duration.label",
+                                            MessageTimeFormatter.formatDuration(durationMs),
+                                        ),
+                                        color = muted.copy(alpha = DevEcoTheme.mutedActionAlpha),
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                }
+                            }
+                        }
                         val hasChildren = separateChildren.isNotEmpty() || mergedChildren.isNotEmpty()
                         // A run of consecutive subagent calls arrives as one THINK
                         // group with THINK children; render it as the collapsible
@@ -1136,6 +1165,7 @@ private fun MessageList(
                                 muted = muted,
                                 modifier = Modifier.padding(top = DevEcoTheme.actionRowGap.dp),
                                 turnChanges = changeSnapshot?.changes.orEmpty(),
+                                basePath = projectBasePath,
                                 onFork = promptItem?.let {
                                     { controller.forkFromPrompt(it) }
                                 },

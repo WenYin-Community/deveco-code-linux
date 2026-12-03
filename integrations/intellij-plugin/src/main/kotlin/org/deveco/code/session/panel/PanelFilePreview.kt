@@ -61,8 +61,12 @@ internal fun PanelFilePreview(
     onOpenInIde: (String) -> Unit,
     onPreviewPath: (String) -> Unit,
     allowProjectFileSelection: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
-    val host = remember(path) { JPanel(BorderLayout()) }
+    // SwingPanel recreates its underlying Swing hierarchy when the factory's
+    // host identity changes. Keep the same host for file switches so disposing
+    // the previous editor cannot detach the new editor's component.
+    val host = remember(project) { JPanel(BorderLayout()) }
     var failed by remember(path) { mutableStateOf(false) }
     var attempt by remember(path) { mutableStateOf(0) }
     DisposableEffect(project, path, attempt) {
@@ -113,9 +117,14 @@ internal fun PanelFilePreview(
             showHeader = false,
         )
         preview.open(ToolFileLocation(path))
-        onDispose { preview.dispose() }
+        // A new file's editor may already be mounted in the shared host when
+        // the previous effect is disposed. Release only the old editor.
+        onDispose { preview.dispose(clearHost = false) }
     }
-    Column(Modifier.fillMaxSize().background(panelBackground)) {
+    DisposableEffect(project) {
+        onDispose { host.removeAll() }
+    }
+    Column(modifier.fillMaxWidth().background(panelBackground)) {
         Row(Modifier.fillMaxWidth().height(32.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             ActionButton(
                 onClick = onBack,

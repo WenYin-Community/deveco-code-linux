@@ -68,11 +68,9 @@ import org.deveco.code.session.ui.messages.StopIconKey
 import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
-import java.awt.Desktop
 import java.awt.KeyboardFocusManager
 import java.awt.event.KeyEvent
 import java.io.FileInputStream
-import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 import javax.swing.SwingUtilities
@@ -106,6 +104,7 @@ internal fun ComposerContent(
     isResponding: Boolean,
     onPreviewImage: (ByteArray) -> Unit,
     onDraftChanged: (String) -> Unit = {},
+    onOpenUrl: (String) -> Unit,
     focusRequester: FocusRequester = remember { FocusRequester() },
     showFooter: Boolean = true,
     compact: Boolean = false,
@@ -769,7 +768,7 @@ internal fun ComposerContent(
             }
         }
 
-        if (showFooter) ComposerFooter()
+        if (showFooter) ComposerFooter(onOpenUrl)
     }
 }
 
@@ -827,7 +826,7 @@ private fun ComposerPopups(
 }
 
 @Composable
-private fun ComposerFooter() {
+private fun ComposerFooter(onOpenUrl: (String) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 0.dp)) {
         Spacer(Modifier.height(8.dp))
         Row(
@@ -869,7 +868,7 @@ private fun ComposerFooter() {
                     }
                     .hoverable(termsInteraction)
                     .clickable(interactionSource = termsInteraction, indication = null) {
-                        Desktop.getDesktop().browse(URI(OPENCODE_TERMS_URL))
+                        onOpenUrl(OPENCODE_TERMS_URL)
                     },
             )
             Spacer(Modifier.width(10.dp))
@@ -889,7 +888,7 @@ private fun ComposerFooter() {
                     }
                     .hoverable(privacyInteraction)
                     .clickable(interactionSource = privacyInteraction, indication = null) {
-                        Desktop.getDesktop().browse(URI(OPENCODE_PRIVACY_URL))
+                        onOpenUrl(OPENCODE_PRIVACY_URL)
                     },
             )
             val complainAction = remember { ActionManager.getInstance().getAction(COMPLAIN_ACTION_ID) }

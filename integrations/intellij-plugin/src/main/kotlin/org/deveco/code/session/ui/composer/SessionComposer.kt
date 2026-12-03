@@ -22,6 +22,7 @@ internal fun SessionComposer(
     accent: Color,
     initialDraft: String,
     onDraftChanged: (String) -> Unit,
+    onOpenUrl: (String) -> Unit,
     focusRequestTick: Int = 0,
 ) {
     // This String state mirrors the composer field for logic and drafts; the field
@@ -108,6 +109,7 @@ internal fun SessionComposer(
         isResponding = controller.responding || controller.serverTurn,
         onPreviewImage = { viewerBytes = it },
         onDraftChanged = onDraftChanged,
+        onOpenUrl = onOpenUrl,
         focusRequester = focusRequester,
     )
 

@@ -423,7 +423,7 @@ private fun PanelTabChip(
     )
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
     val background = when {
-        active -> DevEcoTheme.selectedBg
+        active -> DevEcoTheme.subtleOverlay
         hovered -> DevEcoTheme.hover
         else -> Color.Transparent
     }

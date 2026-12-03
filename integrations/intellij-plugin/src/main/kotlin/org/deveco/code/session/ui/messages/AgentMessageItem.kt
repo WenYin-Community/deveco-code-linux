@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.*
@@ -23,15 +24,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
@@ -46,6 +51,11 @@ import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.TurnTerminalStatus
 import org.deveco.code.session.model.isCreditExhaustedError
 import org.deveco.code.session.panel.ChangeEntry
+import org.deveco.code.session.panel.DiffCounts
+import org.deveco.code.session.panel.PanelDivider
+import org.deveco.code.session.panel.PanelTextButton
+import org.deveco.code.session.panel.panelBackground
+import org.deveco.code.session.panel.panelPath
 import org.deveco.code.session.ui.OrbitingLoadingIndicator
 import org.deveco.code.util.AnchorPopupPositionProvider
 import org.jetbrains.jewel.markdown.Markdown
@@ -57,7 +67,6 @@ import org.jetbrains.jewel.ui.icon.PathIconKey
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
 
 private val CheckmarkIconKey = PathIconKey("/icons/checkmark.svg", DevEcoTheme::class.java)
-private val CopyIconKey = PathIconKey("/icons/copy-light.svg", DevEcoTheme::class.java)
 internal const val COPIED_INDICATOR_MS = 1500L
 
 @Composable
@@ -92,6 +101,7 @@ internal fun TurnFooter(
     undoInProgress: Boolean = false,
     turnChangeUndone: Boolean = false,
     onOpenChanges: ((String?) -> Unit)? = null,
+    basePath: String? = null,
     onOpenUrl: (String) -> Unit = {},
 ) {
     Column(modifier.fillMaxWidth()) {
@@ -113,6 +123,7 @@ internal fun TurnFooter(
             undoing = undoInProgress,
             undone = turnChangeUndone,
             onOpen = onOpenChanges,
+            basePath = basePath,
         )
         AiMessageActions(
             item = item,
@@ -144,7 +155,6 @@ internal fun AiMessageActions(
         else -> null
     }
     val timestamp = status?.timestamp ?: item?.createdAt ?: 0L
-    val durationMs = item?.let { (it.completedAt - it.createdAt).coerceAtLeast(0L) } ?: 0L
 
     // Single row layout: copy + timestamp
     Row(
@@ -154,22 +164,13 @@ internal fun AiMessageActions(
     ) {
         if (copyText != null) {
             CopyActionButtons(copyText, muted)
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(1.dp))
         }
         // FeedbackActionButtons (like/dislike/report) hidden — keeping layout intact.
         val canFork = item?.isComplete == true
         if (canFork && onFork != null) {
-            MessageActionsMenu(muted, onFork)
+            MessageActionsMenu(DevEcoTheme.foreground.copy(alpha = 0.82f), onFork)
             Spacer(Modifier.width(8.dp))
-        }
-        if (durationMs > 0) {
-            Text(
-                text = MessageTimeFormatter.formatDuration(durationMs),
-                color = muted.copy(alpha = DevEcoTheme.mutedActionAlpha),
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace,
-            )
-            Spacer(Modifier.width(10.dp))
         }
         // Timestamp - always visible. On hover, the relative time ("13分钟前")
         // crossfades into the full timestamp ("2026-10-20 20:05:47") in place;
@@ -302,150 +303,182 @@ private fun TurnChangeCard(
     undoing: Boolean,
     undone: Boolean,
     onOpen: ((String?) -> Unit)?,
+    basePath: String?,
 ) {
     if (changes.isEmpty()) return
-    var expanded by remember(changes) { mutableStateOf(changes.size <= 1) }
+    var expanded by remember(changes) { mutableStateOf(false) }
     val additions = changes.sumOf { it.additions.coerceAtLeast(0) }
     val deletions = changes.sumOf { it.deletions.coerceAtLeast(0) }
+    val shape = RoundedCornerShape(12.dp)
+    val visibleChanges = if (expanded) changes else changes.take(3)
 
     Column(
         Modifier.fillMaxWidth()
             .padding(bottom = 4.dp)
-            .clip(RoundedCornerShape(7.dp))
-            .background(DevEcoTheme.popupBackground.copy(alpha = 0.55f))
-            .border(1.dp, DevEcoTheme.popupBorder.copy(alpha = 0.8f), RoundedCornerShape(7.dp))
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .clip(shape)
+            .background(panelBackground)
+            .border(1.dp, DevEcoTheme.lightOverlay.copy(alpha = 0.5f), shape),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            if (changes.size > 1) {
-                Box(
-                    Modifier.size(20.dp).clip(RoundedCornerShape(4.dp)).clickable { expanded = !expanded },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        key = if (expanded) AllIconsKeys.General.ChevronDown else AllIconsKeys.General.ChevronRight,
-                        contentDescription = null,
-                        tint = DevEcoTheme.foreground.copy(alpha = 0.82f),
-                        modifier = Modifier.size(12.dp),
-                    )
-                }
-                Spacer(Modifier.width(5.dp))
-            }
-            Icon(
-                key = DevEcoIcons.iconKey("panel-changes"),
-                contentDescription = null,
-                tint = DevEcoTheme.foreground.copy(alpha = 0.82f),
-                modifier = Modifier.size(14.dp),
-            )
-            Spacer(Modifier.width(7.dp))
-            Text(
-                text = if (changes.size == 1) {
-                    changes[0].name
-                } else {
-                    MyMessageBundle.message("session.turn.changes.files", changes.size)
-                },
-                color = DevEcoTheme.foreground,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(8.dp))
-            if (!undone) {
-                if (additions > 0) {
-                    Text(
-                        "+$additions",
-                        color = DevEcoTheme.lineDiffAdded,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                if (additions > 0 && deletions > 0) Spacer(Modifier.width(5.dp))
-                if (deletions > 0) {
-                    Text(
-                        "-$deletions",
-                        color = DevEcoTheme.lineDiffRemoved,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-            Spacer(Modifier.width(8.dp))
-            if (undone) {
-                TurnTextAction(
-                    MyMessageBundle.message("session.turn.changes.undone"),
-                    DevEcoTheme.foreground.copy(alpha = 0.82f),
-                    enabled = false,
-                ) {}
-            } else if (onUndo != null) {
-                TurnTextAction(
-                    if (undoing) {
-                        MyMessageBundle.message("session.turn.changes.reverting")
-                    } else {
-                        MyMessageBundle.message("session.turn.changes.revert")
-                    },
-                    DevEcoTheme.foreground.copy(alpha = 0.82f),
-                    danger = true,
-                    enabled = !undoing,
-                    busy = undoing,
-                    onClick = onUndo,
+        FlowRow(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Box(
+                Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)).background(DevEcoTheme.subtleOverlay),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    DevEcoIcons.iconKey("panel-changes"),
+                    null,
+                    Modifier.size(20.dp),
+                    tint = DevEcoTheme.foreground.copy(alpha = 0.82f),
                 )
             }
-            if (onOpen != null) {
-                if (onUndo != null || undone) Spacer(Modifier.width(6.dp))
-                TurnTextAction(
-                    MyMessageBundle.message("session.turn.changes.view"),
-                    DevEcoTheme.foreground.copy(alpha = 0.82f),
-                ) {
-                    onOpen(changes.firstOrNull()?.path)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    MyMessageBundle.message("session.turn.changes.files", changes.size),
+                    color = DevEcoTheme.foreground,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!undone) {
+                    Spacer(Modifier.height(3.dp))
+                    Row { DiffCounts(additions, deletions, fontSize = 12.sp) }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (undone) {
+                    TurnTextAction(
+                        MyMessageBundle.message("session.turn.changes.undone"),
+                        DevEcoTheme.foreground.copy(alpha = 0.82f),
+                        enabled = false,
+                    ) {}
+                } else if (onUndo != null) {
+                    TurnTextAction(
+                        if (undoing) {
+                            MyMessageBundle.message("session.turn.changes.reverting")
+                        } else {
+                            MyMessageBundle.message("session.turn.changes.revert")
+                        },
+                        DevEcoTheme.foreground.copy(alpha = 0.82f),
+                        danger = true,
+                        enabled = !undoing,
+                        busy = undoing,
+                        icon = if (undoing) null else AllIconsKeys.Actions.Rollback,
+                        onClick = onUndo,
+                    )
+                }
+                if (onOpen != null) {
+                    Spacer(Modifier.width(8.dp))
+                    PanelTextButton(MyMessageBundle.message("session.turn.changes.view")) {
+                        onOpen(changes.firstOrNull()?.path)
+                    }
                 }
             }
         }
-        if (expanded && changes.size > 1) {
-            Spacer(Modifier.height(4.dp))
-            Column(Modifier.fillMaxWidth()) {
-                changes.forEach { change ->
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(4.dp))
-                            .clickable(enabled = onOpen != null) { onOpen?.invoke(change.path) }
-                            .padding(start = 21.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = if (change.directory.isBlank()) change.name else "${change.directory}/${change.name}",
-                            color = DevEcoTheme.foreground.copy(alpha = 0.86f),
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        if (!undone) {
-                            if (change.additions > 0) {
-                                Text(
-                                    "+${change.additions}",
-                                    color = DevEcoTheme.lineDiffAdded,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                            }
-                            if (change.additions > 0 && change.deletions > 0) Spacer(Modifier.width(4.dp))
-                            if (change.deletions > 0) {
-                                Text(
-                                    "-${change.deletions}",
-                                    color = DevEcoTheme.lineDiffRemoved,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                            }
+        PanelDivider()
+        Column(Modifier.animateContentSize(animationSpec = tween(180))) {
+            visibleChanges.forEach { change ->
+                val rowInteraction = remember(change.path) { MutableInteractionSource() }
+                val rowHovered by rowInteraction.collectIsHoveredAsState()
+                Row(
+                    Modifier.fillMaxWidth()
+                        .height(27.dp)
+                        .background(if (rowHovered) DevEcoTheme.hover.copy(alpha = 0.25f) else Color.Transparent)
+                        .hoverable(rowInteraction)
+                        .clickable(
+                            interactionSource = rowInteraction,
+                            indication = null,
+                            enabled = onOpen != null,
+                        ) { onOpen?.invoke(change.path) }
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MiddleEllipsisPath(
+                        path = panelPath(basePath, change.path),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    if (!undone) {
+                        Row {
+                            DiffCounts(change.additions, change.deletions, fontSize = 12.sp)
                         }
                     }
                 }
             }
         }
+        if (changes.size > 3) {
+            PanelDivider()
+            Row(
+                Modifier.fillMaxWidth()
+                    .height(40.dp)
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    if (expanded) {
+                        MyMessageBundle.message("session.turn.changes.collapse")
+                    } else {
+                        MyMessageBundle.message("session.turn.changes.showMore", changes.size - 3)
+                    },
+                    color = DevEcoTheme.foreground.copy(alpha = 0.82f),
+                    fontSize = 12.sp,
+                )
+                Spacer(Modifier.width(6.dp))
+                Icon(
+                    AllIconsKeys.General.ChevronDown,
+                    null,
+                    Modifier.size(12.dp).graphicsLayer { rotationZ = if (expanded) 180f else 0f },
+                    tint = DevEcoTheme.foreground.copy(alpha = 0.82f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiddleEllipsisPath(path: String, modifier: Modifier = Modifier) {
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+    BoxWithConstraints(modifier) {
+        val maxWidthPx = with(density) { maxWidth.toPx() }.toInt()
+        val displayPath = remember(path, maxWidthPx) {
+            if (textMeasurer.measure(path, style, constraints = Constraints(maxWidth = Constraints.Infinity)).size.width <= maxWidthPx) {
+                path
+            } else {
+                var removeCount = 1
+                var best = path.substringAfterLast('/')
+                while (removeCount < path.length) {
+                    var prefixEnd = (path.length - removeCount) / 2
+                    var suffixStart = prefixEnd + removeCount
+                    val fileStart = path.lastIndexOf('/') + 1
+                    if (suffixStart < fileStart) {
+                        prefixEnd = (fileStart - removeCount).coerceAtLeast(0)
+                        suffixStart = prefixEnd + removeCount
+                    }
+                    val candidate = path.take(prefixEnd) + "…" + path.substring(suffixStart)
+                    if (textMeasurer.measure(candidate, style, constraints = Constraints(maxWidth = Constraints.Infinity)).size.width <= maxWidthPx) {
+                        best = candidate
+                        break
+                    }
+                    removeCount++
+                }
+                best
+            }
+        }
+        Text(
+            displayPath,
+            color = DevEcoTheme.foreground.copy(alpha = 0.86f),
+            style = style,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Clip,
+        )
     }
 }
 
@@ -456,6 +489,7 @@ private fun TurnTextAction(
     danger: Boolean = false,
     enabled: Boolean = true,
     busy: Boolean = false,
+    icon: org.jetbrains.jewel.ui.icon.IconKey? = null,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -497,6 +531,10 @@ private fun TurnTextAction(
             .padding(horizontal = 5.dp, vertical = 2.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (icon != null) {
+                Icon(icon, null, Modifier.size(12.dp), tint = contentColor)
+                if (!busy) Spacer(Modifier.width(4.dp))
+            }
             if (busy) {
                 OrbitingLoadingIndicator(
                     modifier = Modifier.size(10.dp),
@@ -541,39 +579,51 @@ private fun MessageActionsMenu(muted: Color, onFork: () -> Unit) {
             onFork()
         }
     }
-    Box {
-        ActionButton(
-            onClick = {
-                if (open) {
-                    closeMenu()
-                } else {
-                    focusManager.clearFocus()
-                    open = true
-                }
-            },
-            tint = muted,
-            hoverTint = DevEcoTheme.linkAccent,
-            tooltipText = MyMessageBundle.message("message.menu.more"),
-            contentDescription = MyMessageBundle.message("message.menu.more"),
-        ) { color ->
-            Text(
-                "⋯",
-                color = color,
-                fontSize = 15.sp,
-            )
-        }
-        if (open) {
-            val provider = remember { AnchorPopupPositionProvider(preferAbove = true, alignEnd = true) }
-            Popup(
-                popupPositionProvider = provider,
-                onDismissRequest = closeMenu,
-                properties = PopupProperties(
-                    focusable = true,
-                    dismissOnBackPress = true,
-                    dismissOnClickOutside = true,
-                ),
-            ) {
-                DisableSelection {
+    // Everything here lives inside the per-message SelectionContainer. Popups
+    // declared inside it (this menu, the trigger's tooltip) render in a separate
+    // layout root but still inherit its SelectionRegistrar, so their text nodes
+    // subscribe to a registrar whose other nodes are in another tree. When the
+    // popup goes away the stale node is unsubscribed on the next pointer flush,
+    // and SelectionRegistrar.sort throws "layouts are not part of the same
+    // hierarchy" before that cleanup runs, killing the input coroutine and
+    // freezing the panel. Cut the registrar off above the trigger so neither
+    // the tooltip nor the menu can subscribe.
+    DisableSelection {
+        Box {
+            ActionButton(
+                onClick = {
+                    if (open) {
+                        closeMenu()
+                    } else {
+                        focusManager.clearFocus()
+                        open = true
+                    }
+                },
+                tint = muted,
+                hoverTint = DevEcoTheme.linkAccent,
+                tooltipText = MyMessageBundle.message("message.menu.more"),
+                contentDescription = MyMessageBundle.message("message.menu.more"),
+            ) { color ->
+                Text(
+                    "⋯",
+                    color = color,
+                    fontSize = 15.sp,
+                )
+            }
+            if (open) {
+                // Below the trigger, left edges aligned so the menu hangs to
+                // the right of the trigger; flips above only when there is not
+                // enough room underneath.
+                val provider = remember { AnchorPopupPositionProvider(preferAbove = false, alignEnd = false) }
+                Popup(
+                    popupPositionProvider = provider,
+                    onDismissRequest = closeMenu,
+                    properties = PopupProperties(
+                        focusable = true,
+                        dismissOnBackPress = true,
+                        dismissOnClickOutside = true,
+                    ),
+                ) {
                     Column(
                         Modifier
                             .width(IntrinsicSize.Max)
@@ -583,7 +633,9 @@ private fun MessageActionsMenu(muted: Color, onFork: () -> Unit) {
                             .border(1.dp, DevEcoTheme.popupBorder, RoundedCornerShape(8.dp))
                             .padding(vertical = 4.dp),
                     ) {
-                        MenuEntry(MyMessageBundle.message("message.menu.fork"), muted) {
+                        // Match the reply body's text colour: the muted grey
+                        // used for the footer is too dim on the popup surface.
+                        MenuEntry(MyMessageBundle.message("message.menu.fork"), DevEcoTheme.foreground) {
                             closeMenu()
                             pendingFork = true
                         }
@@ -670,5 +722,5 @@ internal fun ActionButton(
         Tooltip(tooltip = { Text(tooltipText, fontSize = 12.sp) }) { button() }
     } else {
         button()
-    }
+}
 }

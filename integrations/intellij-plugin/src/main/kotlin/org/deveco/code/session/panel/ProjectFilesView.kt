@@ -7,14 +7,19 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
@@ -31,6 +36,7 @@ import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -42,22 +48,27 @@ import com.intellij.ide.util.treeView.AbstractTreeNode
 import com.intellij.ide.util.treeView.AbstractTreeStructure
 import com.intellij.ide.util.treeView.NodeDescriptor
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.vfs.isFile
 import com.intellij.psi.PsiDirectory
 import com.intellij.psi.PsiManager
 import com.intellij.ui.ScrollPaneFactory
 import com.intellij.util.ui.tree.TreeUtil
 import com.intellij.ui.tree.AsyncTreeModel
 import com.intellij.ui.tree.StructureTreeModel
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.session.model.ToolFileLocation
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.Tooltip
@@ -67,6 +78,81 @@ import javax.swing.JPanel
 import javax.swing.SwingUtilities
 
 private val FILTER_EXCLUDED_DIRS = setOf("node_modules", "build", "dist", "out", ".git", ".gradle", "oh_modules")
+
+/**
+ * Files tab (§8.3): the clicked file on the left, project tree on the right.
+ * Both panes stay mounted so the tree keeps its expansion and scroll position
+ * while the preview changes. The split mirrors [ChangesView]: a persisted
+ * fraction with the same minimum widths and a draggable 5dp divider.
+ */
+@Composable
+internal fun ProjectFilesTab(
+    project: Project,
+    tabState: PanelTabState,
+    onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
+    onOpenFile: (ToolFileLocation) -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val density = LocalDensity.current
+        val totalPx = with(density) { maxWidth.toPx() }
+        val dividerPx = with(density) { 5.dp.toPx() }
+        val minListPx = with(density) { 140.dp.toPx() }
+        val previewMinPx = with(density) { 180.dp.toPx() }
+        val available = (totalPx - dividerPx).coerceAtLeast(minListPx + previewMinPx)
+        val listPx = (available * tabState.listFraction)
+            .coerceIn(minListPx, (available - previewMinPx).coerceAtLeast(minListPx))
+        val loFraction = minListPx / available
+        val hiFraction = ((available - previewMinPx) / available).coerceAtLeast(loFraction)
+        val previewPath = tabState.previewPath
+
+        Row(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(1f).fillMaxHeight().background(panelBackground)) {
+                if (previewPath == null) {
+                    PanelEmptyState(
+                        PanelTabType.PROJECT_FILES,
+                        "panel.files.open",
+                        "panel.files.open.hint",
+                    )
+                } else {
+                    PanelFilePreview(
+                        project = project,
+                        path = previewPath,
+                        // Back closes the preview pane; the tree stays where it is.
+                        onBack = { onTabState { it.copy(previewPath = null) } },
+                        onOpenInIde = { path -> onOpenFile(ToolFileLocation(path)) },
+                        onPreviewPath = { nextPath ->
+                            onTabState { it.copy(previewPath = nextPath) }
+                        },
+                        allowProjectFileSelection = false,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+            Box(
+                Modifier
+                    .width(5.dp)
+                    .fillMaxHeight()
+                    .draggable(
+                        state = rememberDraggableState { delta ->
+                            val next = (listPx - delta) / available
+                            onTabState { it.copy(listFraction = next.coerceIn(loFraction, hiFraction)) }
+                        },
+                        orientation = Orientation.Horizontal,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(Modifier.width(1.dp).fillMaxHeight().background(DevEcoTheme.lightOverlay.copy(alpha = 0.16f)))
+            }
+            ProjectFilesView(
+                project = project,
+                onPreview = { path ->
+                    onTabState { it.copy(previewPath = path) }
+                },
+                modifier = Modifier.width(with(density) { listPx.toDp() }).fillMaxHeight(),
+            )
+        }
+    }
+}
 
 /**
  * Whether a project-relative path stays in the filtered tree.
@@ -95,15 +181,17 @@ internal fun nodeMatchesFilter(relativePath: String, matches: Set<String>): Bool
 internal fun ProjectFilesView(
     project: Project,
     onRefresh: () -> Unit = {},
+    onPreview: (String) -> Unit = {},
+    modifier: Modifier = Modifier,
 ) {
     var filter by remember { mutableStateOf("") }
     var hits by remember { mutableStateOf<Set<String>>(emptySet()) }
     var active by remember { mutableStateOf("") }
-    // v10: the tree is a plain listing. Clicking a file no longer previews or
-    // opens it in the IDE; the only action is the refresh button, which re-reads
-    // the VFS so newly created or deleted files show up.
+    // Clicking a file hands its absolute path to the host, which decides how to
+    // show it (the files tab keeps the tree on the right and previews on the
+    // left). Directories are ignored: expanding them is the tree's own job.
     var refreshTick by remember { mutableStateOf(0) }
-    val tree = remember(project, refreshTick) { ProjectFileTree(project) }
+    val tree = remember(project, refreshTick) { ProjectFileTree(project, onPreview) }
     DisposableEffect(tree) {
         tree.attach()
         onDispose { tree.dispose() }
@@ -129,7 +217,7 @@ internal fun ProjectFilesView(
         tree.setFilter(found)
     }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(modifier.fillMaxWidth().background(panelBackground)) {
         FilterField(
             value = filter,
             onValue = { filter = it },
@@ -142,12 +230,12 @@ internal fun ProjectFilesView(
             key(tree) {
                 SwingPanel(
                     modifier = Modifier.fillMaxSize(),
-                    background = DevEcoTheme.messageBackground,
+                    background = panelBackground,
                     factory = { tree.host },
                 )
             }
             if (active.isNotEmpty() && hits.isEmpty()) {
-                Box(Modifier.fillMaxSize().background(DevEcoTheme.messageBackground.copy(alpha = 0.92f))) {
+                Box(Modifier.fillMaxSize().background(panelBackground)) {
                     Text(
                         MyMessageBundle.message("panel.newtab.no.results"),
                         color = DevEcoTheme.muted,
@@ -228,7 +316,7 @@ private fun FilterField(value: String, onValue: (String) -> Unit, onRefresh: () 
 }
 
 /** Owns the Swing tree and the filtered structure; one instance per composition. */
-private class ProjectFileTree(project: Project) {
+private class ProjectFileTree(project: Project, private val onPreview: (String) -> Unit) {
     val host = JPanel(BorderLayout())
     private val anchor = Disposer.newDisposable("DevEco panel project files")
     private val root: PsiDirectory? = project.basePath
@@ -242,11 +330,25 @@ private class ProjectFileTree(project: Project) {
         val structure = structure ?: return
         val treeModel = StructureTreeModel(structure, anchor)
         val view = ProjectViewTree(AsyncTreeModel(treeModel, anchor))
-        // v10: no selection or mouse listener. The tree is a listing only —
-        // clicking a file neither previews nor opens it, so there is nothing to
-        // dispatch. Every earlier version attached one and the click chain was a
-        // recurring source of silent failures.
-        host.add(ScrollPaneFactory.createScrollPane(view), BorderLayout.CENTER)
+        val background = EditorColorsManager.getInstance().globalScheme.defaultBackground
+        host.background = background
+        view.background = background
+        // Single click on a file row previews it. Only files are dispatched;
+        // directories keep the default expand/collapse behaviour.
+        view.addMouseListener(object : MouseAdapter() {
+            override fun mouseClicked(event: MouseEvent) {
+                if (event.clickCount != 1 || event.button != MouseEvent.BUTTON1) return
+                val path = view.getClosestPathForLocation(event.x, event.y) ?: return
+                val node = TreeUtil.getLastUserObject(path) as? BasePsiNode<*> ?: return
+                val file = node.virtualFile?.takeIf { !it.isDirectory } ?: return
+                onPreview(file.path)
+            }
+        })
+        val scrollPane = ScrollPaneFactory.createScrollPane(view)
+        scrollPane.background = background
+        scrollPane.viewport.background = background
+        scrollPane.border = null
+        host.add(scrollPane, BorderLayout.CENTER)
         tree = view
         model = treeModel
     }

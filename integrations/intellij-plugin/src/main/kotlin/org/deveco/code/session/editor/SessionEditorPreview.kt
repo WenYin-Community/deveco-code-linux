@@ -339,13 +339,28 @@ internal class SessionEditorPreview(
         host.repaint()
     }
 
-    fun dispose() {
-        close()
+    fun dispose(clearHost: Boolean = true) {
+        openVersion.incrementAndGet()
+        releaseEditor()
+        location = null
+        if (clearHost) {
+            host.removeAll()
+            host.border = null
+            host.minimumSize = Dimension(0, 0)
+            host.revalidate()
+            host.repaint()
+        }
         colorsConnection.disconnect()
     }
 
     private fun releaseEditor() {
-        editor?.let { EditorFactory.getInstance().releaseEditor(it) }
+        editor?.let { oldEditor ->
+            // The host can be shared with the next preview. Detach only this
+            // editor before release, so no visible component paints the
+            // platform's green disposed-editor background while loading.
+            oldEditor.component.parent?.remove(oldEditor.component)
+            EditorFactory.getInstance().releaseEditor(oldEditor)
+        }
         editor = null
         editorFile = null
     }

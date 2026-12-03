@@ -495,7 +495,6 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         isOpaque = true
         background = editorBg()
         add(splitter, java.awt.BorderLayout.CENTER)
-        addMouseWheelListener { e -> e.consume() }
     }
 
     // Native editor-window mode keeps the same session list implementation on

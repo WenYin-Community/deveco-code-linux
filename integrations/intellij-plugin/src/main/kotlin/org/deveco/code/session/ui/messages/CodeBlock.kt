@@ -37,6 +37,7 @@ import com.intellij.openapi.project.Project
 import kotlinx.coroutines.delay
 import com.intellij.ui.JBColor
 import org.deveco.code.DevEcoTheme
+import org.deveco.code.DevEcoIcons
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.ui.TooltipPopup
 import org.jetbrains.jewel.bridge.toComposeColor
@@ -47,7 +48,6 @@ import org.jetbrains.jewel.ui.icons.AllIconsKeys
 
 private val ExpandIconKey = PathIconKey("/icons/expand-light.svg", DevEcoTheme::class.java)
 private val CollapseIconKey = PathIconKey("/icons/collapse-light.svg", DevEcoTheme::class.java)
-private val CopyIconKey = PathIconKey("/icons/copy-light.svg", DevEcoTheme::class.java)
 private val CheckmarkIconKey = PathIconKey("/icons/checkmark.svg", DevEcoTheme::class.java)
 private val WrapIconKey = PathIconKey("/icons/wrap.svg", DevEcoTheme::class.java)
 
@@ -193,9 +193,9 @@ internal fun CodeBlockWrapper(
                     )
                 } else {
                     Icon(
-                        key = CopyIconKey,
+                        key = DevEcoIcons.iconKey("copy"),
                         contentDescription = MyMessageBundle.message("codeblock.copy"),
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
                     )
                 }
             }

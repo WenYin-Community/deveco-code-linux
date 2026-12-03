@@ -272,6 +272,10 @@ private fun ConversationItem.textOutput(): ConversationItem.Assistant.Text? = th
 internal data class TurnFooterAnchors(
     val agentByAnchorId: Map<String, String>,
     val terminalStatusByAnchorId: Map<String, TurnTerminalStatus>,
+    /** Wall-clock duration of each turn, keyed by its first assistant group. */
+    val turnDurationByAnchorId: Map<String, Long> = emptyMap(),
+    /** True while a turn is still streaming, keyed like [turnDurationByAnchorId]. */
+    val turnRunningByAnchorId: Map<String, Boolean> = emptyMap(),
 )
 
 internal data class TurnTerminalStatus(
@@ -289,9 +293,14 @@ internal fun turnFooterAnchors(
 ): TurnFooterAnchors {
     val agentByAnchorId = mutableMapOf<String, String>()
     val terminalStatusByAnchorId = mutableMapOf<String, TurnTerminalStatus>()
+    val turnDurationByAnchorId = mutableMapOf<String, Long>()
+    val turnRunningByAnchorId = mutableMapOf<String, Boolean>()
     var turnAgents = mutableListOf<ConversationItem.Assistant.Text>()
     var turnGroups = mutableListOf<MessageGroup>()
     var lastVisibleGroupId: String? = null
+    var turnStartedAt = 0L
+    var firstAssistantGroupId: String? = null
+    var turnHasIncomplete = false
 
     fun isVisible(group: MessageGroup): Boolean = when (val parent = group.parent) {
         is ConversationItem.Assistant.Text -> parent.text.isNotBlank()
@@ -304,6 +313,17 @@ internal fun turnFooterAnchors(
     fun flushTurn() {
         val agentId = turnAgents.lastOrNull { it.text.isNotBlank() }?.id
         lastVisibleGroupId?.let { anchorId -> agentId?.let { agentByAnchorId[anchorId] = it } }
+        firstAssistantGroupId?.let { anchorId ->
+            val lastActivityAt = turnGroups
+                .flatMap { listOf(it.parent) + it.children }
+                .map { if (it.completedAt > 0) it.completedAt else it.createdAt }
+                .maxOrNull()
+                ?: 0L
+            if (turnStartedAt > 0 && lastActivityAt > turnStartedAt) {
+                turnDurationByAnchorId[anchorId] = lastActivityAt - turnStartedAt
+                turnRunningByAnchorId[anchorId] = turnHasIncomplete
+            }
+        }
         turnAgents
             .filter { it.interrupted || it.errorText != null }
             .forEach { terminal ->
@@ -335,18 +355,33 @@ internal fun turnFooterAnchors(
         turnAgents = mutableListOf()
         turnGroups = mutableListOf()
         lastVisibleGroupId = null
+        turnStartedAt = 0L
+        firstAssistantGroupId = null
+        turnHasIncomplete = false
     }
 
     for (group in groups) {
         val parent = group.parent
         if (isTurnBoundary(parent)) {
             flushTurn()
+            if (parent is ConversationItem.User && !parent.internalOnly) turnStartedAt = parent.createdAt
             continue
+        }
+        if (firstAssistantGroupId == null && parent is ConversationItem.Assistant) {
+            firstAssistantGroupId = parent.id
+        }
+        if (parent is ConversationItem.Assistant.Content && !parent.isComplete) {
+            turnHasIncomplete = true
         }
         turnGroups += group
         if (parent is ConversationItem.Assistant.Text) turnAgents += parent
         if (isVisible(group)) lastVisibleGroupId = parent.id
     }
     flushTurn()
-    return TurnFooterAnchors(agentByAnchorId, terminalStatusByAnchorId)
+    return TurnFooterAnchors(
+        agentByAnchorId,
+        terminalStatusByAnchorId,
+        turnDurationByAnchorId,
+        turnRunningByAnchorId,
+    )
 }

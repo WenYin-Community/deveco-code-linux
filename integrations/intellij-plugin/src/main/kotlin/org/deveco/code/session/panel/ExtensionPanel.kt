@@ -20,6 +20,7 @@ import androidx.compose.ui.input.key.type
 import com.intellij.openapi.project.Project
 import org.deveco.code.session.SessionController
 import org.deveco.code.session.model.ToolFileLocation
+import org.deveco.code.session.ui.SessionMarkdownTheme
 import org.deveco.code.session.ui.SubagentPane
 
 internal fun mountedTabTypes(activeTab: PanelTab?): Set<PanelTabType> = when (activeTab?.type) {
@@ -214,10 +215,14 @@ private fun PanelTabContent(
         }
 
         PanelTabType.PROJECT_FILES -> if (visible) {
-            // v10: the file tab is a listing only. It no longer previews the
-            // clicked file and never opens it in the IDE, so there is no
-            // preview branch to keep the heavyweight tree out of.
-            ProjectFilesView(project = project)
+            // Clicked file on the left, tree on the right; the split lives in
+            // tab state like the changes view so it survives tab switches.
+            ProjectFilesTab(
+                project = project,
+                tabState = tabState,
+                onTabState = onTabState,
+                onOpenFile = onOpenFile,
+            )
         }
 
         PanelTabType.ARTIFACTS -> if (visible) {
@@ -243,7 +248,12 @@ private fun PanelTabContent(
         }
 
         PanelTabType.SUBAGENTS -> if (visible) {
-            SubagentPane(controller, onOpenFile)
+            // The panel host is its own Compose tree, so the session screen's
+            // SessionMarkdownTheme never reaches it; the transcript reuses the
+            // main-list message renderer, which reads LocalMarkdownBlockRenderer.
+            SessionMarkdownTheme(project) {
+                SubagentPane(controller, onOpenFile)
+            }
         }
     }
 }
