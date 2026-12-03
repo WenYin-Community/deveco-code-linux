@@ -175,7 +175,7 @@ Skills come in two modes. Decide by intent:
 
 - **Built-in** — host-owned Skills come from `packages/opencode/resources/skills/`
   and are embedded at build time. Harness owns `deveco-cli`,
-  `hmos-arkui-develop-skill`, `hmos-dfx-analyzer`, and
+  `hmos-arkui-develop-skill`, `hmos-dfx-analyzer`, `hmos-one-sdk-skill`, and
   `ui-verification-with-deeplink`; its config hook installs these resources.
 - **User** — personal or temporary. Lives in a user directory: global
   `~/.config/deveco/skills/`, or project `.deveco/skills/`.

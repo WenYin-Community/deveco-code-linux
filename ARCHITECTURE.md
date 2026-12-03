@@ -43,7 +43,7 @@ silently stops working at the next upgrade.
 
 Host-owned skills come from `packages/opencode/resources/skills/` and are
 embedded at build time. Harness supplies `deveco-cli`, `hmos-arkui-develop-skill`,
-`hmos-dfx-analyzer`, and `ui-verification-with-deeplink` through its config hook.
+`hmos-dfx-analyzer`, `hmos-one-sdk-skill`, and `ui-verification-with-deeplink` through its config hook.
 The host does not extract resources from CLI packages.
 
 The embedded content is fingerprinted into `DEVECO_DEFAULT_SKILLS_HASH`, so the
