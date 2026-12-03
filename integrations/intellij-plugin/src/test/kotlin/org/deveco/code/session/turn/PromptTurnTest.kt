@@ -2,6 +2,7 @@ package org.deveco.code.session.turn
 
 import org.deveco.code.session.model.conversation.ActivityError
 import org.deveco.code.session.model.conversation.ActivityResult
+import org.deveco.code.session.model.conversation.IncompleteReason
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -30,5 +31,20 @@ internal class PromptTurnTest {
         assertFalse(claimCompletion(isCurrentTurn = true, claimed = claimed))
         assertTrue(claimCompletion(isCurrentTurn = true, claimed = AtomicBoolean(false)))
         assertFalse(claimCompletion(isCurrentTurn = false, claimed = AtomicBoolean(false)))
+    }
+
+    @Test
+    fun `canonical failure supplies the reason without changing acp terminal kind`() {
+        val acp = ActivityResult.Failed(ActivityError(message = "send failed"))
+        val canonical = ActivityResult.Failed(
+            ActivityError(name = "APIError", message = "login failed", statusCode = 401),
+        )
+
+        assertEquals(canonical, acp.withCanonicalFailureReason(canonical))
+        assertEquals(acp, acp.withCanonicalFailureReason(ActivityResult.Completed))
+        assertEquals(
+            ActivityResult.Incomplete(IncompleteReason.REFUSED),
+            ActivityResult.Incomplete(IncompleteReason.REFUSED).withCanonicalFailureReason(canonical),
+        )
     }
 }

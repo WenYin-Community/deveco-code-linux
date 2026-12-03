@@ -188,12 +188,12 @@ internal class SessionUpdateRouterTest {
     }
 
     @Test
-    fun `terminal error chunk renders the card and settles the turn`() {
+    fun `terminal error chunk defers rendering until the failure reason is resolved`() {
         val fixture = Fixture(prompting = true)
         fixture.accept(errorUpdate("agent-1", "HTTP 500 after retries"))
         fixture.drain()
 
-        assertEquals(listOf("live", "finish-thought", "agent:HTTP 500 after retries"), fixture.events)
+        assertEquals(listOf("live", "finish-thought"), fixture.events)
         assertEquals(listOf("HTTP 500 after retries"), fixture.terminalErrors)
     }
 

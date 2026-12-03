@@ -134,8 +134,12 @@ internal class SessionUpdateRouter(
         when (update) {
             is SessionUpdate.AgentMessageChunk -> {
                 resetAnonymousUserReplay()
-                onAgentMessage(update)
-                terminalErrorMessage(update)?.let(onTerminalTurnError)
+                val terminalError = terminalErrorMessage(update)
+                if (terminalError == null) {
+                    onAgentMessage(update)
+                } else {
+                    onTerminalTurnError(terminalError)
+                }
             }
 
             is SessionUpdate.UserMessageChunk -> onUserMessage(update)

@@ -14,6 +14,8 @@ import org.deveco.code.session.model.conversation.ConversationInput
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.TurnAdmissionResult
 import org.deveco.code.session.model.prompt.PromptDraft
+import org.deveco.code.session.replay.canonicalActivityResult
+import org.deveco.code.session.replay.terminalAssistantMessage
 import org.deveco.code.session.tool.TodoDockStatus
 import org.deveco.code.util.runInEdt
 import java.util.concurrent.atomic.AtomicBoolean
@@ -30,6 +32,11 @@ internal class PromptTurn(
     private val enqueueUi: (() -> Unit) -> Unit = context::updateUi
     private val isMemoryLimitReached: () -> Boolean = {
         conversation.tokenUsage.memoryLimitReached
+    }
+
+    private companion object {
+        const val CANONICAL_FAILURE_ATTEMPTS = 5
+        const val CANONICAL_FAILURE_RETRY_MS = 100L
     }
 
     @Volatile
@@ -206,16 +213,25 @@ internal class PromptTurn(
             if (claimCompletion(conversation.isCurrentTurn(turnId), completionClaimed)) {
                 activeCompletion = null
                 timeoutCompletion = null
-                completeTurn(
-                    turnId = turnId,
-                    userItem = userItem,
-                    direct = direct,
-                    promptDispatched = promptDispatched,
-                    completion = completion,
-                    onDispatched = onDispatched,
-                    onInterrupted = onInterrupted,
-                    onCompleted = onCompleted,
-                )
+                val finish = { result: ActivityResult ->
+                    completeTurn(
+                        turnId = turnId,
+                        userItem = userItem,
+                        direct = direct,
+                        promptDispatched = promptDispatched,
+                        completion = result,
+                        onDispatched = onDispatched,
+                        onInterrupted = onInterrupted,
+                        onCompleted = onCompleted,
+                    )
+                }
+                if (completion is ActivityResult.Failed) {
+                    runPooled {
+                        finish(loadCanonicalFailure(turnId, userItem, completion))
+                    }
+                } else {
+                    finish(completion)
+                }
                 true
             } else {
                 false
@@ -421,8 +437,38 @@ internal class PromptTurn(
         ApplicationManager.getApplication().executeOnPooledThread(action)
     }
 
+    private fun loadCanonicalFailure(
+        turnId: String,
+        userItem: ConversationItem,
+        fallback: ActivityResult.Failed,
+    ): ActivityResult {
+        val userMessageId = conversation.sourceMessageId(userItem)
+        val turnUserOrdinal = conversation.visibleUserTurnOrdinal(turnId)
+        repeat(CANONICAL_FAILURE_ATTEMPTS) { attempt ->
+            val canonical = runCatching { service.sessionMessages(sessionId()) }
+                .onFailure { log.debug("Canonical failure fetch failed, sessionId=${sessionId()}", it) }
+                .getOrDefault(emptyList())
+                .let { terminalAssistantMessage(it, userMessageId, turnUserOrdinal) }
+                ?.let { canonicalActivityResult(it, acpFallback = fallback) }
+            if (canonical is ActivityResult.Failed) return fallback.withCanonicalFailureReason(canonical)
+            if (attempt < CANONICAL_FAILURE_ATTEMPTS - 1) {
+                try {
+                    Thread.sleep(CANONICAL_FAILURE_RETRY_MS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return fallback
+                }
+            }
+        }
+        return fallback
+    }
+
     private fun newPromptId(): String = "USER-${System.nanoTime()}"
 }
+
+/** HTTP may supply the reason for an ACP failure, but never changes the ACP terminal kind. */
+internal fun ActivityResult.withCanonicalFailureReason(canonical: ActivityResult?): ActivityResult =
+    if (this is ActivityResult.Failed && canonical is ActivityResult.Failed) canonical else this
 
 internal fun timeoutCompletionHandler(turnId: String, onDone: (ActivityResult) -> Unit): (String, String) -> Unit =
     { timedOutActivityId, message ->
