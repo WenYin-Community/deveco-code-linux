@@ -283,8 +283,7 @@
     "show_tips": "显示提示",
     "hide_tips": "隐藏提示",
     "commands": "命令",
-    "release_notes": "查看版本说明",
-    "notifications": "查看 DevEco Code 通知"
+    "release_notes": "查看版本说明"
   },
   "dialog": {
     "search": "搜索",

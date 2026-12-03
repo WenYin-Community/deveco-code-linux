@@ -6,8 +6,8 @@ import { expect, jest, test } from "bun:test"
 import { Effect } from "effect"
 import path from "node:path"
 import { createEffect, createSignal } from "solid-js"
-import type { Notification, CachedNotification } from "../../src/notifications/model"
-import { notificationCachePath } from "../../src/notifications/store"
+import type { Notification } from "../../src/notifications/model"
+import { loadNotificationReadIds, notificationCachePath } from "../../src/notifications/store"
 import { useNotifications } from "../../src/context/notifications"
 import { changeLanguage } from "../../src/i18n"
 import { registerDevEcoExtensions, resetDevEcoExtensions } from "../../src/deveco-extensions"
@@ -20,8 +20,6 @@ const notification = {
   title: "NOTIFICATION_DIALOG",
   content: "notification body",
   publishTime: 1,
-  read: false,
-  translations: { en: { title: "NOTIFICATION_DIALOG", content: "notification body" } },
 }
 const nextNotification = {
   ...notification,
@@ -29,13 +27,12 @@ const nextNotification = {
   title: "Next notification",
   content: "next body",
   publishTime: 2,
-  translations: { en: { title: "Next notification", content: "next body" } },
 }
 
 async function startApp(
   state: string,
   options: {
-    cached?: (Notification & Pick<CachedNotification, "translations">)[]
+    readIds?: string[]
     blocked?: boolean
     signed?: boolean
     crash?: boolean
@@ -43,21 +40,9 @@ async function startApp(
 ) {
   Flock.setGlobal({ state })
   await Bun.write(path.join(state, "kv.json"), JSON.stringify({ language: "en" }))
-  await Bun.write(
-    notificationCachePath(state),
-    JSON.stringify(
-      Object.fromEntries(
-        (options.cached ?? []).map((item) => [
-          item.notificationId,
-          {
-            publishTime: item.publishTime,
-            read: item.read,
-            translations: item.translations,
-          },
-        ]),
-      ),
-    ),
-  )
+  if (options.readIds?.length) {
+    await Bun.write(notificationCachePath(state), JSON.stringify(options.readIds))
+  }
   const [agreement, setAgreement] = createSignal(
     options.signed === false ? undefined : { accepted: true, upload: { state: "local" } },
   )
@@ -223,31 +208,9 @@ test("new modal arriving during notification import is not overwritten", async (
     await app.waitForFrame("Select model")
     await import("../../src/component/dialog-notifications")
     expect(app.setup.captureCharFrame()).not.toContain("NOTIFICATION_DIALOG")
-    expect(app.items().some((item) => item.read)).toBe(false)
+    expect(app.items()).toEqual([notification])
     app.api()?.ui.dialog.clear()
     await app.waitForFrame("notification body")
-  } finally {
-    await app.finish()
-  }
-})
-
-test("a new notification arriving while details are open does not reopen the dialog after close", async () => {
-  await using tmp = await tmpdir()
-  const app = await startApp(tmp.path, { cached: [notification] })
-  try {
-    await app.waitForFrame("notification body")
-
-    app.reply([nextNotification])
-    await app.waitFor(() => app.items().some((item) => item.title === nextNotification.title))
-    await app.setup.flush()
-    expect(app.setup.captureCharFrame()).toContain("notification body")
-    expect(app.items().find((item) => item.title === nextNotification.title)?.read).toBe(false)
-    app.api()?.ui.dialog.clear()
-    await app.setup.flush()
-    await Bun.sleep(50)
-    await app.setup.flush()
-    expect(app.setup.captureCharFrame()).not.toContain("next body")
-    expect(app.items().find((item) => item.title === nextNotification.title)?.read).toBe(false)
   } finally {
     await app.finish()
   }
@@ -255,44 +218,30 @@ test("a new notification arriving while details are open does not reopen the dia
 
 test("the only unread notification is queried after signing and opens after inline startup releases", async () => {
   await using tmp = await tmpdir()
-  const seen = {
-    ...notification,
-    notificationId: "seen",
-    title: "Seen notification",
-    content: "seen body",
-    read: true,
-    translations: { en: { title: "Seen notification", content: "seen body" } },
-  }
-  const app = await startApp(tmp.path, { blocked: true, cached: [seen], signed: false })
+  const app = await startApp(tmp.path, { blocked: true, readIds: [nextNotification.notificationId], signed: false })
   try {
     await app.waitForFrame("SYNC_DONE")
-    app.api()?.keymap.dispatchCommand("notification.open")
-    await app.setup.flush()
     expect(app.requests()).toBe(0)
     expect(app.items()).toEqual([])
-    expect(app.setup.captureCharFrame()).not.toContain("NOTIFICATION_DIALOG")
 
     app.setAgreement({ accepted: true, upload: { state: "review_required" } })
     await app.setup.flush()
     expect(app.requests()).toBe(0)
     app.setAgreement({ accepted: true, upload: { state: "pending" } })
     await app.waitFor(() => app.requests() === 1)
-    app.reply([notification])
-    await app.waitFor(() => app.items().length === 2)
+    app.reply([notification, nextNotification])
+    await app.waitFor(() => app.items().length === 1)
     await app.setup.flush()
     expect(app.setup.captureCharFrame()).not.toContain("NOTIFICATION_DIALOG")
-    expect(app.items().find((item) => item.title === notification.title)?.read).toBe(false)
+    expect(app.items()).toEqual([notification])
 
     app.setBlocking(false)
     await app.waitForFrame("notification body")
-    await app.waitFor(() => app.items().find((item) => item.title === notification.title)?.read === true)
-    app.setup.mockInput.pressArrow("left")
-    await app.waitForFrame("Seen notification")
-    expect(app.setup.captureCharFrame()).not.toContain("notification body")
+    await app.waitFor(() => app.items().length === 0)
+    expect((await Bun.file(notificationCachePath(tmp.path)).json()).toSorted()).toEqual(["next", "one"])
 
     app.setAgreement({ accepted: true, upload: { state: "review_required" } })
     await app.waitForFrame("SYNC_DONE")
-    expect(app.setup.captureCharFrame()).not.toContain("Seen notification")
     expect(app.items()).toEqual([])
     expect(app.requests()).toBe(1)
   } finally {
@@ -300,137 +249,68 @@ test("the only unread notification is queried after signing and opens after inli
   }
 })
 
-test("multiple unread notifications open the notification list", async () => {
+test("automatically opens the unread list without a notification command", async () => {
   await using tmp = await tmpdir()
-  const another = { ...notification, notificationId: "second", title: "Second unread" }
+  const seen = { ...notification, notificationId: "seen", title: "Seen notification" }
+  const app = await startApp(tmp.path, { readIds: [seen.notificationId] })
+  try {
+    await app.waitForFrame("SYNC_DONE")
+    const commands = app.api()?.keymap.getCommands() ?? []
+    expect(commands.some((entry) => entry.name === "notification.open" || entry.slashName === "notification")).toBe(
+      false,
+    )
+    app.reply([notification, nextNotification, seen])
+    const list = await app.waitForFrame("2 unread")
+    expect(list).toContain(notification.title)
+    expect(list).toContain(nextNotification.title)
+    expect(list).not.toContain(seen.title)
+    expect(list).not.toContain(notification.content)
+  } finally {
+    await app.finish()
+  }
+})
+
+test("language switching closes an open list without requesting notifications", async () => {
+  await using tmp = await tmpdir()
   const app = await startApp(tmp.path)
   try {
     await app.waitForFrame("SYNC_DONE")
-    app.reply([notification, another])
-    await app.waitForFrame("Second unread")
-    expect(app.setup.captureCharFrame()).not.toContain("notification body")
-    expect(app.items().some((item) => item.read)).toBe(false)
-  } finally {
-    await app.finish()
-  }
-})
-
-test("language switching closes the old list and shows read and unread notifications in the current language", async () => {
-  await using tmp = await tmpdir()
-  const shared = {
-    ...notification,
-    read: true,
-    translations: {
-      en: { title: "NOTIFICATION_DIALOG", content: "English body" },
-      zh: { title: "中文通知", content: "中文正文" },
-    },
-  }
-  const english = {
-    ...notification,
-    notificationId: "english",
-    title: "ENGLISH_ONLY",
-    translations: { en: { title: "ENGLISH_ONLY", content: "English only" } },
-  }
-  const chinese = {
-    ...notification,
-    notificationId: "chinese",
-    title: "CHINESE_ONLY",
-    translations: { zh: { title: "CHINESE_ONLY", content: "仅中文" } },
-  }
-  const app = await startApp(tmp.path, { blocked: true, cached: [shared, english, chinese] })
-  try {
-    await app.waitFor(() => app.items().length === 2)
-    app.reply([])
-    app.api()?.keymap.dispatchCommand("notification.open")
-    const englishList = await app.waitForFrame("ENGLISH_ONLY")
-    expect(englishList).not.toContain("CHINESE_ONLY")
-    expect(englishList).toContain("○ NOTIFICATION_DIALOG")
+    app.reply([notification, nextNotification])
+    await app.waitForFrame("2 unread")
     await changeLanguage("zh")
-    await app.waitFor(() => app.items().some((item) => item.title === "CHINESE_ONLY"))
-    await app.setup.flush()
-    expect(app.setup.captureCharFrame()).not.toContain("ENGLISH_ONLY")
-    app.api()?.keymap.dispatchCommand("notification.open")
-    const chineseList = await app.waitForFrame("CHINESE_ONLY")
-    expect(chineseList).not.toContain("ENGLISH_ONLY")
-    expect(chineseList).toContain("○ 中文通知")
-    expect(app.items().find((item) => item.notificationId === shared.notificationId)?.read).toBe(true)
-    await changeLanguage("en")
-    await app.waitFor(() => app.items().some((item) => item.title === "ENGLISH_ONLY"))
-    app.api()?.keymap.dispatchCommand("notification.open")
-    expect(await app.waitForFrame("ENGLISH_ONLY")).toContain("○ NOTIFICATION_DIALOG")
+    await app.waitForFrame("SYNC_DONE")
+    expect(app.setup.captureCharFrame()).not.toContain(notification.title)
+    expect(app.items()).toEqual([])
+    expect(app.requests()).toBe(1)
   } finally {
     await app.finish()
     await changeLanguage("en")
   }
 })
 
-test("language switching preserves an in-progress read without querying again", async () => {
+test("language switching preserves an in-progress read", async () => {
   await using tmp = await tmpdir()
-  const cached = {
-    ...notification,
-    translations: {
-      en: { title: "NOTIFICATION_DIALOG", content: "English detail" },
-      zh: { title: "NOTIFICATION_DIALOG", content: "中文详情" },
-    },
-  }
-  const app = await startApp(tmp.path, { blocked: true, cached: [cached] })
-  try {
-    await app.waitFor(() => app.items().length === 1)
-    app.reply([])
-    app.api()?.keymap.dispatchCommand("notification.open")
-    await app.waitForFrame("NOTIFICATION_DIALOG")
-    await Flock.withLock(`tui-notifications:${notificationCachePath(tmp.path)}`, async () => {
-      app.setup.mockInput.pressEnter()
-      await app.waitForFrame("English detail")
-      await changeLanguage("zh")
-      await app.setup.flush()
-      expect(app.setup.captureCharFrame()).not.toContain("English detail")
-      expect(app.items().map((item) => item.content)).toEqual(["中文详情"])
-      expect(app.requests()).toBe(1)
-    })
-    await app.waitFor(() => app.items().some((item) => item.read))
-    app.api()?.keymap.dispatchCommand("notification.open")
-    const frame = await app.waitForFrame("○ NOTIFICATION_DIALOG")
-    expect(frame).not.toContain("中文详情")
-  } finally {
-    await app.finish()
-    await changeLanguage("en")
-  }
-})
-
-test("notification command opens the list and allows automatic reminders after closing", async () => {
-  await using tmp = await tmpdir()
-  const app = await startApp(tmp.path, { cached: [notification], blocked: true })
+  const app = await startApp(tmp.path)
+  const file = notificationCachePath(tmp.path)
   try {
     await app.waitForFrame("SYNC_DONE")
-    await app.waitFor(() => app.items().length === 1)
-    const command = app
-      .api()
-      ?.keymap.getCommands()
-      .find((entry) => entry.name === "notification.open")
-    expect(command?.title).toBe("View DevEco Code notifications")
-    expect(command?.slashName).toBe("notification")
-    expect(command?.slashAliases ?? []).toEqual([])
-    app.api()?.keymap.dispatchCommand("notification.open")
-    const list = await app.waitForFrame("NOTIFICATION_DIALOG")
-    expect(list).not.toContain("notification body")
-    expect(app.items().some((item) => item.read)).toBe(false)
-
-    app.setup.mockInput.pressEnter()
-    await app.waitForFrame("notification body")
-
-    app.api()?.keymap.dispatchCommand("notification.open")
-    await app.setup.flush()
-    expect(app.setup.captureCharFrame()).toContain("notification body")
-
-    app.setup.mockInput.pressArrow("left")
-    await app.waitForFrame("○ NOTIFICATION_DIALOG")
-    app.api()?.ui.dialog.clear()
-    app.setBlocking(false)
-    app.reply([nextNotification])
-    await app.waitForFrame("next body")
-    await app.waitFor(() => app.items().find((item) => item.title === nextNotification.title)?.read === true)
+    app.reply([notification, nextNotification])
+    await app.waitForFrame("2 unread")
+    await Flock.withLock(`tui-notifications:${file}`, async () => {
+      app.setup.mockInput.pressEnter()
+      await app.waitForFrame(nextNotification.content)
+      await changeLanguage("zh")
+      await app.waitForFrame("SYNC_DONE")
+      expect(app.items()).toEqual([])
+      expect(app.requests()).toBe(1)
+    })
+    await waitFor(
+      async () => (await loadNotificationReadIds(file)).has(nextNotification.notificationId) || undefined,
+      "read state",
+    )
+    expect(await Bun.file(file).json()).toEqual(["next"])
   } finally {
     await app.finish()
+    await changeLanguage("en")
   }
 })

@@ -2,6 +2,7 @@ package org.deveco.code.notification
 
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.google.gson.JsonPrimitive
 import com.sun.net.httpserver.HttpServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,11 +22,6 @@ import javax.swing.text.html.HTMLEditorKit
 
 class NotificationTest {
     private val first = Notification("one", "新功能上线", "欢迎体验", 1763059200000)
-    private fun cachedItem(item: Notification) = CachedNotification(
-        item.publishTime,
-        item.read,
-        mapOf("en" to NotificationTranslation(item.title, item.content)),
-    )
     private fun payload(item: Notification) = JsonObject().apply {
         addProperty("notificationId", item.notificationId)
         addProperty("title", item.title)
@@ -34,31 +30,24 @@ class NotificationTest {
     }.toString()
     private fun response(body: String) = NotificationResponse.parse("""{"code":200,"body":$body}""")
 
-    @Test fun `concurrent language queries persist one notificationId without redundant fields`() {
-        val directory = Files.createTempDirectory("notification-languages")
+    @Test fun `cache persists an array of read IDs and filters the same ID across languages`() {
+        val directory = Files.createTempDirectory("notification-read-state")
         val store = NotificationStore(directory)
-        assertTrue(store.load().items.isEmpty())
-        store.save(NotificationResponse(listOf(first)), "zh")
+        assertTrue(store.loadReadIds().isEmpty())
         val english = first.copy(title = "English title", content = "English body")
-        val pool = Executors.newFixedThreadPool(3)
+        val second = first.copy(notificationId = "two")
+        val pool = Executors.newFixedThreadPool(2)
         try {
             listOf(
-                pool.submit { store.save(NotificationResponse(listOf(english)), "en") },
-                pool.submit { store.save(NotificationResponse(listOf(first)), "zh") },
+                pool.submit { store.markRead(first.notificationId) },
+                pool.submit { NotificationStore(directory).markRead(second.notificationId) },
                 pool.submit { store.markRead(first.notificationId) },
             ).forEach { it.get() }
-            val saved = JsonParser.parseString(Files.readString(directory.resolve("notifications.json"))).asJsonObject
-            assertEquals(setOf(first.notificationId), saved.keySet())
-            assertEquals(
-                setOf("publishTime", "read", "translations"),
-                saved.getAsJsonObject(first.notificationId).keySet(),
-            )
-            val cached = store.load()
-            assertEquals(listOf(english.copy(read = true)), cached.forLanguage("en").items)
-            assertEquals(listOf(first.copy(read = true)), cached.forLanguage("zh").items)
-            assertTrue(cached.forLanguage("fr").items.isEmpty())
-            assertTrue(cached.forLanguage("en").unread.isEmpty())
-            assertTrue(cached.forLanguage("zh").unread.isEmpty())
+            val ids = store.loadReadIds()
+            val saved = JsonParser.parseString(Files.readString(directory.resolve("notifications.json"))).asJsonArray
+            assertEquals(listOf(JsonPrimitive("one"), JsonPrimitive("two")), saved.sortedBy { it.asString })
+            assertTrue(NotificationResponse(listOf(first)).unread(ids).isEmpty())
+            assertTrue(NotificationResponse(listOf(english)).unread(ids).isEmpty())
         } finally {
             pool.shutdownNow()
         }
@@ -67,12 +56,8 @@ class NotificationTest {
     @Test fun `different notification IDs with identical titles and timestamps remain separate`() {
         val second = first.copy(notificationId = "two")
         val repeated = first.copy(content = "Last response wins")
-        val merged = response("[${payload(first)},${payload(second)},${payload(repeated)}]").merge(emptyMap(), "en")
-        assertEquals(
-            mapOf(first.notificationId to cachedItem(repeated), second.notificationId to cachedItem(second)),
-            merged,
-        )
-        assertEquals(merged, response("[]").merge(merged, "en"))
+        val unread = response("[${payload(first)},${payload(second)},${payload(repeated)}]").unread(emptySet())
+        assertEquals(mapOf(first.notificationId to repeated, second.notificationId to second), unread)
     }
 
     @Test fun `notificationId is required without a title and time fallback`() {
@@ -87,36 +72,13 @@ class NotificationTest {
         assertThrows(Exception::class.java) { response("[${payload(first)},$missing]") }
     }
 
-    @Test fun `cache retains the newest 100 complete notification IDs regardless of language or read state`() {
-        val directory = Files.createTempDirectory("notification-limit")
-        val store = NotificationStore(directory)
-        val items = (0..99).map { first.copy(notificationId = "id-$it", publishTime = it.toLong(), read = it == 99) }
-        store.save(NotificationResponse(items.reversed()), "en")
-        store.save(NotificationResponse(items.map { it.copy(title = "中文标题") }), "zh")
-        val newest = first.copy(notificationId = "newest", publishTime = 100)
-        store.save(NotificationResponse(listOf(newest)), "en")
-        val saved = store.load()
-        assertEquals(100, saved.items.size)
-        assertFalse(saved.items.containsKey("id-0"))
-        assertTrue(saved.items.getValue("id-99").read)
-        assertEquals(setOf("en", "zh"), saved.items.getValue("id-1").translations.keys)
-        val json = JsonParser.parseString(Files.readString(directory.resolve("notifications.json"))).asJsonObject
-        assertEquals(100, json.size())
-        assertFalse(json.has("id-0"))
-        assertEquals(saved, store.save(NotificationResponse(listOf(items.first())), "en"))
-        assertEquals(saved, store.markRead("id-0"))
-    }
-
-    @Test fun `empty queries preserve cached notifications and unknown read notification IDs create no records`() {
-        val store = NotificationStore(Files.createTempDirectory("notification-empty"))
-        val second = first.copy(notificationId = "two", publishTime = first.publishTime + 1)
-        store.save(NotificationResponse(listOf(first, second)), "en")
-        store.save(response("[]"), "en")
-        store.markRead(first.notificationId)
-        val loaded = store.load()
-        assertEquals(listOf(second, first.copy(read = true)), loaded.forLanguage("en").items)
-        assertEquals(setOf(second.notificationId), loaded.forLanguage("en").unread.keys)
-        assertEquals(loaded, store.markRead("missing"))
+    @Test fun `shows up to 100 of the latest unread notifications`() {
+        val items = (0..102).map { first.copy(notificationId = "id-$it", publishTime = it.toLong()) }
+        val unread = NotificationResponse(items).unread(setOf("id-102"))
+        assertEquals(100, unread.size)
+        assertEquals("id-101", unread.keys.first())
+        assertEquals("id-2", unread.keys.last())
+        assertFalse(unread.containsKey("id-102"))
     }
 
     @Test fun `HTTP sends an unauthenticated GET with the installed client version`() {
@@ -155,11 +117,7 @@ class NotificationTest {
         }
     }
 
-    @Test fun `failed HTTP and invalid responses are rejected before a cache write`() {
-        val directory = Files.createTempDirectory("notification-test")
-        val store = NotificationStore(directory)
-        store.save(NotificationResponse(listOf(first)), "en")
-        store.markRead(first.notificationId)
+    @Test fun `failed HTTP and invalid responses are rejected`() {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         var status = 200
         var response = "{"
@@ -174,12 +132,7 @@ class NotificationTest {
             listOf(200 to "{", 500 to "{}", 200 to """{"code":500,"body":[]}""", 200 to """{"code":200}""").forEach {
                 status = it.first
                 response = it.second
-                assertThrows(Exception::class.java) { store.save(http.fetch("en"), "en") }
-                assertEquals(
-                    mapOf(first.notificationId to cachedItem(first.copy(read = true))),
-                    store.load().items,
-                )
-                assertTrue(store.load().forLanguage("en").unread.isEmpty())
+                assertThrows(Exception::class.java) { http.fetch("en") }
             }
         } finally {
             http.cancel()

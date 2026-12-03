@@ -3,13 +3,13 @@ import { mkdtemp } from "fs/promises"
 import os from "os"
 import path from "path"
 import { Flock } from "@opencode-ai/core/util/flock"
-import { notificationsForLanguage, type Notification } from "../../src/notifications/model"
+import type { Notification } from "../../src/notifications/model"
 import { createNotificationService } from "../../src/notifications/service"
-import { notificationCachePath, loadNotificationCache } from "../../src/notifications/store"
+import { notificationCachePath, loadNotificationReadIds } from "../../src/notifications/store"
 
 let scenario = "single"
 let requests = 0
-const firstNotification = { notificationId: "one", title: "one", content: "first", publishTime: 1, read: false }
+const firstNotification = { notificationId: "one", title: "one", content: "first", publishTime: 1 }
 
 beforeEach(() => {
   scenario = "single"
@@ -34,7 +34,6 @@ async function setup() {
       return [firstNotification]
     },
   })
-  await service.start()
   return { service, cacheFile, changes }
 }
 
@@ -86,15 +85,18 @@ describe("notification service", () => {
       stateDir: dir,
       language: "en",
       onChange: (state) => {
-        if (state.items.some((item) => item.content === "中文")) translated.resolve()
+        if (state.items.some((item) => item.notificationId === "zh-only")) translated.resolve()
       },
       fetcher: async (_signal, language) => {
         languages.push(language)
-        return [{ ...firstNotification, content: language === "zh" ? "中文" : "first" }]
+        if (language === "en") return [firstNotification]
+        return [
+          { ...firstNotification, title: "已读通知", content: "已读正文" },
+          { ...firstNotification, notificationId: "zh-only", title: "新通知", content: "中文" },
+        ]
       },
     })
     try {
-      await service.start()
       await service.refresh()
       await service.markRead(firstNotification.notificationId)
       expect(scheduled).toHaveLength(1)
@@ -105,15 +107,8 @@ describe("notification service", () => {
       scheduled[0]!()
       await translated.promise
       expect(languages).toEqual(["en", "zh"])
-      expect(service.state.items).toEqual([{ ...firstNotification, content: "中文", read: true }])
-      expect(service.state.promptVersion).toBe(0)
-      expect(await loadNotificationCache(notificationCachePath(dir))).toEqual({
-        one: {
-          publishTime: 1,
-          read: true,
-          translations: { en: { title: "one", content: "first" }, zh: { title: "one", content: "中文" } },
-        },
-      })
+      expect(service.state.items.map((item) => item.notificationId)).toEqual(["zh-only"])
+      expect(await Bun.file(notificationCachePath(dir)).json()).toEqual(["one"])
     } finally {
       service.stop()
       timeoutSpy.mockRestore()
@@ -131,21 +126,18 @@ describe("notification service", () => {
       fetcher: pending.fetcher,
     })
     try {
-      await service.start()
       const refresh = service.refresh()
       await pending.started
       service.setLanguage("zh")
       pending.resolve([firstNotification])
       await refresh
       expect(service.state.items).toEqual([])
-      expect(await loadNotificationCache(notificationCachePath(dir))).toEqual({
-        one: { publishTime: 1, read: false, translations: { en: { title: "one", content: "first" } } },
-      })
+      expect(await Bun.file(notificationCachePath(dir)).exists()).toBe(false)
     } finally {
       service.stop()
     }
   })
-  test("updates content without prompting for a read notificationId and prompts for a new notificationId", async () => {
+  test("hides read notifications on refresh and prompts for a new notification", async () => {
     const { service, cacheFile } = await setup()
     await service.refresh()
     const original = service.state.items[0]!
@@ -154,17 +146,14 @@ describe("notification service", () => {
 
     scenario = "update"
     await service.refresh()
-    expect(service.state.items).toEqual([{ ...original, content: "new body", read: true }])
+    expect(service.state.items).toEqual([])
     expect(service.state.promptVersion).toBe(0)
 
     scenario = "batch"
     await service.refresh()
-    expect(service.state.items.map((item) => item.publishTime)).toEqual([2, 1])
-    expect(service.state.items[1]).toEqual({ ...original, content: "new body", read: true })
-    expect(service.state.items[0]?.read).toBe(false)
+    expect(service.state.items.map((item) => item.notificationId)).toEqual(["two"])
     expect(service.state.promptVersion).toBeGreaterThan(0)
-    const saved = await loadNotificationCache(cacheFile)
-    expect(notificationsForLanguage(saved, "en")).toEqual(service.state.items)
+    expect(await loadNotificationReadIds(cacheFile)).toEqual(new Set([original.notificationId]))
     service.stop()
   })
 
@@ -175,16 +164,16 @@ describe("notification service", () => {
     service.stop()
   })
 
-  test("keeps the last successful cache when the request fails", async () => {
+  test("keeps the last successful result in memory when the request fails", async () => {
     const { service, cacheFile, changes } = await setup()
     await service.refresh()
-    const cached = await loadNotificationCache(cacheFile)
+    const items = service.state.items
     const previousChanges = changes.length
     scenario = "failure"
     await service.refresh()
     expect(changes).toHaveLength(previousChanges)
-    expect(service.state.items).toEqual(notificationsForLanguage(cached, "en"))
-    expect(await loadNotificationCache(cacheFile)).toEqual(cached)
+    expect(service.state.items).toEqual(items)
+    expect(await Bun.file(cacheFile).exists()).toBe(false)
     service.stop()
   })
 
@@ -199,7 +188,7 @@ describe("notification service", () => {
     service.stop()
   })
 
-  test("does not persist a response that resolves after stop", async () => {
+  test("discards a response that resolves after stop", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "ann-service-"))
     Flock.setGlobal({ state: dir })
     const cacheFile = notificationCachePath(dir)
@@ -210,12 +199,12 @@ describe("notification service", () => {
       onChange: () => {},
       fetcher: fetch.fetcher,
     })
-    await service.start()
     const refresh = service.refresh()
     await fetch.started
     service.stop()
     fetch.resolve([firstNotification])
     await refresh
-    expect(await loadNotificationCache(cacheFile)).toEqual({})
+    expect(service.state.items).toEqual([])
+    expect(await Bun.file(cacheFile).exists()).toBe(false)
   })
 })

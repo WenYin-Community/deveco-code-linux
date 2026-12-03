@@ -7,7 +7,7 @@ import { expect, jest, test } from "bun:test"
 import path from "node:path"
 import { onCleanup, onMount } from "solid-js"
 import { NotificationBrowser } from "../../src/notifications/browser"
-import { notificationCachePath, loadNotificationCache } from "../../src/notifications/store"
+import { notificationCachePath, loadNotificationReadIds } from "../../src/notifications/store"
 import { DialogNotifications } from "../../src/component/dialog-notifications"
 import { TuiConfigProvider } from "../../src/config"
 import { NotificationsProvider, useNotifications } from "../../src/context/notifications"
@@ -88,10 +88,7 @@ async function mount(root: string, width: number) {
 
   return {
     ...app,
-    read: async () =>
-      Object.entries(await loadNotificationCache(notificationCachePath(state)))
-        .filter(([, item]) => item.read)
-        .map(([notificationId]) => notificationId),
+    read: async () => [...(await loadNotificationReadIds(notificationCachePath(state)))],
     async frameWith(text: string, ready = () => true) {
       const end = Date.now() + 2000
       do {
@@ -167,30 +164,23 @@ test.each([70, 120])(
       expect(detail).not.toContain("Mark as read")
       expect(detail).not.toContain("Refresh")
       app.mockInput.pressArrow("left")
-      expect(await app.frameWith("1 unread")).toContain("○ First title")
+      expect(await app.frameWith("1 unread")).not.toContain("First title")
       expect(await app.read()).toEqual([first.notificationId])
 
-      await app.mockInput.pressKey("HOME")
-      app.mockInput.pressEnter()
-      await app.frameWith("first body")
       app.mockInput.pressKey("r")
       await app.renderOnce()
       expect(requests).toBe(1)
 
       failing = true
       poll?.()
-      const cached = await app.frameWith("first body", () => poll !== undefined && requests === 2)
-      expect(cached).not.toContain("failed")
+      const lastList = await app.frameWith("● Second title", () => poll !== undefined && requests === 2)
+      expect(lastList).not.toContain("failed")
 
       failing = false
-      items = [updated, third]
+      items = [updated, second, third]
       poll?.()
-      expect(await app.frameWith("first body", () => poll !== undefined && requests === 3)).not.toContain(
-        "updated body",
-      )
-      app.mockInput.pressArrow("left")
-      const back = await app.frameWith("2 unread")
-      expect(back).toContain("○ First title")
+      const back = await app.frameWith("2 unread", () => poll !== undefined && requests === 3)
+      expect(back).not.toContain("First title")
       expect(back).toContain("● Second title")
       expect(back).toContain("● Third title")
       expect(await app.read()).toEqual([first.notificationId])

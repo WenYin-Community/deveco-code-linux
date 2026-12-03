@@ -19,7 +19,7 @@ describe("notification client", () => {
     request.mockResolvedValueOnce(Response.json({ code: 200, body: [first] }))
     const signal = new AbortController().signal
     const result = await fetchNotifications(signal, "zh")
-    expect(result).toEqual([{ ...first, read: false }])
+    expect(result).toEqual([first])
     expect(request).toHaveBeenCalledTimes(1)
     const [target, init] = request.mock.calls[0]!
     const url = new URL(String(target))
@@ -34,10 +34,7 @@ describe("notification client", () => {
     request.mockResolvedValueOnce(Response.json({ code: 200, body: [first, second] }))
     request.mockResolvedValueOnce(Response.json({ code: 200, body: [] }))
     const batch = await fetchNotifications(new AbortController().signal, "en")
-    expect(batch).toEqual([
-      { ...first, read: false },
-      { ...second, read: false },
-    ])
+    expect(batch).toEqual([first, second])
     expect(await fetchNotifications(new AbortController().signal, "en")).toEqual([])
   })
 

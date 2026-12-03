@@ -282,8 +282,7 @@
     "show_tips": "Show tips",
     "hide_tips": "Hide tips",
     "commands": "Commands",
-    "release_notes": "View release notes",
-    "notifications": "View DevEco Code notifications"
+    "release_notes": "View release notes"
   },
   "dialog": {
     "search": "Search",

@@ -15,7 +15,6 @@ import { useToast } from "../ui/toast"
 const notificationLinkBlue = { dark: RGBA.fromHex("#60a5fa"), light: RGBA.fromHex("#1d4ed8") }
 
 export function DialogNotifications(props: {
-  current?: string
   openSingleUnread?: boolean
   replace: (render: () => JSX.Element) => void
 }) {
@@ -24,7 +23,7 @@ export function DialogNotifications(props: {
   const dialog = useDialog()
   const notifications = useNotifications()
   if (props.openSingleUnread && notifications.unread() === 1) {
-    const item = notifications.items().find((item) => !item.read)
+    const item = notifications.items()[0]
     if (item) return <NotificationDetail item={item} replace={props.replace} />
   }
 
@@ -32,22 +31,15 @@ export function DialogNotifications(props: {
 
   const options = createMemo(() =>
     notifications.items().map((item) => ({
-      title: `${item.read ? "○" : "●"} ${item.title}`,
+      title: `● ${item.title}`,
       description: new Date(item.publishTime).toLocaleString(),
       value: item.notificationId,
     })),
   )
-  const current = createMemo(() => {
-    if (props.current !== undefined) return props.current
-    const unread = notifications.items().find((item) => !item.read)
-    return unread && unread.notificationId
-  })
-
   return (
     <DialogSelect
       title={`${t("dialog.notifications_title")} (${t("dialog.notifications_unread", { count: notifications.unread() })})`}
       options={options()}
-      current={current()}
       preserveSelection
       showCurrentMarker={false}
       renderFilter={false}
@@ -75,7 +67,7 @@ function NotificationDetail(props: { item: Notification; replace: (render: () =>
   const dimensions = useTerminalDimensions()
   const body = createMemo(() => notificationBody(props.item.content, theme.markdownCode))
   const notificationId = props.item.notificationId
-  const back = () => props.replace(() => <DialogNotifications current={notificationId} replace={props.replace} />)
+  const back = () => props.replace(() => <DialogNotifications replace={props.replace} />)
   let pressedLink: string | undefined
 
   function linkAt(event: MouseEvent) {

@@ -1,20 +1,19 @@
 import { describe, expect, test } from "bun:test"
-import { mergeNotifications, normalizeResponse, type Notification } from "../../src/notifications/model"
+import { normalizeResponse, unreadNotifications, type Notification } from "../../src/notifications/model"
 
 const item = (over: Partial<Notification> = {}): Notification => ({
   notificationId: "one",
   title: "t",
   content: "c",
   publishTime: 100,
-  read: false,
   ...over,
 })
 
 describe("notification model", () => {
   test("different notification IDs remain separate even with identical titles and timestamps", () => {
-    const cache = mergeNotifications({}, [item(), item({ notificationId: "two" }), item({ content: "new" })], "en")
-    expect(Object.keys(cache)).toEqual(["one", "two"])
-    expect(cache.one?.translations.en?.content).toBe("new")
+    const one = item({ content: "new" })
+    const two = item({ notificationId: "two" })
+    expect(unreadNotifications([item(), two, one], new Set())).toEqual([one, two])
   })
 
   test("rejects missing or invalid notificationId without falling back to title and time", () => {

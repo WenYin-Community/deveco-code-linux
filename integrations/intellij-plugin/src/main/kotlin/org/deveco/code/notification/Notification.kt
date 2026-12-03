@@ -1,6 +1,6 @@
 package org.deveco.code.notification
 
-import com.google.gson.GsonBuilder
+import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.google.gson.JsonPrimitive
@@ -15,35 +15,19 @@ internal data class Notification(
     val title: String,
     val content: String,
     val publishTime: Long,
-    val read: Boolean = false,
 ) {
-    // Notifications are created while loading the response or cache on a worker thread.
+    // Notifications are created while parsing the response on a worker thread.
     val balloonHtml = notificationBalloonHtml(content)
 }
 
-private val notificationGson = GsonBuilder().disableHtmlEscaping().create()
-
-internal data class NotificationTranslation(val title: String, val content: String)
-
-internal data class CachedNotification(
-    val publishTime: Long,
-    val read: Boolean,
-    val translations: Map<String, NotificationTranslation>,
-)
-
 internal data class NotificationResponse(val items: List<Notification>) {
-    fun merge(previous: Map<String, CachedNotification>, language: String): Map<String, CachedNotification> {
-        val merged = previous.toMutableMap()
-        items.forEach { item ->
-            val cached = merged[item.notificationId]
-            merged[item.notificationId] = CachedNotification(
-                item.publishTime,
-                cached?.read == true || item.read,
-                cached?.translations.orEmpty() + (language to NotificationTranslation(item.title, item.content)),
-            )
-        }
-        return limitNotifications(merged)
-    }
+    fun unread(readIds: Set<String>): Map<String, Notification> = items
+        .filterNot { it.notificationId in readIds }
+        .associateBy { it.notificationId }
+        .values
+        .sortedWith(compareByDescending<Notification> { it.publishTime }.thenBy { it.title })
+        .take(100)
+        .associateBy { it.notificationId }
 
     companion object {
         fun parse(json: String): NotificationResponse {
@@ -63,26 +47,7 @@ internal data class NotificationResponse(val items: List<Notification>) {
     }
 }
 
-internal data class NotificationState(val items: List<Notification> = emptyList(), val language: String? = null) {
-    val unread = items.filterNot { it.read }.associateBy { it.notificationId }
-}
-
-internal data class NotificationCache(val items: Map<String, CachedNotification> = emptyMap()) {
-    fun forLanguage(language: String): NotificationState = NotificationState(
-        items.mapNotNull { (notificationId, item) ->
-            item.translations[language]?.let {
-                Notification(notificationId, it.title, it.content, item.publishTime, item.read)
-            }
-        }.sortedWith(compareByDescending<Notification> { it.publishTime }.thenBy { it.title }),
-        language,
-    )
-}
-
-private fun limitNotifications(items: Map<String, CachedNotification>): Map<String, CachedNotification> = items
-    .toList()
-    .sortedWith(compareByDescending<Pair<String, CachedNotification>> { it.second.publishTime }.thenBy { it.first })
-    .take(100)
-    .toMap()
+internal data class NotificationState(val unread: Map<String, Notification> = emptyMap(), val language: String? = null)
 
 private fun JsonObject.string(name: String): String {
     val value = requireNotNull(get(name)) { "Notification is missing $name" }
@@ -96,61 +61,39 @@ private fun JsonObject.publishTime(): Long {
     return time.asBigDecimal.longValueExact().also { require(it in 0..9007199254740991L) }
 }
 
-/** The file lock keeps incremental queries and read updates atomic across IDE processes. */
+/** The file lock keeps read updates atomic across IDE processes. */
 internal class NotificationStore(private val directory: Path) {
     companion object {
         private val monitor = Any()
     }
     private val file = directory.resolve("notifications.json")
 
-    fun load(): NotificationCache = transaction { read() }
+    fun loadReadIds(): Set<String> = transaction { readIds() }
 
-    fun save(response: NotificationResponse, language: String): NotificationCache = transaction {
-        val next = NotificationCache(response.merge(read().items, language))
+    fun markRead(notificationId: String): Set<String> = transaction {
+        val ids = readIds()
+        if (notificationId in ids) return@transaction ids
+        val next = ids + notificationId
         write(next)
         next
     }
 
-    fun markRead(notificationId: String): NotificationCache = transaction {
-        val disk = read()
-        val item = disk.items[notificationId] ?: return@transaction disk
-        if (item.read) return@transaction disk
-        val next = disk.copy(items = disk.items + (notificationId to item.copy(read = true)))
-        write(next)
-        next
-    }
-
-    private fun read(): NotificationCache = try {
-        readDocument()
-    } catch (_: RuntimeException) {
-        NotificationCache()
-    }
-
-    private fun readDocument(): NotificationCache {
-        if (!Files.exists(file)) return NotificationCache()
-        val root = JsonParser.parseString(Files.readString(file)).asJsonObject
-        val items = root.entrySet().associate { (notificationId, value) ->
-            require(notificationId.isNotBlank())
-            val obj = value.asJsonObject
-            val read = requireNotNull(obj.get("read"))
-            require(read.isJsonPrimitive && read.asJsonPrimitive.isBoolean)
-            val translations = requireNotNull(obj.getAsJsonObject("translations")).entrySet()
-                .associate { (language, value) ->
-                    val translation = value.asJsonObject
-                    language to NotificationTranslation(translation.string("title"), translation.string("content"))
-                }
-            require(translations.isNotEmpty())
-            notificationId to CachedNotification(obj.publishTime(), read.asBoolean, translations)
+    private fun readIds(): Set<String> {
+        if (!Files.exists(file)) return emptySet()
+        val json = Files.readString(file)
+        val root = runCatching { JsonParser.parseString(json) }.getOrNull()
+        if (root !is JsonArray) return emptySet()
+        return root.mapNotNullTo(mutableSetOf()) {
+            it.takeIf { it is JsonPrimitive && it.isString }?.asString?.takeIf(String::isNotBlank)
         }
-        val limited = NotificationCache(limitNotifications(items))
-        if (items.size > 100) write(limited)
-        return limited
     }
 
-    private fun write(state: NotificationCache) {
+    private fun write(ids: Set<String>) {
+        val root = JsonArray()
+        ids.forEach { root.add(it) }
         val temporary = Files.createTempFile(directory, "notifications-", ".tmp")
         try {
-            Files.writeString(temporary, notificationGson.toJson(state.items))
+            Files.writeString(temporary, root.toString())
             Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } finally {
             Files.deleteIfExists(temporary)

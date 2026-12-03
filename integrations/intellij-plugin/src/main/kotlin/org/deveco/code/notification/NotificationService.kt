@@ -73,8 +73,8 @@ class NotificationService internal constructor(
 
     @Volatile private var agreement: NotificationAgreement? = null
 
-    @Volatile private var state = NotificationState()
-    private var cache = NotificationCache()
+    @Volatile internal var state = NotificationState()
+        private set
 
     init {
         ApplicationManager.getApplication().messageBus.connect(this).subscribe(
@@ -148,7 +148,7 @@ class NotificationService internal constructor(
         val nextLanguage = currentLanguage()
         if (language != nextLanguage) {
             language = nextLanguage
-            publish(cache)
+            publish(NotificationState())
         }
         if (disposed || agreement == next) return
         log.info("Notification agreement: ${agreement ?: "UNCHECKED"} -> $next")
@@ -158,11 +158,10 @@ class NotificationService internal constructor(
         inFlight?.cancel(true)
         inFlight = null
         if (next != NotificationAgreement.ACCEPTED) {
-            onEdt(::render)
+            publish(NotificationState())
             return
         }
         failures = 0
-        publish(runCatching { store.load() }.getOrElse { NotificationCache() })
         refresh()
     }
 
@@ -183,7 +182,10 @@ class NotificationService internal constructor(
         if (disposed || agreementGeneration != generation) return
         inFlight = null
         try {
-            publish(store.save(response.getOrThrow(), requestedLanguage))
+            val parsed = response.getOrThrow()
+            if (requestedLanguage == language) {
+                publish(NotificationState(parsed.unread(store.loadReadIds()), requestedLanguage))
+            }
             failures = 0
         } catch (_: Exception) {
             failures++
@@ -209,7 +211,10 @@ class NotificationService internal constructor(
         onEdt(::render)
         worker.execute {
             try {
-                if (agreement == NotificationAgreement.ACCEPTED) publish(store.markRead(notificationId))
+                if (agreement == NotificationAgreement.ACCEPTED) {
+                    val readIds = store.markRead(notificationId)
+                    publish(state.copy(unread = state.unread.filterKeys { it !in readIds }))
+                }
             } catch (_: Exception) {
                 // Keep the notification unread if the dismissal could not be saved.
             } finally {
@@ -221,10 +226,9 @@ class NotificationService internal constructor(
         }
     }
 
-    private fun publish(next: NotificationCache) {
+    private fun publish(next: NotificationState) {
         if (disposed) return
-        cache = next
-        state = next.forLanguage(language)
+        state = next
         onEdt(::render)
     }
 

@@ -579,18 +579,15 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
     setPendingNotificationPrompt(false)
     if (notificationDialogOpen) dialog.clear()
   })
-  const openNotifications = (automatic = false) => {
+  const openNotifications = () => {
     if (!notifications.agreementAccepted() || notificationDialogOpen) return
     const request = ++notificationDialogRequest
-    if (!automatic) setPendingNotificationPrompt(false)
     void import("./component/dialog-notifications").then(({ DialogNotifications }) => {
       if (request !== notificationDialogRequest || !notifications.agreementAccepted()) return
-      if (automatic) {
-        if (notifications.unread() === 0 || notificationDialogOpen) return
-        if (!dialog.canOpenAutomatic) {
-          setPendingNotificationPrompt(true)
-          return
-        }
+      if (notifications.unread() === 0 || notificationDialogOpen) return
+      if (!dialog.canOpenAutomatic) {
+        setPendingNotificationPrompt(true)
+        return
       }
       const replace = (render: () => JSX.Element) =>
         batch(() => {
@@ -599,7 +596,7 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
           })
           notificationDialogOpen = true
         })
-      replace(() => <DialogNotifications replace={replace} openSingleUnread={automatic} />)
+      replace(() => <DialogNotifications replace={replace} openSingleUnread />)
     })
   }
   createEffect(() => {
@@ -618,7 +615,7 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
     }
     if (!ready() || !startupDialogsSettled() || !pendingNotificationPrompt() || !dialog.canOpenAutomatic) return
     setPendingNotificationPrompt(false)
-    openNotifications(true)
+    openNotifications()
   })
   const currentWorktreeWorkspace = createMemo(() => {
     const workspaceID = project.workspace.current()
@@ -936,14 +933,6 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
           dialog.clear()
         },
         category: t("category.system"),
-      },
-      {
-        name: "notification.open",
-        title: t("command.notifications"),
-        category: t("category.system"),
-        slashName: "notification",
-        enabled: notifications.agreementAccepted,
-        run: () => openNotifications(),
       },
       {
         name: "release.notes",

@@ -53,14 +53,11 @@ class NotificationServiceTest : LightPlatformTestCase() {
             service.projectOpened(project)
             assertNull(requests.poll(200, TimeUnit.MILLISECONDS))
             releaseFirst.countDown()
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-            while (store.load().items.isEmpty() && System.nanoTime() < deadline) Thread.sleep(10)
-            assertEquals(listOf("en"), store.load().forLanguage("en").items.map { it.content })
-            assertTrue(store.load().forLanguage("zh").items.isEmpty())
             assertEquals("zh", requests.poll(10, TimeUnit.SECONDS))
-            while (store.load().forLanguage("zh").items.isEmpty() && System.nanoTime() < deadline) Thread.sleep(10)
-            assertEquals(listOf("zh"), store.load().forLanguage("zh").items.map { it.content })
-            assertEquals(1, store.load().items.size)
+            awaitState { service.state.language == "zh" }
+            assertEquals(listOf("zh"), service.state.unread.values.map { it.content })
+            assertTrue(store.loadReadIds().isEmpty())
+            assertFalse(Files.exists(directory.resolve("cache/notifications.json")))
         } finally {
             releaseFirst.countDown()
             Disposer.dispose(service)
@@ -127,18 +124,24 @@ class NotificationServiceTest : LightPlatformTestCase() {
             awaitCheck(NotificationAgreement.NOT_SIGNED)
             releaseFirst.countDown()
             assertNull(requests.poll(200, TimeUnit.MILLISECONDS))
-            assertTrue(store.load().items.isEmpty())
+            assertTrue(service.state.unread.isEmpty())
 
             markSigned()
             awaitCheck(NotificationAgreement.ACCEPTED)
             assertEquals(2, requests.poll(10, TimeUnit.SECONDS))
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-            while (store.load().items.isEmpty() && System.nanoTime() < deadline) Thread.sleep(10)
-            assertEquals(listOf("Notification 2"), store.load().forLanguage("en").items.map { it.title })
+            awaitState { service.state.unread.containsKey("id-2") }
+            assertEquals(listOf("Notification 2"), service.state.unread.values.map { it.title })
+            assertTrue(store.loadReadIds().isEmpty())
         } finally {
             releaseFirst.countDown()
             Disposer.dispose(service)
             server.stop(0)
         }
+    }
+
+    private fun awaitState(condition: () -> Boolean) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (!condition() && System.nanoTime() < deadline) Thread.sleep(10)
+        assertTrue("Notification service did not reach the expected state", condition())
     }
 }

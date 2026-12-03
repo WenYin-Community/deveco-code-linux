@@ -18,13 +18,11 @@ export const { use: useNotifications, provider: NotificationsProvider } = create
     const [agreementAccepted, setAgreementAccepted] = createSignal(false)
     let service: ReturnType<typeof createNotificationService> | undefined
     const items = createMemo(() => state().items)
-    const unread = createMemo(() => items().filter((item) => !item.read).length)
+    const unread = createMemo(() => items().length)
 
     createEffect(() => {
       setState(emptyState)
-      if (!agreementAccepted()) {
-        return
-      }
+      if (!agreementAccepted()) return
       const active = createNotificationService({
         stateDir: paths.state,
         language: currentLanguage(),
@@ -35,10 +33,7 @@ export const { use: useNotifications, provider: NotificationsProvider } = create
         active.stop()
         service = undefined
       })
-      void active
-        .start()
-        .catch(() => undefined)
-        .then(() => active.refresh())
+      void active.refresh()
     })
 
     createEffect(() => {

@@ -1,6 +1,6 @@
 import { fetchNotifications } from "./client"
-import { notificationsForLanguage, type Notification, type NotificationCache } from "./model"
-import { notificationCachePath, commitNotificationResponse, loadNotificationCache, markNotificationRead } from "./store"
+import { unreadNotifications, type Notification } from "./model"
+import { notificationCachePath, loadNotificationReadIds, markNotificationRead } from "./store"
 
 export interface NotificationState {
   items: Notification[]
@@ -18,7 +18,7 @@ export function createNotificationService(input: {
   const cacheFile = notificationCachePath(input.stateDir)
   const fetcher = input.fetcher ?? fetchNotifications
   let language = input.language
-  let cache: NotificationCache = {}
+  const readIds = new Set<string>()
   const prompted = new Set<string>()
   let state: NotificationState = { items: [], promptVersion: 0 }
   let inflight: Promise<void> | undefined
@@ -35,7 +35,7 @@ export function createNotificationService(input: {
 
   function promptUnread(items: Notification[]) {
     const fresh = items.filter((item) => {
-      if (item.read || prompted.has(item.notificationId)) return false
+      if (prompted.has(item.notificationId)) return false
       prompted.add(item.notificationId)
       return true
     })
@@ -59,17 +59,6 @@ export function createNotificationService(input: {
     )
   }
 
-  async function start() {
-    const loaded = await loadNotificationCache(cacheFile)
-    if (disposed) return
-    cache = loaded
-    publish({
-      items: notificationsForLanguage(cache, language),
-      promptVersion: 0,
-    })
-    promptUnread(state.items)
-  }
-
   function refresh() {
     if (disposed) return Promise.resolve()
     if (inflight) return inflight
@@ -82,25 +71,14 @@ export function createNotificationService(input: {
         if (disposed) return
         const items = await fetcher(active.signal, requestedLanguage)
         if (disposed) return
-        const persisted = await commitNotificationResponse(cacheFile, items, requestedLanguage)
+        const saved = await loadNotificationReadIds(cacheFile)
         if (disposed) return
         failures = 0
-        // A read can reach the UI while a refresh is resuming after releasing the file lock.
-        cache = Object.fromEntries(
-          Object.entries(persisted).map(([notificationId, item]) => [
-            notificationId,
-            cache[notificationId]?.read ? { ...item, read: true } : item,
-          ]),
-        )
-        prompted.forEach((notificationId) => {
-          if (!Object.hasOwn(cache, notificationId)) prompted.delete(notificationId)
-        })
-        const merged = notificationsForLanguage(cache, language)
-        publish({
-          ...state,
-          items: merged,
-        })
-        promptUnread(merged)
+        saved.forEach((id) => readIds.add(id))
+        if (requestedLanguage !== language) return
+        const unread = unreadNotifications(items, readIds)
+        publish({ ...state, items: unread })
+        promptUnread(unread)
       })
       .catch(() => {
         if (!disposed) failures++
@@ -115,13 +93,11 @@ export function createNotificationService(input: {
   }
 
   async function markRead(notificationId: string) {
-    if (disposed || cache[notificationId]?.read) return
-    if (!(await markNotificationRead(cacheFile, notificationId)) || disposed) return
-    if (Object.hasOwn(cache, notificationId)) cache[notificationId] = { ...cache[notificationId]!, read: true }
-    publish({
-      ...state,
-      items: notificationsForLanguage(cache, language),
-    })
+    if (disposed || readIds.has(notificationId)) return
+    await markNotificationRead(cacheFile, notificationId)
+    if (disposed) return
+    readIds.add(notificationId)
+    publish({ ...state, items: state.items.filter((item) => !readIds.has(item.notificationId)) })
   }
 
   function ackPrompt(version: number) {
@@ -138,11 +114,10 @@ export function createNotificationService(input: {
   function setLanguage(next: string) {
     if (disposed || language === next) return
     language = next
-    publish({ items: notificationsForLanguage(cache, language), promptVersion: 0 })
+    publish({ items: [], promptVersion: 0 })
   }
 
   return {
-    start,
     refresh,
     markRead,
     ackPrompt,
