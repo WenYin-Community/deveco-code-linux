@@ -52,6 +52,27 @@ const WATCH_DEBOUNCE_MS = 300
 let authWatcher: fs.FSWatcher | undefined
 let authWatchDebounce: NodeJS.Timeout | undefined
 
+/** The atomic credential write emits 2-4 events (tmp create, tmp write, rename). */
+function isAuthWriteEvent(filename: fs.PathLike | null): boolean {
+  return filename === "auth.json" || filename === "auth.json.tmp"
+}
+
+/** Debounced callback: wake the JWT comparison after the credential write settles. */
+function scheduleAuthCheck(): void {
+  clearTimeout(authWatchDebounce)
+  authWatchDebounce = setTimeout(() => {
+    void ensureValidToken()
+  }, WATCH_DEBOUNCE_MS)
+  authWatchDebounce.unref?.()
+}
+
+function logWatcherUnavailable(message: string, error: unknown): void {
+  logWarn(message, {
+    service: "deveco",
+    error: error instanceof Error ? error.message : String(error),
+  })
+}
+
 /**
  * Watches the credential directory so a host login is reported while the
  * engine is otherwise idle. The watcher only wakes the existing JWT
@@ -67,25 +88,14 @@ export function startAuthWatcher(): void {
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true })
     authWatcher = fs.watch(path.dirname(file), (_eventType, filename) => {
-      if (filename !== "auth.json" && filename !== "auth.json.tmp") return
-      clearTimeout(authWatchDebounce)
-      authWatchDebounce = setTimeout(() => {
-        void ensureValidToken()
-      }, WATCH_DEBOUNCE_MS)
-      authWatchDebounce.unref?.()
+      if (isAuthWriteEvent(filename)) scheduleAuthCheck()
     })
     authWatcher.on("error", (error) => {
-      logWarn("auth watcher failed; login reporting falls back to the next authentication", {
-        service: "deveco",
-        error: error instanceof Error ? error.message : String(error),
-      })
+      logWatcherUnavailable("auth watcher failed; login reporting falls back to the next authentication", error)
       stopAuthWatcher()
     })
   } catch (error) {
-    logWarn("auth watcher unavailable; login reporting falls back to the next authentication", {
-      service: "deveco",
-      error: error instanceof Error ? error.message : String(error),
-    })
+    logWatcherUnavailable("auth watcher unavailable; login reporting falls back to the next authentication", error)
     authWatcher = undefined
   }
 }
