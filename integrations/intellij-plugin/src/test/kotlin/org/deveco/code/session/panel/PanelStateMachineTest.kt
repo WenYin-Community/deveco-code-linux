@@ -89,4 +89,17 @@ internal class PanelStateMachineTest {
         assertEquals(PanelTabType.CHANGES, opened.tabs.single().type)
         assertEquals(tabId, opened.activeTabId)
     }
+
+    @Test
+    fun `dragging a tab moves it to the target index`() {
+        val first = PanelStateMachine.newBlankTab(PanelState(), newId)
+        val second = PanelStateMachine.newBlankTab(first, newId)
+        val third = PanelStateMachine.newBlankTab(second, newId)
+        val original = third.tabs.map { it.id }
+
+        val moved = PanelStateMachine.move(third, from = 0, to = 2)
+
+        assertEquals(listOf(original[1], original[2], original[0]), moved.tabs.map { it.id })
+        assertEquals(third.activeTabId, moved.activeTabId)
+    }
 }

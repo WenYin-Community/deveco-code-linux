@@ -75,8 +75,8 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         private const val DEFAULT_PREVIEW_PROPORTION = 0.62f
         private const val MIN_PREVIEW_PROPORTION = 0.2f
         private const val MAX_PREVIEW_PROPORTION = 0.85f
-        private const val SPLIT_ANIM_FRAME_MS = 15
-        private const val SPLIT_ANIM_DURATION_MS = 180
+        private const val SPLIT_ANIM_FRAME_MS = 16
+        private const val SPLIT_ANIM_DURATION_MS = 220
         private const val VIEW_STATE_DEBOUNCE_MS = 500
         private const val COMPOSE_PANEL_PREFERRED_WIDTH = 800
     }
@@ -147,6 +147,10 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
     // mutation goes through the pure state machine and is written back to the
     // per-session view state atomically, so a session switch restores it.
     private val panelState = mutableStateOf(restoredViewState?.panel ?: PanelState())
+    // Keeps the outgoing panel mounted while its width animates to zero. The
+    // persisted panelState flips immediately; the visual state follows only
+    // when the close animation finishes.
+    private val panelRenderState = mutableStateOf(panelState.value)
     private val panelFullscreen = PanelFullscreen(project)
 
     // Side chats of the bound session (§7.8). A switch closes them exactly like
@@ -238,7 +242,6 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         }
         val visible = panelVisible(next)
         val wasVisible = panelVisible(previous)
-        setPanelMinimumWidth(visible)
         // Opening the panel takes the second component back from the single
         // preview (§14); the preview's editor is released, not just hidden.
         if (visible) {
@@ -264,8 +267,25 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         // Width only moves on open/close/fullscreen, never on tab switches, so
         // switching tabs cannot make the panel jump (§7.4).
         val widthMayMove = visible != wasVisible || next.fullscreen != previous.fullscreen
+        val closing = wasVisible && !visible
+        val keepRenderedForAnimation =
+            animate && closing && next.tabs.isNotEmpty() && target != splitter.proportion
+        // A minimum width applied before an opening animation makes the panel
+        // jump straight to that width while the splitter proportion is still
+        // near its collapsed value. Keep it unconstrained for the duration of
+        // the resize and restore the user-facing minimum once it settles.
+        val animatingWidth = animate && widthMayMove && target != splitter.proportion
+        setPanelMinimumWidth(if (animatingWidth || animatingSplit) false else visible)
+        if (!keepRenderedForAnimation) panelRenderState.value = next
         if (target != splitter.proportion && (widthMayMove || !visible)) {
-            if (animate && visible) animateSplitTo(target) else snapSplitTo(target)
+            if (animatingWidth && (visible || keepRenderedForAnimation)) {
+                animateSplitTo(target) {
+                    if (keepRenderedForAnimation) panelRenderState.value = next
+                    if (visible) setPanelMinimumWidth(true)
+                }
+            } else {
+                snapSplitTo(target)
+            }
         }
         if (!visible) {
             panelStore?.setPanelVisible(false)
@@ -337,6 +357,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                                     }
                                 }
                             },
+                            rightPanelVisible = panelVisible(),
                             onOpenUrl = ::openSessionLink,
                             onPromptBookmarksChanged = { bookmarks ->
                                 viewStateStore.update(boundSessionId) { existing ->
@@ -388,7 +409,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
     // conversation's composition.
     private val panelHost = devEcoComposePanel {
         key(currentSession.value) {
-            val state = panelState.value
+            val state = panelRenderState.value
             if (state.opened && state.tabs.isNotEmpty()) {
                 ExtensionPanel(
                     project = project,
@@ -647,6 +668,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         )
         resetPreview()
         panelState.value = restoredViewState?.panel ?: PanelState()
+        panelRenderState.value = panelState.value
         // §7.8: side chats belong to the outgoing session; closing them here is
         // the same teardown closing their tabs would do.
         controller = SessionControllerRegistry.getInstance(project).acquire(sessionId) {
@@ -840,7 +862,8 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
             addActionListener {
                 val progress = (((System.nanoTime() - startedAt) / 1_000_000f) / SPLIT_ANIM_DURATION_MS.toFloat())
                     .coerceIn(0f, 1f)
-                val eased = 1f - (1f - progress) * (1f - progress)
+                val remaining = 1f - progress
+                val eased = 1f - remaining * remaining * remaining
                 splitter.proportion = start + (target - start) * eased
                 if (progress >= 1f) {
                     stop()
@@ -859,6 +882,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         panelFullscreen.exit()
         releasePanelStore()
         panelState.value = PanelState()
+        panelRenderState.value = panelState.value
     }
 
     override fun getComponent(): JComponent = presentationComponent

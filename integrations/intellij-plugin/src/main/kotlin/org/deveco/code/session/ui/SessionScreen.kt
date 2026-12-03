@@ -129,6 +129,7 @@ internal fun SessionScreen(
     onDraftChanged: (String) -> Unit,
     turnChangesByPromptOrdinal: Map<Int, TurnChangeSnapshot> = emptyMap(),
     onOpenPanelView: (PanelTabType, String?) -> Unit = { _, _ -> },
+    rightPanelVisible: Boolean = false,
     onOpenUrl: (String) -> Unit = { SessionLinkOpener.openExternally(it) },
     onPromptBookmarksChanged: (Set<String>) -> Unit = {},
     onViewedTurnsChanged: (Set<String>) -> Unit = {},
@@ -155,6 +156,7 @@ internal fun SessionScreen(
                 onDraftChanged,
                 turnChangesByPromptOrdinal,
                 onOpenPanelView,
+                rightPanelVisible,
                 onOpenUrl,
                 onPromptBookmarksChanged,
                 onViewedTurnsChanged,
@@ -179,6 +181,7 @@ private fun SessionContent(
     onDraftChanged: (String) -> Unit,
     turnChangesByPromptOrdinal: Map<Int, TurnChangeSnapshot>,
     onOpenPanelView: (PanelTabType, String?) -> Unit,
+    rightPanelVisible: Boolean,
     onOpenUrl: (String) -> Unit,
     onPromptBookmarksChanged: (Set<String>) -> Unit,
     onViewedTurnsChanged: (Set<String>) -> Unit,
@@ -667,19 +670,21 @@ private fun SessionContent(
                     Spacer(Modifier.fillMaxWidth().weight(welcomeAnim.value.coerceAtLeast(0.001f)))
                 }
             }
-            PromptPianoRail(
-                groups = groups,
-                currentPromptId = currentPromptId,
-                bookmarks = promptBookmarks,
-                onJump = { item ->
-                    pinnedPromptId = item.messageId
-                    jumpToGroup(item.groupIndex)
-                },
-                onToggleBookmark = ::togglePromptBookmark,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(bottom = 12.dp),
-            )
+            if (!rightPanelVisible) {
+                PromptPianoRail(
+                    groups = groups,
+                    currentPromptId = currentPromptId,
+                    bookmarks = promptBookmarks,
+                    onJump = { item ->
+                        pinnedPromptId = item.messageId
+                        jumpToGroup(item.groupIndex)
+                    },
+                    onToggleBookmark = ::togglePromptBookmark,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(bottom = 12.dp),
+                )
+            }
         }
             }
         }

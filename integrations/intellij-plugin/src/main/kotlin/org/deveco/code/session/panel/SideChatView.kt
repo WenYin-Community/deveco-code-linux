@@ -183,6 +183,7 @@ private fun SideChatSession(
                 }
             },
             onDraftChanged = { draft -> onTabState { it.copy(draft = draft) } },
+            rightPanelVisible = true,
             welcomeHero = { modifier -> SideChatWelcomeHero(modifier) },
         )
     }

@@ -68,6 +68,7 @@ internal fun ExtensionPanel(
             onToggleFullscreen = {
                 onState { if (it.fullscreen) PanelStateMachine.exitFullscreen(it) else PanelStateMachine.enterFullscreen(it) }
             },
+            onTogglePanel = { onState { PanelStateMachine.toggle(it, newId) } },
             onReorder = { from, to -> onState { PanelStateMachine.move(it, from, to) } },
         )
         PanelDivider()

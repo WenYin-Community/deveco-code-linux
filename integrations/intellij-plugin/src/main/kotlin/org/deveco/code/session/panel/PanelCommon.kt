@@ -25,9 +25,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.intellij.openapi.editor.colors.EditorColorsManager
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.util.hoverable
+import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 
@@ -110,4 +112,5 @@ internal fun PanelDividerVertical() {
     )
 }
 
-internal val panelBackground: Color @Composable get() = DevEcoTheme.messageBackground
+internal val panelBackground: Color @Composable
+    get() = EditorColorsManager.getInstance().globalScheme.defaultBackground.toComposeColor()

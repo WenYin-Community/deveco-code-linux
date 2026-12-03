@@ -1,50 +1,70 @@
 package org.deveco.code.session.panel
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import org.deveco.code.DevEcoIcons
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
@@ -54,136 +74,73 @@ import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.Tooltip
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private val TAB_HEIGHT = 30.dp
+internal val PANEL_TAB_STRIP_HEIGHT = TAB_HEIGHT + 6.dp
 private val DRAG_SLOP_DP = 6.dp
 private val TAB_GAP = 4.dp
-private const val HIDDEN_TAB_X = -10_000
-// Hard ceiling for tabs composed in the strip at once. The real visible count
-// is measured from chip widths and can be lower.
-internal const val TAB_STRIP_MAX_VISIBLE = 8
+private val TAB_STRIP_INSET = 8.dp
+private val TAB_CORNER_RADIUS = 8.dp
+private val TAB_SHAPE = RoundedCornerShape(TAB_CORNER_RADIUS)
+private val TAB_MIN_WIDTH = 88.dp
+private val TAB_MAX_WIDTH = 240.dp
+private val FULLSCREEN_EXIT_MIN_WIDTH = 88.dp
+private val FULLSCREEN_EXIT_HEIGHT = 28.dp
+private val TAB_WHEEL_STEP = 20.dp
+private const val TAB_WHEEL_SMOOTHING = 0.14f
+private const val TAB_DRAG_SCALE = 0.025f
+private val TAB_DRAG_LIFT = 1.dp
+private val TAB_DRAG_SHADOW = 7.dp
+private val TAB_REORDER_SPEC = spring<Float>(
+    dampingRatio = 0.8f,
+    stiffness = Spring.StiffnessMedium,
+)
 // The panel itself never shrinks below 360dp; this keeps the strip from
 // overflowing if Compose is laid out before the Swing splitter's clamp lands.
 internal val TAB_STRIP_MIN_WIDTH = 360.dp
 
-/** Fixed + and fullscreen actions, plus only the scroll arrows that are actually needed. */
-internal fun tabStripActionCount(canScrollLeft: Boolean, canScrollRight: Boolean): Int =
-    2 + (if (canScrollLeft) 1 else 0) + (if (canScrollRight) 1 else 0)
+internal data class TabWheelStep(val count: Int, val remainder: Float)
 
-/**
- * Scroll window of the tab strip.
- *
- * At most [TAB_STRIP_MAX_VISIBLE] tabs share the strip at a time; the rest are
- * reached by scrolling. Pure so the paging rules are unit-testable.
- */
-internal data class TabScrollWindow(
-    val firstIndex: Int,
-    val count: Int,
-    val total: Int,
-) {
-    val canScrollLeft: Boolean get() = firstIndex > 0
-    val canScrollRight: Boolean get() = firstIndex + count < total
+/** Consumes whole mouse-wheel steps while preserving fractional trackpad input. */
+internal fun consumeTabWheel(remainder: Float, delta: Float): TabWheelStep {
+    val accumulated = remainder + delta
+    val count = accumulated.toInt()
+    return TabWheelStep(count, accumulated - count)
 }
 
+/** Applies wheel steps to the pixel offset and clamps it to the scroll range. */
+internal fun tabWheelScrollTarget(
+    currentPx: Int,
+    steps: Int,
+    stepPx: Int,
+    maxPx: Int,
+): Int = (currentPx + steps * stepPx).coerceIn(0, maxPx.coerceAtLeast(0))
+
 /**
- * Clamps a requested scroll offset into a valid window.
- *
- * - empty list -> empty window;
- * - the window never starts past the last tab;
- * - it is shifted left so it is never shorter than it has to be (a window that
- *   ended early would leave blank space on the right, which looked like a bug);
- * - it never shows more than [maxVisible].
+ * Tabs share the strip width equally: they are all the same width and shrink
+ * together as the panel narrows, until the minimum width turns overflow into
+ * horizontal scrolling.
  */
-internal fun tabScrollWindow(total: Int, requestedFirst: Int, maxVisible: Int = TAB_STRIP_MAX_VISIBLE): TabScrollWindow {
-    if (total <= 0) return TabScrollWindow(0, 0, 0)
-    val count = total.coerceAtMost(maxVisible)
-    val first = requestedFirst.coerceIn(0, total - count)
-    return TabScrollWindow(first, count, total)
+internal fun equalTabWidth(availableWidth: Dp, tabCount: Int): Dp {
+    if (tabCount <= 0) return 0.dp
+    val gapWidth = TAB_GAP * (tabCount - 1)
+    return ((availableWidth - gapWidth) / tabCount).coerceIn(TAB_MIN_WIDTH, TAB_MAX_WIDTH)
 }
 
-/** One page step: how far a single click of < / > moves. */
-internal fun tabScrollStep(visibleCount: Int): Int = visibleCount.coerceAtLeast(1)
-
-/**
- * Number of tabs that fit in [budgetPx] once their real widths are known.
- *
- * Tabs are content-sized, so the strip cannot assume a fixed page size (the
- * v10.2 bug: eight tabs were counted on screen when only four fit, which made
- * `<`/`>` look dead). Widths here are measured chip widths, gaps included.
- * A tab wider than the whole budget still counts as one: the layout squeezes
- * it and lets the title fade instead of showing an empty strip.
- */
-internal fun tabFitCount(
-    widths: List<Int>,
-    budgetPx: Int,
-    gapPx: Int,
-    maxVisible: Int = TAB_STRIP_MAX_VISIBLE,
-): Int {
-    if (budgetPx <= 0 || widths.isEmpty() || maxVisible <= 0) return 0
-    var used = 0
-    var count = 0
-    for (width in widths.take(maxVisible)) {
-        if (width <= 0) break
-        val gap = if (count == 0) 0 else gapPx
-        if (used + gap + width > budgetPx) break
-        used += gap + width
-        count++
-    }
-    return if (count == 0 && widths.first() > 0) 1 else count
+/** Nearest slot for the dragged tab's center; equal widths make this exact. */
+internal fun tabReorderTarget(centerPx: Float, tabWidthPx: Float, gapPx: Float, tabCount: Int): Int {
+    if (tabCount <= 0 || tabWidthPx <= 0f) return 0
+    return (centerPx / (tabWidthPx + gapPx)).roundToInt().coerceIn(0, tabCount - 1)
 }
 
-/**
- * Last window of the strip: the longest suffix of [widths] that still ends on
- * the final tab. Scrolling is windowed, so at the right edge the window must
- * shift left instead of leaving blank space; this scans the measured suffix to
- * find the start that covers every remaining tab. [widths] holds the last
- * [TAB_STRIP_MAX_VISIBLE] tabs (or fewer).
- */
-internal fun tabTailWindow(
-    widths: List<Int>,
-    total: Int,
-    budgetPx: Int,
-    gapPx: Int,
-    maxVisible: Int = TAB_STRIP_MAX_VISIBLE,
-): TabScrollWindow {
-    if (total <= 0 || widths.isEmpty()) return TabScrollWindow(0, 0, 0)
-    val widthsStart = (total - widths.size).coerceAtLeast(0)
-    for (start in widthsStart until total) {
-        val suffix = widths.drop(start - widthsStart)
-        val count = tabFitCount(suffix, budgetPx, gapPx, maxVisible)
-        if (count >= total - start) return TabScrollWindow(start, total - start, total)
-    }
-    return TabScrollWindow(total - 1, 1, total)
-}
+private data class TabDrag(val tabId: String, val grabOffsetPx: Float, val pointerXPx: Float)
 
 /**
- * Window that contains [activeIndex]. An already-visible active tab keeps the
- * current window; a hidden one is revealed near the right edge so the strip
- * does not jump farther than necessary.
- */
-internal fun tabRevealActive(
-    total: Int,
-    activeIndex: Int,
-    currentFirst: Int,
-    maxVisible: Int = TAB_STRIP_MAX_VISIBLE,
-): TabScrollWindow {
-    if (total <= 0) return TabScrollWindow(0, 0, 0)
-    val count = total.coerceAtMost(maxVisible.coerceAtLeast(1))
-    val first = currentFirst.coerceIn(0, total - count)
-    val active = activeIndex.coerceIn(0, total - 1)
-    if (active in first until first + count) return TabScrollWindow(first, count, total)
-    val target = (active - count + 1).coerceIn(0, total - count)
-    return TabScrollWindow(target, count, total)
-}
-
-/**
- * Tab strip: scroll buttons, the tabs themselves, then the fixed + and
- * fullscreen actions pushed to the right edge.
- *
- * There is no overflow dropdown. Tabs wider than the strip are reached by
- * scrolling: only the directions that can actually move show an arrow. Up to
- * [TAB_STRIP_MAX_VISIBLE] tabs are composed at a time, and the page size is the
- * number that fits the measured strip width.
+ * Tab strip: a horizontally scrollable tab list, then the fixed +, fullscreen
+ * and panel-toggle actions pinned to the right edge. The wheel moves the strip
+ * horizontally and tab chips remain directly draggable for reordering.
  */
 @Composable
 internal fun PanelTabStrip(
@@ -194,243 +151,202 @@ internal fun PanelTabStrip(
     onClose: (String) -> Unit,
     onNewTab: () -> Unit,
     onToggleFullscreen: () -> Unit,
+    onTogglePanel: () -> Unit,
     onReorder: (Int, Int) -> Unit = { _, _ -> },
 ) {
     // Scroll offset lives in the strip, not in PanelState: it is pure view
-    // state, and persisting it made a closed tab leave the window short.
-    var firstIndex by remember { mutableStateOf(0) }
-    var visibleCount by remember { mutableIntStateOf(TAB_STRIP_MAX_VISIBLE) }
-    var revealedActiveKey by remember { mutableStateOf<String?>(null) }
-    var showScrollLeft by remember { mutableStateOf(false) }
-    var showScrollRight by remember { mutableStateOf(false) }
+    // state, and persisting it made a closed tab leave the strip offset.
+    val scrollState = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    var wheelScrollTarget by remember { mutableIntStateOf(0) }
+    var wheelScrollJob by remember { mutableStateOf<Job?>(null) }
     val density = LocalDensity.current
-    val chipBounds = remember { mutableStateMapOf<String, IntRange>() }
-    var draggingId by remember { mutableStateOf<String?>(null) }
-    val dragSlopPx = with(density) { DRAG_SLOP_DP.toPx() }
-    val actionSizePx = with(density) { DevEcoTheme.actionButtonSize.dp.roundToPx() }
-    val gapPx = with(density) { TAB_GAP.roundToPx() }
-    val chromePx = with(density) {
-        (1.dp + 4.dp).roundToPx()
-    } + actionSizePx * tabStripActionCount(showScrollLeft, showScrollRight)
-    val tabIds = remember(tabs) { tabs.map { it.id }.toSet() }
-    chipBounds.keys.retainAll(tabIds)
-    val activeTab = tabs.firstOrNull { it.id == activeTabId }
-    val activeIndex = tabs.indexOfFirst { it.id == activeTabId }
-    val activeKey = activeTab?.let { "${it.id}\u0000${it.type}" }
+    val wheelStepPx = with(density) { TAB_WHEEL_STEP.roundToPx() }
 
-    BoxWithConstraints(
+    Row(
         Modifier
             .fillMaxWidth()
-            .height(TAB_HEIGHT + 6.dp)
+            .height(PANEL_TAB_STRIP_HEIGHT)
             .widthIn(min = TAB_STRIP_MIN_WIDTH)
-            .background(DevEcoTheme.panel),
+            .background(panelBackground),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        val tabAreaWidthPx = with(density) { maxWidth.roundToPx() } - chromePx
-        val currentWindow = tabScrollWindow(tabs.size, firstIndex, visibleCount)
-        // A tab closed, added, or a resized panel can leave the remembered
-        // offset out of range.
-        val atTail = tabs.isNotEmpty() &&
-            currentWindow.firstIndex + currentWindow.count >= tabs.size
-        // At the tail, also measure the tabs before the window so a wider panel
-        // can pull them back in; elsewhere measuring forward is enough.
-        val candidateStart = if (atTail) {
-            (tabs.size - TAB_STRIP_MAX_VISIBLE).coerceAtLeast(0)
-        } else {
-            currentWindow.firstIndex
-        }
-        val candidateTabs = if (tabs.isEmpty()) {
-            emptyList()
-        } else {
-            tabs.subList(
-                candidateStart,
-                (candidateStart + TAB_STRIP_MAX_VISIBLE).coerceAtMost(tabs.size),
-            )
-        }
-        val measuredWidths = candidateTabs.map { tab ->
-            chipBounds[tab.id]?.let { bounds -> bounds.last - bounds.first }
-        }
-        val targets = if (measuredWidths.isNotEmpty() && measuredWidths.all { it != null && it > 0 }) {
-            val widths = measuredWidths.filterNotNull()
-            if (atTail) {
-                tabTailWindow(widths, tabs.size, tabAreaWidthPx, gapPx)
-            } else {
-                val measured = tabFitCount(widths, tabAreaWidthPx, gapPx)
-                if (measured > 0) {
-                    tabScrollWindow(tabs.size, currentWindow.firstIndex, measured)
+        Spacer(Modifier.width(TAB_STRIP_INSET))
+        TabList(
+            tabs = tabs,
+            activeTabId = activeTabId,
+            scrollState = scrollState,
+            wheelStepPx = wheelStepPx,
+            onWheelSteps = { steps ->
+                val currentPx = if (wheelScrollJob?.isActive == true) {
+                    wheelScrollTarget
                 } else {
-                    currentWindow
+                    scrollState.value
                 }
-            }
-        } else {
-            currentWindow
-        }
-        // Hiding the active tab is only legal while the user pages through the
-        // strip. Every activation, new tab and in-place type change must bring
-        // that tab back, including the card-to-view transition in a blank tab.
-        // The reveal is applied in the same side-effect pass as the measured
-        // window clamp, so the clamp can never put the old offset back.
-        val revealActive = activeKey != null && activeKey != revealedActiveKey
-        // The layout measures real chip widths; feed its result back so the
-        // paging window and the button enabled states use the actual page size.
-        SideEffect {
-            val nextFirst = if (revealActive && activeIndex >= 0) {
-                revealedActiveKey = activeKey
-                tabRevealActive(tabs.size, activeIndex, firstIndex, visibleCount).firstIndex
-            } else {
-                targets.firstIndex
-            }
-            if (nextFirst != firstIndex) firstIndex = nextFirst
-            val floor = if (tabs.isEmpty()) 0 else 1
-            if (targets.count.coerceAtLeast(floor) != visibleCount) {
-                visibleCount = targets.count.coerceAtLeast(floor)
-            }
-            if (targets.canScrollLeft != showScrollLeft) {
-                showScrollLeft = targets.canScrollLeft
-            }
-            if (targets.canScrollRight != showScrollRight) {
-                showScrollRight = targets.canScrollRight
-            }
-        }
-
-        Row(
-            Modifier.fillMaxSize(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (showScrollLeft) {
-                PanelAction(
-                    icon = AllIconsKeys.General.ArrowLeft,
-                    tooltip = MyMessageBundle.message("panel.tabs.scroll.left"),
-                    onClick = {
-                        firstIndex = (targets.firstIndex - tabScrollStep(targets.count)).coerceAtLeast(0)
-                    },
+                wheelScrollTarget = tabWheelScrollTarget(
+                    currentPx = currentPx,
+                    steps = steps,
+                    stepPx = wheelStepPx,
+                    maxPx = scrollState.maxValue,
                 )
-            }
-            TabList(
-                tabs = candidateTabs,
-                displayStart = (targets.firstIndex - candidateStart).coerceIn(0, candidateTabs.size),
-                activeTabId = activeTabId,
-                draggingId = draggingId,
-                dragSlopPx = dragSlopPx,
-                availableWidthPx = tabAreaWidthPx,
-                gapPx = gapPx,
-                chipBounds = chipBounds,
-                onActivate = onActivate,
-                onClose = onClose,
-                onDragStart = { draggingId = it },
-                onDragTo = { tab, pointerX ->
-                    val from = tabs.indexOfFirst { it.id == tab.id }
-                    val target = tabs.indexOfFirst { other ->
-                        val bounds = chipBounds[other.id] ?: return@indexOfFirst false
-                        other.id != tab.id && pointerX >= bounds.first && pointerX <= bounds.last
+                // One persistent chase loop: restarting a tween per wheel event
+                // resets its slow start, so a fast flick crawled and then snapped
+                // on release. Chasing the target per frame keeps momentum smooth.
+                if (wheelScrollJob?.isActive != true) {
+                    wheelScrollJob = scope.launch {
+                        while (true) {
+                            val distance = (wheelScrollTarget - scrollState.value).toFloat()
+                            if (abs(distance) < 1f) break
+                            val consumed = scrollState.scrollBy(distance * TAB_WHEEL_SMOOTHING)
+                            if (abs(consumed) < 0.5f) break
+                            withFrameNanos { }
+                        }
                     }
-                    if (from >= 0 && target >= 0 && target != from) onReorder(from, target)
-                },
-                onDragEnd = { draggingId = null },
+                }
+            },
+            onActivate = onActivate,
+            onClose = onClose,
+            onReorder = onReorder,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(TAB_STRIP_INSET))
+        PanelPlusAction(MyMessageBundle.message("panel.tabs.new"), onNewTab)
+        Spacer(Modifier.width(TAB_GAP))
+        if (fullscreen) {
+            PanelExitFullscreenAction(
+                label = MyMessageBundle.message("panel.fullscreen.exit"),
+                onClick = onToggleFullscreen,
             )
-            if (showScrollRight) {
-                PanelAction(
-                    icon = AllIconsKeys.General.ArrowRight,
-                    tooltip = MyMessageBundle.message("panel.tabs.scroll.right"),
-                    onClick = {
-                        firstIndex = (targets.firstIndex + tabScrollStep(targets.count))
-                            .coerceAtMost((tabs.size - targets.count).coerceAtLeast(0))
-                    },
-                )
-            }
-            PanelPlusAction(MyMessageBundle.message("panel.tabs.new"), onNewTab)
-            // The only elastic element in the strip: it owns all slack so the
-            // layout actions below stay flush right for one tab or twenty.
-            Spacer(Modifier.weight(1f))
-            Box(Modifier.width(1.dp).height(16.dp).background(DevEcoTheme.lightOverlay.copy(alpha = 0.5f)))
-            Spacer(Modifier.width(4.dp))
-            PanelAction(
-                icon = AllIconsKeys.Windows.Collapse,
-                tooltip = MyMessageBundle.message(if (fullscreen) "panel.fullscreen.exit" else "panel.fullscreen.enter"),
-                active = fullscreen,
+        } else {
+            PanelExpandAction(
+                tooltip = MyMessageBundle.message("panel.fullscreen.enter"),
                 onClick = onToggleFullscreen,
             )
         }
+        Spacer(Modifier.width(TAB_GAP))
+        PanelToggleAction(onClick = onTogglePanel)
+        Spacer(Modifier.width(TAB_STRIP_INSET))
     }
 }
 
-/**
- * Measures every candidate chip at its natural width, places the ones that fit,
- * and parks the rest just outside the clip so their widths are still reported
- * for the next pass. This is what makes the page size match what the user sees
- * even though tabs are content-sized (v10.3).
- */
+/** Horizontally scrollable tab viewport with wheel-to-horizontal navigation. */
 @Composable
 private fun TabList(
+    modifier: Modifier,
     tabs: List<PanelTab>,
-    displayStart: Int,
     activeTabId: String?,
-    draggingId: String?,
-    dragSlopPx: Float,
-    availableWidthPx: Int,
-    gapPx: Int,
-    chipBounds: MutableMap<String, IntRange>,
+    scrollState: ScrollState,
+    wheelStepPx: Int,
+    onWheelSteps: (Int) -> Unit,
     onActivate: (String) -> Unit,
     onClose: (String) -> Unit,
-    onDragStart: (String) -> Unit,
-    onDragTo: (PanelTab, Float) -> Unit,
-    onDragEnd: () -> Unit,
+    onReorder: (Int, Int) -> Unit,
 ) {
-    Layout(
-        modifier = Modifier.clipToBounds(),
-        content = {
-            tabs.forEach { tab ->
-                key(tab.id) {
-                    PanelTabChip(
-                        tab = tab,
-                        active = tab.id == activeTabId,
-                        dragging = draggingId == tab.id,
-                        onActivate = { onActivate(tab.id) },
-                        onClose = { onClose(tab.id) },
-                        onBounds = { start, end -> chipBounds[tab.id] = start..end },
-                        onDragStart = { onDragStart(tab.id) },
-                        onDragTo = { pointerX -> onDragTo(tab, pointerX) },
-                        onDragEnd = onDragEnd,
-                        dragSlopPx = dragSlopPx,
-                    )
+    val latestOnWheelSteps by rememberUpdatedState(onWheelSteps)
+    val latestOnReorder by rememberUpdatedState(onReorder)
+    val latestTabs by rememberUpdatedState(tabs)
+    var drag by remember { mutableStateOf<TabDrag?>(null) }
+    val dragSlopPx = with(LocalDensity.current) { DRAG_SLOP_DP.toPx() }
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxHeight()
+            .clipToBounds()
+            // Drag lives on the stable viewport, not on the chip: a reorder
+            // moves the chip node, which would corrupt chip-local drag deltas
+            // and make the tab oscillate between two slots.
+            .pointerInput(dragSlopPx) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val press = awaitPointerEvent(PointerEventPass.Initial)
+                        if (press.type != PointerEventType.Press) continue
+                        val down = press.changes.firstOrNull() ?: continue
+                        val pressX = down.position.x
+                        val count = latestTabs.size
+                        if (count == 0) continue
+                        val widthPx = equalTabWidth(size.width.toDp(), count).toPx()
+                        val gapPx = TAB_GAP.toPx()
+                        val contentX = pressX + scrollState.value
+                        val slot = (contentX / (widthPx + gapPx)).toInt()
+                        if (slot !in latestTabs.indices) continue
+                        val grabOffset = contentX - slot * (widthPx + gapPx)
+                        if (grabOffset > widthPx) continue
+                        val tab = latestTabs[slot]
+                        var moved = false
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull() ?: break
+                            if (event.type == PointerEventType.Release || !change.pressed) {
+                                if (moved) {
+                                    change.consume()
+                                    drag = null
+                                }
+                                break
+                            }
+                            if (event.type != PointerEventType.Move) continue
+                            if (!moved && abs(change.position.x - pressX) < dragSlopPx) continue
+                            moved = true
+                            change.consume()
+                            val pointerContentX = change.position.x + scrollState.value
+                            drag = TabDrag(tab.id, grabOffset, pointerContentX)
+                            val center = pointerContentX - grabOffset + widthPx / 2f
+                            val target = tabReorderTarget(center, widthPx, gapPx, latestTabs.size)
+                            val from = latestTabs.indexOfFirst { it.id == tab.id }
+                            if (from >= 0 && target != from) latestOnReorder(from, target)
+                        }
+                    }
                 }
             }
-        },
-    ) { measurables, constraints ->
-        val budget = if (constraints.hasBoundedWidth) {
-            availableWidthPx.coerceIn(0, constraints.maxWidth)
-        } else {
-            availableWidthPx.coerceAtLeast(0)
-        }
-        // Each chip may compress to the strip budget (title fades), while chips
-        // that fit keep their content width. Measuring against the same budget
-        // avoids a second pass and keeps long titles from swallowing the strip.
-        val measured = measurables.map {
-            it.measure(Constraints(maxWidth = budget, maxHeight = constraints.maxHeight))
-        }
-        val widths = measured.map { it.width }
-        val count = tabFitCount(
-            widths.drop(displayStart),
-            budget,
-            gapPx,
-        )
-        val firstVisible = displayStart.coerceIn(0, widths.lastIndex.coerceAtLeast(0))
-        val visible = measured.subList(
-            firstVisible,
-            (firstVisible + count).coerceAtMost(measured.size),
-        )
-        val used = visible.sumOf { it.width } +
-            gapPx * (count - 1).coerceAtLeast(0)
-        val height = measured.maxOfOrNull { it.height } ?: 0
-        layout(used.coerceIn(0, if (budget > 0) budget else used), height) {
-            var x = 0
-            measured.forEachIndexed { index, placeable ->
-                if (index in firstVisible until firstVisible + count) {
-                    placeable.placeRelative(x, (height - placeable.height) / 2)
-                    x += placeable.width + gapPx
-                } else {
-                    // Keep it composed/measured for width reporting, but out of
-                    // sight and out of the `>` button's hit area.
-                    placeable.place(HIDDEN_TAB_X, 0)
+            .pointerInput(wheelStepPx) {
+                awaitPointerEventScope {
+                    var remainder = 0f
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.type != PointerEventType.Scroll) continue
+                        val scroll = event.changes.firstOrNull()?.scrollDelta ?: continue
+                        val delta = if (abs(scroll.x) > abs(scroll.y)) scroll.x else scroll.y
+                        if (delta == 0f) continue
+                        val wheel = consumeTabWheel(remainder, delta)
+                        remainder = wheel.remainder
+                        if (wheel.count != 0) latestOnWheelSteps(wheel.count)
+                        event.changes.forEach { it.consume() }
+                    }
+                }
+            },
+    ) {
+        val tabWidth = equalTabWidth(maxWidth, tabs.size)
+        val tabWidthPx = with(LocalDensity.current) { tabWidth.toPx() }
+        val gapPx = with(LocalDensity.current) { TAB_GAP.toPx() }
+        val activeDrag = drag
+        Row(
+            Modifier
+                .fillMaxHeight()
+                .horizontalScroll(scrollState),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            tabs.forEachIndexed { index, tab ->
+                if (index > 0) Spacer(Modifier.width(TAB_GAP))
+                key(tab.id) {
+                    val dragging = activeDrag?.tabId == tab.id
+                    val slotX = index * (tabWidthPx + gapPx)
+                    PanelTabChip(
+                        tab = tab,
+                        width = tabWidth,
+                        layoutX = slotX,
+                        active = tab.id == activeTabId,
+                        showLeadingSeparator = index > 0 &&
+                            !dragging &&
+                            tab.id != activeTabId &&
+                            tabs.getOrNull(index - 1)?.id != activeTabId,
+                        dragging = dragging,
+                        dragActive = activeDrag != null,
+                        dragTranslationX = if (dragging && activeDrag != null) {
+                            activeDrag.pointerXPx - activeDrag.grabOffsetPx - (slotX - scrollState.value)
+                        } else {
+                            0f
+                        },
+                        onActivate = { onActivate(tab.id) },
+                        onClose = { onClose(tab.id) },
+                    )
                 }
             }
         }
@@ -441,111 +357,105 @@ private fun TabList(
 @OptIn(ExperimentalFoundationApi::class)
 private fun PanelTabChip(
     tab: PanelTab,
+    width: Dp,
+    layoutX: Float,
     active: Boolean,
+    showLeadingSeparator: Boolean,
     dragging: Boolean,
-    dragSlopPx: Float,
+    dragActive: Boolean,
+    dragTranslationX: Float,
     onActivate: () -> Unit,
     onClose: () -> Unit,
-    onBounds: (Int, Int) -> Unit,
-    onDragStart: () -> Unit,
-    onDragTo: (Float) -> Unit,
-    onDragEnd: () -> Unit,
 ) {
     var hovered by remember { mutableStateOf(false) }
-    var stripOriginX by remember { mutableStateOf(0f) }
+    var previousTargetX by remember { mutableFloatStateOf(Float.NaN) }
+    var dragOffset by remember { mutableFloatStateOf(0f) }
+    val reorderShift = remember { Animatable(0f) }
+    val dragLift by animateFloatAsState(
+        targetValue = if (dragging) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = 120,
+            easing = FastOutSlowInEasing,
+        ),
+        label = "tab-drag-lift",
+    )
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
     val background = when {
         active -> DevEcoTheme.selectedBg
         hovered -> DevEcoTheme.hover
         else -> Color.Transparent
     }
-    Tooltip(tooltip = { Text(tab.title, fontSize = 12.sp) }) {
-    Row(
+    LaunchedEffect(layoutX) {
+        if (previousTargetX.isNaN()) {
+            previousTargetX = layoutX
+            return@LaunchedEffect
+        }
+        val shift = previousTargetX - layoutX
+        previousTargetX = layoutX
+        // The dragged chip follows the pointer directly; only the tabs
+        // yielding space animate from their old position to the new one.
+        if (dragging || abs(shift) < 0.5f) return@LaunchedEffect
+        reorderShift.snapTo(reorderShift.value + shift)
+        reorderShift.animateTo(0f, TAB_REORDER_SPEC)
+    }
+    LaunchedEffect(dragTranslationX) {
+        if (dragging) dragOffset = dragTranslationX
+    }
+    LaunchedEffect(dragging) {
+        if (dragging) {
+            reorderShift.snapTo(0f)
+            return@LaunchedEffect
+        }
+        if (abs(dragOffset) > 0.5f) {
+            reorderShift.snapTo(dragOffset)
+            dragOffset = 0f
+            reorderShift.animateTo(0f, TAB_REORDER_SPEC)
+        }
+    }
+    LaunchedEffect(active) {
+        if (active) bringIntoViewRequester.bringIntoView()
+    }
+    val chip = @Composable {
+        Row(
         Modifier
+            .width(width)
             .height(TAB_HEIGHT)
-            .clip(RoundedCornerShape(6.dp))
+            .graphicsLayer {
+                translationX = if (dragging) dragTranslationX else reorderShift.value
+                translationY = -TAB_DRAG_LIFT.toPx() * dragLift
+                val scale = 1f + TAB_DRAG_SCALE * dragLift
+                scaleX = scale
+                scaleY = scale
+                shadowElevation = TAB_DRAG_SHADOW.toPx() * dragLift
+                shape = TAB_SHAPE
+                clip = false
+            }
+            .clip(TAB_SHAPE)
             .background(if (dragging) DevEcoTheme.hover else background)
             .hoverable { hovered = it }
-            .onGloballyPositioned { coordinates ->
-                val origin = coordinates.positionInParent()
-                stripOriginX = origin.x
-                onBounds(origin.x.toInt(), (origin.x + coordinates.size.width).toInt())
-            }
+            .bringIntoViewRequester(bringIntoViewRequester)
             .clickable(onClick = onActivate)
-            // §7.5 P1: horizontal drag past the slop reorders; a plain click
-            // still activates because the events are only consumed once moving.
-            .pointerInput(tab.id, dragSlopPx) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val press = awaitPointerEvent(PointerEventPass.Initial)
-                        if (press.type != PointerEventType.Press) continue
-                        val startX = press.changes.first().position.x
-                        var moved = false
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            val change = event.changes.firstOrNull() ?: break
-                            if (event.type == PointerEventType.Release || !change.pressed) {
-                                if (moved) {
-                                    change.consume()
-                                    onDragEnd()
-                                }
-                                break
-                            }
-                            if (event.type != PointerEventType.Move) continue
-                            if (!moved && kotlin.math.abs(change.position.x - startX) < dragSlopPx) continue
-                            if (!moved) {
-                                moved = true
-                                onDragStart()
-                            }
-                            change.consume()
-                            onDragTo(stripOriginX + change.position.x)
-                        }
-                    }
-                }
-            }
-            .padding(start = 8.dp, end = 4.dp),
+            .padding(end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TabTypeIcon(tab.type, Modifier.size(14.dp), if (active) DevEcoTheme.accent else DevEcoTheme.muted)
+        if (showLeadingSeparator) {
+            Box(Modifier.width(1.dp).height(14.dp).background(DevEcoTheme.lightOverlay.copy(alpha = 0.45f)))
+            Spacer(Modifier.width(8.dp))
+        } else {
+            Spacer(Modifier.width(1.dp))
+            Spacer(Modifier.width(8.dp))
+        }
+        TabTypeIcon(tab.type, Modifier.size(14.dp), if (active) DevEcoTheme.foreground else DevEcoTheme.muted)
         Spacer(Modifier.width(6.dp))
-        // A title that does not fit gets a soft fade on its right edge (Codex
-        // reference) instead of a hard ellipsis, so the cut reads as "more".
-        var textOverflowed by remember(tab.title) { mutableStateOf(false) }
-        Box(
-            Modifier
-                .weight(1f, fill = false)
-                .widthIn(max = PanelMetrics.TAB_MAX_TITLE_WIDTH_DP.dp),
-        ) {
+        Box(Modifier.weight(1f)) {
             Text(
                 tab.title,
                 color = if (active) DevEcoTheme.foreground else DevEcoTheme.muted,
                 fontSize = 12.sp,
                 fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
                 maxLines = 1,
-                overflow = TextOverflow.Clip,
-                onTextLayout = { result -> textOverflowed = result.hasVisualOverflow },
+                overflow = TextOverflow.Ellipsis,
             )
-            if (textOverflowed) {
-                // The fade must match the chip's real background, including
-                // hover and drag, or it shows up as a lighter block (v9).
-                val fadeColor = when {
-                    dragging -> DevEcoTheme.hover
-                    active -> DevEcoTheme.selectedBg
-                    hovered -> DevEcoTheme.hover
-                    else -> DevEcoTheme.panel
-                }
-                Box(
-                    Modifier
-                        .align(Alignment.CenterEnd)
-                        .width(22.dp)
-                        .height(TAB_HEIGHT - 8.dp)
-                        .background(
-                            Brush.horizontalGradient(
-                                0f to fadeColor.copy(alpha = 0f),
-                                1f to fadeColor,
-                            ),
-                        ),
-                )
-            }
         }
 
         Spacer(Modifier.width(4.dp))
@@ -564,7 +474,12 @@ private fun PanelTabChip(
             )
         }
     }
-}
+    }
+    if (dragActive) {
+        chip()
+    } else {
+        Tooltip(tooltip = { Text(tab.title, fontSize = 12.sp) }) { chip() }
+    }
 }
 
 @Composable
@@ -602,12 +517,153 @@ internal fun PanelAction(
 private fun PanelPlusAction(tooltip: String, onClick: () -> Unit) {
     ActionButton(
         onClick = onClick,
-        tint = DevEcoTheme.muted.copy(alpha = DevEcoTheme.mutedActionAlpha),
+        tint = DevEcoTheme.foreground,
         hoverTint = DevEcoTheme.linkAccent,
         enabled = true,
         tooltipText = tooltip,
     ) { color ->
         PlusGlyph(Modifier.size(DevEcoTheme.actionIconSize.dp), color)
+    }
+}
+
+@Composable
+private fun PanelExpandAction(tooltip: String, onClick: () -> Unit) {
+    ActionButton(
+        onClick = onClick,
+        tint = DevEcoTheme.foreground,
+        hoverTint = DevEcoTheme.linkAccent,
+        tooltipText = tooltip,
+    ) { color ->
+        ExpandPanelGlyph(
+            fullscreen = false,
+            modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
+            tint = color,
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PanelToggleAction(onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    var hovered by remember { mutableStateOf(false) }
+    val active = hovered || focused
+    val button = @Composable {
+        Box(
+            Modifier
+                .size(DevEcoTheme.actionButtonSize.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (active) DevEcoTheme.lightOverlay else DevEcoTheme.subtleOverlay)
+                .hoverable { hovered = it }
+                .focusable(interactionSource = interaction)
+                .semantics { role = Role.Button }
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    onClick = onClick,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                key = DevEcoIcons.iconKey("panel-toggle"),
+                contentDescription = MyMessageBundle.message("panel.entry.toggle.tooltip"),
+                modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
+                tint = if (active) DevEcoTheme.linkAccent else DevEcoTheme.foreground,
+            )
+        }
+    }
+    Tooltip(
+        tooltip = { Text(MyMessageBundle.message("panel.entry.toggle.tooltip"), fontSize = 12.sp) },
+    ) { button() }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PanelExitFullscreenAction(label: String, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    var hovered by remember { mutableStateOf(false) }
+    val active = hovered || focused
+    val color = if (active) DevEcoTheme.linkAccent else DevEcoTheme.foreground
+    val button = @Composable {
+        Row(
+            Modifier
+                .height(FULLSCREEN_EXIT_HEIGHT)
+                .widthIn(min = FULLSCREEN_EXIT_MIN_WIDTH)
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (active) DevEcoTheme.lightOverlay else DevEcoTheme.subtleOverlay)
+                .hoverable { hovered = it }
+                .focusable(interactionSource = interaction)
+                .semantics { role = Role.Button }
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    onClick = onClick,
+                )
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ExpandPanelGlyph(
+                fullscreen = true,
+                modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
+                tint = color,
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = label,
+                color = color,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+            )
+        }
+    }
+    Tooltip(tooltip = { Text(label, fontSize = 12.sp) }) { button() }
+}
+
+/** Two diagonal corner brackets, matching the compact editor-toolbar expand affordance. */
+@Composable
+private fun ExpandPanelGlyph(fullscreen: Boolean, modifier: Modifier, tint: Color) {
+    Canvas(modifier) {
+        val stroke = size.minDimension * 0.10f
+        val inset = size.minDimension * 0.18f
+        val arm = size.minDimension * 0.30f
+        val topLeft = if (fullscreen) Offset(inset, inset) else Offset(size.width - inset, inset)
+        val bottomRight = if (fullscreen) {
+            Offset(size.width - inset, size.height - inset)
+        } else {
+            Offset(inset, size.height - inset)
+        }
+        val horizontal = if (fullscreen) 1f else -1f
+        drawLine(
+            color = tint,
+            start = topLeft,
+            end = topLeft + Offset(arm * horizontal, 0f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = tint,
+            start = topLeft,
+            end = topLeft + Offset(0f, arm),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = tint,
+            start = bottomRight,
+            end = bottomRight - Offset(arm * horizontal, 0f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = tint,
+            start = bottomRight,
+            end = bottomRight - Offset(0f, arm),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
     }
 }
 

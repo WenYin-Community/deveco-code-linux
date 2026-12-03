@@ -6,19 +6,16 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -87,7 +84,7 @@ import org.jetbrains.jewel.ui.icons.AllIconsKeys
 private const val MAX_VISIBLE_PROMPTS = 40
 private const val PREVIEW_EXIT_DELAY_MS = 100L
 private const val WHEEL_SETTLE_DELAY_MS = 100L
-private val RIGHT_CONTROL_INSET = 2.dp
+private val RIGHT_CONTROL_INSET = 16.dp
 
 private object PromptPianoMetrics {
     val rowHeight = 12.dp
@@ -132,10 +129,10 @@ internal fun promptRailRowAt(pointerY: Float, heightPx: Int, rowHeightPx: Int, c
 }
 
 internal fun promptPianoWidthDp(row: Int, targetRow: Int?): Int = when (targetRow?.let { abs(row - it) }) {
-    0 -> 24
-    1 -> 20
-    2 -> 16
-    3 -> 12
+    0 -> 22
+    1 -> 18
+    2 -> 14
+    3 -> 11
     else -> 8
 }
 
@@ -507,52 +504,56 @@ internal fun PromptPianoRail(
                 val source = remember { MutableInteractionSource() }
                 val hovered by source.collectIsHoveredAsState()
                 LaunchedEffect(hovered) { previewHovered = hovered }
-                Row(
+                val shape = RoundedCornerShape(10.dp)
+                Box(
                     Modifier
                         .hoverable(source)
-                        .widthIn(min = 160.dp, max = 360.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .widthIn(min = 280.dp, max = 340.dp)
+                        .clip(shape)
                         .background(DevEcoTheme.popupBackground)
-                        .border(1.dp, DevEcoTheme.popupBorder, RoundedCornerShape(6.dp))
-                        .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .border(1.dp, DevEcoTheme.popupBorder.copy(alpha = 0.7f), shape)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
                 ) {
-                    Column(Modifier.weight(1f).height(IntrinsicSize.Max)) {
+                    Column(Modifier.fillMaxWidth()) {
                         Text(
                             previewItem.title.ifBlank { MyMessageBundle.message("session.nav.prompt.empty") },
+                            modifier = Modifier.padding(end = 28.dp),
                             color = DevEcoTheme.foreground,
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         if (previewItem.reply.isNotBlank()) {
-                            Spacer(Modifier.height(3.dp))
+                            Spacer(Modifier.height(6.dp))
                             Text(
                                 previewItem.reply,
                                 color = DevEcoTheme.mutedGray,
-                                fontSize = 11.sp,
-                                lineHeight = 14.sp,
-                                maxLines = 2,
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
                     val bookmarked = previewItem.messageId in bookmarks
-                    ActionButton(
-                        onClick = { onToggleBookmark(previewItem.messageId) },
-                        tint = if (bookmarked) DevEcoTheme.promptBookmark else DevEcoTheme.muted,
-                        hoverTint = DevEcoTheme.promptBookmark,
-                        tooltipText = MyMessageBundle.message(
-                            if (bookmarked) "session.nav.bookmark.remove.tooltip" else "session.nav.bookmark.add.tooltip",
-                        ),
-                    ) { color ->
-                        Icon(
-                            key = if (bookmarked) AllIconsKeys.Nodes.Favorite else AllIconsKeys.Nodes.NotFavoriteOnHover,
-                            contentDescription = MyMessageBundle.message("session.nav.bookmark.toggle"),
-                            modifier = Modifier.height(14.dp).width(14.dp),
-                            tint = color,
-                        )
+                    Box(Modifier.align(Alignment.TopEnd)) {
+                        ActionButton(
+                            onClick = { onToggleBookmark(previewItem.messageId) },
+                            tint = if (bookmarked) DevEcoTheme.promptBookmark else DevEcoTheme.muted,
+                            hoverTint = DevEcoTheme.promptBookmark,
+                            tooltipText = MyMessageBundle.message(
+                                if (bookmarked) "session.nav.bookmark.remove.tooltip" else "session.nav.bookmark.add.tooltip",
+                            ),
+                        ) { color ->
+                            Icon(
+                                key = if (bookmarked) AllIconsKeys.Nodes.Favorite else AllIconsKeys.Nodes.NotFavoriteOnHover,
+                                contentDescription = MyMessageBundle.message("session.nav.bookmark.toggle"),
+                                modifier = Modifier.height(14.dp).width(14.dp),
+                                tint = color,
+                            )
+                        }
                     }
                 }
             }

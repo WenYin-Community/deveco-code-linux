@@ -3,6 +3,7 @@ package org.deveco.code.session.panel
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
@@ -27,7 +28,8 @@ internal fun PanelHeaderActions(
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(end = 2.dp, top = 2.dp),
+            .height(PANEL_TAB_STRIP_HEIGHT)
+            .padding(end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.weight(1f))
@@ -43,12 +45,17 @@ internal fun PanelHeaderActions(
             active = activeType == PanelTabType.SUBAGENTS,
             onClick = onOpenSubagents,
         )
-        HeaderButton(
-            icon = "panel-toggle",
-            tooltip = MyMessageBundle.message("panel.entry.toggle.tooltip"),
-            active = state.opened,
-            onClick = onTogglePanel,
-        )
+        // While the panel is open its tab strip owns the collapse control so it
+        // stays pinned to the panel's right edge. The header only needs the
+        // entry point while the panel is collapsed.
+        if (!state.opened) {
+            HeaderButton(
+                icon = "panel-toggle",
+                tooltip = MyMessageBundle.message("panel.entry.toggle.tooltip"),
+                active = false,
+                onClick = onTogglePanel,
+            )
+        }
     }
 }
 
@@ -58,7 +65,7 @@ private fun HeaderButton(icon: String, tooltip: String, active: Boolean, onClick
     // hover treatment and the native tooltip come from one place (§6 P1).
     ActionButton(
         onClick = onClick,
-        tint = if (active) DevEcoTheme.accent else DevEcoTheme.muted.copy(alpha = DevEcoTheme.mutedActionAlpha),
+        tint = if (active) DevEcoTheme.accent else DevEcoTheme.foreground,
         hoverTint = DevEcoTheme.linkAccent,
         hoverBackground = if (active) DevEcoTheme.selectedBg else null,
         tooltipText = tooltip,
