@@ -44,6 +44,12 @@ internal fun ExtensionPanel(
     onOpenFile: (ToolFileLocation) -> Unit,
     onOpenUrl: (String) -> Unit,
     newId: () -> String,
+    // Whether an OS file drag is over the panel host; only the side-chat
+    // composer consumes it (the drop entry rejects drags on other tabs).
+    sideChatDragOver: Boolean = false,
+    // Fired when a side chat session composes; the host re-claims the panel
+    // subtree for its file-drop entry (see SessionFileEditor.sideChatDropRecover).
+    onSideChatShown: () -> Unit = {},
 ) {
     val focus = FocusRequester()
     LaunchedEffect(state.fullscreen) {
@@ -91,6 +97,8 @@ internal fun ExtensionPanel(
                         onOpenFile = onOpenFile,
                         onOpenUrl = onOpenUrl,
                         newId = newId,
+                        sideChatDragOver = sideChatDragOver,
+                        onSideChatShown = onSideChatShown,
                     )
                 }
             }
@@ -145,6 +153,8 @@ private fun PanelTabContent(
     onOpenFile: (ToolFileLocation) -> Unit,
     onOpenUrl: (String) -> Unit,
     newId: () -> String,
+    sideChatDragOver: Boolean = false,
+    onSideChatShown: () -> Unit = {},
 ) {
     val tabState = state.tabState(tab.id)
     val onTabState: ((PanelTabState) -> PanelTabState) -> Unit = { transform ->
@@ -213,6 +223,13 @@ private fun PanelTabContent(
         }
 
         PanelTabType.SIDE_CHAT -> if (visible) {
+            // Compose effects run after the tab swap recomposition applied, so
+            // the outgoing browser/terminal embeds are already out of the AWT
+            // tree — the right moment for the host to re-claim the subtree.
+            DisposableEffect(tab.id) {
+                onSideChatShown()
+                onDispose { }
+            }
             SideChatView(
                 project,
                 controller,
@@ -227,6 +244,7 @@ private fun PanelTabContent(
                 onOpenPanelView = { type, target ->
                     onState { routePanelView(it, type, target, newId, owner = tabState.sideChatSessionId) }
                 },
+                dragOverHighlight = sideChatDragOver,
             )
         }
 

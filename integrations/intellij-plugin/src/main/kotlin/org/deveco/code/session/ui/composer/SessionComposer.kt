@@ -24,6 +24,7 @@ internal fun SessionComposer(
     onDraftChanged: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     focusRequestTick: Int = 0,
+    dragOverHighlight: Boolean = false,
 ) {
     // This String state mirrors the composer field for logic and drafts; the field
     // itself is a state-based BasicTextField (see ComposerContent), whose internal
@@ -110,6 +111,7 @@ internal fun SessionComposer(
         onPreviewImage = { viewerBytes = it },
         onDraftChanged = onDraftChanged,
         onOpenUrl = onOpenUrl,
+        dragOverHighlight = dragOverHighlight,
         focusRequester = focusRequester,
     )
 

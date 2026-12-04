@@ -140,6 +140,7 @@ internal fun SessionScreen(
     onViewedTurnsChanged: (Set<String>) -> Unit = {},
     onFindQueryChanged: (String) -> Unit = {},
     welcomeHero: (@Composable (Modifier) -> Unit)? = null,
+    dragOverHighlight: Boolean = false,
 ) {
     // Tab switches dispose the Compose composition and rebuild it from scratch.
     // Reading the provider here (instead of a construction-time snapshot) makes
@@ -167,6 +168,7 @@ internal fun SessionScreen(
                 onViewedTurnsChanged,
                 onFindQueryChanged,
                 welcomeHero,
+                dragOverHighlight,
             )
             previewImageBytes?.let { bytes ->
                 ImageViewerPopup(imageBytes = bytes, onDismiss = { previewImageBytes = null })
@@ -192,6 +194,7 @@ private fun SessionContent(
     onViewedTurnsChanged: (Set<String>) -> Unit,
     onFindQueryChanged: (String) -> Unit,
     welcomeHero: (@Composable (Modifier) -> Unit)?,
+    dragOverHighlight: Boolean = false,
 ) {
     val messages = controller.conversationThread.items()
     val listState = rememberLazyListState()
@@ -664,6 +667,7 @@ private fun SessionContent(
                         onDraftChanged = onDraftChanged,
                         onOpenUrl = onOpenUrl,
                         focusRequestTick = composerFocusTick,
+                        dragOverHighlight = dragOverHighlight,
                     )
                     Spacer(Modifier.fillMaxWidth().weight(welcomeAnim.value.coerceAtLeast(0.001f)))
                 }

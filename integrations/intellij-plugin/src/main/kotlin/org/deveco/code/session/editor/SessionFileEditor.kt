@@ -57,6 +57,9 @@ import org.deveco.code.session.panel.SideChatControllers
 import org.deveco.code.session.panel.routePanelView
 import org.deveco.code.session.ui.SessionLinkOpener
 import org.deveco.code.session.ui.SessionScreen
+import org.deveco.code.session.ui.composer.ComposerDropHandle
+import org.deveco.code.session.ui.composer.detachComposerFileDrop
+import org.deveco.code.session.ui.composer.installComposerFileDrop
 import org.deveco.code.session.ui.messages.LocalPreviewedFilePath
 import org.deveco.code.sessions.DevEcoSessions
 import org.deveco.code.util.fileNameFromPath
@@ -139,6 +142,15 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
     )
 
     private val draftText = mutableStateOf("")
+
+    // Mirrors whether an OS file drag is currently over this chat panel; the
+    // composer reads it to show the drop affordance (see installComposerFileDrop).
+    private val composerDropActive = mutableStateOf(false)
+    private var composerDropHandle: ComposerDropHandle? = null
+
+    // Same affordance state for the side-chat composer inside the panel host.
+    private val sideChatDropActive = mutableStateOf(false)
+    private var sideChatDropHandle: ComposerDropHandle? = null
     private var previewOpen = false
     private var previewProportion = restoredViewState?.previewProportion ?: DEFAULT_PREVIEW_PROPORTION
     private var splitAnimation: javax.swing.Timer? = null
@@ -376,6 +388,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                                     (existing ?: SessionViewState.initial()).copy(findQuery = query)
                                 }
                             },
+                            dragOverHighlight = composerDropActive.value,
                         )
                     }
                 }
@@ -425,6 +438,8 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                         onOpenFile = { location -> controller.openFileAtLine(location.path, location.line ?: 0) },
                         onOpenUrl = ::openSessionLink,
                         newId = ::newPanelId,
+                        sideChatDragOver = sideChatDropActive.value,
+                        onSideChatShown = ::sideChatDropRecover,
                     )
                 }
             }
@@ -594,6 +609,51 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         if (project.getService(SessionEditorRegistry::class.java).register(this)) {
             ApplicationManager.getApplication().invokeLater { takeOverFromOlderEditors() }
         }
+        // OS file drags land on the compose panel; the controller is captured
+        // at drop time and the commit verifies it is still the bound session,
+        // so a drop resolved after a session switch or disposal is discarded
+        // instead of landing on the newly bound one.
+        composerDropHandle = installComposerFileDrop(
+            panel = composePanel,
+            controllerProvider = { if (disposed) null else controller },
+            enabledProvider = { !controller.memoryLimitReached },
+            onDragStateChanged = { composerDropActive.value = it },
+        )
+        // Side chats render the same SessionScreen inside the extension panel
+        // host, so they carry their own drop entry: it resolves whichever side
+        // chat the panel is showing at drag time and rejects the drag while
+        // another tab is active or the session is gone. The host is shared
+        // with browser/terminal tabs whose embeds own their DnD targets, so
+        // new components are only claimed while a side chat is showing, and
+        // SideChatSession re-claims the persistent skiko surface when it
+        // composes (see sideChatDropRecover).
+        sideChatDropHandle = installComposerFileDrop(
+            panel = panelHost,
+            controllerProvider = { if (disposed) null else activeSideChatController() },
+            enabledProvider = { activeSideChatController()?.memoryLimitReached == false },
+            onDragStateChanged = { sideChatDropActive.value = it },
+            canClaimSubtree = { activeSideChatController() != null },
+        )
+    }
+
+    // The side-chat drop entry only accepts while the panel actually shows a
+    // side chat; a null (no side-chat tab active, session closed or never
+    // created) rejects the drag outright.
+    private fun activeSideChatController(): SessionController? {
+        val state = panelRenderState.value
+        val tab = state.activeTab ?: return null
+        if (tab.type != PanelTabType.SIDE_CHAT) return null
+        return sideChats.value.controller(state.tabState(tab.id).sideChatSessionId)
+    }
+
+    // Runs when a side chat session composes: components that arrived while
+    // another tab was showing (browser/terminal embeds with their own DnD
+    // targets) were deliberately left unclaimed, so the persistent skiko
+    // surface — which by now carries only the platform's target — is
+    // re-claimed for the drop entry. Effects run after the recomposition that
+    // swapped the tabs, so the outgoing embeds are already out of the tree.
+    private fun sideChatDropRecover() {
+        if (!disposed) sideChatDropHandle?.coverage?.attach(panelHost)
     }
 
     private fun takeOverFromOlderEditors(attempt: Int = 0) {
@@ -914,6 +974,10 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
 
     override fun dispose() {
         presentationComponent.removeHierarchyListener(windowHierarchyListener)
+        composerDropHandle?.let { detachComposerFileDrop(composePanel, it) }
+        composerDropHandle = null
+        sideChatDropHandle?.let { detachComposerFileDrop(panelHost, it) }
+        sideChatDropHandle = null
         colorsConnection.disconnect()
         disposed = true
         viewStateAlarm.cancelAllRequests()

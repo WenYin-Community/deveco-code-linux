@@ -53,6 +53,7 @@ import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtilCore
+import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.JBColor
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
@@ -61,6 +62,7 @@ import org.deveco.code.session.SessionController
 import org.deveco.code.session.media.Thumbnailer
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.session.model.prompt.Prompt
+import org.deveco.code.session.model.prompt.PromptDraft
 import org.deveco.code.session.model.prompt.toFileReferences
 import org.deveco.code.session.model.configuration.ModelCapabilities
 import org.deveco.code.DevEcoIcons
@@ -108,6 +110,7 @@ internal fun ComposerContent(
     focusRequester: FocusRequester = remember { FocusRequester() },
     showFooter: Boolean = true,
     compact: Boolean = false,
+    dragOverHighlight: Boolean = false,
 ) {
     val draft = controller.chatSession.draft
     val imageAttachmentsSupported = ModelCapabilities.supportsImages(controller.selectedModel)
@@ -235,60 +238,6 @@ internal fun ComposerContent(
     LaunchedEffect(slashVisible) { if (!slashVisible) slashPopupGeneration++ }
     LaunchedEffect(mentionVisible) { if (!mentionVisible) mentionPopupGeneration++ }
 
-    fun addImageAttachment(path: String, name: String) {
-        val mimeType = detectMimeType(name)
-        val image = draft.addImageAttachment(path, name, mimeType)
-        ApplicationManager.getApplication().executeOnPooledThread {
-            val bytes = runCatching { java.io.File(path).readBytes() }
-                .onFailure { log.warn("Failed to read image attachment: $name, path=$path", it) }
-                .getOrNull()
-            val thumbnail = bytes?.let {
-                runCatching { Thumbnailer.generateThumbnail(it) }
-                    .onFailure { error -> log.warn("Failed to generate thumbnail for $name", error) }
-                    .getOrNull()
-            }
-            val prepared = bytes?.let {
-                runCatching { image.prepareBase64Content(it, mimeType) }
-                    .onFailure { error -> log.warn("Failed to prepare image attachment: $name", error) }
-                    .getOrNull()
-            }
-            ApplicationManager.getApplication().invokeLater {
-                if (prepared == null) {
-                    if (draft.removeAttachmentByPath(path) && !project.isDisposed) {
-                        com.intellij.openapi.ui.Messages.showErrorDialog(
-                            project,
-                            MyMessageBundle.message("composer.attachment.image.failed", name),
-                            MyMessageBundle.message("composer.attachment.image.failed.title"),
-                        )
-                    }
-                    return@invokeLater
-                }
-                thumbnail?.let { draft.updateImageThumbnail(path, it) }
-            }
-        }
-    }
-
-    fun addExternalFileAttachment(path: String, name: String) {
-        ApplicationManager.getApplication().executeOnPooledThread {
-            val content = runCatching { readExternalResourceText(path) }
-                .onFailure { log.warn("Failed to read external attachment: $name, path=$path", it) }
-                .getOrNull()
-            ApplicationManager.getApplication().invokeLater {
-                if (!composerActive()) return@invokeLater
-                if (content == null) {
-                    com.intellij.openapi.ui.Messages.showErrorDialog(
-                        project,
-                        MyMessageBundle.message("composer.attachment.file.failed", name),
-                        MyMessageBundle.message("composer.attachment.file.failed.title"),
-                    )
-                    return@invokeLater
-                }
-                draft.addFileAttachment(path, name, detectMimeType(name), content)
-                runCatching { focusRequester.requestFocus() }
-            }
-        }
-    }
-
     fun selectSlashItem(item: SlashItem): Boolean {
         // Guarded: an unattached FocusRequester throws, and an exception escaping this
         // handler aborts the key dispatch with the popup state half-applied.
@@ -351,7 +300,7 @@ internal fun ComposerContent(
         val newText = input.substring(0, atIndex)
         setInputText(newText)
         when (action) {
-            MentionAttachmentAction.IMAGE -> addImageAttachment(item.path, item.name)
+            MentionAttachmentAction.IMAGE -> addImageAttachment(draft, project, item.path, item.name, detectMimeType(item.name), ::composerActive)
             MentionAttachmentAction.FILE_REFERENCE ->
                 draft.addFileReference(FileReference(path = item.path, startLine = 0, endLine = 0))
             MentionAttachmentAction.REJECT_IMAGE -> return false
@@ -370,16 +319,7 @@ internal fun ComposerContent(
             isOwnerActive = ::composerActive,
         ) { files ->
             if (!composerActive()) return@requestAttachmentFileChooser
-            files.forEach { vfile ->
-                if (vfile.isDirectory) return@forEach
-                val path = vfile.path
-
-                if (isSupportedImageFile(vfile.name)) addImageAttachment(path, vfile.name)
-                else if (isSupportedTextFile(vfile.name) && isOutsideProject(project.basePath, path)) {
-                    addExternalFileAttachment(path, vfile.name)
-                }
-                else draft.addFileMention(path)
-            }
+            addAttachmentFiles(controller, files.toList(), ::composerActive)
             runCatching { focusRequester.requestFocus() }
         }
     }
@@ -394,6 +334,7 @@ internal fun ComposerContent(
                 .clip(RoundedCornerShape(7.dp))
                 // Same surface token as the session-list sidebar so both themes match.
                 .background(DevEcoTheme.panel)
+                .composerDropHighlight(highlight = DevEcoTheme.accent, active = enabled && dragOverHighlight)
                 .padding(start = 7.dp, top = 0.dp, end = 12.dp, bottom = 4.dp),
         ) {
             val attachments = draft.attachments
@@ -769,6 +710,130 @@ internal fun ComposerContent(
         }
 
         if (showFooter) ComposerFooter(onOpenUrl)
+    }
+}
+
+// The shared attachment pipeline behind the "+" chooser, the "@" mention list
+// and the drag-and-drop entry: turns every picked or dropped file into a
+// draft part — images get the thumbnail + prepare pipeline, but only when the
+// model supports them (the same gate that disables the "+" image entry and
+// rejects "@" image mentions, so a text-only model never receives an image
+// part), external text files are inlined, everything else becomes a mention.
+// The draft model lives on the chat session (PromptDraft), so entries that
+// arrive outside the composable route through here too. isTargetActive is
+// re-read when background reads complete: a composer that was switched away
+// or disposed mid-read gets no dialog and no late draft edit.
+internal fun addAttachmentFiles(
+    controller: SessionController,
+    files: List<VirtualFile>,
+    isTargetActive: () -> Boolean,
+) {
+    val draft = controller.chatSession.draft
+    val project = controller.project
+    val imagesSupported = ModelCapabilities.supportsImages(controller.selectedModel)
+    var imageRejected = false
+    files.forEach { vfile ->
+        if (vfile.isDirectory) return@forEach
+        val name = vfile.name
+        val path = vfile.path
+        if (isSupportedImageFile(name)) {
+            if (!imagesSupported) {
+                imageRejected = true
+            } else {
+                addImageAttachment(draft, project, path, name, detectMimeType(name), isTargetActive)
+            }
+        } else if (isSupportedTextFile(name) && isOutsideProject(project.basePath, path)) {
+            addExternalFileAttachment(draft, project, path, name, detectMimeType(name), isTargetActive)
+        } else {
+            draft.addFileMention(path)
+        }
+    }
+    // One warning per batch covers a multi-image drop on a text-only model.
+    if (imageRejected && isTargetActive() && !project.isDisposed) {
+        com.intellij.openapi.ui.Messages.showWarningDialog(
+            project,
+            MyMessageBundle.message("composer.attachment.image.unsupported"),
+            MyMessageBundle.message("composer.attachment.image"),
+        )
+    }
+}
+
+// Shared image pipeline: registers the draft part immediately, then reads,
+// thumbnails and pre-compresses on a pool thread. Preparing the base64 payload
+// there — on the same background thread as the thumbnail — means sending just
+// reads the cache; that removes the seconds-long decode/scale/encode window
+// during which an immediate stop click was swallowed.
+internal fun addImageAttachment(
+    draft: PromptDraft,
+    project: Project,
+    path: String,
+    name: String,
+    mimeType: String,
+    isTargetActive: () -> Boolean,
+) {
+    val image = draft.addImageAttachment(path, name, mimeType)
+    ApplicationManager.getApplication().executeOnPooledThread {
+        val bytes = runCatching { java.io.File(path).readBytes() }
+            .onFailure { log.warn("Failed to read image attachment: $name, path=$path", it) }
+            .getOrNull()
+        val thumbnail = bytes?.let {
+            runCatching { Thumbnailer.generateThumbnail(it) }
+                .onFailure { error -> log.warn("Failed to generate thumbnail for $name", error) }
+                .getOrNull()
+        }
+        val prepared = bytes?.let {
+            runCatching { image.prepareBase64Content(it, mimeType) }
+                .onFailure { error -> log.warn("Failed to prepare image attachment: $name", error) }
+                .getOrNull()
+        }
+        ApplicationManager.getApplication().invokeLater {
+            if (prepared == null) {
+                // The rollback is session-state hygiene and runs regardless; the
+                // dialog only when the composer that started the read still shows.
+                val removed = draft.removeAttachmentByPath(path)
+                if (removed && isTargetActive() && !project.isDisposed) {
+                    com.intellij.openapi.ui.Messages.showErrorDialog(
+                        project,
+                        MyMessageBundle.message("composer.attachment.image.failed", name),
+                        MyMessageBundle.message("composer.attachment.image.failed.title"),
+                    )
+                }
+                return@invokeLater
+            }
+            thumbnail?.let { draft.updateImageThumbnail(path, it) }
+        }
+    }
+}
+
+// Shared external-text pipeline: read off the EDT and inline into the draft.
+// A file that cannot be read fails loudly for both entries instead of
+// silently degrading to a mention.
+internal fun addExternalFileAttachment(
+    draft: PromptDraft,
+    project: Project,
+    path: String,
+    name: String,
+    mimeType: String,
+    isTargetActive: () -> Boolean,
+) {
+    ApplicationManager.getApplication().executeOnPooledThread {
+        val content = runCatching { readExternalResourceText(path) }
+            .onFailure { log.warn("Failed to read external attachment: $name, path=$path", it) }
+            .getOrNull()
+        ApplicationManager.getApplication().invokeLater {
+            if (!isTargetActive()) return@invokeLater
+            if (content == null) {
+                if (!project.isDisposed) {
+                    com.intellij.openapi.ui.Messages.showErrorDialog(
+                        project,
+                        MyMessageBundle.message("composer.attachment.file.failed", name),
+                        MyMessageBundle.message("composer.attachment.file.failed.title"),
+                    )
+                }
+                return@invokeLater
+            }
+            draft.addFileAttachment(path, name, mimeType, content)
+        }
     }
 }
 

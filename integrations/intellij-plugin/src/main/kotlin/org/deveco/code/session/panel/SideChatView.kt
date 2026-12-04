@@ -54,6 +54,9 @@ internal fun SideChatView(
     onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
     onOpenUrl: (String) -> Unit,
     onOpenPanelView: (PanelTabType, String?) -> Unit = { _, _ -> },
+    // Whether an OS file drag is over the panel host; the composer shows the
+    // same drop affordance as the main chat.
+    dragOverHighlight: Boolean = false,
 ) {
     val sessionId = tabState.sideChatSessionId
     if (sessionId == null) {
@@ -99,7 +102,7 @@ internal fun SideChatView(
         SideChatElsewhere { registry.chatEditor()?.switchTo(sessionId) }
         return
     }
-    SideChatSession(project, owner, controllers, sessionId, tabState, onTabState, onOpenUrl, onOpenPanelView)
+    SideChatSession(project, owner, controllers, sessionId, tabState, onTabState, onOpenUrl, onOpenPanelView, dragOverHighlight)
 }
 
 @Composable
@@ -130,6 +133,7 @@ private fun SideChatSession(
     onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
     onOpenUrl: (String) -> Unit,
     onOpenPanelView: (PanelTabType, String?) -> Unit = { _, _ -> },
+    dragOverHighlight: Boolean = false,
 ) {
     val controller = remember(sessionId) {
         controllers.acquire(sessionId, tabState.sideChatInheritedMessages).also {
@@ -175,6 +179,7 @@ private fun SideChatSession(
             },
             onDraftChanged = { draft -> onTabState { it.copy(draft = draft) } },
             rightPanelVisible = true,
+            dragOverHighlight = dragOverHighlight,
             welcomeHero = { modifier -> SideChatWelcomeHero(modifier) },
         )
     }
