@@ -54,6 +54,7 @@ import org.deveco.code.session.panel.PanelStateMachine
 import org.deveco.code.session.panel.PanelTabHosts
 import org.deveco.code.session.panel.PanelTabType
 import org.deveco.code.session.panel.SideChatControllers
+import org.deveco.code.session.panel.routePanelView
 import org.deveco.code.session.ui.SessionLinkOpener
 import org.deveco.code.session.ui.SessionScreen
 import org.deveco.code.session.ui.messages.LocalPreviewedFilePath
@@ -319,8 +320,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                             updatePanel { PanelStateMachine.openView(it, PanelTabType.CHANGES, ::newPanelId) }
                         },
                         onOpenSubagents = {
-                            controller.openSubagentList()
-                            updatePanel { PanelStateMachine.openView(it, PanelTabType.SUBAGENTS, ::newPanelId) }
+                            updatePanel { PanelStateMachine.openSubagentList(it, ::newPanelId) }
                         },
                         onTogglePanel = { updatePanel { PanelStateMachine.toggle(it, ::newPanelId) } },
                     )
@@ -349,7 +349,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                             turnChangesByPromptOrdinal = store.turnChangesByPromptOrdinal,
                             onOpenPanelView = { type, path ->
                                 updatePanel { state ->
-                                    val next = PanelStateMachine.openView(state, type, ::newPanelId)
+                                    val next = routePanelView(state, type, path, ::newPanelId)
                                     val tabId = next.activeTabId
                                     if (type == PanelTabType.CHANGES && path != null && tabId != null) {
                                         PanelStateMachine.updateTabState(next, tabId) { it.copy(selectedPath = path) }

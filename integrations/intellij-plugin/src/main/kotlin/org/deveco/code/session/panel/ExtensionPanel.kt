@@ -176,7 +176,6 @@ private fun PanelTabContent(
                         onState { PanelStateMachine.openViewInTab(it, tab.id, type, target) }
                     },
                     onOpenSubagent = {
-                        controller.openSubagentList()
                         onState { PanelStateMachine.openViewInTab(it, tab.id, PanelTabType.SUBAGENTS, null) }
                     },
                 )
@@ -214,7 +213,21 @@ private fun PanelTabContent(
         }
 
         PanelTabType.SIDE_CHAT -> if (visible) {
-            SideChatView(project, controller, sideChats, tabState, onTabState, onOpenUrl)
+            SideChatView(
+                project,
+                controller,
+                sideChats,
+                tabState,
+                onTabState,
+                onOpenUrl,
+                // Subagent entries inside a side chat open sibling panel tabs
+                // owned by this side chat; without the owner the tab would
+                // resolve against the main session's controller, and without
+                // the callback the SessionScreen default no-op swallows them.
+                onOpenPanelView = { type, target ->
+                    onState { routePanelView(it, type, target, newId, owner = tabState.sideChatSessionId) }
+                },
+            )
         }
 
         PanelTabType.PROJECT_FILES -> if (visible) {
@@ -251,12 +264,49 @@ private fun PanelTabContent(
         }
 
         PanelTabType.SUBAGENTS -> if (visible) {
+            // The tab's owner picks the controller: a side-chat-owned tab reads
+            // that side chat's session, never the main chat's.
+            val paneController = sideChats.controller(tabState.subagentOwnerSessionId) ?: controller
             // The panel host is its own Compose tree, so the session screen's
             // SessionMarkdownTheme never reaches it; the transcript reuses the
             // main-list message renderer, which reads LocalMarkdownBlockRenderer.
             SessionMarkdownTheme(project) {
-                SubagentPane(controller, onOpenFile)
+                SubagentPane(
+                    controller = paneController,
+                    childSessionId = tabState.subagentSessionId,
+                    onOpenFile = onOpenFile,
+                    onNavigate = { child ->
+                        onState {
+                            routePanelView(
+                                it,
+                                PanelTabType.SUBAGENTS,
+                                child,
+                                newId,
+                                owner = tabState.subagentOwnerSessionId,
+                            )
+                        }
+                    },
+                    onBack = { onState { PanelStateMachine.backSubagentView(it, tab.id) } },
+                    onTitle = onTitle,
+                )
             }
         }
     }
+}
+
+/**
+ * Click-source routing into the panel: SUBAGENTS tabs carry a child-session
+ * identity (null target = the list tab) plus the owner session they belong to,
+ * every other type follows R5's one-tab-per-type rule.
+ */
+internal fun routePanelView(
+    state: PanelState,
+    type: PanelTabType,
+    target: String?,
+    newId: () -> String,
+    owner: String? = null,
+): PanelState = when {
+    type != PanelTabType.SUBAGENTS -> PanelStateMachine.openView(state, type, newId)
+    target != null -> PanelStateMachine.openSubagentView(state, target, newId, owner)
+    else -> PanelStateMachine.openSubagentList(state, newId, owner)
 }

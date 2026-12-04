@@ -54,6 +54,9 @@ internal class SideChatControllers(private val project: Project) : Disposable {
         controllers[sessionId]?.markDetached { }
     }
 
+    /** Live controller of an open side chat, for panels owned by it. */
+    fun controller(sessionId: String?): SessionController? = sessionId?.let { controllers[it] }
+
     /**
      * Closing the tab: stop the turn and release the controller (§13.3).
      * [cancel] offloads `session/cancel` like the main chat's stop button does:

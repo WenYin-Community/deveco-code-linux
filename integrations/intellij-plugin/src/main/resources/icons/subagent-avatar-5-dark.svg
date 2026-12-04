@@ -1,0 +1,24 @@
+<svg viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="16.000000" height="16.000000" fill="none">
+	<defs>
+		<linearGradient id="paint_linear_24" x1="9.19088078" x2="5.34038734" y1="2.70109677" y2="9.21026421" gradientUnits="userSpaceOnUse">
+			<stop stop-color="rgb(237,149,95)" offset="0" stop-opacity="0.74000001" />
+			<stop stop-color="rgb(237,149,95)" offset="0.270000011" stop-opacity="0.629999995" />
+			<stop stop-color="rgb(237,149,95)" offset="0.49000001" stop-opacity="0.49000001" />
+			<stop stop-color="rgb(237,149,95)" offset="0.730000019" stop-opacity="0.330000013" />
+			<stop stop-color="rgb(237,149,95)" offset="1" stop-opacity="0.119999997" />
+		</linearGradient>
+		<linearGradient id="paint_linear_25" x1="5.8490839" x2="1.99859071" y1="1.19181943" y2="7.70098686" gradientUnits="userSpaceOnUse">
+			<stop stop-color="rgb(237,149,95)" offset="0" stop-opacity="0.74000001" />
+			<stop stop-color="rgb(237,149,95)" offset="0.270000011" stop-opacity="0.629999995" />
+			<stop stop-color="rgb(237,149,95)" offset="0.49000001" stop-opacity="0.49000001" />
+			<stop stop-color="rgb(237,149,95)" offset="0.730000019" stop-opacity="0.330000013" />
+			<stop stop-color="rgb(237,149,95)" offset="1" stop-opacity="0.119999997" />
+		</linearGradient>
+	</defs>
+	<rect id="1-5" width="16.000000" height="16.000000" x="0.000000" y="0.000000" fill="rgb(255,255,255)" fill-opacity="0" />
+	<path id="矢量 75" d="M12.3446 1.50928L7.73319 1.50928C5.27621 1.50928 3.3418 3.51703 3.3418 5.87317C3.3418 8.24764 5.28538 10.1729 7.67819 10.1729L8.00823 10.1729L8.00823 5.85483L12.3446 5.85483L12.3446 1.50928Z" fill="url(#paint_linear_24)" fill-rule="nonzero" />
+	<path id="矢量 76" d="M9.00282 0L4.3914 0C1.93442 0 0 2.00776 0 4.36389C0 6.73836 1.94358 8.66361 4.33639 8.66361L4.66643 8.66361L4.66643 4.34556L9.00282 4.34556L9.00282 0Z" fill="url(#paint_linear_25)" fill-rule="nonzero" transform="matrix(-1,0,0,-1,12.6582,14.4907)" />
+	<circle id="椭圆 12" cx="12.3466063" cy="3.67277884" r="2.17277837" fill="rgb(237,149,95)" />
+	<circle id="椭圆 13" cx="8.00489044" cy="8.00000763" r="2.18653059" fill="rgb(237,149,95)" />
+	<circle id="椭圆 14" cx="3.65520072" cy="12.327075" r="2.17277884" fill="rgb(237,149,95)" />
+</svg>

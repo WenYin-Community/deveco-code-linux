@@ -1,0 +1,24 @@
+<svg viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="16.000000" height="16.000000" fill="none">
+	<defs>
+		<linearGradient id="paint_linear_19" x1="1.00000048" x2="8.66479588" y1="3.7312994" y2="3.73130035" gradientUnits="userSpaceOnUse">
+			<stop stop-color="rgb(137,129,247)" offset="0" stop-opacity="1" />
+			<stop stop-color="rgb(137,129,247)" offset="1" stop-opacity="0" />
+		</linearGradient>
+		<linearGradient id="paint_linear_20" x1="14.9769526" x2="10.3259382" y1="8.48960114" y2="8.41919804" gradientUnits="userSpaceOnUse">
+			<stop stop-color="rgb(137,129,247)" offset="0" stop-opacity="1" />
+			<stop stop-color="rgb(137,129,247)" offset="1" stop-opacity="0" />
+		</linearGradient>
+		<linearGradient id="paint_linear_21" x1="9.86126709" x2="5.96315479" y1="8.68518829" y2="8.6544323" gradientUnits="userSpaceOnUse">
+			<stop stop-color="rgb(137,129,247)" offset="0" stop-opacity="1" />
+			<stop stop-color="rgb(137,129,247)" offset="1" stop-opacity="0" />
+		</linearGradient>
+	</defs>
+	<rect id="1-4" width="16.000000" height="16.000000" x="0.000000" y="0.000000" fill="rgb(255,255,255)" fill-opacity="0" />
+	<rect id="矩形 16" width="14.000001" height="4.148148" x="1.000000" y="1.657227" rx="2.074074" fill="url(#paint_linear_19)" fill-opacity="0.400000006" />
+	<path id="矢量 438" d="M6.204 11.231L11.1299 2.69901C11.7027 1.70699 12.9711 1.3671 13.9632 1.93984C14.9552 2.51258 15.2951 3.78106 14.7223 4.77308L9.7964 13.305C9.22366 14.297 7.95518 14.6369 6.96317 14.0642C5.97115 13.4915 5.63126 12.223 6.204 11.231Z" fill="url(#paint_linear_20)" fill-opacity="0.400000006" fill-rule="evenodd" />
+	<path id="矢量 439" d="M4.87062 2.699L9.79655 11.2309C10.3693 12.223 10.0294 13.4915 9.03738 14.0642C8.04537 14.6369 6.77689 14.297 6.20415 13.305L1.27822 4.77307C0.705477 3.78106 1.04537 2.51258 2.03738 1.93984C3.0294 1.3671 4.29788 1.70699 4.87062 2.699Z" fill="url(#paint_linear_21)" fill-opacity="0.400000006" fill-rule="evenodd" />
+	<path id="矢量 437" d="M12.9395 4.50922C13.1391 4.16354 12.8896 3.73145 12.4904 3.73145L3.50943 3.73145C3.11027 3.73145 2.8608 4.16354 3.06038 4.50922L7.55088 12.287C7.75046 12.6327 8.2494 12.6327 8.44898 12.287L12.9395 4.50922Z" fill-rule="evenodd" stroke="rgb(137,129,247)" stroke-opacity="0.600000024" stroke-width="2.074074" />
+	<circle id="椭圆 70" cx="3.32173443" cy="4.1454649" r="1.29634392" fill="rgb(137,129,247)" />
+	<circle id="椭圆 71" cx="12.6732969" cy="4.1454649" r="1.29634392" fill="rgb(137,129,247)" />
+	<circle id="椭圆 72" cx="7.9994688" cy="12.275836" r="1.29634392" fill="rgb(137,129,247)" />
+</svg>

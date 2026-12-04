@@ -103,32 +103,49 @@ internal class SubagentToolHandler(
     private fun mergeBackgroundCard(id: String, body: String?, state: String) {
         updateUi {
             val items = chatSession.conversation.items()
-            val matches = items.indices.filter {
-                val item = items[it] as? ToolItem
-                item?.kind() == ToolKind.THINK &&
-                    AcpToolInputParser.backgroundJobId(item.rawOutput()) == id
-            }
-            val index = matches.firstOrNull {
-                val item = items[it] as? ToolItem
-                item?.status() == ToolCallStatus.PENDING || item?.status() == ToolCallStatus.IN_PROGRESS
-            } ?: matches.lastOrNull() ?: return@updateUi
-            val terminal = if (state == "completed") ToolCallStatus.COMPLETED else ToolCallStatus.FAILED
-            (items[index] as? ToolItem)?.apply {
-                native = native.copy(
-                    status = terminal,
-                    content = body
-                        ?.takeIf { it.isNotBlank() }
-                        ?.let { listOf(ToolCallContent.Content(ContentBlock.Text(it))) }
-                        ?: native.content,
-                )
-                setEnvelope(backgroundMerged = true)
-            }
+            val index = mergeBackgroundCardInto(items, id, body, state) ?: return@updateUi
             log.info(
-                "mergeBackgroundCard: id=$id state=$state matches=${matches.size} " +
-                    "index=$index card=${items[index].id}",
+                "mergeBackgroundCard: id=$id state=$state index=$index card=${items[index].id}",
             )
             val mergedId = items[index].id
             onToolExpanded(mergedId, false)
         }
     }
+}
+
+/**
+ * Folds a background settle notice into its task card: terminal status, merged
+ * body and the settle stamp. The completedAt write matters beyond the card
+ * itself: the completion banner slots at this stamp, so without it a live
+ * settled subagent would surface at its creation position.
+ */
+internal fun mergeBackgroundCardInto(
+    items: List<ConversationItem>,
+    id: String,
+    body: String?,
+    state: String,
+    now: Long = System.currentTimeMillis(),
+): Int? {
+    val matches = items.indices.filter {
+        val item = items[it] as? ToolItem
+        item?.kind() == ToolKind.THINK && AcpToolInputParser.backgroundJobId(item.rawOutput()) == id
+    }
+    val index = matches.firstOrNull {
+        val item = items[it] as? ToolItem
+        item?.status() == ToolCallStatus.PENDING || item?.status() == ToolCallStatus.IN_PROGRESS
+    } ?: matches.lastOrNull() ?: return null
+    (items[index] as? ToolItem)?.apply {
+        native = native.copy(
+            status = if (state == "completed") ToolCallStatus.COMPLETED else ToolCallStatus.FAILED,
+            content = body
+                ?.takeIf { it.isNotBlank() }
+                ?.let { listOf(ToolCallContent.Content(ContentBlock.Text(it))) }
+                ?: native.content,
+        )
+        setEnvelope(
+            completedAt = completedAt.takeIf { it > 0 } ?: now,
+            backgroundMerged = true,
+        )
+    }
+    return index
 }

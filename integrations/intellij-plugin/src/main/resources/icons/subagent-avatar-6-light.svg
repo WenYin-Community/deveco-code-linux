@@ -1,0 +1,30 @@
+<svg viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="16.000000" height="16.000000" fill="none">
+	<defs>
+		<linearGradient id="paint_linear_26" x1="3.55600357" x2="5.64344883" y1="3.50695109" y2="5.49730968" gradientUnits="userSpaceOnUse">
+			<stop stop-color="rgb(100,187,92)" offset="0" stop-opacity="1" />
+			<stop stop-color="rgb(100,187,92)" offset="0.610774934" stop-opacity="0.600000024" />
+			<stop stop-color="rgb(100,187,92)" offset="1" stop-opacity="0.400000006" />
+		</linearGradient>
+		<linearGradient id="paint_linear_27" x1="2.05600357" x2="4.14344883" y1="1.99230266" y2="3.98266149" gradientUnits="userSpaceOnUse">
+			<stop stop-color="rgb(100,187,92)" offset="0" stop-opacity="1" />
+			<stop stop-color="rgb(100,187,92)" offset="0.610774934" stop-opacity="0.600000024" />
+			<stop stop-color="rgb(100,187,92)" offset="1" stop-opacity="0.400000006" />
+		</linearGradient>
+		<linearGradient id="paint_linear_28" x1="2.05600357" x2="4.14344883" y1="1.99230266" y2="3.98266149" gradientUnits="userSpaceOnUse">
+			<stop stop-color="rgb(100,187,92)" offset="0" stop-opacity="1" />
+			<stop stop-color="rgb(100,187,92)" offset="0.610774934" stop-opacity="0.600000024" />
+			<stop stop-color="rgb(100,187,92)" offset="1" stop-opacity="0.400000006" />
+		</linearGradient>
+		<linearGradient id="paint_linear_29" x1="2.05600357" x2="4.14344883" y1="1.99230266" y2="3.98266149" gradientUnits="userSpaceOnUse">
+			<stop stop-color="rgb(100,187,92)" offset="0" stop-opacity="1" />
+			<stop stop-color="rgb(100,187,92)" offset="0.610774934" stop-opacity="0.600000024" />
+			<stop stop-color="rgb(100,187,92)" offset="1" stop-opacity="0.400000006" />
+		</linearGradient>
+	</defs>
+	<rect id="1-6" width="16.000000" height="16.000000" x="0.000000" y="0.000000" fill="rgb(255,255,255)" fill-opacity="0" />
+	<path id="矢量 52" d="M1.63861 7.05091C1.12751 6.54893 2.09495 4.84222 3.4731 3.45494C4.86038 2.05854 6.79526 1.21887 7.19684 1.61133C7.7262 2.1133 6.81352 3.94779 5.40799 5.35332C4.02071 6.7406 2.23186 7.60764 1.63861 7.05091Z" fill="url(#paint_linear_26)" fill-rule="nonzero" />
+	<path id="矢量 53" d="M0.138613 5.53626C-0.372489 5.03429 0.594954 3.32757 1.9731 1.94029C3.36038 0.543891 5.29526 -0.295776 5.69684 0.0966772C6.2262 0.598652 5.31352 2.43314 3.90799 3.83867C2.52071 5.22595 0.731856 6.093 0.138613 5.53626Z" fill="url(#paint_linear_27)" fill-rule="nonzero" transform="matrix(0,1,-1,0,14.4863,1.5)" />
+	<path id="矢量 54" d="M0.138613 5.53626C-0.372489 5.03429 0.594954 3.32757 1.9731 1.94029C3.36038 0.543891 5.29526 -0.295776 5.69684 0.0966772C6.2262 0.598652 5.31352 2.43314 3.90799 3.83867C2.52071 5.22595 0.731856 6.093 0.138613 5.53626Z" fill="url(#paint_linear_28)" fill-rule="nonzero" transform="matrix(-1,0,0,-1,14.5,14.4854)" />
+	<path id="矢量 55" d="M0.138613 5.53626C-0.372489 5.03429 0.594954 3.32757 1.9731 1.94029C3.36038 0.543891 5.29526 -0.295776 5.69684 0.0966772C6.2262 0.598652 5.31352 2.43314 3.90799 3.83867C2.52071 5.22595 0.731856 6.093 0.138613 5.53626Z" fill="url(#paint_linear_29)" fill-rule="nonzero" transform="matrix(0,-1,1,0,1.51367,14.5)" />
+	<path id="矢量 56" d="M3.4082 3.46387C4.99627 5.01543 6.36529 5.54478 7.99899 5.54478C9.64182 5.54478 11.0291 4.96979 12.5898 3.46387C11.0747 5.04281 10.4724 6.4027 10.4724 7.99989C10.4724 9.63359 11.0656 10.9752 12.5898 12.5542C11.0291 11.0574 9.64182 10.4368 7.99899 10.4368C6.36529 10.4368 4.99627 11.0117 3.4082 12.5542C4.93238 10.9752 5.52562 9.58796 5.52562 7.99989C5.52562 6.4027 4.93238 5.04281 3.4082 3.46387Z" fill="rgb(100,187,92)" fill-opacity="0.600000024" fill-rule="nonzero" />
+</svg>

@@ -102,4 +102,90 @@ internal class PanelStateMachineTest {
         assertEquals(listOf(original[1], original[2], original[0]), moved.tabs.map { it.id })
         assertEquals(third.activeTabId, moved.activeTabId)
     }
+
+    @Test
+    fun `subagent detail flips the list tab in place and appends only beside details`() {
+        val list = PanelStateMachine.openSubagentList(PanelState(), newId)
+        val listTabId = list.activeTabId!!
+
+        val detail = PanelStateMachine.openSubagentView(list, "ses-a", newId)
+        assertEquals(1, detail.tabs.size)
+        assertEquals(listTabId, detail.activeTabId)
+        assertEquals("ses-a", detail.tabState(listTabId).subagentSessionId)
+
+        val second = PanelStateMachine.openSubagentView(detail, "ses-b", newId)
+        assertEquals(2, second.tabs.size)
+        assertEquals("ses-b", second.tabState(second.activeTabId!!).subagentSessionId)
+
+        val backToA = PanelStateMachine.openSubagentView(second, "ses-a", newId)
+        assertEquals(2, backToA.tabs.size)
+        assertEquals(listTabId, backToA.activeTabId)
+    }
+
+    @Test
+    fun `back then reopen reuses the reverted tab instead of appending`() {
+        val list = PanelStateMachine.openSubagentList(PanelState(), newId)
+        val tabId = list.activeTabId!!
+        val detail = PanelStateMachine.openSubagentView(list, "ses-a", newId)
+        val back = PanelStateMachine.backSubagentView(detail, tabId)
+        assertNull(back.tabState(tabId).subagentSessionId)
+
+        val reopen = PanelStateMachine.openSubagentView(back, "ses-a", newId)
+
+        assertEquals(1, reopen.tabs.size)
+        assertEquals(tabId, reopen.activeTabId)
+        assertEquals("ses-a", reopen.tabState(tabId).subagentSessionId)
+    }
+
+    @Test
+    fun `closing a subagent detail tab activates the remaining tab`() {
+        val list = PanelStateMachine.openSubagentList(PanelState(), newId)
+        val detail = PanelStateMachine.openSubagentView(list, "ses-a", newId)
+        val second = PanelStateMachine.openSubagentView(detail, "ses-b", newId)
+
+        val closed = PanelStateMachine.closeTab(second, second.activeTabId!!)
+
+        assertEquals(1, closed.tabs.size)
+        assertEquals("ses-a", closed.tabState(closed.activeTabId!!).subagentSessionId)
+    }
+
+    @Test
+    fun `back reverts the detail tab to the list in place`() {
+        val detail = PanelStateMachine.openSubagentView(PanelState(), "ses-child", newId)
+        val tabId = detail.activeTabId!!
+        val renamed = PanelStateMachine.renameTab(detail, tabId, "Subagent1 每秒打日志10s")
+
+        val back = PanelStateMachine.backSubagentView(renamed, tabId)
+
+        assertEquals(1, back.tabs.size)
+        assertEquals(tabId, back.activeTabId)
+        assertNull(back.tabState(tabId).subagentSessionId)
+        assertEquals(PanelTitles.of(PanelTabType.SUBAGENTS), back.tabs.single().title)
+
+        val noop = PanelStateMachine.backSubagentView(back, tabId)
+        assertEquals(back, noop)
+    }
+
+    @Test
+    fun `subagent tabs are scoped to their owner session`() {
+        val main = PanelStateMachine.openSubagentView(PanelState(), "ses-child", newId)
+        val mainTabId = main.activeTabId!!
+
+        val side = PanelStateMachine.openSubagentView(main, "ses-child", newId, owner = "ses-side")
+        assertEquals(2, side.tabs.size)
+        val sideTabId = side.activeTabId!!
+        assertEquals("ses-side", side.tabState(sideTabId).subagentOwnerSessionId)
+
+        // The side chat's list is its own tab; the main chat's tabs stay put.
+        val sideList = PanelStateMachine.openSubagentList(side, newId, owner = "ses-side")
+        assertEquals(3, sideList.tabs.size)
+        assertEquals("ses-side", sideList.tabState(sideList.activeTabId!!).subagentOwnerSessionId)
+
+        // Reopening the child inside its owner reuses that owner's tab, and a
+        // main-chat open never flips a side-chat list tab in place.
+        val again = PanelStateMachine.openSubagentView(sideList, "ses-child", newId, owner = "ses-side")
+        assertEquals(3, again.tabs.size)
+        assertEquals(sideTabId, again.activeTabId)
+        assertEquals(mainTabId, again.tabs.first().id)
+    }
 }

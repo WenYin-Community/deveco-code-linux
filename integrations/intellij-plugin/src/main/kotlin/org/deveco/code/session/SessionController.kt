@@ -2,7 +2,6 @@ package org.deveco.code.session
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.agentclientprotocol.model.*
@@ -53,8 +52,6 @@ import org.deveco.code.session.model.prompt.Prompt
 import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.model.command.SkillExpansionIndex
 import org.deveco.code.session.model.SubagentDetailsState
-import org.deveco.code.session.model.SubagentDetailsView
-import org.deveco.code.session.model.SubagentTab
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.session.model.PROVISIONAL_ERROR_ID_PREFIX
 import org.deveco.code.session.model.SessionViewState
@@ -103,7 +100,6 @@ import org.deveco.code.session.update.SessionUpdateQueue
 import org.deveco.code.session.update.SessionUpdateRouter
 import org.deveco.code.session.ui.messages.SubagentState
 import org.deveco.code.session.ui.messages.subagentStateOf
-import org.deveco.code.session.ui.messages.subagentStatusLine
 import org.deveco.code.session.ui.subagentModelMetaOf
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -1281,6 +1277,11 @@ internal class SessionController(
         }
         childSessionId?.let {
             childSessionByItemId[item.id] = it
+            // The child link appearing is when the subagent starts running; the
+            // row timer ages from this moment instead of the dispatch receipt.
+            if (item.status() == ToolCallStatus.IN_PROGRESS) {
+                subagentStartedAtById.putIfAbsent(item.id, System.currentTimeMillis())
+            }
             val model = subagentModelMetaOf(tool?.rawOutput())
                 ?: previousTool?.rawOutput()?.let(::subagentModelMetaOf)
             if (model != null) childModelByItemId[item.id] = model
@@ -1414,6 +1415,7 @@ internal class SessionController(
     }
 
     private val childSessionByItemId = ConcurrentHashMap<String, String>()
+    private val subagentStartedAtById = ConcurrentHashMap<String, Long>()
     private val childModelByItemId = mutableStateMapOf<String, Pair<String, String>>()
     private val missingSubagentModelLogged = mutableSetOf<String>()
 
@@ -1473,62 +1475,39 @@ internal class SessionController(
         return last.completedAt.takeIf { it > 0 } ?: last.createdAt
     }
 
+    /** Card state: creating until the child session links up, then running. */
+    fun subagentBaseState(item: ConversationItem): SubagentState =
+        subagentStateOf(item, subagentChildId(item) != null)
+
+    /** Wall-clock ms when the child session linked up; dispatch time as fallback. */
+    fun subagentStartedAt(item: ConversationItem): Long =
+        subagentStartedAtById[item.id] ?: item.createdAt
+
+    /** Stream-order index of a THINK card; picks its avatar without repeats. */
+    fun subagentOrdinal(item: ConversationItem): Int =
+        subagentListItems().indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+
     /** Card state, overridden by a cached transcript that ends on an error. */
     fun subagentDisplayState(item: ConversationItem): SubagentState {
-        val base = subagentStateOf(item)
+        val base = subagentBaseState(item)
         if (base != SubagentState.COMPLETED) return base
         val cached = subagentChildId(item)?.let { subagentDetailStates[it] } ?: return base
         return if (subagentTranscriptError(cached) != null) SubagentState.FAILED else base
     }
 
-    /** Status line consistent with [subagentDisplayState]. */
-    fun subagentDisplayStatusLine(item: ConversationItem): String {
-        if (subagentStateOf(item) != SubagentState.COMPLETED) return subagentStatusLine(item)
-        val cached = subagentChildId(item)?.let { subagentDetailStates[it] } ?: return subagentStatusLine(item)
-        return subagentTranscriptError(cached) ?: subagentStatusLine(item)
-    }
+    // ── Subagent details ───────────────────────────────────────────────────
 
-    // ── Subagent tabs & details ────────────────────────────────────────────
-
-    val subagentTabs = mutableStateListOf<SubagentTab>()
-    var activeSubagentTabId by mutableStateOf<String?>(null)
     val subagentDetailStates = mutableStateMapOf<String, SubagentDetailsState>()
-    private var subagentTabSeq = 0
     private var subagentDetailsPoller: Timer? = null
 
-    val activeSubagentTab: SubagentTab?
-        get() = subagentTabs.firstOrNull { it.id == activeSubagentTabId }
+    // The child whose transcript tab is mounted in the panel right now; only
+    // that one polls. Null while the list tab (or no subagent tab) shows.
+    private var visibleSubagentChild: String? = null
 
-    /** Chat row click: focus the child's tab, or take back a backed-out one. */
-    fun openSubagentDetails(item: ConversationItem) {
-        val child = subagentChildId(item) ?: return
-        val title = subagentCardTitle(item)
-        val existing = subagentTabs.firstOrNull {
-            it.view == SubagentDetailsView.DETAIL && it.childSessionId == child
-        }
-        if (existing != null) {
-            selectSubagentTab(existing.id)
-            return
-        }
-        val backedOut = subagentTabs.firstOrNull {
-            it.view == SubagentDetailsView.LIST && it.childSessionId == child
-        }
-        if (backedOut != null) {
-            selectSubagentTab(backedOut.id)
-            flipActiveTab(SubagentDetailsView.DETAIL, child, title)
-            loadSubagentTranscript(child, title, silent = subagentDetailStates.containsKey(child))
-            return
-        }
-        addSubagentTab(SubagentDetailsView.DETAIL, child, title)
-        loadSubagentTranscript(child, title)
-    }
-
-    /** A list card click: flip this tab in place to that child's transcript. */
-    fun openSubagentDetailsFromList(item: ConversationItem) {
-        val child = subagentChildId(item) ?: return
-        val title = subagentCardTitle(item)
-        flipActiveTab(SubagentDetailsView.DETAIL, child, title)
-        loadSubagentTranscript(child, title, silent = subagentDetailStates.containsKey(child))
+    /** Panel tab mount/unmount: keeps the running-transcript poller targeted. */
+    fun attachSubagentDetailsView(childSessionId: String?) {
+        visibleSubagentChild = childSessionId
+        if (childSessionId == null) stopSubagentDetailsPolling() else scheduleSubagentDetailsPolling()
     }
 
     /** Tab/card title for a THINK card: the task description, else its text. */
@@ -1537,71 +1516,22 @@ internal class SessionController(
             ?: item.text.takeIf { it.isNotBlank() }
             ?: MyMessageBundle.message("session.tool.call")
 
-    /** Back chevron: flip this tab in place to the list. */
-    fun showSubagentDetailsList() {
-        val tab = activeSubagentTab ?: return
-        flipActiveTab(SubagentDetailsView.LIST, tab.childSessionId, MyMessageBundle.message("subagents.title"))
-        scheduleSubagentDetailsPolling()
-    }
-
-    /** Running-banner click: focus an existing LIST tab, else create one. */
-    fun openSubagentList() {
-        val existing = subagentTabs.firstOrNull { it.view == SubagentDetailsView.LIST }
-        if (existing != null) selectSubagentTab(existing.id)
-        else addSubagentTab(SubagentDetailsView.LIST, "", MyMessageBundle.message("subagents.title"))
-    }
-
-    fun selectSubagentTab(tabId: String) {
-        if (activeSubagentTabId == tabId) return
-        activeSubagentTabId = tabId
-        refreshActiveTabTranscript()
-    }
-
-    fun closeSubagentTab(tabId: String) {
-        val index = subagentTabs.indexOfFirst { it.id == tabId }
-        if (index < 0) return
-        subagentTabs.removeAt(index)
-        if (activeSubagentTabId == tabId) activeSubagentTabId = subagentTabs.lastOrNull()?.id
-        refreshActiveTabTranscript()
-    }
-
-    private fun addSubagentTab(view: SubagentDetailsView, child: String, title: String) {
-        subagentTabSeq++
-        val tab = SubagentTab("stab-$subagentTabSeq", view, child, title)
-        subagentTabs += tab
-        activeSubagentTabId = tab.id
-    }
-
-    private fun flipActiveTab(view: SubagentDetailsView, child: String, title: String) {
-        val id = activeSubagentTabId ?: return
-        val index = subagentTabs.indexOfFirst { it.id == id }
-        if (index < 0) return
-        subagentTabs[index] = subagentTabs[index].copy(view = view, childSessionId = child, title = title)
-    }
-
-    /** Keeps a switched-to DETAIL tab fresh: load, silent-refresh, or stop polling. */
-    private fun refreshActiveTabTranscript() {
-        val tab = activeSubagentTab
-        if (tab == null || tab.view != SubagentDetailsView.DETAIL) {
-            scheduleSubagentDetailsPolling()
-            return
-        }
-        loadSubagentTranscript(
-            tab.childSessionId,
-            tab.title,
-            silent = subagentDetailStates.containsKey(tab.childSessionId),
-        )
-    }
+    /** A child's panel-tab title: its card title first, then any loaded state. */
+    fun subagentTitle(childSessionId: String): String =
+        subagentListItems().firstOrNull { subagentChildId(it) == childSessionId }
+            ?.let(::subagentCardTitle)
+            ?: subagentDetailStates[childSessionId]?.title?.takeIf { it.isNotBlank() }
+            ?: MyMessageBundle.message("subagents.title")
 
     fun isSubagentRunning(childSessionId: String): Boolean =
         subagentListItems().any {
-            subagentChildId(it) == childSessionId && subagentStateOf(it) == SubagentState.RUNNING
+            subagentChildId(it) == childSessionId && subagentDisplayState(it) == SubagentState.RUNNING
         }
 
     /** Stops every running subagent of this session. */
     fun stopAllSubagents() {
         subagentListItems()
-            .filter { subagentStateOf(it) == SubagentState.RUNNING }
+            .filter { subagentDisplayState(it) == SubagentState.RUNNING }
             .forEach { subagentChildId(it)?.let(::stopSubagent) }
     }
 
@@ -1641,7 +1571,7 @@ internal class SessionController(
     fun subagentListItems(): List<ConversationItem> =
         conversationThread.items().filter { it.toolCall()?.kind() == ToolKind.THINK }
 
-    private fun loadSubagentTranscript(childSessionId: String, title: String, silent: Boolean = false) {
+    internal fun loadSubagentTranscript(childSessionId: String, title: String, silent: Boolean = false) {
         val carried = subagentDetailStates[childSessionId]?.takeIf { silent }
         subagentDetailStates[childSessionId] = SubagentDetailsState(
             childSessionId = childSessionId,
@@ -1686,24 +1616,21 @@ internal class SessionController(
         }
     }
 
-    /** Polls the visible running transcript and stops after its final read. */
+    /** Polls the mounted running transcript and stops after its final read. */
     private fun scheduleSubagentDetailsPolling() {
-        val tab = activeSubagentTab
-        val running = tab != null &&
-            tab.view == SubagentDetailsView.DETAIL &&
-            isSubagentRunning(tab.childSessionId)
+        val child = visibleSubagentChild
+        val running = child != null && isSubagentRunning(child)
         if (!running) {
             stopSubagentDetailsPolling()
             return
         }
         if (subagentDetailsPoller?.isRunning == true) return
         subagentDetailsPoller = Timer(SUBAGENT_DETAILS_POLL_MS) {
-            val current = activeSubagentTab
-            if (current == null || current.view != SubagentDetailsView.DETAIL) return@Timer
-            val state = subagentDetailStates[current.childSessionId] ?: return@Timer
+            val current = visibleSubagentChild ?: return@Timer
+            val state = subagentDetailStates[current] ?: return@Timer
             if (state.loading) return@Timer
-            val stillRunning = isSubagentRunning(current.childSessionId)
-            loadSubagentTranscript(current.childSessionId, current.title, silent = true)
+            val stillRunning = isSubagentRunning(current)
+            loadSubagentTranscript(current, state.title, silent = true)
             if (!stillRunning) stopSubagentDetailsPolling()
         }.apply {
             isRepeats = true

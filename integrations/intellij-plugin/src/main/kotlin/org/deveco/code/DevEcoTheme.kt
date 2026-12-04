@@ -117,11 +117,11 @@ object DevEcoTheme {
     val firstMessageTop: Int get() = 16
     val messageHorizontalPadding: Int get() = 24
 
-    // In-turn nodes (AGENT text, THOUGHT, TOOL) share one 8px rhythm. A node group
-    // takes nodeGap + nodePadding on top and nodePadding at the bottom, so two
-    // adjacent nodes end up 8px apart without an explicit gap row. Children inside
-    // a group get nodePadding on both sides plus a nodeGap spacer, which lands on
-    // the same 8px between siblings.
+    // In-turn nodes (AGENT text, THOUGHT, TOOL) share one 12px rhythm at the top
+    // level: a node group takes turnNodeTop on top and nodePadding at the bottom,
+    // so two adjacent nodes end up 12px apart without an explicit gap row.
+    // Children inside a group keep the tighter nodeGap + nodePadding rhythm.
+    val turnNodeTop: Int get() = 10
     val nodePadding: Int get() = 2
     val nodeGap: Int get() = 4
 
@@ -140,10 +140,12 @@ object DevEcoTheme {
     val lineDiffAdded: Color get() = Color(0xFF4EC9B0)
     val lineDiffRemoved: Color get() = Color(0xFFF48771)
 
-    // Subagent (parallel tasks) block: failed state color matches the design
-    // icon (icons/subagent-fail.svg light/dark variants); running/completed
-    // states come from the icons themselves.
+    // Subagent danger red: its only remaining use is the stop-all action of
+    // the subagent list header; row states render muted text by design.
     val subagentFail: Color get() = JBColor(0xE84026, 0xD94838).toComposeColor()
+
+    // Neutral circle behind each avatar chip of the end-of-turn summary stack.
+    val subagentAvatarChipBg: Color get() = JBColor(0xE4E6EA, 0x393B3F).toComposeColor()
 
     // Tool-type-specific output styles
     val toolEditBg: Color get() = JBColor(0xF0F4EE, 0x1B2A1F).toComposeColor()

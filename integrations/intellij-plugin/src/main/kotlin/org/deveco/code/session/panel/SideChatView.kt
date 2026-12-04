@@ -53,6 +53,7 @@ internal fun SideChatView(
     tabState: PanelTabState,
     onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onOpenPanelView: (PanelTabType, String?) -> Unit = { _, _ -> },
 ) {
     val sessionId = tabState.sideChatSessionId
     if (sessionId == null) {
@@ -98,7 +99,7 @@ internal fun SideChatView(
         SideChatElsewhere { registry.chatEditor()?.switchTo(sessionId) }
         return
     }
-    SideChatSession(project, owner, controllers, sessionId, tabState, onTabState, onOpenUrl)
+    SideChatSession(project, owner, controllers, sessionId, tabState, onTabState, onOpenUrl, onOpenPanelView)
 }
 
 @Composable
@@ -128,6 +129,7 @@ private fun SideChatSession(
     tabState: PanelTabState,
     onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onOpenPanelView: (PanelTabType, String?) -> Unit = { _, _ -> },
 ) {
     val controller = remember(sessionId) {
         controllers.acquire(sessionId, tabState.sideChatInheritedMessages).also {
@@ -159,6 +161,7 @@ private fun SideChatSession(
             onOpenFile = { item: ToolFileLocation ->
                 if (item.path.isNotBlank()) owner.openFileAtLine(item.path, item.line ?: 0)
             },
+            onOpenPanelView = onOpenPanelView,
             onOpenUrl = onOpenUrl,
             onViewportChanged = { viewport ->
                 onTabState {

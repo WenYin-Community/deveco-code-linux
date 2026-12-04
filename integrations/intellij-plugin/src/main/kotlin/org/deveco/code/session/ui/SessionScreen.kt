@@ -99,9 +99,13 @@ import org.deveco.code.session.ui.composer.ImageViewerPopup
 import org.deveco.code.session.ui.composer.LocalImagePreview
 import org.deveco.code.session.ui.messages.ElicitationDialog
 import org.deveco.code.session.ui.messages.MessageTimeFormatter
+import org.deveco.code.session.ui.messages.SubagentCompletionCard
+import org.deveco.code.session.ui.messages.SubagentSummaryRow
 import org.deveco.code.session.ui.messages.SubagentsGroup
 import org.deveco.code.session.ui.messages.SubagentState
 import org.deveco.code.session.ui.messages.TurnFooter
+import org.deveco.code.session.ui.messages.allSubagentsSettled
+import org.deveco.code.session.ui.messages.completionBannerSlots
 import org.deveco.code.session.model.SessionViewState
 import org.deveco.code.session.model.SessionViewportState
 import org.jetbrains.jewel.bridge.toComposeColor
@@ -646,7 +650,6 @@ private fun SessionContent(
                         .count { controller.subagentDisplayState(it) == SubagentState.RUNNING }
                     if (runningSubagents > 0) {
                         SubagentRunningBanner(runningSubagents) {
-                            controller.openSubagentList()
                             onOpenPanelView(PanelTabType.SUBAGENTS, null)
                         }
                         Spacer(Modifier.height(8.dp))
@@ -890,6 +893,50 @@ private fun MessageList(
     // that item above its neighbors so the overlay isn't covered by the next message.
     val liftedOverlayIds = remember { mutableStateMapOf<String, Boolean>() }
 
+    // Completed subagents re-appear as clickable cards at the stream position
+    // where each child finished, i.e. slotted after the group that was current
+    // at its completion stamp.
+    val completionBanners = completionBannerSlots(
+        groups,
+        controller.subagentListItems().mapNotNull { item ->
+            val completedAt = item.completedAt.takeIf { it > 0 } ?: item.createdAt
+            if (controller.subagentDisplayState(item) == SubagentState.COMPLETED && completedAt > 0) {
+                item to completedAt
+            } else {
+                null
+            }
+        },
+    )
+
+    // End-of-turn coordination summary: the subagents dispatched since the last
+    // user message, shown above the turn footer once all of them have settled.
+    // Subagents outliving their turn carry into the next one so their summary
+    // still appears once every result is back.
+    val turnSummarySlots = run {
+        val slots = mutableMapOf<Int, List<ConversationItem>>()
+        var current = mutableListOf<ConversationItem>()
+        groups.forEachIndexed { index, group ->
+            if (group.parent is ConversationItem.User) {
+                if (allSubagentsSettled(current.map(controller::subagentDisplayState))) {
+                    current = mutableListOf()
+                }
+            } else if (group.parent.toolCall()?.kind() == ToolKind.THINK) {
+                current += group.parent
+                current += group.children.filter { it.toolCall()?.kind() == ToolKind.THINK }
+            }
+            val footerAgent = anchors.agentByAnchorId[group.parent.id]?.let { agentId ->
+                anchorItemsById[agentId]
+            }
+            val isAnchor = anchors.terminalStatusByAnchorId.containsKey(group.parent.id) ||
+                (footerAgent as? ConversationItem.Assistant.Text)?.isComplete == true
+            if (isAnchor && allSubagentsSettled(current.map(controller::subagentDisplayState))) {
+                slots[index] = current.toList()
+                current = mutableListOf()
+            }
+        }
+        slots
+    }
+
     val preserveScroll: ((() -> Unit) -> Unit) = { change ->
         val indexBefore = listState.firstVisibleItemIndex
         val offsetBefore = listState.firstVisibleItemScrollOffset
@@ -972,6 +1019,17 @@ private fun MessageList(
             }
 
             val showsChildren = isParentExpanded && separateChildren.isNotEmpty()
+            // A run of consecutive subagent calls arrives as one THINK group with
+            // THINK children; render it as the collapsible coordinated block.
+            val subagentMembers = if (group.parent.toolCall()?.kind() == ToolKind.THINK) {
+                listOf(group.parent) + group.children.filter { it.toolCall()?.kind() == ToolKind.THINK }
+            } else {
+                emptyList()
+            }
+            // The coordinated block sits on the standard in-turn node rhythm
+            // (10dp top + 2dp bottom = 12dp to neighbors), identical in both
+            // expansion states so toggling never moves the header or neighbors.
+            val groupKey = "subagents:${group.parent.id}"
             Box(
                 Modifier.fillMaxWidth().onSizeChanged { onContentLayoutChanged() }
                     .zIndex(if (liftedOverlayIds[group.parent.id] == true) 1f else 0f)
@@ -982,11 +1040,18 @@ private fun MessageList(
                             isFirstGroup -> DevEcoTheme.firstMessageTop.dp
                             !isNode -> DevEcoTheme.messageSpacingTop.dp
                             groupRendersNothing -> 0.dp
-                            else -> (DevEcoTheme.nodeGap + DevEcoTheme.nodePadding).dp
+                            else -> DevEcoTheme.turnNodeTop.dp
                         },
                         // The last child already carries the node inset, so an
                         // expanded group must not add a second one.
-                        bottom = if (isNode && !showsChildren && !groupRendersNothing) DevEcoTheme.nodePadding.dp else 0.dp,
+                        bottom = when {
+                            // A stacked completion card carries its own 14dp
+                            // tail; without this the group inset would add a
+                            // second band before the next message.
+                            completionBanners.containsKey(groupIndex) -> 0.dp
+                            isNode && !showsChildren && !groupRendersNothing -> DevEcoTheme.nodePadding.dp
+                            else -> 0.dp
+                        },
                     ),
             ) {
                 SelectionContainer {
@@ -1017,26 +1082,24 @@ private fun MessageList(
                             }
                         }
                         val hasChildren = separateChildren.isNotEmpty() || mergedChildren.isNotEmpty()
-                        // A run of consecutive subagent calls arrives as one THINK
-                        // group with THINK children; render it as the collapsible
-                        // parallel-tasks block instead of standalone tool cards.
-                        val subagentMembers = if (group.parent.toolCall()?.kind() == ToolKind.THINK) {
-                            listOf(group.parent) + group.children.filter { it.toolCall()?.kind() == ToolKind.THINK }
-                        } else {
-                            emptyList()
-                        }
 
-                        if (subagentMembers.size >= 2) {
+                        if (subagentMembers.isNotEmpty()) {
                             SubagentsGroup(
                                 members = subagentMembers,
                                 expandedTools = controller.expandedTools,
-                                preserveScroll = preserveScroll,
+                                onToggle = { newExpanded ->
+                                    // Same protocol as every other tool toggle: mute
+                                    // follow-tail and the tail auto-scroll across the
+                                    // height change, then re-pin the visible anchor, so
+                                    // the header never shifts on expand/collapse.
+                                    preserveScroll { controller.expandedTools[groupKey] = newExpanded }
+                                },
                                 onOpenDetails = {
-                                    controller.openSubagentDetails(it)
-                                    onOpenPanelView(PanelTabType.SUBAGENTS, null)
+                                    onOpenPanelView(PanelTabType.SUBAGENTS, controller.subagentChildId(it))
                                 },
                                 stateOf = controller::subagentDisplayState,
-                                statusLine = controller::subagentDisplayStatusLine,
+                                ordinalOf = controller::subagentOrdinal,
+                                startedAt = controller::subagentStartedAt,
                             )
                         } else if (parentRendersNothing) {
                             // Invisible parent: render its children as standalone rows so
@@ -1058,8 +1121,7 @@ private fun MessageList(
                                     preserveScroll,
                                     controller = controller,
                                     onOpenSubagentDetails = {
-                                        controller.openSubagentDetails(it)
-                                        onOpenPanelView(PanelTabType.SUBAGENTS, null)
+                                        onOpenPanelView(PanelTabType.SUBAGENTS, controller.subagentChildId(it))
                                     },
                                 )
                             }
@@ -1087,8 +1149,7 @@ private fun MessageList(
                                         textOverride = group.displayText,
                                         onOverlayLift = { lifted -> liftedOverlayIds[group.parent.id] = lifted },
                                         onOpenSubagentDetails = {
-                                            controller.openSubagentDetails(it)
-                                            onOpenPanelView(PanelTabType.SUBAGENTS, null)
+                                            onOpenPanelView(PanelTabType.SUBAGENTS, controller.subagentChildId(it))
                                         },
                                     )
                                 }
@@ -1152,9 +1213,38 @@ private fun MessageList(
                                 textOverride = group.displayText,
                                 onOverlayLift = { lifted -> liftedOverlayIds[group.parent.id] = lifted },
                                 onOpenSubagentDetails = {
-                                    controller.openSubagentDetails(it)
+                                    onOpenPanelView(PanelTabType.SUBAGENTS, controller.subagentChildId(it))
+                                },
+                            )
+                        }
+                        completionBanners[groupIndex]?.forEachIndexed { bannerIndex, bannerItem ->
+                            val banners = completionBanners[groupIndex].orEmpty()
+                            // First card keeps the 24dp breath after text (12dp
+                            // after a module); stacked cards sit 12dp apart and
+                            // the last one leaves 24dp to the next module.
+                            val top = when {
+                                bannerIndex > 0 -> 0
+                                group.parent is ConversationItem.Assistant.Text ||
+                                    group.parent is ConversationItem.User -> 24
+                                else -> 12
+                            }
+                            val bottom = if (bannerIndex == banners.lastIndex) 14 else 12
+                            SubagentCompletionCard(
+                                item = bannerItem,
+                                ordinal = controller.subagentOrdinal(bannerItem),
+                                onClick = {
+                                    onOpenPanelView(PanelTabType.SUBAGENTS, controller.subagentChildId(bannerItem))
+                                },
+                                modifier = Modifier.padding(top = top.dp, bottom = bottom.dp),
+                            )
+                        }
+                        turnSummarySlots[groupIndex]?.let { members ->
+                            SubagentSummaryRow(
+                                ordinals = members.map { controller.subagentOrdinal(it) },
+                                onClick = {
                                     onOpenPanelView(PanelTabType.SUBAGENTS, null)
                                 },
+                                modifier = Modifier.padding(top = 20.dp),
                             )
                         }
                         if (showTurnFooter) {
@@ -1163,7 +1253,18 @@ private fun MessageList(
                                 controller = controller,
                                 status = terminalStatus,
                                 muted = muted,
-                                modifier = Modifier.padding(top = DevEcoTheme.actionRowGap.dp),
+                                // Tight 4dp: the footer hugs the turn's last
+                                // content; right-aligned action rows (copy last
+                                // code block) otherwise leave a blank full-width
+                                // band above the footer actions. A coordination
+                                // summary above keeps its own 20dp breathing room.
+                                modifier = Modifier.padding(
+                                    top = if (turnSummarySlots.containsKey(groupIndex)) {
+                                        20.dp
+                                    } else {
+                                        4.dp
+                                    },
+                                ),
                                 turnChanges = changeSnapshot?.changes.orEmpty(),
                                 basePath = projectBasePath,
                                 onFork = promptItem?.let {

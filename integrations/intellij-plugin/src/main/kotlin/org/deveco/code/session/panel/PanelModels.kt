@@ -51,6 +51,12 @@ internal data class PanelTabState(
     // side-chat controller are owned by the tab, never by persisted state.
     val url: String? = null,
     val sideChatSessionId: String? = null,
+    // Subagent view: null identity is the list tab; a child session id makes
+    // this tab that child's transcript (one panel tab per child). The owner is
+    // the session whose subagents this tab shows: null for the main chat, a
+    // side-chat session id otherwise, so tabs never mix conversations.
+    val subagentSessionId: String? = null,
+    val subagentOwnerSessionId: String? = null,
     val sideChatInheritedMessages: Int? = null,
     val previewPath: String? = null,
     val previewSource: PanelTabType? = null,

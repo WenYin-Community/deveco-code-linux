@@ -54,6 +54,93 @@ internal object PanelStateMachine {
         return if (type == PanelTabType.BROWSER) recordBrowserTab(next, tab.id) else next
     }
 
+    /**
+     * Subagent views are identity-bearing tabs, an exception to R5 in the same
+     * spirit as side-chat sessions: the list is the SUBAGENTS tab without a
+     * child id, and every opened child transcript gets its own tab. The detail
+     * view reports the child title through [renameTab] once mounted.
+     * [owner] scopes the tab to the session whose subagents it shows (null =
+     * the main chat), so a side chat never lands on the main chat's tabs.
+     */
+    fun openSubagentList(state: PanelState, newId: () -> String, owner: String? = null): PanelState {
+        val openedState = reveal(state)
+        val existing = openedState.tabs.firstOrNull {
+            it.type == PanelTabType.SUBAGENTS &&
+                openedState.tabState(it.id).subagentSessionId == null &&
+                openedState.tabState(it.id).subagentOwnerSessionId == owner
+        }
+        if (existing != null) return openedState.copy(activeTabId = existing.id)
+        val tab = PanelTab(newId(), PanelTabType.SUBAGENTS, PanelTitles.of(PanelTabType.SUBAGENTS))
+        return openedState.copy(
+            tabs = openedState.tabs + tab,
+            activeTabId = tab.id,
+            tabStates = openedState.tabStates + (tab.id to PanelTabState(subagentOwnerSessionId = owner)),
+        )
+    }
+
+    /**
+     * Activates this child's transcript tab, else appends one (see [openSubagentList]).
+     * A list tab of the same owner under the cursor is the view's home slot:
+     * reopening a child the user just backed out of flips that very tab back in
+     * place, so one child never stacks a second tab and back-then-reopen
+     * round-trips.
+     */
+    fun openSubagentView(
+        state: PanelState,
+        childSessionId: String,
+        newId: () -> String,
+        owner: String? = null,
+    ): PanelState {
+        val openedState = reveal(state)
+        val existing = openedState.tabs.firstOrNull {
+            it.type == PanelTabType.SUBAGENTS &&
+                openedState.tabState(it.id).subagentSessionId == childSessionId &&
+                openedState.tabState(it.id).subagentOwnerSessionId == owner
+        }
+        if (existing != null) return openedState.copy(activeTabId = existing.id)
+        val activeId = openedState.activeTabId
+        val activeIsList = activeId != null &&
+            openedState.tabs.firstOrNull { it.id == activeId }?.type == PanelTabType.SUBAGENTS &&
+            openedState.tabState(activeId).subagentSessionId == null &&
+            openedState.tabState(activeId).subagentOwnerSessionId == owner
+        if (activeIsList) {
+            val index = openedState.tabs.indexOfFirst { it.id == activeId }
+            val tabs = openedState.tabs.toMutableList()
+            tabs[index] = tabs[index].copy(title = PanelTitles.of(PanelTabType.SUBAGENTS))
+            return openedState.copy(
+                tabs = tabs,
+                tabStates = openedState.tabStates +
+                    (activeId to openedState.tabState(activeId).copy(subagentSessionId = childSessionId)),
+            )
+        }
+        val tab = PanelTab(newId(), PanelTabType.SUBAGENTS, PanelTitles.of(PanelTabType.SUBAGENTS))
+        return openedState.copy(
+            tabs = openedState.tabs + tab,
+            activeTabId = tab.id,
+            tabStates = openedState.tabStates +
+                (tab.id to PanelTabState(subagentSessionId = childSessionId, subagentOwnerSessionId = owner)),
+        )
+    }
+
+    /**
+     * Back on a subagent detail tab reverts this very tab to the list in place:
+     * identity cleared, title reset, activation untouched. A pre-existing list
+     * tab may then coexist as a second "Subagent" tab; closing either one is
+     * the user's call, like any other duplicate tab.
+     */
+    fun backSubagentView(state: PanelState, tabId: String): PanelState {
+        val index = state.tabs.indexOfFirst { it.id == tabId }
+        if (index < 0) return state
+        if (state.tabs[index].type != PanelTabType.SUBAGENTS) return state
+        if (state.tabState(tabId).subagentSessionId == null) return state
+        val tabs = state.tabs.toMutableList()
+        tabs[index] = tabs[index].copy(title = PanelTitles.of(PanelTabType.SUBAGENTS))
+        return state.copy(
+            tabs = tabs,
+            tabStates = state.tabStates + (tabId to state.tabState(tabId).copy(subagentSessionId = null)),
+        )
+    }
+
     /** `+` button: a blank tab, always new (§7.5). */
     fun newBlankTab(state: PanelState, newId: () -> String): PanelState {
         val tab = PanelTab(newId(), PanelTabType.BLANK, PanelTitles.of(PanelTabType.BLANK))

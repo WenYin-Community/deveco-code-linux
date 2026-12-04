@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -54,7 +55,6 @@ import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.DevEcoHttpApi
 import org.deveco.code.session.SessionController
 import org.deveco.code.session.model.SubagentDetailsState
-import org.deveco.code.session.model.SubagentDetailsView
 import org.deveco.code.session.model.ToolFileLocation
 import org.deveco.code.session.model.toolKind
 import org.deveco.code.session.model.conversation.ConversationItem
@@ -65,12 +65,15 @@ import org.deveco.code.session.model.conversation.kind
 import org.deveco.code.session.model.conversation.groupMessages
 import org.deveco.code.session.model.conversation.status
 import org.deveco.code.session.model.conversation.toolItemFrom
-import org.deveco.code.session.ui.messages.SubagentIcon
+import org.deveco.code.session.ui.messages.SubagentAvatar
 import org.deveco.code.session.ui.messages.SubagentState
+import org.deveco.code.session.ui.messages.SubagentStateTexts
 import org.deveco.code.session.ui.messages.TurnFooter
+import org.deveco.code.session.ui.messages.formatSubagentElapsed
+import org.deveco.code.session.ui.messages.isSubagentFailure
+import org.deveco.code.session.ui.messages.rememberSecondTicker
+import org.deveco.code.session.ui.messages.stateMessageKey
 import org.deveco.code.session.ui.messages.subagentCardTitle
-import org.deveco.code.session.ui.messages.subagentStateOf
-import org.deveco.code.session.ui.messages.subagentStatusLine
 import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
@@ -99,40 +102,51 @@ private val actionButtonBorder: Color
     get() = JBColor(0xC9CCD3, 0x46484E).toComposeColor()
 
 /**
- * Subagent view hosted by an extension-panel tab: the list and each child's
- * transcript share the tab. Back flips the active controller tab between the
- * two in place.
+ * Subagent view hosted by an extension-panel tab: the tab's persisted identity
+ * picks the content — no child session id renders the list, an id renders that
+ * child's transcript. Navigation swaps panel tabs, so every child keeps its
+ * own place in the strip instead of sharing one pane.
  */
 @Composable
 internal fun SubagentPane(
     controller: SessionController,
+    childSessionId: String?,
     onOpenFile: (ToolFileLocation) -> Unit,
+    onNavigate: (String?) -> Unit,
+    onBack: () -> Unit = {},
+    onTitle: (String) -> Unit = {},
 ) {
     val editorBackground = com.intellij.openapi.editor.colors.EditorColorsManager.getInstance()
         .globalScheme.defaultBackground.toComposeColor()
-    // A restored panel tab starts with no controller tabs; show the list
-    // instead of empty content.
-    LaunchedEffect(controller.subagentTabs.size) {
-        if (controller.subagentTabs.isEmpty()) controller.openSubagentList()
+    LaunchedEffect(childSessionId) {
+        if (childSessionId == null) return@LaunchedEffect
+        val title = controller.subagentTitle(childSessionId)
+        onTitle(title)
+        controller.loadSubagentTranscript(
+            childSessionId,
+            title,
+            silent = controller.subagentDetailStates.containsKey(childSessionId),
+        )
+    }
+    DisposableEffect(childSessionId) {
+        controller.attachSubagentDetailsView(childSessionId)
+        onDispose { controller.attachSubagentDetailsView(null) }
     }
     Column(
         Modifier
             .fillMaxSize()
             .background(editorBackground),
     ) {
-        val tab = controller.activeSubagentTab
-        if (tab != null) {
-            if (tab.view == SubagentDetailsView.LIST) {
-                SubagentListHeader(controller)
-                Box(Modifier.fillMaxWidth().height(1.dp).background(panelSeparator))
-                SubagentListSections(controller)
-            } else {
-                val state = controller.subagentDetailStates[tab.childSessionId]
-                    ?: SubagentDetailsState(tab.childSessionId, tab.title, loading = true)
-                SubagentDetailsToolbar(state, controller)
-                Box(Modifier.fillMaxWidth().height(1.dp).background(panelSeparator))
-                SubagentDetailsTranscript(state, controller, onOpenFile)
-            }
+        if (childSessionId == null) {
+            SubagentListHeader(controller)
+            Box(Modifier.fillMaxWidth().height(1.dp).background(panelSeparator))
+            SubagentListSections(controller, onNavigate)
+        } else {
+            val state = controller.subagentDetailStates[childSessionId]
+                ?: SubagentDetailsState(childSessionId, controller.subagentTitle(childSessionId), loading = true)
+            SubagentDetailsToolbar(state, controller, onBack = onBack)
+            Box(Modifier.fillMaxWidth().height(1.dp).background(panelSeparator))
+            SubagentDetailsTranscript(state, controller, onOpenFile)
         }
     }
 }
@@ -170,11 +184,20 @@ private fun SubagentListHeader(controller: SessionController) {
 }
 
 @Composable
-private fun SubagentListSections(controller: SessionController) {
+private fun SubagentListSections(controller: SessionController, onNavigate: (String?) -> Unit) {
     val items = controller.subagentListItems()
-    val running = items.filter { controller.subagentDisplayState(it) == SubagentState.RUNNING }
-    val failed = items.filter { controller.subagentDisplayState(it) == SubagentState.FAILED }
+    // Creating cards sit with the running section: both are still in flight.
+    val running = items.filter {
+        controller.subagentDisplayState(it).let { state ->
+            state == SubagentState.RUNNING || state == SubagentState.CREATING
+        }
+    }
+    val failed = items.filter { isSubagentFailure(controller.subagentDisplayState(it)) }
     val completed = items.filter { controller.subagentDisplayState(it) == SubagentState.COMPLETED }
+    // Stop all only aborts RUNNING children; with creating cards alone the
+    // button would be a no-op, so hide it instead of offering dead chrome.
+    val anyRunning = running.any { controller.subagentDisplayState(it) == SubagentState.RUNNING }
+    val now = rememberSecondTicker(anyRunning)
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 16.dp),
@@ -183,9 +206,11 @@ private fun SubagentListSections(controller: SessionController) {
             sectionItems(
                 header = MyMessageBundle.message("subagents.scope") + " · " +
                     MyMessageBundle.message("subagents.stat.running", running.size),
-                trailing = { StopAllAction(controller) },
+                trailing = if (anyRunning) ({ StopAllAction(controller) }) else null,
                 cards = running,
                 controller = controller,
+                now = now,
+                onNavigate = onNavigate,
             )
         }
         if (completed.isNotEmpty()) {
@@ -195,6 +220,8 @@ private fun SubagentListSections(controller: SessionController) {
                 trailing = null,
                 cards = completed,
                 controller = controller,
+                now = now,
+                onNavigate = onNavigate,
             )
         }
         if (failed.isNotEmpty()) {
@@ -204,6 +231,8 @@ private fun SubagentListSections(controller: SessionController) {
                 trailing = null,
                 cards = failed,
                 controller = controller,
+                now = now,
+                onNavigate = onNavigate,
             )
         }
     }
@@ -214,6 +243,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.sectionItems(
     trailing: (@Composable () -> Unit)?,
     cards: List<ConversationItem>,
     controller: SessionController,
+    now: Long,
+    onNavigate: (String?) -> Unit,
 ) {
     item(key = "section-$header") {
         Row(
@@ -232,7 +263,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.sectionItems(
         Spacer(Modifier.height(GAP_SECTION_HEADER_CARDS))
     }
     items(cards, key = { it.id }) { item ->
-        SubagentCard(item, controller)
+        SubagentCard(item, controller, now, onNavigate)
         Spacer(Modifier.height(GAP_BETWEEN_CARDS))
     }
     item(key = "section-gap-$header") { Spacer(Modifier.height(GAP_BETWEEN_SECTIONS - GAP_BETWEEN_CARDS)) }
@@ -256,11 +287,16 @@ private fun StopAllAction(controller: SessionController) {
 }
 
 /**
- * One subagent card: icon+title, status line, then the model name with the
- * running-only stop action (failed cards intentionally carry no action).
+ * One subagent card: avatar+title, muted status row, then the model name with
+ * the running-only stop action (failed cards intentionally carry no action).
  */
 @Composable
-private fun SubagentCard(item: ConversationItem, controller: SessionController) {
+private fun SubagentCard(
+    item: ConversationItem,
+    controller: SessionController,
+    now: Long,
+    onNavigate: (String?) -> Unit,
+) {
     val state = controller.subagentDisplayState(item)
     Column(
         Modifier
@@ -269,14 +305,15 @@ private fun SubagentCard(item: ConversationItem, controller: SessionController) 
             // Same fill as the chat's user bubble so the card reads against the
             // pane background in every theme.
             .background(DevEcoTheme.userBubbleBg)
-            .clickable { controller.openSubagentDetailsFromList(item) }
+            // A creating card has no child session yet: nothing to navigate to.
+            .clickable { controller.subagentChildId(item)?.let(onNavigate) }
             .padding(horizontal = CARD_PADDING_H, vertical = CARD_PADDING_V),
     ) {
         Row(
             Modifier.fillMaxWidth().height(ROW_TITLE_HEIGHT),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SubagentIcon(state)
+            SubagentAvatar(controller.subagentOrdinal(item))
             Spacer(Modifier.width(8.dp))
             Text(
                 subagentCardTitle(item),
@@ -289,15 +326,16 @@ private fun SubagentCard(item: ConversationItem, controller: SessionController) 
             )
         }
         Spacer(Modifier.height(GAP_TITLE_STATUS))
-        Text(
-            controller.subagentDisplayStatusLine(item),
-            color = if (state == SubagentState.FAILED) DevEcoTheme.subagentFail else DevEcoTheme.muted,
-            fontSize = 12.sp,
-            lineHeight = ROW_STATUS_HEIGHT.value.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth().padding(start = TEXT_INDENT),
-        )
+        Row(Modifier.fillMaxWidth().padding(start = TEXT_INDENT)) {
+            SubagentStateTexts(
+                state,
+                elapsed = if (state == SubagentState.RUNNING) {
+                    formatSubagentElapsed(now - controller.subagentStartedAt(item))
+                } else {
+                    null
+                },
+            )
+        }
         val model = controller.subagentModelDisplay(item)
         LaunchedEffect(item.id, model) {
             if (model == null) controller.noteMissingSubagentModel(item.id)
@@ -325,7 +363,9 @@ private fun SubagentCard(item: ConversationItem, controller: SessionController) 
                         onClick = { controller.subagentChildId(item)?.let(controller::stopSubagent) },
                     )
 
+                    SubagentState.CREATING -> {}
                     SubagentState.FAILED -> {}
+                    SubagentState.CREATE_FAILED -> {}
                     SubagentState.COMPLETED -> {}
                 }
             }
@@ -388,16 +428,19 @@ internal fun subagentModelMetaOf(rawOutput: Any?): Pair<String, String>? {
 //  Detail state ------------------------------------------------------------
 
 @Composable
-private fun SubagentDetailsToolbar(state: SubagentDetailsState, controller: SessionController) {
+private fun SubagentDetailsToolbar(
+    state: SubagentDetailsState,
+    controller: SessionController,
+    onBack: () -> Unit,
+) {
     val running = controller.isSubagentRunning(state.childSessionId)
     val child = controller.subagentListItems().firstOrNull { controller.subagentChildId(it) == state.childSessionId }
-    val failed = !running && controller.subagentTranscriptError(state) != null
     Row(
         Modifier.fillMaxWidth().height(PANE_HEADER_HEIGHT).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
-            Modifier.clickable { controller.showSubagentDetailsList() }.padding(horizontal = 4.dp),
+            Modifier.clickable(onClick = onBack).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -410,11 +453,8 @@ private fun SubagentDetailsToolbar(state: SubagentDetailsState, controller: Sess
         Spacer(Modifier.width(12.dp))
         Box(Modifier.width(1.dp).height(16.dp).background(panelSeparator))
         Spacer(Modifier.width(12.dp))
-        if (failed) {
-            SubagentIcon(SubagentState.FAILED)
-            Spacer(Modifier.width(8.dp))
-        } else if (child != null) {
-            SubagentIcon(subagentStateOf(child))
+        if (child != null) {
+            SubagentAvatar(controller.subagentOrdinal(child))
             Spacer(Modifier.width(8.dp))
         }
         Text(
@@ -667,12 +707,10 @@ private fun SubagentDetailsFooter(
     // on a durable error even though the task tool reported completed (the child
     // errored on its own turn, e.g. provider rate limit).
     val transcriptError = controller.subagentTranscriptError(state)
-    val failedLine = when {
-        child != null && subagentStateOf(child) == SubagentState.FAILED ->
-            subagentStatusLine(child).takeIf { it.isNotBlank() } ?: transcriptError
-        transcriptError != null -> transcriptError
-        else -> null
-    }
+    val failedLine = transcriptError
+        ?: child?.let { controller.subagentDisplayState(it) }
+            ?.takeIf(::isSubagentFailure)
+            ?.let { MyMessageBundle.message(stateMessageKey(it)) }
     val footerSource = synthetic.lastOrNull {
         it is ConversationItem.Assistant.Text && it.text.isNotBlank()
     } as? ConversationItem.Assistant.Text
