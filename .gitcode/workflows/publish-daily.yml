@@ -2,6 +2,12 @@ name: Publish Daily
 
 on:
   workflow_dispatch:
+    inputs:
+      scope:
+        description: "npm scope (deveco, deveco-test)"
+        required: false
+        default: "deveco-test"
+        type: string
 
 permissions:
   repository: read
@@ -11,7 +17,7 @@ jobs:
     name: daily-build-and-publish
     runs-on: ubuntu-latest
     env:
-      DEVECO_SCOPE: deveco
+      DEVECO_SCOPE: ${{ inputs.scope || 'deveco-test' }}
       DEVECO_CHANNEL: daily
       GITCODE_OWNER: openharmony-sig
       GITCODE_REPO: deveco-code
@@ -71,3 +77,16 @@ jobs:
           done
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: 同步 npmmirror
+        run: |
+          npm install -g cnpm --registry=https://registry.npmjs.org
+          cnpm sync @${DEVECO_SCOPE}/deveco-code
+          for pkgjson in packages/opencode/dist/deveco-*/package.json; do
+            name=$(jq -r '.name' "$pkgjson")
+            cnpm sync "$name"
+          done
+          echo "## npmmirror 同步" >> "$ATOMGIT_STEP_SUMMARY"
+          echo "" >> "$ATOMGIT_STEP_SUMMARY"
+          echo "✅ 已触发淘宝镜像同步" >> "$ATOMGIT_STEP_SUMMARY"
+        continue-on-error: true
