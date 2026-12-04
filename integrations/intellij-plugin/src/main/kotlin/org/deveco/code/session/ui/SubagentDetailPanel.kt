@@ -22,7 +22,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -41,30 +40,36 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.agentclientprotocol.model.ToolCallStatus
 import com.intellij.ui.JBColor
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import org.deveco.code.DevEcoIcons
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
-import org.deveco.code.acp.DevEcoHttpApi
 import org.deveco.code.session.SessionController
-import org.deveco.code.session.model.SubagentDetailsState
+import org.deveco.code.session.model.SubagentStore
+import org.deveco.code.session.model.ChildTranscript
+import org.deveco.code.session.model.isSubagentRunning
+import org.deveco.code.session.model.subagentChildId
+import org.deveco.code.session.model.subagentDisplayState
+import org.deveco.code.session.model.subagentListItems
+import org.deveco.code.session.model.subagentOrdinal
+import org.deveco.code.session.model.subagentStartedAt
+import org.deveco.code.session.model.subagentTitle
+import org.deveco.code.session.model.terminalTranscriptError
+import org.deveco.code.session.model.transcriptEndedAt
 import org.deveco.code.session.model.ToolFileLocation
-import org.deveco.code.session.model.toolKind
 import org.deveco.code.session.model.conversation.ConversationItem
+import org.deveco.code.session.model.conversation.ConversationThread
 import org.deveco.code.session.model.conversation.MessageGroup
 import org.deveco.code.session.model.conversation.ToolItem as ConversationToolItem
 import org.deveco.code.session.model.conversation.TurnTerminalStatus
 import org.deveco.code.session.model.conversation.kind
 import org.deveco.code.session.model.conversation.groupMessages
 import org.deveco.code.session.model.conversation.status
-import org.deveco.code.session.model.conversation.toolItemFrom
 import org.deveco.code.session.ui.messages.SubagentAvatar
 import org.deveco.code.session.ui.messages.SubagentState
 import org.deveco.code.session.ui.messages.SubagentStateTexts
@@ -95,6 +100,7 @@ private val GAP_SECTION_HEADER_CARDS = 12.dp
 internal val PANEL_MIN_WIDTH = 240.dp
 private val GAP_BETWEEN_SECTIONS = 16.dp
 private val TEXT_INDENT = 24.dp
+private const val SUBAGENT_TRANSCRIPT_POLL_MS = 3_000L
 
 private val panelSeparator: Color
     get() = JBColor.namedColor("Group.separatorColor", 0xD0D7DE).toComposeColor()
@@ -106,31 +112,41 @@ private val actionButtonBorder: Color
  * picks the content — no child session id renders the list, an id renders that
  * child's transcript. Navigation swaps panel tabs, so every child keeps its
  * own place in the strip instead of sharing one pane.
+ *
+ * [controller] is the owning session's controller, kept only for turn-footer
+ * copy and the model catalog; subagent list/detail state derives from the
+ * owner's [ConversationThread] and [SubagentStore]'s child threads.
  */
 @Composable
 internal fun SubagentPane(
     controller: SessionController,
+    store: SubagentStore,
     childSessionId: String?,
     onOpenFile: (ToolFileLocation) -> Unit,
     onNavigate: (String?) -> Unit,
     onBack: () -> Unit = {},
     onTitle: (String) -> Unit = {},
 ) {
+    val owner = controller.conversationThread
     val editorBackground = com.intellij.openapi.editor.colors.EditorColorsManager.getInstance()
         .globalScheme.defaultBackground.toComposeColor()
     LaunchedEffect(childSessionId) {
         if (childSessionId == null) return@LaunchedEffect
-        val title = controller.subagentTitle(childSessionId)
+        val title = owner.subagentTitle(childSessionId)
         onTitle(title)
-        controller.loadSubagentTranscript(
-            childSessionId,
-            title,
-            silent = controller.subagentDetailStates.containsKey(childSessionId),
-        )
+        store.openTranscript(childSessionId, owner)
     }
-    DisposableEffect(childSessionId) {
-        controller.attachSubagentDetailsView(childSessionId)
-        onDispose { controller.attachSubagentDetailsView(null) }
+    // Visibility-scoped refresh: poll the mounted child while it runs, then
+    // read the settle tail once so the final rows land before polling stops.
+    LaunchedEffect(childSessionId) {
+        if (childSessionId == null) return@LaunchedEffect
+        var polled = false
+        while (owner.isSubagentRunning(childSessionId)) {
+            delay(SUBAGENT_TRANSCRIPT_POLL_MS)
+            store.loadTranscript(childSessionId, owner)
+            polled = true
+        }
+        if (polled) store.loadTranscript(childSessionId, owner)
     }
     Column(
         Modifier
@@ -138,15 +154,14 @@ internal fun SubagentPane(
             .background(editorBackground),
     ) {
         if (childSessionId == null) {
-            SubagentListHeader(controller)
+            SubagentListHeader(owner)
             Box(Modifier.fillMaxWidth().height(1.dp).background(panelSeparator))
-            SubagentListSections(controller, onNavigate)
+            SubagentListSections(owner, controller, store, onNavigate)
         } else {
-            val state = controller.subagentDetailStates[childSessionId]
-                ?: SubagentDetailsState(childSessionId, controller.subagentTitle(childSessionId), loading = true)
-            SubagentDetailsToolbar(state, controller, onBack = onBack)
+            val entry = store.transcript(childSessionId)
+            SubagentDetailsToolbar(childSessionId, owner, store, onBack)
             Box(Modifier.fillMaxWidth().height(1.dp).background(panelSeparator))
-            SubagentDetailsTranscript(state, controller, onOpenFile)
+            SubagentDetailsTranscript(childSessionId, entry, owner, controller, onOpenFile)
         }
     }
 }
@@ -154,7 +169,7 @@ internal fun SubagentPane(
 //  List state --------------------------------------------------------------
 
 @Composable
-private fun SubagentListHeader(controller: SessionController) {
+private fun SubagentListHeader(owner: ConversationThread) {
     Row(
         Modifier.fillMaxWidth().height(PANE_HEADER_HEIGHT).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -168,10 +183,10 @@ private fun SubagentListHeader(controller: SessionController) {
         )
         Spacer(Modifier.width(12.dp))
         Text(
-            text = if (controller.subagentListItems().size == 1) {
+            text = if (owner.subagentListItems().size == 1) {
                 MyMessageBundle.message("subagents.header.tasks.one")
             } else {
-                MyMessageBundle.message("subagents.header.tasks", controller.subagentListItems().size)
+                MyMessageBundle.message("subagents.header.tasks", owner.subagentListItems().size)
             },
             color = DevEcoTheme.muted,
             fontSize = 12.sp,
@@ -184,19 +199,24 @@ private fun SubagentListHeader(controller: SessionController) {
 }
 
 @Composable
-private fun SubagentListSections(controller: SessionController, onNavigate: (String?) -> Unit) {
-    val items = controller.subagentListItems()
+private fun SubagentListSections(
+    owner: ConversationThread,
+    controller: SessionController,
+    store: SubagentStore,
+    onNavigate: (String?) -> Unit,
+) {
+    val items = owner.subagentListItems()
     // Creating cards sit with the running section: both are still in flight.
     val running = items.filter {
-        controller.subagentDisplayState(it).let { state ->
+        owner.subagentDisplayState(it).let { state ->
             state == SubagentState.RUNNING || state == SubagentState.CREATING
         }
     }
-    val failed = items.filter { isSubagentFailure(controller.subagentDisplayState(it)) }
-    val completed = items.filter { controller.subagentDisplayState(it) == SubagentState.COMPLETED }
+    val failed = items.filter { isSubagentFailure(owner.subagentDisplayState(it)) }
+    val completed = items.filter { owner.subagentDisplayState(it) == SubagentState.COMPLETED }
     // Stop all only aborts RUNNING children; with creating cards alone the
     // button would be a no-op, so hide it instead of offering dead chrome.
-    val anyRunning = running.any { controller.subagentDisplayState(it) == SubagentState.RUNNING }
+    val anyRunning = running.any { owner.subagentDisplayState(it) == SubagentState.RUNNING }
     val now = rememberSecondTicker(anyRunning)
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -206,9 +226,11 @@ private fun SubagentListSections(controller: SessionController, onNavigate: (Str
             sectionItems(
                 header = MyMessageBundle.message("subagents.scope") + " · " +
                     MyMessageBundle.message("subagents.stat.running", running.size),
-                trailing = if (anyRunning) ({ StopAllAction(controller) }) else null,
+                trailing = if (anyRunning) ({ StopAllAction(store, owner) }) else null,
                 cards = running,
+                owner = owner,
                 controller = controller,
+                store = store,
                 now = now,
                 onNavigate = onNavigate,
             )
@@ -219,7 +241,9 @@ private fun SubagentListSections(controller: SessionController, onNavigate: (Str
                     MyMessageBundle.message("subagents.stat.completed", completed.size),
                 trailing = null,
                 cards = completed,
+                owner = owner,
                 controller = controller,
+                store = store,
                 now = now,
                 onNavigate = onNavigate,
             )
@@ -230,7 +254,9 @@ private fun SubagentListSections(controller: SessionController, onNavigate: (Str
                     MyMessageBundle.message("subagents.stat.failed", failed.size),
                 trailing = null,
                 cards = failed,
+                owner = owner,
                 controller = controller,
+                store = store,
                 now = now,
                 onNavigate = onNavigate,
             )
@@ -242,7 +268,9 @@ private fun androidx.compose.foundation.lazy.LazyListScope.sectionItems(
     header: String,
     trailing: (@Composable () -> Unit)?,
     cards: List<ConversationItem>,
+    owner: ConversationThread,
     controller: SessionController,
+    store: SubagentStore,
     now: Long,
     onNavigate: (String?) -> Unit,
 ) {
@@ -263,16 +291,16 @@ private fun androidx.compose.foundation.lazy.LazyListScope.sectionItems(
         Spacer(Modifier.height(GAP_SECTION_HEADER_CARDS))
     }
     items(cards, key = { it.id }) { item ->
-        SubagentCard(item, controller, now, onNavigate)
+        SubagentCard(item, owner, controller, store, now, onNavigate)
         Spacer(Modifier.height(GAP_BETWEEN_CARDS))
     }
     item(key = "section-gap-$header") { Spacer(Modifier.height(GAP_BETWEEN_SECTIONS - GAP_BETWEEN_CARDS)) }
 }
 
 @Composable
-private fun StopAllAction(controller: SessionController) {
+private fun StopAllAction(store: SubagentStore, owner: ConversationThread) {
     Row(
-        Modifier.clickable { controller.stopAllSubagents() },
+        Modifier.clickable { store.stopAll(owner) },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(key = DevEcoIcons.iconKey("subagent-stop"), contentDescription = null, modifier = Modifier.size(16.dp))
@@ -293,11 +321,13 @@ private fun StopAllAction(controller: SessionController) {
 @Composable
 private fun SubagentCard(
     item: ConversationItem,
+    owner: ConversationThread,
     controller: SessionController,
+    store: SubagentStore,
     now: Long,
     onNavigate: (String?) -> Unit,
 ) {
-    val state = controller.subagentDisplayState(item)
+    val state = owner.subagentDisplayState(item)
     Column(
         Modifier
             .fillMaxWidth()
@@ -306,14 +336,14 @@ private fun SubagentCard(
             // pane background in every theme.
             .background(DevEcoTheme.userBubbleBg)
             // A creating card has no child session yet: nothing to navigate to.
-            .clickable { controller.subagentChildId(item)?.let(onNavigate) }
+            .clickable { owner.subagentChildId(item)?.let(onNavigate) }
             .padding(horizontal = CARD_PADDING_H, vertical = CARD_PADDING_V),
     ) {
         Row(
             Modifier.fillMaxWidth().height(ROW_TITLE_HEIGHT),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SubagentAvatar(controller.subagentOrdinal(item))
+            SubagentAvatar(owner.subagentOrdinal(item))
             Spacer(Modifier.width(8.dp))
             Text(
                 subagentCardTitle(item),
@@ -330,7 +360,7 @@ private fun SubagentCard(
             SubagentStateTexts(
                 state,
                 elapsed = if (state == SubagentState.RUNNING) {
-                    formatSubagentElapsed(now - controller.subagentStartedAt(item))
+                    formatSubagentElapsed(now - owner.subagentStartedAt(item))
                 } else {
                     null
                 },
@@ -360,7 +390,7 @@ private fun SubagentCard(
                 when (state) {
                     SubagentState.RUNNING -> CardActionButton(
                         label = MyMessageBundle.message("subagents.stop"),
-                        onClick = { controller.subagentChildId(item)?.let(controller::stopSubagent) },
+                        onClick = { owner.subagentChildId(item)?.let(store::stop) },
                     )
 
                     SubagentState.CREATING -> {}
@@ -429,12 +459,13 @@ internal fun subagentModelMetaOf(rawOutput: Any?): Pair<String, String>? {
 
 @Composable
 private fun SubagentDetailsToolbar(
-    state: SubagentDetailsState,
-    controller: SessionController,
+    childSessionId: String,
+    owner: ConversationThread,
+    store: SubagentStore,
     onBack: () -> Unit,
 ) {
-    val running = controller.isSubagentRunning(state.childSessionId)
-    val child = controller.subagentListItems().firstOrNull { controller.subagentChildId(it) == state.childSessionId }
+    val running = owner.isSubagentRunning(childSessionId)
+    val child = owner.subagentListItems().firstOrNull { owner.subagentChildId(it) == childSessionId }
     Row(
         Modifier.fillMaxWidth().height(PANE_HEADER_HEIGHT).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -454,11 +485,11 @@ private fun SubagentDetailsToolbar(
         Box(Modifier.width(1.dp).height(16.dp).background(panelSeparator))
         Spacer(Modifier.width(12.dp))
         if (child != null) {
-            SubagentAvatar(controller.subagentOrdinal(child))
+            SubagentAvatar(owner.subagentOrdinal(child))
             Spacer(Modifier.width(8.dp))
         }
         Text(
-            text = state.title,
+            text = owner.subagentTitle(childSessionId),
             color = DevEcoTheme.foreground,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
@@ -476,7 +507,7 @@ private fun SubagentDetailsToolbar(
                     )
                 },
                 description = MyMessageBundle.message("session.subagent.details.stop"),
-                onClick = { controller.stopSubagent(state.childSessionId) },
+                onClick = { store.stop(childSessionId) },
             )
         }
     }
@@ -505,43 +536,47 @@ private fun ToolbarButton(
 
 @Composable
 private fun SubagentDetailsTranscript(
-    state: SubagentDetailsState,
+    childSessionId: String,
+    entry: ChildTranscript?,
+    owner: ConversationThread,
     controller: SessionController,
     onOpenFile: (ToolFileLocation) -> Unit,
 ) {
     val card = DevEcoTheme.userBubbleBg
     val muted = DevEcoTheme.muted
+    val items = entry?.thread?.items().orEmpty()
+    val loading = entry?.loading ?: true
     when {
-        state.error != null && state.entries.isEmpty() -> CenteredNotice(
+        entry?.error != null && items.isEmpty() -> CenteredNotice(
             MyMessageBundle.message("session.subagent.details.error"),
             DevEcoTheme.danger,
         )
 
-        state.entries.isEmpty() && !state.loading -> CenteredNotice(
+        items.isEmpty() && !loading -> CenteredNotice(
             MyMessageBundle.message("session.subagent.details.empty"),
             muted,
         )
 
         else -> {
-            val synthetic = remember(state.entries) { transcriptToChatItems(state.entries) }
-            val groups = remember(synthetic) { groupMessages(synthetic) }
-            val expandedTools = remember(state.childSessionId) { mutableStateMapOf<String, Boolean>() }
-            val expandedThoughts = remember(state.childSessionId) { mutableStateMapOf<String, Boolean>() }
-            val running = controller.isSubagentRunning(state.childSessionId)
+            val groups = groupMessages(items)
+            val truncatedCount = entry?.takeIf { it.truncated }?.messageCount
+            val expandedTools = remember(childSessionId) { mutableStateMapOf<String, Boolean>() }
+            val expandedThoughts = remember(childSessionId) { mutableStateMapOf<String, Boolean>() }
+            val running = owner.isSubagentRunning(childSessionId)
             val listState = rememberLazyListState()
             // Follow the tail while the child streams, unless the user scrolled up.
-            var followTail by remember(state.childSessionId) { mutableStateOf(true) }
+            var followTail by remember(childSessionId) { mutableStateOf(true) }
             LaunchedEffect(listState) {
                 snapshotFlow { listState.canScrollForward }.collectLatest { followTail = !it }
             }
-            LaunchedEffect(state.entries.size, running) {
+            LaunchedEffect(items.size, running) {
                 if (followTail && groups.isNotEmpty()) {
                     // The truncated/loading notices sit before the groups in the
                     // LazyColumn, so the last group's item index is shifted by
                     // one per notice; scrolling to the list index would stop one
                     // item short.
-                    val prefix = (if (state.truncated) 1 else 0) +
-                        (if (state.entries.isEmpty() && state.loading) 1 else 0)
+                    val prefix = (if (truncatedCount != null) 1 else 0) +
+                        (if (items.isEmpty() && loading) 1 else 0)
                     listState.scrollToItem(prefix + groups.lastIndex)
                 }
             }
@@ -550,17 +585,17 @@ private fun SubagentDetailsTranscript(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             ) {
-                if (state.truncated) {
+                if (truncatedCount != null) {
                     item(key = "truncated-notice") {
                         Text(
-                            MyMessageBundle.message("session.subagent.details.truncated", state.messageCount),
+                            MyMessageBundle.message("session.subagent.details.truncated", truncatedCount),
                             color = muted,
                             fontSize = 11.sp,
                             modifier = Modifier.padding(bottom = 8.dp),
                         )
                     }
                 }
-                if (state.entries.isEmpty() && state.loading) {
+                if (items.isEmpty() && loading) {
                     item(key = "loading-notice") {
                         CenteredNotice(MyMessageBundle.message("session.subagent.details.loading"), muted)
                     }
@@ -575,9 +610,9 @@ private fun SubagentDetailsTranscript(
                         onOpenFile = onOpenFile,
                     )
                 }
-                if (!running && synthetic.isNotEmpty()) {
+                if (!running && items.isNotEmpty()) {
                     item(key = "panel-turn-footer") {
-                        SubagentDetailsFooter(state, controller, synthetic, muted)
+                        SubagentDetailsFooter(childSessionId, entry, items, owner, controller, muted)
                     }
                 }
                 if (running) {
@@ -688,30 +723,31 @@ private fun TranscriptGroup(
  */
 @Composable
 private fun SubagentDetailsFooter(
-    state: SubagentDetailsState,
+    childSessionId: String,
+    entry: ChildTranscript?,
+    items: List<ConversationItem>,
+    owner: ConversationThread,
     controller: SessionController,
-    synthetic: List<ConversationItem>,
     muted: Color,
 ) {
-    val child = controller.subagentListItems()
-        .firstOrNull { controller.subagentChildId(it) == state.childSessionId }
+    val child = owner.subagentListItems()
+        .firstOrNull { owner.subagentChildId(it) == childSessionId }
     // End time: the transcript's own stamp is authoritative (survives replayed
     // cancelled cards whose tool part lost metadata); the parent card only fills
     // the gap when the page cap dropped the final message.
-    val endedAt = controller.subagentTranscriptEndedAt(state)
-        .takeIf { it > 0 }
+    val endedAt = entry?.thread?.transcriptEndedAt()?.takeIf { it > 0 }
         ?: child?.completedAt?.takeIf { it > 0 }
         ?: child?.createdAt
         ?: 0L
     // Failed when the card says so, or when the transcript's last message ended
     // on a durable error even though the task tool reported completed (the child
     // errored on its own turn, e.g. provider rate limit).
-    val transcriptError = controller.subagentTranscriptError(state)
+    val transcriptError = entry?.thread?.terminalTranscriptError()
     val failedLine = transcriptError
-        ?: child?.let { controller.subagentDisplayState(it) }
+        ?: child?.let { owner.subagentDisplayState(it) }
             ?.takeIf(::isSubagentFailure)
             ?.let { MyMessageBundle.message(stateMessageKey(it)) }
-    val footerSource = synthetic.lastOrNull {
+    val footerSource = items.lastOrNull {
         it is ConversationItem.Assistant.Text && it.text.isNotBlank()
     } as? ConversationItem.Assistant.Text
     val footerItem = footerSource?.let {
@@ -740,73 +776,3 @@ private fun CenteredNotice(text: String, accent: Color) {
         Text(text, color = accent, fontSize = 13.sp)
     }
 }
-
-/**
- * Maps transcript entries onto synthetic [ConversationItem]s so the pane can
- * reuse the main list's renderers (markdown, tool rows, merged tool groups,
- * thoughts).
- */
-internal fun transcriptToChatItems(entries: List<DevEcoHttpApi.TranscriptEntry>): List<ConversationItem> =
-    entries.mapNotNull { entry ->
-        // The dispatch prompt is model-facing instruction text, not subagent
-        // activity; the pane shows what the subagent did, not what it was told.
-        if (entry.kind == DevEcoHttpApi.TranscriptKind.TEXT && entry.role == "user") return@mapNotNull null
-        when (entry.kind) {
-            DevEcoHttpApi.TranscriptKind.TEXT -> ConversationItem.agent(
-                id = entry.id,
-                text = entry.text,
-                createdAt = entry.createdAt,
-                completedAt = entry.completedAt,
-            )
-
-            DevEcoHttpApi.TranscriptKind.REASONING ->
-                ConversationItem.thought(
-                    id = entry.id,
-                    text = entry.text,
-                    createdAt = entry.createdAt,
-                    completedAt = entry.completedAt,
-                )
-
-            DevEcoHttpApi.TranscriptKind.TOOL -> {
-                val tool = entry.tool ?: return@mapNotNull null
-                val kind = toolKind(tool.name)
-                val status = when (tool.status) {
-                    "completed" -> ToolCallStatus.COMPLETED
-                    "error" -> ToolCallStatus.FAILED
-                    else -> ToolCallStatus.IN_PROGRESS
-                }
-                toolItemFrom(
-                    com.agentclientprotocol.model.SessionUpdate.ToolCall(
-                        toolCallId = com.agentclientprotocol.model.ToolCallId(entry.id),
-                        title = tool.title?.takeIf { it.isNotBlank() } ?: tool.name,
-                        kind = kind,
-                        status = status,
-                        content = listOf(
-                            com.agentclientprotocol.model.ToolCallContent.Content(
-                                com.agentclientprotocol.model.ContentBlock.Text(tool.output.orEmpty()),
-                            ),
-                        ),
-                        locations = emptyList(),
-                        rawInput = parseJsonMapToJson(tool.input),
-                        rawOutput = null,
-                        _meta = JsonObject(mapOf("tool_name" to JsonPrimitive(tool.name))),
-                    ),
-                    createdAt = entry.createdAt,
-                    completedAt = entry.completedAt,
-                )
-            }
-
-            DevEcoHttpApi.TranscriptKind.ERROR -> ConversationItem.system(
-                id = entry.id,
-                title = MyMessageBundle.message("session.tool.call"),
-                text = entry.text,
-                createdAt = entry.createdAt,
-                completedAt = entry.completedAt,
-            )
-        }
-    }
-
-/** Pretty-printed tool input JSON back into the JsonElement the renderers parse. */
-private fun parseJsonMapToJson(json: String?): JsonElement? =
-    json?.takeIf { it.isNotBlank() }
-        ?.let { runCatching { Json.parseToJsonElement(it) }.getOrNull() }

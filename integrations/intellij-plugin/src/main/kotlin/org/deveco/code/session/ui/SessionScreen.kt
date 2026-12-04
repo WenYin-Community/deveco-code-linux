@@ -108,6 +108,11 @@ import org.deveco.code.session.ui.messages.allSubagentsSettled
 import org.deveco.code.session.ui.messages.completionBannerSlots
 import org.deveco.code.session.model.SessionViewState
 import org.deveco.code.session.model.SessionViewportState
+import org.deveco.code.session.model.subagentChildId
+import org.deveco.code.session.model.subagentDisplayState
+import org.deveco.code.session.model.subagentListItems
+import org.deveco.code.session.model.subagentOrdinal
+import org.deveco.code.session.model.subagentStartedAt
 import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
@@ -649,8 +654,9 @@ private fun SessionContent(
                     QueueNoticeBar(notice = controller.retryNotice)
                     // Same state source as the list and the aggregate block, so
                     // the banner count cannot drift from the pane.
-                    val runningSubagents = controller.subagentListItems()
-                        .count { controller.subagentDisplayState(it) == SubagentState.RUNNING }
+                    val ownerThread = controller.conversationThread
+                    val runningSubagents = ownerThread.subagentListItems()
+                        .count { ownerThread.subagentDisplayState(it) == SubagentState.RUNNING }
                     if (runningSubagents > 0) {
                         SubagentRunningBanner(runningSubagents) {
                             onOpenPanelView(PanelTabType.SUBAGENTS, null)
@@ -896,15 +902,16 @@ private fun MessageList(
     // User-message hover overlays hang below their item's bounds; a lifted id draws
     // that item above its neighbors so the overlay isn't covered by the next message.
     val liftedOverlayIds = remember { mutableStateMapOf<String, Boolean>() }
+    val ownerThread = controller.conversationThread
 
     // Completed subagents re-appear as clickable cards at the stream position
     // where each child finished, i.e. slotted after the group that was current
     // at its completion stamp.
     val completionBanners = completionBannerSlots(
         groups,
-        controller.subagentListItems().mapNotNull { item ->
+        ownerThread.subagentListItems().mapNotNull { item ->
             val completedAt = item.completedAt.takeIf { it > 0 } ?: item.createdAt
-            if (controller.subagentDisplayState(item) == SubagentState.COMPLETED && completedAt > 0) {
+            if (ownerThread.subagentDisplayState(item) == SubagentState.COMPLETED && completedAt > 0) {
                 item to completedAt
             } else {
                 null
@@ -921,7 +928,7 @@ private fun MessageList(
         var current = mutableListOf<ConversationItem>()
         groups.forEachIndexed { index, group ->
             if (group.parent is ConversationItem.User) {
-                if (allSubagentsSettled(current.map(controller::subagentDisplayState))) {
+                if (allSubagentsSettled(current.map(ownerThread::subagentDisplayState))) {
                     current = mutableListOf()
                 }
             } else if (group.parent.toolCall()?.kind() == ToolKind.THINK) {
@@ -933,7 +940,7 @@ private fun MessageList(
             }
             val isAnchor = anchors.terminalStatusByAnchorId.containsKey(group.parent.id) ||
                 (footerAgent as? ConversationItem.Assistant.Text)?.isComplete == true
-            if (isAnchor && allSubagentsSettled(current.map(controller::subagentDisplayState))) {
+            if (isAnchor && allSubagentsSettled(current.map(ownerThread::subagentDisplayState))) {
                 slots[index] = current.toList()
                 current = mutableListOf()
             }
@@ -1099,11 +1106,11 @@ private fun MessageList(
                                     preserveScroll { controller.expandedTools[groupKey] = newExpanded }
                                 },
                                 onOpenDetails = {
-                                    onOpenPanelView(PanelTabType.SUBAGENTS, controller.subagentChildId(it))
+                                    onOpenPanelView(PanelTabType.SUBAGENTS, ownerThread.subagentChildId(it))
                                 },
-                                stateOf = controller::subagentDisplayState,
-                                ordinalOf = controller::subagentOrdinal,
-                                startedAt = controller::subagentStartedAt,
+                                stateOf = ownerThread::subagentDisplayState,
+                                ordinalOf = ownerThread::subagentOrdinal,
+                                startedAt = ownerThread::subagentStartedAt,
                             )
                         } else if (parentRendersNothing) {
                             // Invisible parent: render its children as standalone rows so
@@ -1125,7 +1132,7 @@ private fun MessageList(
                                     preserveScroll,
                                     controller = controller,
                                     onOpenSubagentDetails = {
-                                        onOpenPanelView(PanelTabType.SUBAGENTS, controller.subagentChildId(it))
+                                        onOpenPanelView(PanelTabType.SUBAGENTS, ownerThread.subagentChildId(it))
                                     },
                                 )
                             }
@@ -1153,7 +1160,7 @@ private fun MessageList(
                                         textOverride = group.displayText,
                                         onOverlayLift = { lifted -> liftedOverlayIds[group.parent.id] = lifted },
                                         onOpenSubagentDetails = {
-                                            onOpenPanelView(PanelTabType.SUBAGENTS, controller.subagentChildId(it))
+                                            onOpenPanelView(PanelTabType.SUBAGENTS, ownerThread.subagentChildId(it))
                                         },
                                     )
                                 }
@@ -1217,7 +1224,7 @@ private fun MessageList(
                                 textOverride = group.displayText,
                                 onOverlayLift = { lifted -> liftedOverlayIds[group.parent.id] = lifted },
                                 onOpenSubagentDetails = {
-                                    onOpenPanelView(PanelTabType.SUBAGENTS, controller.subagentChildId(it))
+                                    onOpenPanelView(PanelTabType.SUBAGENTS, ownerThread.subagentChildId(it))
                                 },
                             )
                         }
@@ -1235,16 +1242,16 @@ private fun MessageList(
                             val bottom = if (bannerIndex == banners.lastIndex) 14 else 12
                             SubagentCompletionCard(
                                 item = bannerItem,
-                                ordinal = controller.subagentOrdinal(bannerItem),
+                                ordinal = ownerThread.subagentOrdinal(bannerItem),
                                 onClick = {
-                                    onOpenPanelView(PanelTabType.SUBAGENTS, controller.subagentChildId(bannerItem))
+                                    onOpenPanelView(PanelTabType.SUBAGENTS, ownerThread.subagentChildId(bannerItem))
                                 },
                                 modifier = Modifier.padding(top = top.dp, bottom = bottom.dp),
                             )
                         }
                         turnSummarySlots[groupIndex]?.let { members ->
                             SubagentSummaryRow(
-                                ordinals = members.map { controller.subagentOrdinal(it) },
+                                ordinals = members.map { ownerThread.subagentOrdinal(it) },
                                 onClick = {
                                     onOpenPanelView(PanelTabType.SUBAGENTS, null)
                                 },

@@ -22,7 +22,9 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import com.agentclientprotocol.model.SessionUpdate
 import com.agentclientprotocol.model.ToolCallStatus
+import com.agentclientprotocol.model.ToolKind
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.acp.AcpToolInputParser
 import org.deveco.code.acp.DevEcoHttpApi
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.session.model.PROVISIONAL_ERROR_ID_PREFIX
@@ -65,6 +67,19 @@ internal class ConversationThread(
     val permissionInteractions: SnapshotStateMap<String, PermissionInteraction> = mutableStateMapOf()
     val questionInteractions: SnapshotStateMap<String, QuestionInteraction> = mutableStateMapOf()
     val subagents: SnapshotStateMap<String, SubagentLink> = mutableStateMapOf()
+
+    // Parent-side subagent bookkeeping, observed from the ACP stream and the
+    // child-session reconcile. Keyed by THINK-card item id so replayed cards
+    // whose tool part lost metadata still resolve their child and model rows.
+    val subagentChildren: SnapshotStateMap<String, String> = mutableStateMapOf()
+    val subagentStartedAtById: SnapshotStateMap<String, Long> = mutableStateMapOf()
+    val subagentModels: SnapshotStateMap<String, Pair<String, String>> = mutableStateMapOf()
+
+    // Terminal failures of loaded child transcripts, keyed by child session.
+    // Durable across snapshot rebuilds: the error tail can load while the card
+    // still runs, and a rebuild may re-land the card as COMPLETED, so the
+    // display derivation re-applies from this record, not a one-shot fold.
+    val subagentOutcomes: SnapshotStateMap<String, Boolean> = mutableStateMapOf()
     val tokenUsage = TokenUsage(configuration)
 
     var sendTick by mutableIntStateOf(0)
@@ -795,32 +810,42 @@ internal class ConversationThread(
         ToolChange(previous = previous?.toolCall(), current = after)
     }
 
-    fun settleBackgroundTask(
-        childSessionId: String,
-        completed: Boolean,
-        finalText: String?,
-    ): ConversationItem.Assistant.ToolItem.Subagent? = inTransaction {
-        val itemId = subagents[childSessionId]?.anchorItemId
-            ?: items().firstOrNull {
-                val subagent = it.toolCall() as? ConversationItem.Assistant.ToolItem.Subagent
-                subagent?.backgroundJobId() == childSessionId
-            }?.id
-            ?: return@inTransaction null
-        val subagent = message(itemId)?.toolCall() as? ConversationItem.Assistant.ToolItem.Subagent
-            ?: return@inTransaction null
-        mutateMessage(itemId) { item ->
-            (item as ConversationItem.Assistant.ToolItem.Subagent).apply {
-                setBackgroundResult(
-                    status = if (completed) ToolCallStatus.COMPLETED else ToolCallStatus.FAILED,
-                    body = finalText?.takeIf { fragment -> fragment.isNotBlank() } ?: text,
-                )
-                setEnvelope(
-                    completedAt = System.currentTimeMillis(),
-                    backgroundMerged = true,
-                )
+    /**
+     * Child session id of a THINK card from its raw output, the task wrapper
+     * text, or the dispatch side table — the fallback that keeps replayed
+     * cancelled cards (whose tool part dropped metadata) resolvable.
+     */
+    internal fun childSessionIdOf(item: ConversationItem): String? {
+        val tool = item.toolCall() ?: return null
+        return AcpToolInputParser.childSessionId(tool.rawOutput())
+            ?: AcpToolInputParser.parseTaskWrapper(item.text)?.id
+            ?: subagentChildren[item.id]
+    }
+
+    /**
+     * Folds a loaded child transcript's outcome into its parent card: a
+     * transcript that ends on a durable error refines a completed card to
+     * failed, so the main list and the panels agree without reading the child
+     * transcript themselves. One-directional by design — terminal errors are
+     * durable, and a re-load without one must not resurrect a failed card.
+     */
+    fun refineSubagentOutcome(childSessionId: String, failed: Boolean) {
+        if (!failed) return
+        // Recorded before the fold: the error tail can land while the card
+        // still runs, and a later rebuild can re-land it as COMPLETED, so the
+        // durable record — not this one-shot mutation — carries the failure.
+        subagentOutcomes[childSessionId] = true
+        inTransaction {
+            val card = items().firstOrNull {
+                it.toolCall()?.kind() == ToolKind.THINK && childSessionIdOf(it) == childSessionId
+            } ?: return@inTransaction
+            if ((card.toolCall() ?: return@inTransaction).status() != ToolCallStatus.COMPLETED) return@inTransaction
+            mutateMessage(card.id) { item ->
+                (item as? ConversationItem.Assistant.ToolItem)?.apply {
+                    native = native.copy(status = ToolCallStatus.FAILED)
+                }
             }
         }
-        subagent
     }
 
     fun finishActivity(activityId: String, result: ActivityResult, completedAt: Long? = null) {
@@ -1144,6 +1169,14 @@ internal class ConversationThread(
                 permissionInteractions.clear()
                 questionInteractions.clear()
                 subagents.clear()
+                // The replay rebuild restructures items but keeps their ids:
+                // live subagent bookkeeping survives for the items it keeps, so
+                // a running card holds its child link, start time, and model
+                // row instead of degrading until an async reconcile re-finds
+                // only some of them.
+                subagentChildren.keys.retainAll(restoredIds)
+                subagentStartedAtById.keys.retainAll(restoredIds)
+                subagentModels.keys.retainAll(restoredIds)
             }
         }
     }
@@ -1186,6 +1219,10 @@ internal class ConversationThread(
             permissionInteractions.clear()
             questionInteractions.clear()
             subagents.clear()
+            subagentChildren.clear()
+            subagentStartedAtById.clear()
+            subagentModels.clear()
+            subagentOutcomes.clear()
             itemLocations.clear()
             itemOrigins.clear()
             activeActivityId = null

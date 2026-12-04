@@ -147,6 +147,41 @@ internal class ConversationThreadTest {
     }
 
     @Test
+    fun `subtask replay keeps live subagent bookkeeping for surviving items`() {
+        val thread = ConversationThread("session-1")
+        thread.upsertUser(ConversationInput.text("u1", "hello"))
+        thread.append(
+            ConversationItem.tool(
+                ConversationItem.Assistant.ToolItem.Subagent(
+                    native = SessionUpdate.ToolCall(
+                        toolCallId = ToolCallId("1"),
+                        title = "task",
+                        kind = ToolKind.THINK,
+                        status = ToolCallStatus.IN_PROGRESS,
+                    ),
+                    description = null,
+                ),
+            ),
+        )
+        thread.subagentChildren["tool-1"] = "ses-child"
+        thread.subagentStartedAtById["tool-1"] = 5_000
+        thread.subagentModels["tool-1"] = "provider" to "model"
+        thread.subagentChildren["tool-gone"] = "ses-gone"
+
+        thread.applyReplayMetadata(
+            listOf(
+                serverUser("u1", created = 10),
+                serverUser("u2", created = 20, subtask = true),
+            ),
+        )
+
+        assertEquals("ses-child", thread.subagentChildren["tool-1"])
+        assertEquals(5_000L, thread.subagentStartedAtById["tool-1"])
+        assertEquals("provider" to "model", thread.subagentModels["tool-1"])
+        assertNull(thread.subagentChildren["tool-gone"])
+    }
+
+    @Test
     fun `finish replay attributes aborted and parented errors to the right activity`() {
         val thread = ConversationThread("session-1")
         thread.append(user("u1", "hello"))

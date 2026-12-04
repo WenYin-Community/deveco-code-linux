@@ -21,6 +21,7 @@ import com.intellij.openapi.project.Project
 import org.deveco.code.session.SessionController
 import org.deveco.code.session.model.ToolFileLocation
 import org.deveco.code.session.ui.SessionMarkdownTheme
+import org.deveco.code.session.model.SubagentStore
 import org.deveco.code.session.ui.SubagentPane
 
 internal fun mountedTabTypes(activeTab: PanelTab?): Set<PanelTabType> = when (activeTab?.type) {
@@ -291,6 +292,7 @@ private fun PanelTabContent(
             SessionMarkdownTheme(project) {
                 SubagentPane(
                     controller = paneController,
+                    store = SubagentStore.getInstance(project),
                     childSessionId = tabState.subagentSessionId,
                     onOpenFile = onOpenFile,
                     onNavigate = { child ->
