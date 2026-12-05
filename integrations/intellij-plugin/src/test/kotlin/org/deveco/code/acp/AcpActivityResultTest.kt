@@ -1,7 +1,11 @@
 package org.deveco.code.acp
 
 import com.agentclientprotocol.model.StopReason
+import com.agentclientprotocol.protocol.JsonRpcException
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import org.deveco.code.session.model.conversation.ActivityError
 import org.deveco.code.session.model.conversation.ActivityResult
 import org.deveco.code.session.model.conversation.IncompleteReason
@@ -55,5 +59,44 @@ internal class AcpActivityResultTest {
             ActivityResult.Failed(ActivityError(message = "backend failed")),
             promptActivityResult(error = IllegalStateException("backend failed"), stopReason = null),
         )
+    }
+
+    @Test
+    fun `structured prompt error keeps the gateway type`() {
+        val error = JsonRpcException(
+            code = 500,
+            message = "request failed",
+            data = buildJsonObject {
+                putJsonObject("error") {
+                    put("type", "CreditInsufficient")
+                    put("code", "403")
+                    put("message", "您的AI积分不足，请领取权益后重试")
+                }
+            },
+        )
+
+        val result = promptActivityResult(error = error, stopReason = null) as ActivityResult.Failed
+
+        assertEquals("CreditInsufficient", result.error.type)
+        assertEquals("您的AI积分不足，请领取权益后重试", result.error.message)
+    }
+
+    @Test
+    fun `prompt error parses a serialized response body`() {
+        val error = JsonRpcException(
+            code = 500,
+            message = "request failed",
+            data = buildJsonObject {
+                put(
+                    "responseBody",
+                    """{"type":"error","error":{"code":"403","type":"CreditInsufficient","message":"您的AI积分不足，请领取权益后重试"}}""",
+                )
+            },
+        )
+
+        val result = promptActivityResult(error = error, stopReason = null) as ActivityResult.Failed
+
+        assertEquals("CreditInsufficient", result.error.type)
+        assertEquals("您的AI积分不足，请领取权益后重试", result.error.message)
     }
 }

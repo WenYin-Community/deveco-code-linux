@@ -55,6 +55,27 @@ internal class SessionMessageOutcomeTest {
     }
 
     @Test
+    fun `structured credit errors preserve their type`() {
+        assertEquals(
+            ActivityResult.Failed(
+                ActivityError(
+                    name = "APIError",
+                    message = "您的AI积分不足，请领取权益后重试",
+                    type = "CreditInsufficient",
+                ),
+            ),
+            canonicalActivityResult(
+                assistant(
+                    id = "agent",
+                    errorName = "APIError",
+                    errorMessage = "您的AI积分不足，请领取权益后重试",
+                    errorType = "CreditInsufficient",
+                ),
+            ),
+        )
+    }
+
+    @Test
     fun `stop with completed time maps to completed`() {
         assertEquals(
             ActivityResult.Completed,
@@ -131,6 +152,7 @@ internal class SessionMessageOutcomeTest {
         completedAt: Long? = 20,
         errorName: String? = null,
         errorMessage: String? = null,
+        errorType: String? = null,
         parentID: String = "user",
     ) = DevEcoHttpApi.SessionMessageTime(
         id = id,
@@ -140,6 +162,7 @@ internal class SessionMessageOutcomeTest {
         finish = finish,
         errorName = errorName,
         errorMessage = errorMessage,
+        errorType = errorType,
         parentID = parentID,
     )
 

@@ -1082,7 +1082,6 @@ describe("ACP service sessions", () => {
     const result = await Effect.runPromise(
       service.prompt({
         sessionId: session.sessionId,
-        messageId: "00000000-0000-4000-8000-000000000001",
         prompt: [{ type: "text", text: "hello" }],
       }),
     )
@@ -1107,7 +1106,7 @@ describe("ACP service sessions", () => {
         cachedWriteTokens: 13,
         totalTokens: 171,
       },
-      userMessageId: "00000000-0000-4000-8000-000000000001",
+      userMessageId: "msg_user_persisted",
       _meta: {},
     })
     expect(usageUpdates).toEqual([session.sessionId])
@@ -1337,9 +1336,12 @@ describe("ACP service sessions", () => {
   })
 })
 
-function assistantInfo(tokens: UsageService.AssistantTokenCost["tokens"]): UsageService.AssistantMessage {
+function assistantInfo(
+  tokens: UsageService.AssistantTokenCost["tokens"],
+): UsageService.AssistantMessage & { parentID: string } {
   return {
     role: "assistant",
+    parentID: "msg_user_persisted",
     providerID: "test",
     modelID: "test-model",
     cost: 0,

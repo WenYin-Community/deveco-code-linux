@@ -24,6 +24,7 @@ import org.deveco.code.session.model.prompt.Prompt
 import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.ui.messages.tool.ToolItemTestFactory
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -125,6 +126,28 @@ internal class SessionSnapshotTest {
         assertEquals(1, creditCards.size)
         assertEquals("${SNAPSHOT_SYSTEM_ID_PREFIX}a1", creditCards.single().id)
         assertEquals(MyMessageBundle.message("session.error.creditExhausted"), creditCards.single().text)
+    }
+
+    @Test
+    fun `legacy localized credit notice keeps the card without treating it as cloud text`() {
+        val localized = MyMessageBundle.message("session.error.creditExhausted")
+        val rendered = renderSessionSnapshot(
+            listOf(
+                user("u1", 10),
+                assistant(
+                    id = "a1",
+                    parentID = "u1",
+                    created = 20,
+                    completed = 30,
+                    errorName = "APIError",
+                    errorMessage = localized,
+                ),
+            ),
+        )
+
+        val card = rendered.single(::isCreditExhaustedItem) as ConversationItem.System
+        assertFalse(card.creditExhausted)
+        assertEquals(localized, card.text)
     }
 
     @Test
@@ -239,6 +262,145 @@ internal class SessionSnapshotTest {
 
         val card = rendered.single(::isCreditExhaustedItem)
         assertEquals("积分不足，请领取后重试", card.text)
+    }
+
+    @Test
+    fun `durable credit card removes a live generic failure placeholder from the same turn`() {
+        val localUser = ConversationItem.user("USER-live", "prompt", createdAt = 10)
+        val liveError = ConversationItem.agent(
+            id = "AGENT-live",
+            text = "",
+            state = AssistantContentState.Failed("积分不足，请领取后重试"),
+            createdAt = 30,
+            completedAt = 30,
+        )
+        val snapshot = listOf(
+            user("u1", 10),
+            assistant(
+                id = "a1",
+                parentID = "u1",
+                created = 20,
+                completed = 30,
+                errorName = "APIError",
+                errorMessage = "积分不足，请领取后重试",
+                errorType = "CreditInsufficient",
+            ),
+        )
+
+        val plan = planSessionSnapshot(
+            snapshot = snapshot,
+            previousItems = listOf(localUser, liveError),
+            previousOrigins = mapOf(localUser.id to "u1"),
+        )
+
+        assertEquals(1, plan.merged.count(::isCreditExhaustedItem))
+        assertTrue(plan.merged.none { it is ConversationItem.Assistant.Text && it.errorText != null })
+    }
+
+    @Test
+    fun `durable credit card removes a live placeholder without origin mapping`() {
+        val localUser = ConversationItem.user("USER-live", "prompt", createdAt = 10)
+        val liveError = ConversationItem.agent(
+            id = "AGENT-live",
+            text = "",
+            state = AssistantContentState.Failed("积分不足，请领取后重试"),
+            createdAt = 30,
+            completedAt = 30,
+        )
+        val snapshot = listOf(
+            user("u1", 10),
+            assistant(
+                id = "a1",
+                parentID = "u1",
+                created = 20,
+                completed = 30,
+                errorName = "APIError",
+                errorMessage = "积分不足，请领取后重试",
+                errorType = "CreditInsufficient",
+            ),
+        )
+
+        val plan = planSessionSnapshot(
+            snapshot = snapshot,
+            previousItems = listOf(localUser, liveError),
+        )
+
+        assertEquals(1, plan.merged.count(::isCreditExhaustedItem))
+        assertTrue(plan.merged.none { it is ConversationItem.Assistant.Text && it.errorText != null })
+    }
+
+    @Test
+    fun `assistant credit footer replaces a live credit card from the same turn`() {
+        val localUser = ConversationItem.user("USER-live", "prompt", createdAt = 10)
+        val liveCard = ConversationItem.system(
+            id = "PROVISIONAL-ERROR-live",
+            title = "System",
+            text = "积分不足，请领取后重试",
+            creditExhausted = true,
+            createdAt = 30,
+        )
+        val snapshot = listOf(
+            user("u1", 10),
+            assistant(
+                id = "a1",
+                parentID = "u1",
+                created = 20,
+                completed = 30,
+                errorName = "APIError",
+                errorMessage = "积分不足，请领取后重试",
+                errorType = "CreditInsufficient",
+                parts = listOf(text("p1", "a1", "partial answer")),
+            ),
+        )
+
+        val plan = planSessionSnapshot(
+            snapshot = snapshot,
+            previousItems = listOf(localUser, liveCard),
+            previousOrigins = mapOf(localUser.id to "u1"),
+        )
+
+        assertEquals(0, plan.merged.count(::isCreditExhaustedItem))
+        val agent = plan.merged.filterIsInstance<ConversationItem.Assistant.Text>().single()
+        assertTrue(agent.creditExhausted)
+        assertEquals("partial answer", agent.text)
+    }
+
+    @Test
+    fun `credit card does not remove a generic failure from another turn`() {
+        val firstUser = ConversationItem.user("USER-a", "first", createdAt = 10)
+        val firstError = ConversationItem.agent(
+            id = "AGENT-a",
+            text = "",
+            state = AssistantContentState.Failed("network failed"),
+            createdAt = 20,
+            completedAt = 20,
+        )
+        val secondUser = ConversationItem.user("USER-b", "second", createdAt = 30)
+        val snapshot = listOf(
+            user("u1", 10),
+            user("u2", 30),
+            assistant(
+                id = "a2",
+                parentID = "u2",
+                created = 40,
+                completed = 50,
+                errorName = "APIError",
+                errorMessage = "积分不足，请领取后重试",
+                errorType = "CreditInsufficient",
+            ),
+        )
+
+        val plan = planSessionSnapshot(
+            snapshot = snapshot,
+            previousItems = listOf(firstUser, firstError, secondUser),
+            previousOrigins = mapOf(firstUser.id to "u1", secondUser.id to "u2"),
+        )
+
+        assertEquals(
+            1,
+            plan.merged.count { it is ConversationItem.Assistant.Text && it.errorText == "network failed" },
+        )
+        assertEquals(1, plan.merged.count(::isCreditExhaustedItem))
     }
 
     @Test

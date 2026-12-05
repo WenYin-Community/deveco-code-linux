@@ -20,6 +20,8 @@ import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.model.prompt.toFileReferences
 import org.deveco.code.session.tool.ToolEditTracker
 
+internal const val CREDIT_INSUFFICIENT_ERROR_TYPE = "CreditInsufficient"
+
 internal sealed interface ConversationItem {
     val id: String
     val text: String

@@ -7,8 +7,10 @@ import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.SessionContext
 import org.deveco.code.session.SessionStorage
 import org.deveco.code.session.model.conversation.ActivityResult
+import org.deveco.code.session.model.conversation.CREDIT_INSUFFICIENT_ERROR_TYPE
 import org.deveco.code.session.model.conversation.ConversationInput
 import org.deveco.code.session.model.conversation.ConversationItem
+import org.deveco.code.session.model.localizedCreditExhaustedError
 import org.deveco.code.session.model.prompt.promptMimeType
 import org.deveco.code.session.model.prompt.promptName
 
@@ -86,6 +88,7 @@ internal class TurnNoResponseListener(
     private val selectedModelId: () -> String?,
     private val selectedProviderId: () -> String?,
     private val appendError: (String) -> Unit,
+    private val appendCreditError: (String, String?) -> Unit,
     private val log: Logger = Logger.getInstance(TurnNoResponseListener::class.java),
 ) : TurnEventListener {
     init {
@@ -95,32 +98,42 @@ internal class TurnNoResponseListener(
     override fun onTurnEvent(event: TurnEvent) {
         if (event !is TurnEvent.Settled || event.refined || event.sessionId != context.sessionId) return
         if (!event.dispatched) return
-        if (event.result is ActivityResult.Failed || event.result is ActivityResult.Cancelled) return
+        if (event.result is ActivityResult.Cancelled) return
+        if ((event.result as? ActivityResult.Failed)?.error?.type == CREDIT_INSUFFICIENT_ERROR_TYPE) return
         val items = context.conversation.activity(event.activityId)?.items ?: return
+        val answerText = items.any {
+            it is ConversationItem.Assistant.Text && it.text.isNotBlank()
+        }
+        if (event.result == ActivityResult.Completed && answerText) return
         val hasAgentOrTool = items.any {
             it is ConversationItem.Assistant.Text || it is ConversationItem.Assistant.ToolItem
         }
-        if (hasAgentOrTool) return
-        val input = items.asReversed()
-            .filterIsInstance<ConversationItem.User>()
-            .firstOrNull()
-            ?.input
-            ?: return
         // A 402 from the gateway ends the ACP turn normally (PromptResponse
         // arrives, no error travels the ACP wire) while the reason is persisted
         // on the backend's newest assistant message — so the only way to name
-        // the cause is this HTTP read-back. It runs off the EDT with a 2s cap;
-        // the card lands through the update queue so the turn-end UI is never
-        // delayed. Only the transient zero-output card uses it; the durable
-        // surface is the snapshot projection.
+        // the cause is this HTTP read-back. The same read-back repairs a failed
+        // ACP turn whose prompt error lost the structured gateway type: a
+        // generic gray footer must become the credit card instead of leaving
+        // both surfaces. It runs off the EDT with a 2s cap; the card lands
+        // through the update queue so the turn-end UI is never delayed.
         ApplicationManager.getApplication().executeOnPooledThread {
-            val creditExhausted = turnEndedInCreditExhaustion()
+            val creditMessage = turnEndedInCreditExhaustion(event.userMessageId)
             context.updateUi {
-                if (creditExhausted) {
-                    appendError(MyMessageBundle.message("session.error.creditExhausted"))
-                } else {
-                    appendNoResponseMessage(input)
+                if (creditMessage != null) {
+                    appendCreditError(
+                        event.activityId,
+                        creditMessage.takeIf { it.isNotBlank() && localizedCreditExhaustedError(it) == null },
+                    )
+                    return@updateUi
                 }
+                if (event.result is ActivityResult.Failed) return@updateUi
+                if (hasAgentOrTool) return@updateUi
+                val input = items.asReversed()
+                    .filterIsInstance<ConversationItem.User>()
+                    .firstOrNull()
+                    ?.input
+                    ?: return@updateUi
+                appendNoResponseMessage(input)
             }
         }
     }
@@ -129,16 +142,18 @@ internal class TurnNoResponseListener(
     // third-party turn can never end in credit exhaustion. The provider is read
     // at turn settle time, before the read-back, so a mid-turn model switch
     // cannot skew the gate.
-    private fun turnEndedInCreditExhaustion(): Boolean {
-        if (!selectedProviderId().equals("deveco", ignoreCase = true)) return false
-        val error = runCatching { context.acp.lastAssistantCreditError(context.sessionId) }.getOrElse { failure ->
+    private fun turnEndedInCreditExhaustion(userMessageId: String?): String? {
+        if (!selectedProviderId().equals("deveco", ignoreCase = true)) return null
+        val error = runCatching {
+            context.acp.lastAssistantCreditError(context.sessionId, expectedParentId = userMessageId)
+        }.getOrElse { failure ->
             log.debug("Credit read-back failed for session ${context.sessionId}", failure)
             null
         }
         // The live read-back always carries the structured gateway type; matching
         // the raw text too would let a third-party quota error that merely
         // mentions credits render the Huawei credit card.
-        return error?.first == "CreditInsufficient"
+        return error?.takeIf { it.first == CREDIT_INSUFFICIENT_ERROR_TYPE }?.second
     }
 
     private fun appendNoResponseMessage(input: ConversationInput) {

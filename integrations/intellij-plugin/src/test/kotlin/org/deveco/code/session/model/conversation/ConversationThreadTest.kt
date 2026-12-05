@@ -20,7 +20,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.put
 import org.deveco.code.acp.DevEcoHttpApi
+import org.deveco.code.session.model.isCreditExhaustedItem
 import org.deveco.code.session.model.planSessionSnapshot
+import org.deveco.code.session.model.PROVISIONAL_ERROR_ID_PREFIX
 import org.deveco.code.session.model.interaction.InteractionState
 import org.deveco.code.session.model.interaction.PermissionInteraction
 import org.deveco.code.session.model.interaction.QuestionInteraction
@@ -40,6 +42,20 @@ import kotlinx.coroutines.withTimeout
 
 @OptIn(ExperimentalComposeApi::class)
 internal class ConversationThreadTest {
+    @Test
+    fun `credit system notices carry the dedicated card flag`() {
+        val thread = ConversationThread("session-1")
+
+        val notice = thread.appendSystemMessage(
+            title = "System",
+            text = "积分不足，请领取后重试",
+            creditExhausted = true,
+        )
+
+        assertTrue(notice.creditExhausted)
+        assertTrue(isCreditExhaustedItem(notice))
+    }
+
     @Test
     fun `source message origins survive restore and snapshot apply`() {
         val thread = ConversationThread("session-1")
@@ -1159,6 +1175,246 @@ internal class ConversationThreadTest {
 
         assertTrue(item.state is AssistantContentState.Failed)
         assertTrue(item.text.isEmpty())
+    }
+
+    @Test
+    fun `credit exhaustion without output appends only the card and reports its type`() {
+        val thread = ConversationThread("session-1")
+        val admitted = thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        ) as TurnAdmissionResult.Accepted
+
+        thread.showCreditExhaustedForTurn(
+            null,
+            errorText = "积分已耗尽，充值后可继续使用",
+            cloudMessage = "您的AI积分不足，请领取权益后重试",
+        )
+
+        val card = thread.items().single(::isCreditExhaustedItem)
+        assertTrue(card is ConversationItem.System)
+        assertTrue(card.id.startsWith(PROVISIONAL_ERROR_ID_PREFIX))
+        assertEquals("您的AI积分不足，请领取权益后重试", card.text)
+        assertTrue(thread.items().none { it is ConversationItem.Assistant.Text })
+        assertEquals(
+            ActivityState.Finished(
+                ActivityResult.Failed(
+                    ActivityError(
+                        message = "您的AI积分不足，请领取权益后重试",
+                        type = CREDIT_INSUFFICIENT_ERROR_TYPE,
+                    ),
+                ),
+            ),
+            thread.activity(admitted.activityId)?.state,
+        )
+    }
+
+    @Test
+    fun `credit exhaustion with generated text uses the assistant footer only`() {
+        val thread = ConversationThread("session-1")
+        val admitted = thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        ) as TurnAdmissionResult.Accepted
+        thread.append(agent("AGENT-1", "partial answer", AssistantContentState.Streaming))
+
+        thread.showCreditExhaustedForTurn(null, "积分已耗尽，充值后可继续使用")
+
+        val assistant = thread.items().filterIsInstance<ConversationItem.Assistant.Text>().single()
+        assertEquals("partial answer", assistant.text)
+        assertTrue(assistant.state is AssistantContentState.Failed)
+        assertTrue(assistant.creditExhausted)
+        assertTrue(thread.items().none(::isCreditExhaustedItem))
+        assertEquals(
+            ActivityState.Finished(
+                ActivityResult.Failed(
+                    ActivityError(
+                        message = "积分已耗尽，充值后可继续使用",
+                        type = CREDIT_INSUFFICIENT_ERROR_TYPE,
+                    ),
+                ),
+            ),
+            thread.activity(admitted.activityId)?.state,
+        )
+    }
+
+    @Test
+    fun `credit exhaustion reuses a completed answer footer instead of adding a card`() {
+        val thread = ConversationThread("session-1")
+        thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        )
+        thread.append(agent("AGENT-1", "finished answer"))
+
+        thread.showCreditExhaustedForTurn(null, "积分已耗尽，充值后可继续使用")
+
+        val assistant = thread.items().filterIsInstance<ConversationItem.Assistant.Text>().single()
+        assertTrue(assistant.state is AssistantContentState.Failed)
+        assertTrue(assistant.creditExhausted)
+        assertTrue(thread.items().none(::isCreditExhaustedItem))
+    }
+
+    @Test
+    fun `credit exhaustion removes an empty generic failure placeholder`() {
+        val thread = ConversationThread("session-1")
+        thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        )
+        thread.append(
+            agent(
+                "AGENT-1",
+                "",
+                AssistantContentState.Failed("generation failed"),
+            ),
+        )
+
+        thread.showCreditExhaustedForTurn(null, "积分已耗尽，充值后可继续使用")
+
+        assertTrue(thread.items().none { it is ConversationItem.Assistant.Text })
+        assertEquals(1, thread.items().count(::isCreditExhaustedItem))
+    }
+
+    @Test
+    fun `credit exhaustion replaces an empty credit failure placeholder with the card`() {
+        val thread = ConversationThread("session-1")
+        thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        )
+        thread.markLastAgentWithError(
+            errorText = "积分不足，请领取后重试",
+            appendPlaceholder = true,
+            errorType = CREDIT_INSUFFICIENT_ERROR_TYPE,
+        )
+
+        thread.showCreditExhaustedForTurn(null, "积分不足，请领取后重试")
+
+        assertTrue(thread.items().none { it is ConversationItem.Assistant.Text })
+        assertEquals(1, thread.items().count(::isCreditExhaustedItem))
+    }
+
+    @Test
+    fun `credit exhaustion with a prior system card and empty placeholder keeps only the card`() {
+        val thread = ConversationThread("session-1")
+        thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        )
+        thread.append(
+            ConversationItem.system(
+                id = "${PROVISIONAL_ERROR_ID_PREFIX}card",
+                title = "System",
+                text = "您的AI积分不足，请领取权益后重试",
+                creditExhausted = true,
+            ),
+        )
+        thread.markLastAgentWithError(
+            errorText = "积分不足，请领取后重试",
+            appendPlaceholder = true,
+            errorType = CREDIT_INSUFFICIENT_ERROR_TYPE,
+        )
+
+        thread.showCreditExhaustedForTurn(null, "积分不足，请领取后重试")
+
+        assertTrue(thread.items().none { it is ConversationItem.Assistant.Text })
+        assertEquals(1, thread.items().count(::isCreditExhaustedItem))
+    }
+
+    @Test
+    fun `credit exhaustion with output removes a card rendered before the footer`() {
+        val thread = ConversationThread("session-1")
+        thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        )
+        thread.append(agent("AGENT-1", "partial answer", AssistantContentState.Streaming))
+        thread.append(
+            ConversationItem.system(
+                id = "${PROVISIONAL_ERROR_ID_PREFIX}card",
+                title = "System",
+                text = "您的AI积分不足，请领取权益后重试",
+                creditExhausted = true,
+            ),
+        )
+
+        thread.showCreditExhaustedForTurn(null, "积分不足，请领取后重试")
+
+        val assistant = thread.items().filterIsInstance<ConversationItem.Assistant.Text>().single()
+        assertTrue(assistant.creditExhausted)
+        assertTrue(thread.items().none(::isCreditExhaustedItem))
+    }
+
+    @Test
+    fun `credit exhaustion removes a generic no-response row from the same turn`() {
+        val thread = ConversationThread("session-1")
+        thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        )
+        thread.append(
+            ConversationItem.system(
+                id = "${PROVISIONAL_ERROR_ID_PREFIX}no-response",
+                title = "System",
+                text = "No response received",
+            ),
+        )
+
+        thread.showCreditExhaustedForTurn(null, "积分不足，请领取后重试")
+
+        val card = thread.items().single(::isCreditExhaustedItem)
+        assertEquals("积分不足，请领取后重试", card.text)
+    }
+
+    @Test
+    fun `credit exhaustion keeps a card from an earlier turn`() {
+        val thread = ConversationThread("session-1")
+        val first = thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "first", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        ) as TurnAdmissionResult.Accepted
+        thread.showCreditExhaustedForTurn(null, "first credit error")
+        thread.settleTurn(first.activityId, ActivityResult.Failed(ActivityError(message = "first credit error")), false)
+
+        thread.admitTurn(
+            ConversationInput.text(id = "USER-2", text = "second", createdAt = 2),
+            ready = true,
+            memoryLimitReached = false,
+        )
+        thread.showCreditExhaustedForTurn(null, "second credit error")
+
+        val cards = thread.items().filter(::isCreditExhaustedItem)
+        assertEquals(2, cards.size)
+        assertEquals(listOf("first credit error", "second credit error"), cards.map { it.text })
+    }
+
+    @Test
+    fun `late credit read-back does not leak into the next turn`() {
+        val thread = ConversationThread("session-1")
+        val first = thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "first", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        ) as TurnAdmissionResult.Accepted
+        thread.settleTurn(first.activityId, ActivityResult.Completed, false)
+        thread.admitTurn(
+            ConversationInput.text(id = "USER-2", text = "second", createdAt = 2),
+            ready = true,
+            memoryLimitReached = false,
+        )
+
+        assertNull(thread.showCreditExhaustedForTurn(first.activityId, "late credit error"))
+        assertTrue(thread.items().none(::isCreditExhaustedItem))
     }
 
     @Test

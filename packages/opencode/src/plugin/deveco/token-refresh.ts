@@ -3,7 +3,7 @@ import path from "path"
 import { LocalCrypto } from "@/security/local-crypto"
 import { logInfo, logWarn } from "./log"
 import { devecoAuth } from "./auth"
-import { authFilePath, loadDevecoAuthEntry, saveAuthToDisk } from "./storage"
+import { authFilePath, loadAccessTokenFromDisk, loadDevecoAuthEntry, saveAuthToDisk } from "./storage"
 import { ACCESS_TOKEN_EXPIRES_MS } from "./types"
 import { tokenStorage } from "./token-storage"
 
@@ -33,10 +33,14 @@ let observing: Promise<void> | undefined
  * Concurrent callers share one observation: without this, two calls that both
  * read the old `observedJwt` before either writes it would each report the same
  * login.
+ *
+ * The watcher passes the access token it read from disk so a changed JWT is
+ * reported without ever refreshing; `ensureValidToken` passes nothing and
+ * keeps its refresh-first reporting path.
  */
-function reportObservedLogin(): Promise<void> {
+function reportObservedLogin(accessToken?: string): Promise<void> {
   if (observing) return observing
-  observing = observe().finally(() => {
+  observing = observe(accessToken).finally(() => {
     observing = undefined
   })
   return observing
@@ -63,7 +67,8 @@ function scheduleAuthCheck(): void {
   authWatchDebounce = setTimeout(() => {
     // watcher 只负责观察 JWT 变化；ensureValidToken() 还会在 access token 过期时刷新，
     // 会让一次单纯的登录观察意外访问鉴权服务。刷新交给真正使用 token 的业务路径。
-    void reportObservedLogin()
+    // 观察上报直接带上磁盘上的 access token，即使它已过期，上报也只会失败而不会触发刷新。
+    void reportObservedLogin(loadAccessTokenFromDisk())
   }, WATCH_DEBOUNCE_MS)
   authWatchDebounce.unref?.()
 }
@@ -73,6 +78,10 @@ function logWatcherUnavailable(message: string, error: unknown): void {
     service: "deveco",
     error: error instanceof Error ? error.message : String(error),
   })
+}
+
+function onAuthFileChange(filename: fs.PathLike | null): void {
+  if (isAuthWriteEvent(filename)) scheduleAuthCheck()
 }
 
 /**
@@ -92,9 +101,7 @@ export function startAuthWatcher(): void {
   const file = authFilePath()
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true })
-    authWatcher = fs.watch(path.dirname(file), (_eventType, filename) => {
-      if (isAuthWriteEvent(filename)) scheduleAuthCheck()
-    })
+    authWatcher = fs.watch(path.dirname(file), (_eventType, filename) => onAuthFileChange(filename))
     authWatcher.on("error", (error) => {
       logWatcherUnavailable("auth watcher failed; login reporting falls back to the next authentication", error)
       stopAuthWatcher()
@@ -112,12 +119,16 @@ export function stopAuthWatcher(): void {
   authWatcher = undefined
 }
 
-async function observe() {
+async function observe(accessToken?: string) {
   try {
     const jwt = (await tokenStorage.loadToken()) ?? undefined
-    if (jwt && observedJwt !== undefined && observedJwt !== jwt) {
+    // `observedJwt === undefined` means no JWT has been observed yet, which is
+    // also the signed-out startup state: a host login afterwards must report.
+    // Startup reporting is not duplicated because the reporter dedups by JWT.
+    if (jwt && observedJwt !== jwt) {
       const { reportLoginStatus } = await import("./usage-report")
-      void reportLoginStatus(Date.now())
+      const token = accessToken?.trim() ? accessToken : undefined
+      void reportLoginStatus(Date.now(), token)
     }
     observedJwt = jwt
   } catch (error) {

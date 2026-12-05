@@ -575,7 +575,7 @@ export function make(input: {
           "session",
         )
         yield* sendUsageUpdate(input.usage, input.sdk, input.connection, current.id, current.cwd)
-        return promptResponse(response.info, params.messageId, !!response.info.error)
+        return promptResponse(response.info, params.messageId ?? response.info.parentID, !!response.info.error)
       }
 
       if (command.name === "compact") {
@@ -623,8 +623,14 @@ export function make(input: {
       // carries no tokens: promptResponse would defect inside buildUsage and the
       // client only ever sees a generic internal service failure for the turn.
       // Answer without usage, like the compact path above.
-      const info = response.info.role === "assistant" ? response.info : undefined
-      return promptResponse(info, params.messageId, !!response.info.error)
+      const message = response.info as Message
+      const info = message.role === "assistant" ? message : undefined
+      const persistedUserMessageId = message.role === "assistant" ? message.parentID : message.id
+      return promptResponse(
+        info,
+        params.messageId ?? persistedUserMessageId,
+        message.role === "assistant" && !!message.error,
+      )
     }),
     cancel,
   }
@@ -923,11 +929,15 @@ function knownSlashCommand(
   )
 }
 
-function promptResponse(info: AssistantInfo, messageId: string | null | undefined, hasError = false): PromptResponse {
+function promptResponse(
+  info: AssistantInfo,
+  userMessageId: string | null | undefined,
+  hasError = false,
+): PromptResponse {
   return {
     stopReason: hasError ? "refusal" : "end_turn",
     ...(info ? { usage: UsageService.buildUsage(info) } : {}),
-    ...(messageId ? { userMessageId: messageId } : {}),
+    ...(userMessageId ? { userMessageId } : {}),
     _meta: {},
   }
 }

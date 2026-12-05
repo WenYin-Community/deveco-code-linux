@@ -25,10 +25,12 @@ import com.agentclientprotocol.model.ToolCallStatus
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.DevEcoHttpApi
 import org.deveco.code.session.model.FileReference
+import org.deveco.code.session.model.PROVISIONAL_ERROR_ID_PREFIX
 import org.deveco.code.session.model.configuration.SessionConfiguration
 import org.deveco.code.session.model.hasVisibleUserParts
 import org.deveco.code.session.model.interaction.PermissionInteraction
 import org.deveco.code.session.model.interaction.QuestionInteraction
+import org.deveco.code.session.model.isCreditExhaustedItem
 import org.deveco.code.session.model.prompt.Prompt
 import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.model.prompt.toFileReferences
@@ -160,6 +162,7 @@ internal class ConversationThread(
         internalOnly: Boolean = false,
         idPrefix: String? = null,
         sourceMessageId: String? = null,
+        creditExhausted: Boolean = false,
     ): ConversationItem.System {
         val itemId = "${idPrefix ?: "SYSTEM-"}${System.nanoTime()}"
         val item = ConversationItem.system(
@@ -167,6 +170,7 @@ internal class ConversationThread(
             title = title,
             text = text,
             internalOnly = internalOnly,
+            creditExhausted = creditExhausted,
         )
         append(item, sourceMessageId = sourceMessageId)
         return item
@@ -645,7 +649,7 @@ internal class ConversationThread(
                                 AssistantContentState.Failed(errorText)
                             },
                         )
-                        setCreditExhausted(errorType == "CreditInsufficient")
+                        setCreditExhausted(errorType == CREDIT_INSUFFICIENT_ERROR_TYPE)
                         updateCompletedAt(System.currentTimeMillis())
                     }
                 }
@@ -657,11 +661,96 @@ internal class ConversationThread(
                 id = "AGENT-${System.nanoTime()}",
                 text = "",
                 state = AssistantContentState.Failed(errorText),
-                creditExhausted = errorType == "CreditInsufficient",
+                creditExhausted = errorType == CREDIT_INSUFFICIENT_ERROR_TYPE,
             )
             append(placeholder)
             placeholder
         }
+    }
+
+    /**
+     * Renders one credit-exhaustion card for the current turn. A turn that
+     * already produced text keeps the card in that answer's footer; a
+     * zero-output turn gets the standalone card. Any empty generic failure
+     * placeholder left by an earlier settlement path is removed so the card is
+     * the only terminal surface.
+     */
+    fun showCreditExhaustedForTurn(
+        activityId: String?,
+        errorText: String,
+        cloudMessage: String? = errorText,
+    ): ConversationItem? = inTransaction {
+        // The HTTP read-back can finish after the composer already started the
+        // next turn. A late card must never edit that new turn.
+        if (activityId != null && activeActivityId != activityId) return@inTransaction null
+        terminalErrorHandled = true
+        finishThought(AssistantContentState.Failed(errorText))
+        val allItems = items()
+        val turnItems = activityId?.let(::activity)?.items?.toList()
+            ?: activeActivityId?.let(::activity)?.items?.toList()
+            ?: allItems.drop(allItems.indexOfLast { it is ConversationItem.User && !it.internalOnly } + 1)
+
+        fun removeBlankAssistantPlaceholders(keepId: String? = null) {
+            turnItems
+                .filterIsInstance<ConversationItem.Assistant.Text>()
+                .filter { it.id != keepId && it.text.isBlank() }
+                .forEach { removeMessage(it.id) }
+        }
+
+        fun removeProvisionalSystemRows(keepCreditCard: ConversationItem.System? = null) {
+            turnItems
+                .filterIsInstance<ConversationItem.System>()
+                .filter { it.id.startsWith(PROVISIONAL_ERROR_ID_PREFIX) && it.id != keepCreditCard?.id }
+                .forEach { removeMessage(it.id) }
+        }
+
+        val agent = turnItems.asReversed()
+            .filterIsInstance<ConversationItem.Assistant.Text>()
+            .firstOrNull { it.text.isNotBlank() }
+        if (agent != null) {
+            mutateMessage(agent.id) {
+                (it as ConversationItem.Assistant.Text).apply {
+                    setState(AssistantContentState.Failed(errorText))
+                    setCreditExhausted(true)
+                    updateCompletedAt(System.currentTimeMillis())
+                }
+            }
+            removeBlankAssistantPlaceholders(keepId = agent.id)
+            // The answer footer is the card. Any standalone credit card or
+            // generic terminal row left by an earlier settlement/no-response
+            // path would duplicate or precede it.
+            turnItems
+                .filterIsInstance<ConversationItem.System>()
+                .filter(::isCreditExhaustedItem)
+                .forEach { removeMessage(it.id) }
+            removeProvisionalSystemRows()
+            moveMessageToEnd(agent.id)
+            return@inTransaction agent
+        }
+        val creditCards = turnItems
+            .filterIsInstance<ConversationItem.System>()
+            .filter(::isCreditExhaustedItem)
+        val existing = creditCards.lastOrNull()
+        // A zero-output turn gets exactly one standalone card. Earlier generic
+        // terminal rows and any duplicate credit cards are superseded by it.
+        if (existing != null) {
+            removeBlankAssistantPlaceholders()
+            removeProvisionalSystemRows(keepCreditCard = existing)
+            creditCards.filter { it.id != existing.id }.forEach { removeMessage(it.id) }
+            return@inTransaction existing
+        }
+        val card = ConversationItem.system(
+            id = "${PROVISIONAL_ERROR_ID_PREFIX}${System.nanoTime()}",
+            title = MyMessageBundle.message("session.message.system"),
+            text = cloudMessage.orEmpty(),
+            creditExhausted = true,
+        )
+        // Append before deleting the last placeholder so removing it cannot
+        // empty the activity and redirect the card to an earlier turn.
+        append(card)
+        removeBlankAssistantPlaceholders()
+        removeProvisionalSystemRows(keepCreditCard = card)
+        card
     }
 
     fun markAgentError(id: String, errorText: String, errorType: String? = null): Boolean {
@@ -672,7 +761,7 @@ internal class ConversationThread(
                 mutateMessage(id) {
                     (it as ConversationItem.Assistant.Text).apply {
                         setState(AssistantContentState.Failed(errorText))
-                        setCreditExhausted(errorType == "CreditInsufficient")
+                        setCreditExhausted(errorType == CREDIT_INSUFFICIENT_ERROR_TYPE)
                         updateCompletedAt(System.currentTimeMillis())
                     }
                 }
@@ -763,6 +852,7 @@ internal class ConversationThread(
                 .firstOrNull()
         if (agent != null) {
             agent.setState(agent.state.afterCanonicalResult(result))
+            agent.setCreditExhausted((result as? ActivityResult.Failed)?.error?.type == CREDIT_INSUFFICIENT_ERROR_TYPE)
             if (completedAt != null) agent.updateCompletedAt(completedAt)
         }
         if (result is ActivityResult.Failed) terminalErrorHandled = true
@@ -1401,6 +1491,7 @@ internal class ConversationActivity(val id: String) {
             .firstOrNull { it is ConversationItem.Assistant.Content }
             as? ConversationItem.Assistant.Content
         val latestState = latestContent?.state
+        val creditCard = messages.asReversed().firstOrNull(::isCreditExhaustedItem) as? ConversationItem.System
         state = when {
             hasRunningTool || latestState is AssistantContentState.Streaming -> ActivityState.Running
 
@@ -1411,7 +1502,23 @@ internal class ConversationActivity(val id: String) {
             )
 
             latestState is AssistantContentState.Failed -> ActivityState.Finished(
-                ActivityResult.Failed(ActivityError(message = latestState.errorText)),
+                ActivityResult.Failed(
+                    ActivityError(
+                        message = latestState.errorText,
+                        type = (latestContent as? ConversationItem.Assistant.Text)
+                            ?.creditExhausted
+                            ?.let { if (it) CREDIT_INSUFFICIENT_ERROR_TYPE else null },
+                    ),
+                ),
+            )
+
+            creditCard != null -> ActivityState.Finished(
+                ActivityResult.Failed(
+                    ActivityError(
+                        message = creditCard.text,
+                        type = CREDIT_INSUFFICIENT_ERROR_TYPE,
+                    ),
+                ),
             )
 
             latestState is AssistantContentState.Completed ->
@@ -1431,13 +1538,21 @@ private fun inferredResult(
             item.status() in setOf(ToolCallStatus.PENDING, ToolCallStatus.IN_PROGRESS)
     }
     if (hasRunningTool) return ActivityResult.Running
+    val creditCard = items.asReversed().firstOrNull(::isCreditExhaustedItem) as? ConversationItem.System
     val output = items.asReversed()
         .filterIsInstance<ConversationItem.Assistant.Content>()
         .firstOrNull()
-        ?: return if (items.any { it is ConversationItem.Assistant.ToolItem }) {
-            ActivityResult.Completed
-        } else {
-            emptyResult
+        ?: return when {
+            creditCard != null -> ActivityResult.Failed(
+                ActivityError(
+                    message = creditCard.text,
+                    type = CREDIT_INSUFFICIENT_ERROR_TYPE,
+                ),
+            )
+
+            items.any { it is ConversationItem.Assistant.ToolItem } -> ActivityResult.Completed
+
+            else -> emptyResult
         }
     return when (val state = output.state) {
         AssistantContentState.Streaming -> ActivityResult.Running
@@ -1449,7 +1564,12 @@ private fun inferredResult(
         )
 
         is AssistantContentState.Failed -> ActivityResult.Failed(
-            ActivityError(message = state.errorText),
+            ActivityError(
+                message = state.errorText,
+                type = (output as? ConversationItem.Assistant.Text)
+                    ?.creditExhausted
+                    ?.let { if (it) CREDIT_INSUFFICIENT_ERROR_TYPE else null },
+            ),
         )
     }
 }

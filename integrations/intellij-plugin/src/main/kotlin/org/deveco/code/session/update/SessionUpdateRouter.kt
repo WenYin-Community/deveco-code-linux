@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import org.deveco.code.acp.AcpSessionUpdate
+import org.deveco.code.session.model.conversation.ActivityError
 
 internal class SessionUpdateRouter(
     private val sessionId: () -> String,
@@ -20,7 +21,7 @@ internal class SessionUpdateRouter(
     private val finishThought: () -> Unit,
     private val resetAnonymousUserReplay: () -> Unit,
     private val onAgentMessage: (SessionUpdate.AgentMessageChunk) -> Unit,
-    private val onTerminalTurnError: (String) -> Unit,
+    private val onTerminalTurnError: (ActivityError) -> Unit,
     private val onUserMessage: (SessionUpdate.UserMessageChunk) -> Unit,
     private val onThought: (SessionUpdate.AgentThoughtChunk) -> Unit,
     private val onToolCall: (SessionUpdate) -> Unit,
@@ -134,7 +135,7 @@ internal class SessionUpdateRouter(
         when (update) {
             is SessionUpdate.AgentMessageChunk -> {
                 resetAnonymousUserReplay()
-                val terminalError = terminalErrorMessage(update)
+                val terminalError = terminalError(update)
                 if (terminalError == null) {
                     onAgentMessage(update)
                 } else {
@@ -174,10 +175,17 @@ internal class SessionUpdateRouter(
      * retries are exhausted or the error is not retryable — so the turn can
      * settle now instead of waiting for the prompt RPC to return.
      */
-    private fun terminalErrorMessage(update: SessionUpdate.AgentMessageChunk): String? {
+    private fun terminalError(update: SessionUpdate.AgentMessageChunk): ActivityError? {
         val error = (update._meta as? JsonObject)?.get("error") as? JsonObject ?: return null
-        return (update.content as? ContentBlock.Text)?.text?.takeIf { it.isNotBlank() }
-            ?: (error["name"] as? JsonPrimitive)?.contentOrNull
+        val name = (error["name"] as? JsonPrimitive)?.contentOrNull
+        val message = (update.content as? ContentBlock.Text)?.text?.takeIf { it.isNotBlank() }
+            ?: (error["message"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: name
             ?: "unknown error"
+        return ActivityError(
+            name = name,
+            message = message,
+            type = (error["type"] as? JsonPrimitive)?.contentOrNull,
+        )
     }
 }

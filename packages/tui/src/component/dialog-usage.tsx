@@ -120,8 +120,14 @@ export function DialogUsage(props: DialogUsageProps) {
   // the login state explicitly. A transport failure or an undeployed route is
   // not a login signal — those users must not be told to log in.
   const loginRequired = () => quota()?.credits?.status === "unauthenticated"
-  // The credit bar is the single quota row; it renders only for a real balance.
+  // The credit balance row replaces the former quota bar; it renders only for
+  // a real balance.
   const creditsVisible = () => quota()?.credits?.status === "ok"
+  const creditBalance = () => quota()?.credits?.balance
+  const creditBalanceText = () => {
+    const balance = creditBalance()
+    return balance === undefined ? "" : String(balance)
+  }
   // The cloud spells out why a query failed (out of balance, not provisioned,
   // service down). Show it verbatim so the user knows what to do next.
   const creditMessage = () => quota()?.credits?.message
@@ -381,11 +387,8 @@ export function DialogUsage(props: DialogUsageProps) {
                     {t("dialog.usage_credit_details")}
                   </text>
                 </box>
-                <Show when={creditsVisible()}>
-                  <QuotaRow
-                    label={t("dialog.usage_credits")}
-                    window={{ total: quota()?.credits?.total, used: quota()?.credits?.used }}
-                  />
+                <Show when={creditsVisible() && creditBalance() !== undefined}>
+                  <UsageRow label={`${t("dialog.usage_credits")}:`} value={creditBalanceText()} />
                 </Show>
                 <Show when={creditMessage()}>
                   <text fg={theme.warning}>{creditMessage()}</text>

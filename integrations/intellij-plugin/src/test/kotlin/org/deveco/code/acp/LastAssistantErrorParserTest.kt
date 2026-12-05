@@ -33,6 +33,17 @@ class LastAssistantErrorParserTest {
     }
 
     @Test
+    fun `keeps the assistant parent message id for turn validation`() {
+        val body = """
+            [{"info":{"id":"msg_2","role":"assistant","parentID":"msg_1",
+                      "error":{"name":"APIError","data":{"message":"积分不足，请领取后重试"}}},
+              "parts":[]}]
+        """.trimIndent()
+
+        assertEquals("msg_1", DevEcoHttpApi.parseLastAssistantError(body)?.parentID)
+    }
+
+    @Test
     fun `returns null when newest message is not an assistant message`() {
         val body = """[{"info":{"id":"msg_2","role":"user"},"parts":[]}]"""
         assertNull(DevEcoHttpApi.parseLastAssistantError(body))

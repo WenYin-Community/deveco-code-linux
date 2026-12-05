@@ -26,15 +26,17 @@ const statsFixture = {
 // must never leak into the quota area.
 const hourly = { enabled: true, nextResetTime: "2026-11-13 10:00:00", total: 10, used: 4 }
 
-test("credit bar is the only quota row", async () => {
+test("credit balance replaces the quota bar", async () => {
   const panel = await mountUsagePanel({
     initialTab: "usage",
     statsFixture,
     quotaFixture: { hourly, credits: { status: "ok", balance: 1680, used: 320, total: 2000 } },
   })
   try {
-    const frame = await panel.frameWith("84.0% left (320 / 2.0k)")
+    const frame = await panel.frameWith("Credits:")
     expect(frame).toContain("Credits:")
+    expect(frame).toContain("1680")
+    expect(frame).not.toContain("84.0% left")
     expect(frame).not.toContain("Quota Reset Time")
     expect(frame).not.toContain("4 / 10")
   } finally {
@@ -42,7 +44,7 @@ test("credit bar is the only quota row", async () => {
   }
 })
 
-test("missing credit usage never falls back to the retired token windows", async () => {
+test("missing credit usage still shows the balance and never falls back to the retired token windows", async () => {
   const panel = await mountUsagePanel({
     initialTab: "usage",
     statsFixture,
@@ -55,8 +57,9 @@ test("missing credit usage never falls back to the retired token windows", async
   try {
     const frame = await panel.frameWith("Credits:")
     expect(frame).toContain("Credits:")
+    expect(frame).toContain("1680")
+    expect(frame).not.toContain("% left")
     expect(frame).not.toContain("4 / 10")
-    expect(frame).not.toContain("50.0% left")
     expect(frame).not.toContain("Monthly Quota")
   } finally {
     panel.cleanup()
@@ -177,7 +180,7 @@ test("403 / 503 cloud messages are shown verbatim so the user knows what to do",
   }
 })
 
-test("transport failure on a quota refresh keeps the last credit bar", async () => {
+test("transport failure on a quota refresh keeps the last credit balance", async () => {
   let quotaCalls = 0
   const panel = await mountUsagePanel({
     initialTab: "usage",
@@ -189,32 +192,33 @@ test("transport failure on a quota refresh keeps the last credit bar", async () 
     },
   })
   try {
-    await panel.frameWith("84.0% left (320 / 2.0k)")
+    await panel.frameWith("Credits:")
     panel.setup.mockInput.pressKey("ARROW_RIGHT")
     panel.setup.mockInput.pressKey("ARROW_LEFT")
-    const frame = await panel.frameWith("84.0% left (320 / 2.0k)")
+    const frame = await panel.frameWith("Credits:")
     expect(quotaCalls).toBeGreaterThan(1)
-    expect(frame).toContain("84.0% left (320 / 2.0k)")
+    expect(frame).toContain("1680")
+    expect(frame).not.toContain("% left")
   } finally {
     panel.cleanup()
   }
 })
 
-test("credit usage label and the details link sit above the credit bar", async () => {
+test("credit usage label and the details link sit above the credit balance", async () => {
   const panel = await mountUsagePanel({
     initialTab: "usage",
     statsFixture,
     quotaFixture: { credits: { status: "ok", balance: 1680, used: 320, total: 2000 } },
   })
   try {
-    const frame = await panel.frameWith("84.0% left (320 / 2.0k)")
+    const frame = await panel.frameWith("Credits:")
     const lines = frame.split("\n")
     const usageIdx = lines.findIndex((line) => line.includes("Credit usage"))
     const linkIdx = lines.findIndex((line) => line.includes("View details"))
-    const barIdx = lines.findIndex((line) => line.includes("Credits:"))
+    const balanceIdx = lines.findIndex((line) => line.includes("Credits:"))
     expect(usageIdx).toBeGreaterThanOrEqual(0)
     expect(linkIdx).toBe(usageIdx)
-    expect(barIdx).toBeGreaterThan(usageIdx)
+    expect(balanceIdx).toBeGreaterThan(usageIdx)
 
     // Both labels share one row, separated by a visible gap rather than touching.
     const row = lines[usageIdx]
@@ -228,6 +232,45 @@ test("credit usage label and the details link sit above the credit bar", async (
     const usageSpan = spans.find((span) => span.text.includes("Credit usage"))
     expect(linkSpan?.fg.toInts().slice(0, 3)).toEqual([96, 165, 250])
     expect(usageSpan?.fg.toInts().slice(0, 3)).not.toEqual([96, 165, 250])
+  } finally {
+    panel.cleanup()
+  }
+})
+
+test("credit balance label and value align with the session duration row", async () => {
+  const panel = await mountUsagePanel({
+    initialTab: "usage",
+    statsFixture: {
+      ...statsFixture,
+      session: { ...statsFixture.session, durationApi: 7_000, durationWall: 15_000 },
+    },
+    quotaFixture: { credits: { status: "ok", balance: 1680, used: 320, total: 2000 } },
+  })
+  try {
+    const frame = await panel.frameWith("Credits:")
+    const lines = frame.split("\n")
+    const balanceLine = lines.find((line) => line.includes("Credits:"))
+    const userLine = lines.find((line) => line.includes("Current User"))
+    const usageLine = lines.find((line) => line.includes("Credit usage"))
+    const apiLine = lines.find((line) => line.includes("Total duration (API):"))
+    expect(balanceLine).toBeDefined()
+    expect(userLine).toBeDefined()
+    expect(usageLine).toBeDefined()
+    expect(apiLine).toBeDefined()
+    const balanceLabel = balanceLine!.indexOf("Credits:")
+    const apiLabel = apiLine!.indexOf("Total duration (API):")
+    expect(balanceLabel).toBe(apiLabel)
+    expect(balanceLabel).toBe(userLine!.indexOf("Current User"))
+    expect(balanceLabel).toBe(usageLine!.indexOf("Credit usage"))
+    expect(balanceLine!.indexOf("1680")).toBe(apiLine!.indexOf("7s"))
+    expect(frame).not.toContain("% left")
+    expect(frame).not.toContain("█")
+    expect(frame).not.toContain("░")
+
+    const spans = panel.setup.captureSpans().lines.flatMap((line) => line.spans)
+    const fgOf = (text: string) =>
+      spans.find((span) => span.text.includes(text))?.fg.toInts().slice(0, 3)
+    expect(fgOf("Credits:")).toEqual(fgOf("Total duration (API):"))
   } finally {
     panel.cleanup()
   }

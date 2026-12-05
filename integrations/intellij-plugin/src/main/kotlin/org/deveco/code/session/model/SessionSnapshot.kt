@@ -10,6 +10,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.AcpToolInputParser
 import org.deveco.code.acp.DevEcoHttpApi
+import org.deveco.code.session.model.conversation.CREDIT_INSUFFICIENT_ERROR_TYPE
 import org.deveco.code.session.model.conversation.ConversationInput
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.ToolItem
@@ -36,12 +37,21 @@ internal val CREDIT_EXHAUSTED_ERROR =
  * (snapshot projection, replay fallback, turn-end card) maps through here so
  * all three stay consistent.
  */
-internal fun localizedCreditExhaustedError(message: String?): String? =
-    message?.takeIf { CREDIT_EXHAUSTED_ERROR.containsMatchIn(it) }
-        ?.let { MyMessageBundle.message("session.error.creditExhausted") }
+internal fun localizedCreditExhaustedError(message: String?): String? = message?.takeIf {
+    CREDIT_EXHAUSTED_ERROR.containsMatchIn(it) ||
+        it == MyMessageBundle.message("session.error.creditExhausted")
+}
+    ?.let { MyMessageBundle.message("session.error.creditExhausted") }
 
 internal fun isCreditExhaustedItem(item: ConversationItem): Boolean =
     item is ConversationItem.System && (item.creditExhausted || localizedCreditExhaustedError(item.text) != null)
+
+/** A credit turn may surface as a standalone card or as the answer footer. */
+private fun isCreditExhaustionSurface(item: ConversationItem): Boolean = isCreditExhaustedItem(item) ||
+    (
+        item is ConversationItem.Assistant.Text &&
+            (item.creditExhausted || localizedCreditExhaustedError(item.errorText) != null)
+        )
 
 internal fun isCreditExhaustedError(message: String?, cloudType: Boolean = false): Boolean =
     cloudType || localizedCreditExhaustedError(message) != null
@@ -306,7 +316,7 @@ private fun renderAssistantSnapshot(
     origins: MutableMap<String, String>,
 ): List<ConversationItem> {
     val aborted = message.errorName == "MessageAbortedError"
-    val credit = message.errorType == "CreditInsufficient"
+    val credit = message.errorType == CREDIT_INSUFFICIENT_ERROR_TYPE
     val errorText = when {
         aborted -> null
         message.errorMessage != null -> message.errorMessage
@@ -444,8 +454,7 @@ internal fun DevEcoHttpApi.SessionMessageTime.hasVisibleUserParts(): Boolean = r
         !part.data.bool("ignored")
 }
 
-private fun DevEcoHttpApi.SessionPart.devecoResourceUri(): String? =
-    data.obj("metadata")?.obj("deveco")?.str("uri")
+private fun DevEcoHttpApi.SessionPart.devecoResourceUri(): String? = data.obj("metadata")?.obj("deveco")?.str("uri")
 
 private fun DevEcoHttpApi.SessionPart.toDevecoResourceAttachment(): PromptPart.Resource.Text? {
     if (type != "text" || data.bool("synthetic") || data.bool("ignored")) return null
@@ -463,8 +472,24 @@ internal fun mergeSnapshotItems(
     previousItems: List<ConversationItem>,
     localItems: List<ConversationItem>,
 ): List<ConversationItem> {
+    val renderedTurn = userTurnOrdinals(rendered)
+    val creditTurns = rendered.indices
+        .filter { isCreditExhaustionSurface(rendered[it]) }
+        .map { renderedTurn[it] }
+        .toSet()
+    val previousTurn = userTurnOrdinals(previousItems)
+    val previousTurnById = previousItems
+        .mapIndexed { index, item -> item.id to previousTurn[index] }
+        .toMap()
     val remainingLocalItems = localItems.filterNot { item ->
-        item.id.startsWith(PROVISIONAL_ERROR_ID_PREFIX) && rendered.any(::isCreditExhaustedItem)
+        val turn = previousTurnById[item.id] ?: return@filterNot false
+        if (turn !in creditTurns) return@filterNot false
+        item.id.startsWith(PROVISIONAL_ERROR_ID_PREFIX) ||
+            (
+                item is ConversationItem.Assistant.Text &&
+                    item.text.isBlank() &&
+                    item.errorText != null
+                )
     }
     if (remainingLocalItems.isEmpty()) return rendered
     val originalIndexById = previousItems.mapIndexed { index, item -> item.id to index }.toMap()
@@ -492,6 +517,14 @@ internal fun mergeSnapshotItems(
             merged.add(insertAt, item)
         }
     return merged
+}
+
+private fun userTurnOrdinals(items: List<ConversationItem>): List<Int> {
+    var ordinal = -1
+    return items.map { item ->
+        if (item is ConversationItem.User && !item.internalOnly) ordinal++
+        ordinal
+    }
 }
 
 /**
@@ -601,7 +634,9 @@ private fun renderToolPart(
     // restarts there is no live item, but the task input survives error states
     // and its description is the title's original source.
     val title = state.str("title")
-        ?: (previous as? ToolItem)?.displayTitle()?.takeIf { it.isNotBlank() && !it.equals(toolName, ignoreCase = true) }
+        ?: (previous as? ToolItem)?.displayTitle()?.takeIf {
+            it.isNotBlank() && !it.equals(toolName, ignoreCase = true)
+        }
         ?: state.obj("input")?.str("description")?.takeIf { it.isNotBlank() }
         ?: toolName.takeIf { it.isNotBlank() }
         ?: MyMessageBundle.message("session.tool.call")
@@ -763,6 +798,11 @@ private fun canonicalErrorSources(items: List<ConversationItem>, origins: Map<St
                 if (source != null && item.errorText != null) sources += source
             }
 
+            is ConversationItem.System -> {
+                val source = currentUserSource
+                if (source != null && isCreditExhaustedItem(item)) sources += source
+            }
+
             else -> Unit
         }
     }
@@ -771,16 +811,24 @@ private fun canonicalErrorSources(items: List<ConversationItem>, origins: Map<St
 
 internal fun toolKind(name: String): ToolKind = when (name.lowercase()) {
     "bash", "shell" -> ToolKind.EXECUTE
+
     "webfetch" -> ToolKind.FETCH
+
     "edit", "apply_patch", "patch", "write",
     "ide_replace_text_in_file", "replace_text_in_file",
     "ide_create_new_file", "create_new_file",
     -> ToolKind.EDIT
+
     "grep", "glob", "context", "context7_resolve_library_id", "context7_get_library_docs" -> ToolKind.SEARCH
+
     "read" -> ToolKind.READ
+
     "task" -> ToolKind.THINK
+
     "move", "rename" -> ToolKind.MOVE
+
     "delete", "remove", "ide_delete_file", "delete_file" -> ToolKind.DELETE
+
     else -> ToolKind.OTHER
 }
 

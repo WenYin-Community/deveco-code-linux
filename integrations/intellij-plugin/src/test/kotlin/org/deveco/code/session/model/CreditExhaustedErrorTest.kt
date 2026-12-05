@@ -35,6 +35,14 @@ class CreditExhaustedErrorTest {
     }
 
     @Test
+    fun `localized fallback line remains a credit card without the ascii marker`() {
+        val localized = MyMessageBundle.message("session.error.creditExhausted")
+
+        assertEquals(localized, localizedCreditExhaustedError(localized))
+        assertTrue(isCreditExhaustedItem(ConversationItem.system("credit", "System", localized)))
+    }
+
+    @Test
     fun `matches singular and plural exhausted spellings case-insensitively`() {
         assertTrue(CREDIT_EXHAUSTED_ERROR.containsMatchIn("credit exhausted"))
         assertTrue(CREDIT_EXHAUSTED_ERROR.containsMatchIn("Credits_Exhausted: balance too low"))

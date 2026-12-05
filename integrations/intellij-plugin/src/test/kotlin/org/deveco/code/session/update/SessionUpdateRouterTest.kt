@@ -13,6 +13,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import org.deveco.code.acp.AcpSessionUpdate
+import org.deveco.code.session.model.conversation.ActivityError
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -194,7 +195,34 @@ internal class SessionUpdateRouterTest {
         fixture.drain()
 
         assertEquals(listOf("live", "finish-thought"), fixture.events)
-        assertEquals(listOf("HTTP 500 after retries"), fixture.terminalErrors)
+        assertEquals(
+            listOf(ActivityError(name = "APIError", message = "HTTP 500 after retries")),
+            fixture.terminalErrors,
+        )
+    }
+
+    @Test
+    fun `terminal credit error preserves its structured type`() {
+        val fixture = Fixture(prompting = true)
+        fixture.accept(
+            errorUpdate(
+                "error-1",
+                "您的AI积分不足，请领取权益后重试",
+                type = "CreditInsufficient",
+            ),
+        )
+        fixture.drain()
+
+        assertEquals(
+            listOf(
+                ActivityError(
+                    name = "APIError",
+                    message = "您的AI积分不足，请领取权益后重试",
+                    type = "CreditInsufficient",
+                ),
+            ),
+            fixture.terminalErrors,
+        )
     }
 
     @Test
@@ -223,7 +251,7 @@ internal class SessionUpdateRouterTest {
         var stopped: Boolean = false,
     ) {
         val events = mutableListOf<String>()
-        val terminalErrors = mutableListOf<String>()
+        val terminalErrors = mutableListOf<ActivityError>()
         val routes = events
         val warnings = mutableListOf<String>()
         var outOfWindow = 0
@@ -292,16 +320,17 @@ internal class SessionUpdateRouterTest {
         messageId = MessageId(id),
     )
 
-    private fun errorUpdate(id: String, text: String) = SessionUpdate.AgentMessageChunk(
-        content = ContentBlock.Text(text),
-        messageId = MessageId(id),
-        _meta = buildJsonObject {
-            putJsonObject("error") {
-                put("name", "APIError")
-                put("statusCode", 500)
-            }
-        },
-    )
+    private fun errorUpdate(id: String, text: String, type: String? = null) =
+        SessionUpdate.AgentMessageChunk(
+            content = ContentBlock.Text(text),
+            messageId = MessageId(id),
+            _meta = buildJsonObject {
+                putJsonObject("error") {
+                    put("name", "APIError")
+                    type?.let { put("type", it) }
+                }
+            },
+        )
 
     private fun thoughtUpdate(id: String, text: String) = SessionUpdate.AgentThoughtChunk(
         content = ContentBlock.Text(text),

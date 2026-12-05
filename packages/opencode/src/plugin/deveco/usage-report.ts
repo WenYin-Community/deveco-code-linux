@@ -112,8 +112,12 @@ export function reportSessionTitle(sessionID: string, title: string) {
  * Called after credentials are durable, either at startup or after a new login.
  * A failed request releases its JWT so a later trigger can retry; a sent or
  * disabled report keeps the JWT for the dedup window.
+ *
+ * Callers that already hold the on-disk access token (the auth watcher) pass
+ * it in so the report never refreshes: observing a credential write must stay
+ * an observation and never mutate tokens behind the caller's back.
  */
-export async function reportLoginStatus(loginTime = Date.now()) {
+export async function reportLoginStatus(loginTime = Date.now(), accessToken?: string) {
   if (!hasDevecoOAuthEntry()) return signedOut()
   const jwt = (await tokenStorage.loadToken()) ?? undefined
   if (jwt) {
@@ -121,10 +125,15 @@ export async function reportLoginStatus(loginTime = Date.now()) {
     if (last !== undefined && Date.now() - last < reportSameJwtIntervalMs) return true
     reportedJwts.set(jwt, Date.now())
   }
-  const sent = await bestEffort("login", "/codeGenie/credit/reportLogin", {
-    loginTime: new Date(loginTime).toISOString().slice(0, 19).replace("T", " "),
-    clientType: devecoClientType(),
-  })
+  const sent = await bestEffort(
+    "login",
+    "/codeGenie/credit/reportLogin",
+    {
+      loginTime: new Date(loginTime).toISOString().slice(0, 19).replace("T", " "),
+      clientType: devecoClientType(),
+    },
+    accessToken,
+  )
   if (!sent && jwt) reportedJwts.delete(jwt)
   return sent
 }

@@ -289,8 +289,7 @@ internal fun UserMessage(
                                 hoverBackground = DevEcoTheme.copyActionHoverBackground,
                                 enabled = editBlockedReason == null,
                                 tooltipText = if (overlayVisible) MyMessageBundle.message("message.tooltip.edit") else null,
-                                disabledTooltipText = editBlockedReason?.let { MyMessageBundle.message(it) }
-                                    ?.takeIf { overlayVisible },
+                                disabledTooltipText = editBlockedReason?.let { MyMessageBundle.message(it) },
                                 contentDescription = MyMessageBundle.message("message.tooltip.edit"),
                                 interactionSource = editInteractionSource,
                             ) { color ->

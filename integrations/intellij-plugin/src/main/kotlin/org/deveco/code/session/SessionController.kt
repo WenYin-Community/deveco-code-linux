@@ -144,6 +144,7 @@ internal fun reconcilePools(
 
 internal data class EditingPrompt(
     val sourceLocalId: String,
+    val sourceServerId: String,
     val text: String,
     val contextParts: List<PromptPart>,
     val attachments: List<PromptPart>,
@@ -546,12 +547,7 @@ internal class SessionController(
 
     fun canEditPrompt(prompt: ConversationItem.User): Boolean = editPromptBlockedReason(prompt) == null
 
-    /**
-     * Returns the reason editing is unavailable, as a message key. The source
-     * message id is deliberately not required here: restored sessions can lose
-     * the local-to-server origin mapping, and the submit path resolves it from
-     * the visible server snapshot by ordinal as a fallback.
-     */
+    /** Returns the reason editing is unavailable, as a message key. */
     fun editPromptBlockedReason(prompt: ConversationItem.User): String? {
         if (prompt.internalOnly) return "message.tooltip.edit.disabled"
         if (prompt.text.isBlank() && prompt.attachments.isEmpty() && prompt.fileReferences.isEmpty()) {
@@ -564,6 +560,7 @@ internal class SessionController(
         if (chatSession.pendingPromptDraft != null) return "session.action.error.edit.pending"
         if (revertPending) return "session.action.error.edit.revert"
         if (editingPrompt?.sourceLocalId?.let { it != prompt.id } == true) return "message.tooltip.edit.disabled"
+        if (conversationThread.sourceMessageId(prompt).isNullOrBlank()) return "message.tooltip.edit.syncing"
         return null
     }
 
@@ -577,8 +574,10 @@ internal class SessionController(
 
     fun beginEditPrompt(prompt: ConversationItem.User) {
         if (!canEditPrompt(prompt)) return
+        val sourceServerId = conversationThread.sourceMessageId(prompt)?.takeUnless { it.isBlank() } ?: return
         editingPrompt = EditingPrompt(
             sourceLocalId = prompt.id,
+            sourceServerId = sourceServerId,
             text = prompt.text,
             contextParts = prompt.input.prompt.contextParts,
             attachments = prompt.attachments,
@@ -625,7 +624,7 @@ internal class SessionController(
         editSubmitting = true
         ApplicationManager.getApplication().executeOnPooledThread {
             runCatching {
-                deleteEditedPromptAndLater(edit, source)
+                deleteEditedPromptAndLater(edit)
             }.onSuccess {
                 project.runInEdt {
                     if (disposed || project.isDisposed) return@runInEdt
@@ -673,19 +672,14 @@ internal class SessionController(
         return true
     }
 
-    private fun deleteEditedPromptAndLater(edit: EditingPrompt, sourcePrompt: ConversationItem.User) {
+    private fun deleteEditedPromptAndLater(edit: EditingPrompt) {
         if (service.sessionHasRevert(sessionId)) {
             revertPending = true
             throw EditPromptException("session.action.error.edit.revert")
         }
         val snapshot = visibleServerSnapshot()
-        // Source ids can be missing after restoring an older transcript. Reuse
-        // the same ordinal-based fallback as fork/undo instead of leaving the
-        // edit action permanently disabled in the UI.
-        val serverPrompt = resolveServerPrompt(sourcePrompt, snapshot)
-            ?: throw EditPromptException("session.action.error.edit.source")
-        val targetIndex = snapshot.indexOfFirst { it.id == serverPrompt.id && it.role == "user" }
-        val targetOrdinal = visibleServerUsers(snapshot).indexOfFirst { it.id == serverPrompt.id }
+        val targetIndex = snapshot.indexOfFirst { it.id == edit.sourceServerId && it.role == "user" }
+        val targetOrdinal = visibleServerUsers(snapshot).indexOfFirst { it.id == edit.sourceServerId }
         if (targetIndex < 0 || targetOrdinal < 0) {
             throw EditPromptException("session.action.error.edit.source")
         }
@@ -1146,6 +1140,9 @@ internal class SessionController(
 
                 is TurnEvent.Settled -> {
                     if (event.refined) return
+                    if (event.dispatched && event.submittedFromComposer && event.userMessageId == null) {
+                        chatSession.markSnapshotDirty()
+                    }
                     sessionOptions.flushDeferredRefresh()
                     sessionOptions.applyGlobalModelPreference()
                     if (event.result == ActivityResult.Completed) {
@@ -1179,6 +1176,13 @@ internal class SessionController(
                 MyMessageBundle.message("session.message.system"),
                 message,
                 idPrefix = PROVISIONAL_ERROR_ID_PREFIX,
+            )
+        },
+        appendCreditError = { activityId, message ->
+            conversationThread.showCreditExhaustedForTurn(
+                activityId = activityId,
+                errorText = message ?: MyMessageBundle.message("session.error.creditExhausted"),
+                cloudMessage = message,
             )
         },
     )
@@ -1655,5 +1659,3 @@ internal class SessionController(
     }
 
 }
-
-

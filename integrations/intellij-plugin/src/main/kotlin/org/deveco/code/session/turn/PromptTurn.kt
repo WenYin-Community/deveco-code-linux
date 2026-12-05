@@ -10,15 +10,18 @@ import org.deveco.code.session.SessionContext
 import org.deveco.code.session.model.conversation.ActivityError
 import org.deveco.code.session.model.conversation.ActivityResult
 import org.deveco.code.session.model.conversation.AssistantContentState
+import org.deveco.code.session.model.conversation.CREDIT_INSUFFICIENT_ERROR_TYPE
 import org.deveco.code.session.model.conversation.ConversationInput
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.TurnAdmissionResult
+import org.deveco.code.session.model.localizedCreditExhaustedError
 import org.deveco.code.session.model.prompt.PromptDraft
 import org.deveco.code.session.replay.canonicalActivityResult
 import org.deveco.code.session.replay.terminalAssistantMessage
 import org.deveco.code.session.tool.TodoDockStatus
 import org.deveco.code.util.runInEdt
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 internal class PromptTurn(
     private val context: SessionContext,
@@ -181,13 +184,13 @@ internal class PromptTurn(
      * the error card appeared. The card is already in the transcript; this only
      * closes the turn, and the late RPC result is ignored by the claim.
      */
-    fun failActiveTurn(message: String): Boolean {
+    fun failActiveTurn(error: ActivityError): Boolean {
         val complete = activeCompletion ?: return false
         // A stop requested before the terminal error owns the outcome. The
         // backend may still be unwinding a blocked tool call and report an
         // error afterwards; surfacing that as Failed would skip the cancelled
         // turn's prompt recall and leave the composer empty.
-        val completion = terminalErrorOutcome(conversation.stopRequested, message)
+        val completion = terminalErrorOutcome(conversation.stopRequested, error)
         val settled = complete(completion)
         if (settled) {
             log.info(
@@ -209,6 +212,7 @@ internal class PromptTurn(
     ) {
         val promptDispatched = AtomicBoolean(false)
         val completionClaimed = AtomicBoolean(false)
+        val responseUserMessageId = AtomicReference<String?>(null)
         val onDone: (ActivityResult) -> Boolean = { completion ->
             if (claimCompletion(conversation.isCurrentTurn(turnId), completionClaimed)) {
                 activeCompletion = null
@@ -220,6 +224,7 @@ internal class PromptTurn(
                         direct = direct,
                         promptDispatched = promptDispatched,
                         completion = result,
+                        responseUserMessageId = responseUserMessageId.get(),
                         onDispatched = onDispatched,
                         onInterrupted = onInterrupted,
                         onCompleted = onCompleted,
@@ -247,6 +252,7 @@ internal class PromptTurn(
                 service.prompt(
                     sessionId(),
                     input.prompt.text,
+                    onUserId = responseUserMessageId::set,
                     onDone = { result -> onDone(result) },
                     notifyOutcome = notifyOutcome,
                 )
@@ -276,7 +282,13 @@ internal class PromptTurn(
                     )
                     return@runPooled
                 }
-                dispatchPrepared(turnId, blocks, promptDispatched, notifyOutcome) { result -> onDone(result) }
+                dispatchPrepared(
+                    turnId,
+                    blocks,
+                    promptDispatched,
+                    notifyOutcome,
+                    responseUserMessageId,
+                ) { result -> onDone(result) }
             } catch (error: Exception) {
                 if (!promptDispatched.get()) discardPrepared()
                 onDone(promptActivityResult(error = error, stopReason = null))
@@ -289,6 +301,7 @@ internal class PromptTurn(
         blocks: List<ContentBlock>,
         promptDispatched: AtomicBoolean,
         notifyOutcome: Boolean,
+        responseUserMessageId: AtomicReference<String?>,
         onDone: (ActivityResult) -> Unit,
     ) {
         if (!conversation.isCurrentTurn(turnId) || conversation.stopRequested) {
@@ -296,7 +309,13 @@ internal class PromptTurn(
             return
         }
         promptDispatched.set(true)
-        service.prompt(sessionId(), blocks, onDone = onDone, notifyOutcome = notifyOutcome)
+        service.prompt(
+            sessionId(),
+            blocks,
+            onUserId = responseUserMessageId::set,
+            onDone = onDone,
+            notifyOutcome = notifyOutcome,
+        )
     }
 
     private fun completeTurn(
@@ -305,15 +324,18 @@ internal class PromptTurn(
         direct: Boolean,
         promptDispatched: AtomicBoolean,
         completion: ActivityResult,
+        responseUserMessageId: String?,
         onDispatched: () -> Unit,
         onInterrupted: () -> Unit,
         onCompleted: () -> Unit,
     ) {
         val cancelled = completion is ActivityResult.Cancelled
         val promptError = completion is ActivityResult.Failed
-        val failureMessage = (completion as? ActivityResult.Failed)?.error?.message
+        val failure = (completion as? ActivityResult.Failed)?.error
+        val failureMessage = failure?.message
             ?.takeIf { it.isNotBlank() }
             ?: if (promptError) MyMessageBundle.message("session.error.failed") else null
+        val creditFailure = failure?.type == CREDIT_INSUFFICIENT_ERROR_TYPE
         if (cancelled) conversation.markStopped()
         if (promptDispatched.get()) onDispatched()
         val measuredDuration = chatSession.turnTiming.currentDuration()
@@ -326,6 +348,12 @@ internal class PromptTurn(
         val turnWasCancelled = cancelled
 
         enqueueUi {
+            responseUserMessageId?.let { sourceId ->
+                if (userItem !is ConversationItem.User) return@let
+                if (conversation.sourceMessageId(userItem) == null) {
+                    conversation.bindSourceMessageId(userItem.id, sourceId)
+                }
+            }
             val turnHadOutput = conversation.activity(turnId)?.items
                 ?.any(ConversationItem::hasGeneratedContent)
                 ?: false
@@ -387,7 +415,14 @@ internal class PromptTurn(
                 if (direct) onCompleted()
                 // A terminal stream error already wrote the failure card; only
                 // settle the turn here so the card is not appended twice.
-                if (!conversation.terminalErrorHandled) {
+                if (creditFailure) {
+                    val errorText = failureMessage ?: MyMessageBundle.message("session.error.creditExhausted")
+                    conversation.showCreditExhaustedForTurn(
+                        activityId = turnId,
+                        errorText = errorText,
+                        cloudMessage = errorText.takeIf { localizedCreditExhaustedError(it) == null },
+                    )
+                } else if (!conversation.terminalErrorHandled) {
                     if (turnInterrupted) {
                         conversation.markLastAgentInterrupted(effectiveTurnStart)
                         onInterrupted()
@@ -409,8 +444,13 @@ internal class PromptTurn(
             if (plan.consumeRecovery) context.promptRecovery.consume(turnId)
             val result = when {
                 turnWasCancelled -> ActivityResult.Cancelled()
+
                 completion is ActivityResult.Incomplete -> completion
-                promptError -> ActivityResult.Failed(ActivityError(message = failureMessage))
+
+                promptError -> ActivityResult.Failed(
+                    failure?.copy(message = failureMessage) ?: ActivityError(message = failureMessage),
+                )
+
                 else -> ActivityResult.Completed
             }
             val settled = conversation.settleTurn(
@@ -480,10 +520,10 @@ internal fun timeoutCompletionHandler(turnId: String, onDone: (ActivityResult) -
 internal fun claimCompletion(isCurrentTurn: Boolean, claimed: AtomicBoolean): Boolean =
     isCurrentTurn && claimed.compareAndSet(false, true)
 
-internal fun terminalErrorOutcome(stopRequested: Boolean, message: String): ActivityResult = if (stopRequested) {
-    ActivityResult.Cancelled(ActivityError(message = message))
+internal fun terminalErrorOutcome(stopRequested: Boolean, error: ActivityError): ActivityResult = if (stopRequested) {
+    ActivityResult.Cancelled(error)
 } else {
-    ActivityResult.Failed(ActivityError(message = message))
+    ActivityResult.Failed(error)
 }
 
 internal data class TurnCompletionPlan(

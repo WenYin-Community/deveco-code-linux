@@ -52,12 +52,23 @@ internal class PromptRecoveryTest {
 
     @Test
     fun `a requested stop owns a late terminal error`() {
-        assertTrue(terminalErrorOutcome(stopRequested = true, message = "boom") is ActivityResult.Cancelled)
+        assertTrue(
+            terminalErrorOutcome(
+                stopRequested = true,
+                error = ActivityError(message = "boom", type = "CreditInsufficient"),
+            ) is ActivityResult.Cancelled,
+        )
     }
 
     @Test
     fun `a terminal error without a stop remains failed`() {
-        assertTrue(terminalErrorOutcome(stopRequested = false, message = "boom") is ActivityResult.Failed)
+        assertEquals(
+            ActivityResult.Failed(ActivityError(message = "boom", type = "CreditInsufficient")),
+            terminalErrorOutcome(
+                stopRequested = false,
+                error = ActivityError(message = "boom", type = "CreditInsufficient"),
+            ),
+        )
     }
 
     @Test

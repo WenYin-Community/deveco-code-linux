@@ -240,12 +240,7 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
      * The backend keeps the revert pending until the next prompt, which is the
      * "revert to this prompt" behavior.
      */
-    fun revertMessage(
-        sessionId: String,
-        messageId: String,
-        directory: String,
-        partId: String? = null,
-    ) {
+    fun revertMessage(sessionId: String, messageId: String, directory: String, partId: String? = null) {
         val body = buildJsonObject {
             put("messageID", messageId)
             if (partId != null) put("partID", partId)
@@ -424,22 +419,22 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
     }
 
     /**
-     * Error message of a session's newest assistant message, or null when the
-     * newest message is not an assistant message carrying an error. The paged
-     * message endpoint returns newest-first, so limit=1 reads the last word of
-     * the conversation. ACP does not carry backend errors (e.g. credit
-     * exhaustion), so the plugin reads them back over HTTP after a turn.
+     * Gateway error type and message of a session's newest assistant message,
+     * or null when the newest message is not an assistant message carrying an
+     * error. The paged message endpoint returns newest-first, so limit=1 reads
+     * the last word of the conversation. ACP does not carry backend errors
+     * (e.g. credit exhaustion), so the plugin reads them back over HTTP after
+     * a turn.
      */
-    fun lastAssistantError(sessionId: String, directory: String): String? {
-        val path = "session/${encode(sessionId)}/message?directory=${encQuery(directory)}&limit=1"
-        val body = runCatching { get(path, Duration.ofSeconds(2)) }.getOrNull() ?: return null
-        return parseLastAssistantError(body)?.message
-    }
-
-    fun lastAssistantCreditError(sessionId: String, directory: String): Pair<String, String>? {
+    fun lastAssistantCreditError(
+        sessionId: String,
+        directory: String,
+        expectedParentId: String? = null,
+    ): Pair<String, String>? {
         val path = "session/${encode(sessionId)}/message?directory=${encQuery(directory)}&limit=1"
         val body = runCatching { get(path, Duration.ofSeconds(2)) }.getOrNull() ?: return null
         val error = parseLastAssistantError(body) ?: return null
+        if (expectedParentId != null && error.parentID != null && error.parentID != expectedParentId) return null
         val type = error.responseBody?.let(::gatewayErrorType).orEmpty()
         return type to error.message
     }
@@ -1845,7 +1840,7 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         private fun encode(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")
 
         /**
-         * Testable core of [lastAssistantError]: the newest-first message page
+         * Testable core of [lastAssistantCreditError]: the newest-first message page
          * (limit=1) holds the turn's last word; return its error message only
          * when that newest message is an assistant message carrying an error.
          */
@@ -1858,10 +1853,15 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             return ParsedAssistantError(
                 (data["message"] as? JsonPrimitive)?.contentOrNull ?: return null,
                 (data["responseBody"] as? JsonPrimitive)?.contentOrNull,
+                (info["parentID"] as? JsonPrimitive)?.contentOrNull,
             )
         }
 
-        internal data class ParsedAssistantError(val message: String, val responseBody: String?)
+        internal data class ParsedAssistantError(
+            val message: String,
+            val responseBody: String?,
+            val parentID: String? = null,
+        )
 
         internal fun gatewayErrorType(responseBody: String): String? = runCatching {
             val body = Json.parseToJsonElement(responseBody) as? JsonObject

@@ -120,6 +120,7 @@ private fun DevEcoHttpApi.SessionMessageTime.canonicalResult(): ActivityResult? 
             ActivityError(
                 name = errorName,
                 message = errorMessage ?: errorName,
+                type = errorType,
             ),
         )
 

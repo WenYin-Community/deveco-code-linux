@@ -505,12 +505,8 @@ class AcpClientService(val project: Project) : Disposable {
         return Triple(latestAssistant.contextTokens, providerId, modelId)
     }
 
-    /** Error message on the session's newest assistant message, if any. */
-    internal fun lastAssistantError(sessionId: String): String? =
-        shared.httpApi()?.lastAssistantError(sessionId, workingDirectory())
-
-    internal fun lastAssistantCreditError(sessionId: String): Pair<String, String>? =
-        shared.httpApi()?.lastAssistantCreditError(sessionId, workingDirectory())
+    internal fun lastAssistantCreditError(sessionId: String, expectedParentId: String? = null): Pair<String, String>? =
+        shared.httpApi()?.lastAssistantCreditError(sessionId, workingDirectory(), expectedParentId)
 
     internal fun deleteMessage(sessionId: String, messageId: String): Boolean =
         shared.httpApi()?.deleteMessage(sessionId, messageId, workingDirectory()) ?: false
@@ -675,10 +671,11 @@ class AcpClientService(val project: Project) : Disposable {
         sessionId: String,
         text: String,
         notifyOutcome: Boolean = true,
+        onUserId: (String?) -> Unit = {},
         onDone: (ActivityResult) -> Unit,
     ) {
         promptTracked(sessionId, onDone, notifyOutcome) { connection, done ->
-            connection.prompt(sessionId, text, done)
+            connection.prompt(sessionId, text, onUserId, done)
         }
     }
 
@@ -687,10 +684,11 @@ class AcpClientService(val project: Project) : Disposable {
         sessionId: String,
         blocks: List<ContentBlock>,
         notifyOutcome: Boolean = true,
+        onUserId: (String?) -> Unit = {},
         onDone: (ActivityResult) -> Unit,
     ) {
         promptTracked(sessionId, onDone, notifyOutcome) { connection, done ->
-            connection.prompt(sessionId, blocks, done)
+            connection.prompt(sessionId, blocks, onUserId, done)
         }
     }
 
