@@ -3,6 +3,23 @@ import org.jetbrains.intellij.platform.gradle.extensions.intellijPlatform
 rootProject.name = "deveco-code-jetbrains-plugin"
 
 pluginManagement {
+    repositories {
+        maven("https://repo.huaweicloud.com/repository/maven/")
+        gradlePluginPortal()
+        mavenCentral()
+    }
+    resolutionStrategy {
+        eachPlugin {
+            if (requested.id.id == "org.jetbrains.intellij.platform.settings") {
+                // The mirror hosts the plugin module but not its legacy plugin marker.
+                useModule(
+                    "org.jetbrains.intellij.platform:intellij-platform-gradle-plugin:${requireNotNull(
+                        requested.version,
+                    )}",
+                )
+            }
+        }
+    }
     plugins {
         id("org.jetbrains.kotlin.jvm") version "2.3.20"
         id("org.jetbrains.kotlin.plugin.compose") version "2.3.20"
