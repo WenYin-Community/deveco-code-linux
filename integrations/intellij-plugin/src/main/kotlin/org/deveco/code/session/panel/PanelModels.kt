@@ -54,9 +54,12 @@ internal data class PanelTabState(
     // Subagent view: null identity is the list tab; a child session id makes
     // this tab that child's transcript (one panel tab per child). The owner is
     // the session whose subagents this tab shows: null for the main chat, a
-    // side-chat session id otherwise, so tabs never mix conversations.
+    // side-chat session id otherwise, so tabs never mix conversations. The
+    // last-child record survives the in-place revert to the list, so reopening
+    // that child lands back on this tab instead of stacking a new one.
     val subagentSessionId: String? = null,
     val subagentOwnerSessionId: String? = null,
+    val subagentLastSessionId: String? = null,
     val sideChatInheritedMessages: Int? = null,
     val previewPath: String? = null,
     val previewSource: PanelTabType? = null,

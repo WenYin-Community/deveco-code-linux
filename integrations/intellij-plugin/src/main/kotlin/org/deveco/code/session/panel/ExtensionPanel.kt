@@ -186,8 +186,12 @@ private fun PanelTabContent(
                     onOpenView = { type, target ->
                         onState { PanelStateMachine.openViewInTab(it, tab.id, type, target) }
                     },
+                    // The subagent card routes exactly like the chat header's
+                    // entry button: activate this session's list tab or append
+                    // one, instead of converting this blank tab in place, so
+                    // the two entries never disagree on where the list lives.
                     onOpenSubagent = {
-                        onState { PanelStateMachine.openViewInTab(it, tab.id, PanelTabType.SUBAGENTS, null) }
+                        onState { routePanelView(it, PanelTabType.SUBAGENTS, null, newId) }
                     },
                 )
             }

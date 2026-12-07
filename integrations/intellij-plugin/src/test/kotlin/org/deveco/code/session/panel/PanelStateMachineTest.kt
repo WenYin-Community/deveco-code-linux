@@ -138,6 +138,49 @@ internal class PanelStateMachineTest {
     }
 
     @Test
+    fun `reopening a backed-out child reuses its tab even after another child took the slot`() {
+        val list = PanelStateMachine.openSubagentList(PanelState(), newId)
+        val tabId = list.activeTabId!!
+        val back = PanelStateMachine.backSubagentView(
+            PanelStateMachine.openSubagentView(list, "ses-1", newId),
+            tabId,
+        )
+        assertNull(back.tabState(tabId).subagentSessionId)
+        assertEquals("ses-1", back.tabState(tabId).subagentLastSessionId)
+
+        // The freed slot is taken over by another child.
+        val second = PanelStateMachine.openSubagentView(back, "ses-2", newId)
+        assertEquals(1, second.tabs.size)
+        assertEquals("ses-2", second.tabState(tabId).subagentSessionId)
+
+        // Reopening the first child takes the very tab back, not a new one.
+        val again = PanelStateMachine.openSubagentView(second, "ses-1", newId)
+        assertEquals(1, again.tabs.size)
+        assertEquals(tabId, again.activeTabId)
+        assertEquals("ses-1", again.tabState(tabId).subagentSessionId)
+        assertEquals(PanelTitles.of(PanelTabType.SUBAGENTS), again.tabs.single().title)
+    }
+
+    @Test
+    fun `a reverted tab is only reused within its owner session`() {
+        val list = PanelStateMachine.openSubagentList(PanelState(), newId)
+        val tabId = list.activeTabId!!
+        val back = PanelStateMachine.backSubagentView(
+            PanelStateMachine.openSubagentView(list, "ses-1", newId),
+            tabId,
+        )
+
+        // A side chat opening the same child id gets its own tab.
+        val side = PanelStateMachine.openSubagentView(back, "ses-1", newId, owner = "ses-side")
+        assertEquals(2, side.tabs.size)
+        assertEquals("ses-1", side.tabState(side.activeTabId!!).subagentSessionId)
+        assertEquals("ses-side", side.tabState(side.activeTabId!!).subagentOwnerSessionId)
+
+        // The main chat's reverted tab was not touched.
+        assertNull(side.tabState(tabId).subagentSessionId)
+    }
+
+    @Test
     fun `closing a subagent detail tab activates the remaining tab`() {
         val list = PanelStateMachine.openSubagentList(PanelState(), newId)
         val detail = PanelStateMachine.openSubagentView(list, "ses-a", newId)
