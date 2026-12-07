@@ -1,5 +1,8 @@
 package org.deveco.code.settings
 
+import com.intellij.notification.NotificationGroupManager
+import com.intellij.notification.NotificationType
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.options.Configurable
 import com.intellij.openapi.options.ConfigurationException
 import com.intellij.ui.JBColor
@@ -22,15 +25,22 @@ import javax.swing.border.EmptyBorder
  * "General" settings page under the "AI" node: privacy collection switches and
  * the desktop notification mode.
  *
- * The two privacy checkboxes persist into DevEco Code's `state/kv.json` via
- * [PrivacySettingsStore], so the CLI subprocess honors them without a
- * restart. Defaults match the CLI: analytics enabled, tool improvement disabled.
+ * The analytics checkbox persists into DevEco Code's `state/kv.json` via
+ * [PrivacySettingsStore]. The improvement checkbox is account-scoped consent:
+ * [ImprovementConsentSync] writes it directly to `state/improvement-consent.json`
+ * (the file the backend reads), and the displayed state prefers that authoritative
+ * account consent. The host installer embeds this very panel, so both entry points
+ * share the linkage.
  */
 class GeneralSettingsConfigurable : Configurable {
     private var analyticsCheckbox: JBCheckBox? = null
     private var improvementCheckbox: JBCheckBox? = null
     private var attentionModeButtons: List<JRadioButton>? = null
     private var panel: JPanel? = null
+
+    // Baseline the improvement checkbox is compared against for isModified: the
+    // authoritative account consent when known, else the pending choice or off.
+    private var improvementBaseline = false
 
     override fun getDisplayName(): String = MyMessageBundle.message("settings.general.displayName")
 
@@ -94,7 +104,7 @@ class GeneralSettingsConfigurable : Configurable {
         val improvement = improvementCheckbox ?: return false
         val settings = AttentionSettings.getInstance()
         return analytics.isSelected != PrivacySettingsStore.readAnalyticsEnabled() ||
-            improvement.isSelected != PrivacySettingsStore.readToolImprovementEnabled() ||
+            improvement.isSelected != improvementBaseline ||
             selectedMode() != modeFor(settings)
     }
 
@@ -103,9 +113,28 @@ class GeneralSettingsConfigurable : Configurable {
         val improvement = improvementCheckbox ?: return
         try {
             PrivacySettingsStore.writeAnalyticsEnabled(analytics.isSelected)
-            PrivacySettingsStore.writeToolImprovementEnabled(improvement.isSelected)
         } catch (e: IOException) {
             throw ConfigurationException("Failed to save privacy settings: ${e.message}")
+        }
+        // The improvement switch is account-scoped consent, force-written to the file
+        // the backend reads (no kv.json), serialized latest-wins. Reflect the choice
+        // optimistically, but roll back and notify on a failed write so a privacy switch
+        // never silently pretends to have changed. A signed-out choice is persisted as
+        // pending and applied on the next backend connect.
+        val previousBaseline = improvementBaseline
+        val granted = improvement.isSelected
+        improvementBaseline = granted
+        ImprovementConsentSync.push(granted) { result, gen ->
+            if (result == ImprovementConsentSync.PushResult.FAILED) {
+                ApplicationManager.getApplication().invokeLater {
+                    // Only the latest operation may roll back; a newer successful apply
+                    // supersedes this failure and must not be reverted by its callback.
+                    if (gen != ImprovementConsentSync.currentGeneration()) return@invokeLater
+                    improvementCheckbox?.isSelected = previousBaseline
+                    improvementBaseline = previousBaseline
+                    notifyImprovementWriteFailed()
+                }
+            }
         }
         val settings = AttentionSettings.getInstance()
         when (selectedMode()) {
@@ -128,8 +157,50 @@ class GeneralSettingsConfigurable : Configurable {
 
     override fun reset() {
         analyticsCheckbox?.isSelected = PrivacySettingsStore.readAnalyticsEnabled()
-        improvementCheckbox?.isSelected = PrivacySettingsStore.readToolImprovementEnabled()
+        improvementBaseline = effectiveImprovement(ImprovementConsentSync.cachedState())
+        improvementCheckbox?.isSelected = improvementBaseline
         attentionModeButtons?.getOrNull(modeFor(AttentionSettings.getInstance()))?.isSelected = true
+        refreshImprovementAsync()
+    }
+
+    /**
+     * The improvement switch's effective state: the account consent when signed
+     * in (undecided counts as off, matching the CLI's default-off gate); when
+     * signed out, the pending choice the user made, else off.
+     */
+    private fun effectiveImprovement(state: ImprovementConsentSync.ConsentState?): Boolean =
+        if (state != null && state.loggedIn) {
+            state.consent == "granted"
+        } else {
+            ImprovementConsentSync.pendingChoice() ?: false
+        }
+
+    /** Pulls the authoritative consent off the EDT and updates an untouched checkbox. */
+    private fun refreshImprovementAsync() {
+        val baselineAtRequest = improvementBaseline
+        val genAtRequest = ImprovementConsentSync.currentGeneration()
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val fresh = ImprovementConsentSync.refresh()
+            ApplicationManager.getApplication().invokeLater {
+                val checkbox = improvementCheckbox ?: return@invokeLater
+                if (checkbox.isSelected != baselineAtRequest) return@invokeLater
+                // A newer write landed since this read: don't let a stale read revert it.
+                if (genAtRequest != ImprovementConsentSync.currentGeneration()) return@invokeLater
+                val value = effectiveImprovement(fresh)
+                improvementBaseline = value
+                checkbox.isSelected = value
+            }
+        }
+    }
+
+    private fun notifyImprovementWriteFailed() {
+        NotificationGroupManager.getInstance()
+            .getNotificationGroup("DevEco Code Notifications")
+            .createNotification(
+                MyMessageBundle.message("settings.privacy.improvement.writeFailed"),
+                NotificationType.WARNING,
+            )
+            .notify(null)
     }
 
     override fun disposeUIResources() {

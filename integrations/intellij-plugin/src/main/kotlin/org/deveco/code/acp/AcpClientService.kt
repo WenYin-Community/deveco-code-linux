@@ -16,6 +16,7 @@ import com.intellij.openapi.util.Disposer
 import kotlinx.coroutines.CancellationException
 import org.deveco.code.session.SessionStorage
 import org.deveco.code.session.model.conversation.ActivityResult
+import org.deveco.code.settings.ImprovementConsentSync
 import org.deveco.code.sidebar.SessionStatusTracker
 import java.io.IOException
 import java.nio.file.Path
@@ -213,7 +214,12 @@ class AcpClientService(val project: Project) : Disposable {
         // The stream resyncs when it opens, which happens on the first project
         // only; a project attaching later needs its own pass. resyncSubagents
         // is async and self-serializing onto the status worker.
-        if (connected) resyncSubagents()
+        if (connected) {
+            resyncSubagents()
+            // A privacy choice made while signed out is retried here once an account
+            // is readable; off the caller thread so connect() never blocks the EDT.
+            ApplicationManager.getApplication().executeOnPooledThread { ImprovementConsentSync.flush() }
+        }
         return connected
     }
 
