@@ -320,17 +320,16 @@ internal class SessionUpdateRouterTest {
         messageId = MessageId(id),
     )
 
-    private fun errorUpdate(id: String, text: String, type: String? = null) =
-        SessionUpdate.AgentMessageChunk(
-            content = ContentBlock.Text(text),
-            messageId = MessageId(id),
-            _meta = buildJsonObject {
-                putJsonObject("error") {
-                    put("name", "APIError")
-                    type?.let { put("type", it) }
-                }
-            },
-        )
+    private fun errorUpdate(id: String, text: String, type: String? = null) = SessionUpdate.AgentMessageChunk(
+        content = ContentBlock.Text(text),
+        messageId = MessageId(id),
+        _meta = buildJsonObject {
+            putJsonObject("error") {
+                put("name", "APIError")
+                type?.let { put("type", it) }
+            }
+        },
+    )
 
     private fun thoughtUpdate(id: String, text: String) = SessionUpdate.AgentThoughtChunk(
         content = ContentBlock.Text(text),
