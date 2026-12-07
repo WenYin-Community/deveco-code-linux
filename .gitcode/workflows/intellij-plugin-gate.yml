@@ -1,0 +1,133 @@
+name: IntelliJ Plugin Gate
+
+on:
+  pull_request:
+    types:
+      - open
+      - reopen
+      - update
+    branches: ["**"]
+    paths:
+      - "integrations/intellij-plugin/**"
+      - ".gitcode/workflows/intellij-plugin-gate.yml"
+      - ".gitcode/workflows/publish-intellij-plugin.yml"
+  push:
+    branches: ["**"]
+    paths:
+      - "integrations/intellij-plugin/**"
+      - ".gitcode/workflows/intellij-plugin-gate.yml"
+      - ".gitcode/workflows/publish-intellij-plugin.yml"
+  workflow_dispatch:
+
+permissions:
+  repository: read
+  pr: read
+
+stages:
+  check:
+    name: JetBrains 插件门禁
+    jobs:
+      intellij-plugin:
+        name: intellij-plugin-gate
+        runs-on: [self-hosted, deveco_swr]
+        steps:
+          - name: 检出代码
+            uses: checkout
+            with:
+              fetch-depth: 0
+              ref: ${{ atomgit.sha }}
+          - name: 设置 JDK 21
+            uses: setup-jdk
+            with:
+              jdk-version: 21
+              distribution: temurin
+          - name: 设置 Node.js
+            uses: setup-node
+            with:
+              node-version: 22
+          - name: 安装 Bun
+            run: NPM_CONFIG_REGISTRY=https://mirrors.huaweicloud.com/repository/npm/ npm install -g bun@1.4.2
+          - name: 缓存 bun 依赖
+            uses: cache
+            with:
+              path: ~/.bun/install/cache
+              key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+              restore-keys: |
+                bun-${{ runner.os }}-
+          - name: 安装许可证校验工具
+            run: |
+              if command -v python3 >/dev/null; then exit 0; fi
+              (sudo apt-get install -y -qq python3) || (apt-get install -y -qq python3)
+          - name: 准备构建环境
+            run: NODEJS_ORG_MIRROR=https://mirrors.huaweicloud.com/nodejs NPM_CONFIG_REGISTRY=https://mirrors.huaweicloud.com/repository/npm/ bun install --frozen-lockfile
+          - name: 修复 bin 可执行权限
+            # 镜像缓存的 bin 缺 +x，bun 会把它当成 missing script
+            run: find . -path '*/node_modules/.bin/*' -type l -exec chmod +x {} +
+          - name: 准备 Gradle Wrapper
+            run: |
+              set -euo pipefail
+
+              WRAPPER_DIR="integrations/intellij-plugin/gradle/wrapper"
+              WRAPPER_JAR="$WRAPPER_DIR/gradle-wrapper.jar"
+              WRAPPER_PROPERTIES="$WRAPPER_DIR/gradle-wrapper.properties"
+
+              sed -i 's|services.gradle.org/distributions/|mirrors.huaweicloud.com/gradle/|' "$WRAPPER_PROPERTIES"
+              GRADLE_VERSION=$(sed -n 's/.*gradle-\([0-9.]*\)-bin\.zip.*/\1/p' "$WRAPPER_PROPERTIES")
+              if [ -z "$GRADLE_VERSION" ]; then
+                echo "ERROR: Unable to determine Gradle version from $WRAPPER_PROPERTIES"
+                exit 1
+              fi
+
+              wrapper_is_valid() {
+                [ -s "$WRAPPER_JAR" ] &&
+                  unzip -tq "$WRAPPER_JAR" >/dev/null &&
+                  unzip -Z1 "$WRAPPER_JAR" | grep -qx 'org/gradle/wrapper/GradleWrapperMain.class'
+              }
+
+              if ! wrapper_is_valid; then
+                TMP_DIR=$(mktemp -d)
+                trap 'rm -rf "$TMP_DIR"' EXIT
+                GRADLE_ARCHIVE="$TMP_DIR/gradle-$GRADLE_VERSION-bin.zip"
+                GRADLE_HOME="$TMP_DIR/gradle-$GRADLE_VERSION"
+                WRAPPER_MAIN="$GRADLE_HOME/lib/plugins/gradle-wrapper-main-$GRADLE_VERSION.jar"
+
+                echo "Restoring missing Gradle Wrapper bootstrap jar for Gradle $GRADLE_VERSION"
+                curl -fsSL --retry 3 --retry-delay 2 \
+                  "https://mirrors.huaweicloud.com/gradle/gradle-$GRADLE_VERSION-bin.zip" \
+                  -o "$GRADLE_ARCHIVE"
+                unzip -q "$GRADLE_ARCHIVE" \
+                  "gradle-$GRADLE_VERSION/lib/plugins/gradle-wrapper-main-$GRADLE_VERSION.jar" \
+                  -d "$TMP_DIR"
+                unzip -p "$WRAPPER_MAIN" gradle-wrapper.jar > "$WRAPPER_JAR"
+              fi
+
+              wrapper_is_valid || {
+                echo "ERROR: Gradle Wrapper bootstrap jar is missing or invalid"
+                exit 1
+              }
+              chmod +x integrations/intellij-plugin/gradlew
+              integrations/intellij-plugin/gradlew --version
+          - name: 运行插件单元测试并构建
+            id: verify
+            env:
+              NPM_CONFIG_REGISTRY: https://mirrors.huaweicloud.com/repository/npm/
+              NODEJS_ORG_MIRROR: https://mirrors.huaweicloud.com/nodejs
+            run: |
+              cd integrations/intellij-plugin
+              ./gradlew --no-daemon --no-configuration-cache \
+                check buildPlugin -PcliTarget=darwin-arm64
+              python3 script/verify-licenses.py \
+                build/261/darwin-arm64/distributions --expected-count 1
+          - name: 步骤摘要
+            if: always()
+            env:
+              VERIFY_RESULT: ${{ steps.verify.conclusion }}
+              SUMMARY_BRANCH: ${{ atomgit.head_ref || atomgit.ref_name }}
+            run: |
+              echo "## IntelliJ Plugin Gate" >> "$ATOMGIT_STEP_SUMMARY"
+              echo "" >> "$ATOMGIT_STEP_SUMMARY"
+              echo "| 项目 | 值 |" >> "$ATOMGIT_STEP_SUMMARY"
+              echo "|------|------|" >> "$ATOMGIT_STEP_SUMMARY"
+              echo "| 分支 | \`$SUMMARY_BRANCH\` |" >> "$ATOMGIT_STEP_SUMMARY"
+              echo "| 触发 | \`$ATOMGIT_EVENT_NAME\` |" >> "$ATOMGIT_STEP_SUMMARY"
+              echo "| 单测与构建 | \`$VERIFY_RESULT\` |" >> "$ATOMGIT_STEP_SUMMARY"

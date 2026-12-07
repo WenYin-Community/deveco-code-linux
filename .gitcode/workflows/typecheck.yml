@@ -7,8 +7,12 @@ on:
       - reopen
       - update
     branches: ["**"]
+    paths-ignore:
+      - "integrations/intellij-plugin/**"
   push:
     branches: ["**"]
+    paths-ignore:
+      - "integrations/intellij-plugin/**"
   workflow_dispatch:
 
 permissions:
