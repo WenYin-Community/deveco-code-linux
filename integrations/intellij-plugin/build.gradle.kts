@@ -482,6 +482,12 @@ sourceSets.test {
     resources.srcDir(generateCliTestFixtures.map { it.outputs.files })
 }
 
+tasks.test {
+    minHeapSize = "1g"
+    maxHeapSize = "3g"
+    jvmArgs("-XX:+ExitOnOutOfMemoryError", "-XX:-HeapDumpOnOutOfMemoryError")
+}
+
 // Read more: https://plugins.jetbrains.com/docs/intellij/tools-intellij-platform-gradle-plugin.html
 // New neutral name, with backward-compatible aliases. A supplied invalid path fails;
 // it never silently falls back to a downloaded SDK.
