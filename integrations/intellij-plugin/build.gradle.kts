@@ -460,16 +460,17 @@ tasks.named<Zip>("buildPlugin") {
 // (an ".exe" suffix and a node_modules/ path), so only manifest.txt and
 // vendor/info.txt live in src/test/resources; the binary-like entries are
 // generated into an extra test resource dir at build time instead. The extra
-// dir is "generated-test-resources" (NOT ".../cli") so the fixture keeps its
-// "cli/" classpath prefix: a SourceDirectorySet copies a dir's contents to the
-// resource root, so srcDir(".../cli") would flatten "cli/" away.
+// dir is "generated-test-resources" (NOT ".../cli-fixture") so the fixture
+// keeps its "cli-fixture/" classpath prefix: a SourceDirectorySet copies a
+// dir's contents to the resource root, so srcDir(".../cli-fixture") would
+// flatten it away.
 val cliTestFixtureDir = layout.buildDirectory.dir("generated-test-resources")
 val generateCliTestFixtures = tasks.register("generateCliTestFixtures") {
     description = "Generates the placeholder CLI entries extracted by CliBinaryExtractorTest"
     val fixtureDir = cliTestFixtureDir
     outputs.dir(fixtureDir)
     doLast {
-        val cliDir = fixtureDir.get().asFile.resolve("cli")
+        val cliDir = fixtureDir.get().asFile.resolve("cli-fixture")
         cliDir.resolve("bin/deveco").let { it.parentFile.mkdirs(); it.writeText("fake-unix-binary\n") }
         cliDir.resolve("bin/deveco.exe").let { it.parentFile.mkdirs(); it.writeText("fake-windows-binary\n") }
         cliDir
