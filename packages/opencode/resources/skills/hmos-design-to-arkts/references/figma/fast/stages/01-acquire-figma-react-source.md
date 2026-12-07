@@ -23,7 +23,7 @@
 4. 调用 `figma_to_code_convert`，固定 `workspaceRoot=<designToArktsFastRunDir>/source/figma`、`useCache=true`、`framework=Tailwind`、`generationMode=jsx`。
 5. 使用同一 Figma URL 和 workspaceRoot 分别调用 `figma_to_code_fetch_screenshot` 两次：
    - `scale=2`：固化为 `source/figma/reference-screenshot.png`，作为 2 倍通用视觉参考，供后续设计分析、UI 还原、视觉校准和评分使用；
-   - `scale=1`：固化为 `source/figma/component-recognition-screenshot.png`，作为 1 倍组件识别专用输入，只能传给 `recognize_ui_components`。
+   - `scale=1`：固化为 `source/figma/component-recognition-screenshot.png`，作为 1 倍组件识别专用输入，仅用于阶段 2 组件识别及其主模型复核（见 `references/runtime-contract.md` 的「双路视觉复核」）；不参与组件识别之外的设计分析、视觉校准或评分。
    两张截图必须来自同一 Figma 节点，不得改用缓存中的 `preview_2x.png`、其它倍率截图，也不得通过本地放大或缩小其中一张来生成另一张。
 6. 只根据结构化返回固化 `page.jsx`、两张截图、assets、响应和 warnings；不得记录 `FIGMA_ACCESS_TOKEN`。`inputs-manifest.json` 必须在 `screenshots` 中分别记录两张截图的用途（`general-visual-reference` / `recognize-ui-components-only`）、倍率、实际宽高、文件大小和 SHA-256；1 倍截图实际宽高必须与目标 Figma 节点的逻辑页面宽高一致，2 倍截图宽高必须分别等于逻辑宽高的两倍。
 

@@ -6,7 +6,7 @@
 
 ## 确认前
 
-只完成分析、资源计划和方案。可以下载资源到 runDir 验证，但不修改工程代码、工程资源或导航，不执行实现构建。按 input-contract 完成 project-analysis、image-only 的 recognize_ui_components、component-analysis、component-tree、system-ui-policy、viewport-boundary-spec、asset-selection；由 Solution Design 唯一写入 design-doc.md，并在 ledger 记录同 invocationId completed。
+只完成分析、资源计划和方案。可以下载资源到 runDir 验证，但不修改工程代码、工程资源或导航，不执行实现构建。按 input-contract 完成 project-analysis、image-only 的 recognize_ui_components 及同图主模型复核、component-analysis、component-tree、system-ui-policy、viewport-boundary-spec、asset-selection；由 Solution Design 唯一写入 design-doc.md，并在 ledger 记录同 invocationId completed。
 
 将能力 phase 设为 awaiting_confirmation，confirmationPolicy=manual，锁定原 inputs hash，然后调用 Controller confirm --stage 2 --decision request。Controller 冻结视觉识别、组件分析、组件树、设计文档，以及蓝湖的工程分析、系统 UI、视口和资源计划，共八个文件的 hash。
 

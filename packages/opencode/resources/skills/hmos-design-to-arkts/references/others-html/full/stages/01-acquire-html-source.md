@@ -22,7 +22,7 @@
 
 ## 执行
 
-1. 创建当前运行目录，写入 `requirement-clarification.json`；`workflow-state.json.designSource` 必须为 `others-html`。`clarificationTimestamp` 取系统时间（`new Date().toISOString()`），**整分零秒的值会被 Controller 拒绝**——不要手写整点。`visualCalibration.scoreThreshold` / `maxRounds` 与六源一致（缺省 80/5，仅在用户明确指定时写入）。
+1. 创建当前运行目录，写入 `requirement-clarification.json`；`workflow-state.json.designSource` 必须为 `others-html`。`clarificationTimestamp` 取系统时间（`new Date().toISOString()`），**整分零秒的值会被 Controller 拒绝**——不要手写整点。`visualCalibration.scoreThreshold` / `maxRounds` 与各来源契约一致：阈值缺省 80（Figma 为 90），`maxRounds` 缺省 5，仅在用户明确指定时写入。
 2. HTML 源校验与冻结：**不要手工复制、不要手工改名**，调用能力脚本一次完成：
 
    ```text

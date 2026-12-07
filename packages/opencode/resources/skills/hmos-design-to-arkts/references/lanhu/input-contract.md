@@ -35,7 +35,7 @@ Full 时上面及后面的 runIndexFile 必须改用 `.deveco/design-to-arkts/ru
 
 run state 为 stage2/hmos-d2a-lanhu-to-arkui-run.json：invocationId 稳定，phase=analyzing/awaiting_confirmation/implementing/validating/completed；Fast confirmationPolicy=auto-accept，Full=manual；inputs 以阶段 1 的 8 个完整相对路径为键、当前 SHA-256 为值。正常完成时 phase=completed。恢复不得覆盖既有 checkpoint。
 
-识别工具 image=source/lanhu/component-recognition.png、outputPath=stage2/component-vision-analysis.json、requirements=Identify UI components；不传 sourceFile，不把图层或源码塞进 requirements。工具写入的 producer、image/requirements hash、schema 和分析结构由 Controller 校验。ok 时结合原始节点分析；仅已有 schema 2 empty_components degraded 可明确忽略视觉清单，依赖图层、参考和需求继续，记录局限；其他失败 blocked。
+识别工具 image=source/lanhu/component-recognition.png、outputPath=stage2/component-vision-analysis.json、requirements=Identify UI components；不传 sourceFile，不把图层或源码塞进 requirements。工具写入的 producer、image/requirements hash、schema 和分析结构由 Controller 校验。识别完成后按 `references/runtime-contract.md` 的「双路视觉复核」由当前会话主模型对同一张 component-recognition.png 复核一次，观察只写进 stage2/component-analysis.md，不写入视觉清单，不改 producer 与 hash。ok 时结合原始节点分析；仅已有 schema 2 empty_components degraded 可明确忽略视觉清单，依赖图层、参考和需求继续，记录局限；其他失败 blocked。
 
 产物包含 stage2/project-analysis.md、stage2/component-analysis.md、component-tree.md、system-ui-policy.json、viewport-boundary-spec.json、stage2/component-confirmation.json（Fast decision=auto-accepted；Full decision=accepted、invocationId 与能力 checkpoint 一致）、design-doc.md。Solution Design 是设计文档唯一写入者。
 

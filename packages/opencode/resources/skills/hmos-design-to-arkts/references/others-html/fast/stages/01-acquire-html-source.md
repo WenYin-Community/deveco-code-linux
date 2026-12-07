@@ -20,7 +20,7 @@
 
 ## 执行
 
-1. 创建当前运行目录，写入 `requirement-clarification.json`；`workflow-state.json.designSource` 必须为 `others-html`。`clarificationTimestamp` 取系统时间（`new Date().toISOString()`），整分零秒会被拒；`visualCalibration.scoreThreshold` / `maxRounds` 与六源一致（缺省 80/5，仅在用户明确指定时写入）。
+1. 创建当前运行目录，写入 `requirement-clarification.json`；`workflow-state.json.designSource` 必须为 `others-html`。`clarificationTimestamp` 取系统时间（`new Date().toISOString()`），整分零秒会被拒；`visualCalibration.scoreThreshold` / `maxRounds` 与各来源契约一致：阈值缺省 80（Figma 为 90），`maxRounds` 缺省 5，仅在用户明确指定时写入。
 2. HTML 源校验与冻结：**不要手工复制或改名**，调用 `scripts/html-source-freeze.mjs --source "<用户给的 html 文件或目录>" --out <FastRunDir>`。脚本以**入口 HTML 所在目录为根**整棵复制到 `source/html/`（先清空，不会有 `css/css` 嵌套）、入口改名 `input.html`、按内容校验、审计本地引用并写 `stage1/source-freeze.json`。入口不唯一时脚本 exit 2 并列出候选（用 `--entry` 指定，不猜）。资源目录名随设计源，不要重命名；`root-absolute` / `outside-tree` / `missing` 三类问题计入缺失，≥50% 时 exit 2。远程 URL 只登记不下载。
 3. 向 `<designToArktsFastRunDir>/capability-invocation-ledger.json` 追加 `{ "capability": "hmos-d2a-html-to-arkui", "status": "invoked" }`，加载并**完整执行**该能力；缺失时阻塞。
 4. 传入编排上下文：`html_source_path=<`stage1/source-freeze.json` 里的 `input`>`、`output_dir=source/html`、`viewport_width=<逻辑画布宽>`、`viewport_height=<逻辑画布高>`、`device_scale_factor=2`、`resource_root=source/html`（资源与 `input.html` 同级）。能力产出参考集、`stage1/layout-facts.json` 与 manifest 片段。

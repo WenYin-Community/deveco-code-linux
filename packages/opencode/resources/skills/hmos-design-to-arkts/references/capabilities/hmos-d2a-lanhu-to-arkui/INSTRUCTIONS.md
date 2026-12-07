@@ -10,7 +10,7 @@
 
 1. 校验阶段 1 文件和 hash，读取或创建稳定 invocationId 的 run state，phase=analyzing。inputs 锁定 input-contract 的 8 个文件；developer-provided 模式还锁定用户素材 manifest。恢复从已有 phase 继续，已有 completed 页面不重建。
 2. 分析工程范式、资源、公共组件、路由、Index 和历史生成记录，输出 stage2/project-analysis.md。不能修改已有页面以腾出文件名。
-3. image-only 调用 recognize_ui_components，使用 input-contract 的固定参数和工具输出路径；复用仅限图片与 requirements hash 均相同。独立本地读取 node-index、region response，结合父级、bounds、文本样式、实际截图确定组件边界；坐标交集不是父子关系，图层名不是组件语义。保留混合文字样式、裁剪、覆盖关系、资源 ID 和显式 gaps，不把未知响应式约束当作来源事实。
+3. image-only 调用 recognize_ui_components，使用 input-contract 的固定参数和工具输出路径；复用仅限图片与 requirements hash 均相同。工具产物落盘后，按 `references/runtime-contract.md` 的「双路视觉复核」由当前会话主模型对同一张 `source/lanhu/component-recognition.png` 复核一次：补充与冲突只写进 `stage2/component-analysis.md` 的既有证据与不确定性，不写回视觉清单，不改 producer 与输入 hash；阶段 2 委托本能力完成调用与复核各一次，主模型读不到图时继续使用工具结果。独立本地读取 node-index、region response，结合父级、bounds、文本样式、实际截图确定组件边界；坐标交集不是父子关系，图层名不是组件语义。保留混合文字样式、裁剪、覆盖关系、资源 ID 和显式 gaps，不把未知响应式约束当作来源事实。
 4. 按入口能力注册表加载 hmos-d2a-arkui-component-best-practices，选择可复用组件。重复列表/网格、轮播、标签栏优先匹配 List/Grid/WaterFlow/Swiper/Tabs 的实际语义。局部叠层保留为 item 内 Stack，避免固定坐标摆放整页组件或整张图片代替页面。
 5. 完成资源选择计划、export、install；Full 确认前只向 runDir 保存资源，不修改工程。真实工程复制与绑定延至确认后；Fast 可直接完成。用户提供图片时按 input-contract 的 developer-provided 分支导入并绑定，不伪造 MCP 资源成功。按契约写选择/交付/绑定文件。缺失关键图片不得换占位块，resolution_limited 与字体未知需记录具体影响及处理。不以 target_dpr 当作设计倍率。
 6. 输出 stage2/component-analysis.md、component-tree.md、system-ui-policy.json、viewport-boundary-spec.json。系统状态栏/手势栏按 `references/system-ui-decision.md` §2/§3/§5 判定与执行（D 只来自设计稿，A 默认 `A = D`；`bottomForm` 与 `systemBarAppearance` 同样必填），不把设计中的手机系统装饰重复绘制。

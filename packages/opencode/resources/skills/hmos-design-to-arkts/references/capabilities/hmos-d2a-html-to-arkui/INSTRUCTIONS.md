@@ -79,7 +79,7 @@ node scripts/html-assets-materialize.mjs \
 
 ## 阶段 5 诊断工具（可选）
 
-阶段 5 的判据是主流评分（分数 + `compare_images` 复核，判据与产物见入口的阶段 5 适配段）；本节脚本只在定位争议时使用——测量差异、提供归因线索，不做判据、不拦截收尾。对怀疑位置执行 `scripts/html-frame-regions.mjs`（`--candidate` 直接传该轮的规范截图）：
+阶段 5 的判据是主流评分（分数 + `compare_images` 复核 + 同轮主模型双图复核，判据与产物见入口的阶段 5 适配段）；本节脚本只在定位争议时使用——测量差异、提供归因线索，不做判据、不拦截收尾。对怀疑位置执行 `scripts/html-frame-regions.mjs`（`--candidate` 直接传该轮的规范截图）：
 
 ```text
 node scripts/html-frame-regions.mjs \

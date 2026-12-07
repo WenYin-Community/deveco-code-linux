@@ -65,7 +65,7 @@
 
 当 `visualCalibration.enabled=true` 或字段不存在时，按以下顺序执行：
 
-1. 读取 `visualCalibration.scoreThreshold`；字段不存在时使用默认值 `80`。读取 `visualCalibration.maxRounds`；字段不存在时使用默认值 `5`。
+1. 读取 `visualCalibration.scoreThreshold`；字段不存在时按本次 run 锁定的 `workflow-state.json.designSource` 取缺省值：`figma` 为 `90`，其余来源为 `80`。这份阶段文档也被 MasterGo、蓝湖、HTML、截图来源复用，适配路径不得因为文件位于 `figma/` 目录就采用 90。读取 `visualCalibration.maxRounds`；字段不存在时使用默认值 `5`。
 2. 校验启用分支的全部必需输入。缺少输入时停止，不得用人工目测或自然语言评分替代。
 3. 在任何评分脚本、图片对比或 `compare_images` 调用前，向 `<designToArktsRunDir>/capability-invocation-ledger.json` 追加：
 
@@ -76,24 +76,24 @@
 }
 ```
 
-4. 加载能力 `hmos-d2a-arkui-scoring-workflow`（注册表 → references/capabilities/hmos-d2a-arkui-scoring-workflow/INSTRUCTIONS.md），并完整执行，传入本阶段必需输入、评分阈值和轮数上限。只读取能力文件、只提及能力名称或直接调用内部评分脚本都不算执行。
+4. 加载能力 `hmos-d2a-arkui-scoring-workflow`（注册表 → references/capabilities/hmos-d2a-arkui-scoring-workflow/INSTRUCTIONS.md），并完整执行，传入本阶段必需输入、本次 run 实际的 `designSource`、已解析的评分阈值和轮数上限。只读取能力文件、只提及能力名称或直接调用内部评分脚本都不算执行。
 5. 由 `hmos-d2a-arkui-scoring-workflow` 按其流程负责构建和部署应用、启动应用并进入目标页面、确认页面稳定后使用 `hdc` 保存实际截图；修复后重新执行这些动作，再进行评分。找不到 `hdc` 且已配置 `DEVECO_HOME` 时，优先检查：
    - Windows：`${env:DEVECO_HOME}\sdk\default\openharmony\toolchains`
    - macOS：`$DEVECO_HOME/sdk/default/openharmony/toolchains`
-6. 每次评分由 `hmos-d2a-arkui-scoring-workflow` 加载能力 `hmos-d2a-ui-reconstruction-score`（注册表 → references/capabilities/hmos-d2a-ui-reconstruction-score/INSTRUCTIONS.md），并完整执行，返回评分和最多三个可操作问题。评分子能力只评估本次输入，不修改代码，也不自行开始下一轮。每次评分仍按原有要求：
+6. 每次评分由 `hmos-d2a-arkui-scoring-workflow` 加载能力 `hmos-d2a-ui-reconstruction-score`（注册表 → references/capabilities/hmos-d2a-ui-reconstruction-score/INSTRUCTIONS.md），并完整执行，返回评分和经核实、去重、可定位的可操作问题：本次 run 为 `figma` 时不设条数上限，其他来源仍最多三个。评分子能力只评估本次输入，不修改代码，也不自行开始下一轮。每次评分仍按原有要求：
    - 在评分前记录带轮次的 `status=invoked` 调用；
    - 使用独立截图和独立输出目录；
    - 独立生成并成功解析 `score.json` 和 `metrics.json`；
-   - 由评分子能力对本轮参考图和实现截图调用 `compare_images`，读取结果并综合返回评分和 0—3 个可操作问题；
+   - 由评分子能力对本轮参考图和实现截图调用 `compare_images`，并在同轮把同一对原图作为附件带入当前会话各读一次做双图复核（附件不可用或模型不支持时简记原因），合并后返回评分和可操作问题：`figma` 不限条数，其他来源 0—3 个；
    - 产物有效且本轮对比与分析全部完成后，才把该轮调用更新为 `status=completed`，随后进入第 7 步。
 7. 第 6 步的完整评估完成后读取该轮 `score.json` 的 `aggregate.final_baseline_score`，按以下顺序决定下一步：
    - 达到评分阈值：以 `completionReason=score-threshold-reached` 结束，不再修改代码。
-   - 未达到阈值且当前轮次小于 `maxRounds`：先由父能力阅读问题并检查相关源码，选择 1—3 个可操作问题实际修复；随后重新构建、部署、进入相同目标页面和状态、重新截图，再调用下一轮评分。具体动作遵循父能力的“下一轮准入”。没有实际修改时，不得直接重新评分。
+   - 未达到阈值且当前轮次小于 `maxRounds`：先由父能力阅读问题并检查相关源码，按优先级选择可有效修复的问题实际处理；`figma` 至少完成 1 项且不设上限，其他来源仍为 1—3 个。随后重新构建、部署、进入相同目标页面和状态、重新截图，再调用下一轮评分。同一批修复只消耗下一轮的一次评分。具体动作遵循父能力的“下一轮准入”。没有实际修改时，不得直接重新评分。
    - 第 `maxRounds` 次有效评分仍未达到阈值：以 `completionReason=max-rounds-reached` 结束，汇报残留问题；不追加下一轮评分，不在最后一次评分后留下新的未验证修改。
    - 无法确定有效修复或无法完成构建、部署、截图时：先定位具体原因；仍无法继续则按本阶段已有 blocked 流程停止。不把未执行的评分计为完成，不为凑满轮数上限而重复评分。
 8. 仅在达标或完成第 `maxRounds` 次有效评分后，将 `<designToArktsRunDir>/capability-invocation-ledger.json` 中父能力的调用记录更新为 `status=completed`，按原有格式汇总并写入 `<designToArktsRunDir>/stage5-visual-calibration-report.json`。阻塞时不得把父能力标为 completed，也不得使用 `max-rounds-reached` 代替阻塞原因。汇报时区分“本轮实际验证的修改”和“下一步计划修改的内容”，不把建议当作已完成动作。
 
-不得增加超出 `maxRounds` 的评分轮次。`compare_images` 是评分子能力内每轮必做的视觉分析步骤；只能在本轮已加载该能力后执行，不参与最终脚本分数，也不能单独代表任一级能力已完整执行。即使脚本分数已达标或初步观察没有明显问题，也先完成本轮对比和分析，再决定结束；问题列表允许为空。遗漏或失败按评分子能力的“本轮未完成时”处理，无法继续则沿用本阶段 blocked 流程，不把未完成轮次计为有效评分。
+不得增加超出 `maxRounds` 的评分轮次。`compare_images` 是评分子能力内每轮必做的视觉分析步骤；同轮还包含一次主模型双图复核（见 `references/runtime-contract.md` 的「双路视觉复核」，每轮每对只做一次）。两者都只能在本轮已加载该能力后执行，不参与最终脚本分数，也不能单独代表任一级能力已完整执行。即使脚本分数已达标或初步观察没有明显问题，也先完成本轮对比、复核和分析，再决定结束；问题列表允许为空。遗漏或失败按评分子能力的“本轮未完成时”处理，无法继续则沿用本阶段 blocked 流程，不把未完成轮次计为有效评分。
 
 ## 必需产物
 

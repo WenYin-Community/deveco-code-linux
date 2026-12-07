@@ -1,6 +1,6 @@
 # 05 - 视觉还原度校准
 
-本阶段读取并完整复用 `references/figma/full/stages/05-visual-calibration.md`，不复制维护第二份实现。首次进入时按原指令同步 Todo，最多一次。`hmos-d2a-arkui-scoring-workflow` 与 `hmos-d2a-ui-reconstruction-score` 的调用、轮次准入、评分判据、报告 schema 与 Gate 全部沿用原文；本来源与主流**完全同参**：`scoreThreshold` 缺省 **80**、`maxRounds` 缺省 **5**。评分子能力 INSTRUCTIONS 开头的来源枚举为遗留描述（零 diff 保护），以本阶段文档的显式调度为准。
+本阶段读取并完整复用 `references/figma/full/stages/05-visual-calibration.md`，不复制维护第二份实现。首次进入时按原指令同步 Todo，最多一次。`hmos-d2a-arkui-scoring-workflow` 与 `hmos-d2a-ui-reconstruction-score` 的调用、轮次准入、评分判据、报告 schema 与 Gate 全部沿用原文；阈值缺省仍按来源取，本来源为 **80**（Figma 为 **90**），`maxRounds` 缺省 **5**。评分子能力 INSTRUCTIONS 开头的来源枚举为遗留描述（零 diff 保护），以本阶段文档的显式调度为准。
 
 ## 源参数替换
 

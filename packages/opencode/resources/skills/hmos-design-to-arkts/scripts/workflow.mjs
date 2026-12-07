@@ -2944,12 +2944,15 @@ function collectVisualCalibrationEvidenceIssues(runDir, stage, designSource, ctx
     return issues;
   }
 
-  // An explicit value recorded by requirement clarification always wins; all
-  // six scored sources share the same default bar.
+  // An explicit value recorded by requirement clarification always wins. The
+  // default bar is per source: Figma Full calibrates against 90, the other
+  // scored sources keep 80.
   const threshold =
     typeof clarification.visualCalibration?.scoreThreshold === 'number'
       ? clarification.visualCalibration.scoreThreshold
-      : 80;
+      : designSource === 'figma'
+        ? 90
+        : 80;
   // maxRounds is the user-configurable round cap (1-5, default 5). Stage 1
   // validation rejects out-of-range values, so the fallback here is defensive.
   const maxRounds =

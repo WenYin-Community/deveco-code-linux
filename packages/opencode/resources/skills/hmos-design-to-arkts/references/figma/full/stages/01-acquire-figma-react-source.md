@@ -19,7 +19,7 @@
 
 ## 执行
 
-1. 创建当前运行目录，写入 `requirement-clarification.json`；`workflow-state.json.designSource` 必须为 `figma`。
+1. 创建当前运行目录，写入 `requirement-clarification.json`；`workflow-state.json.designSource` 必须为 `figma`。用户未指定评分阈值时省略 `visualCalibration.scoreThreshold`（缺省值由阶段 5 按来源取 Figma 的 90），用户显式指定的值（含 80）才按原值落盘。
 2. 校验 URL 含 Figma file key 和 `node-id`；当前每个页面只接受一个目标节点，多页面分别建立独立 run。
 3. 执行 MCP 依赖检查（详细见 `references/mcp-dependency.md`）：**判定只看当前会话工具列表是否存在 figma 转换能力工具**（名称含 `figma_to_code_`，如 `figma_to_code_convert` / `figma_to_code_fetch_screenshot`；前缀以会话实际为准，如 `anchor-d2c-mcp_figma_to_code_convert`）；不存在即不满足（无需自行运行命令或探测端点；原因可由用户自查 `deveco mcp list`）。不满足时按 `references/mcp-dependency.md` 的引导向用户给出安装建议（方式 A 免安装 / 方式 B 全局安装，含完整命令与手动配置模板），并写入 `inputs-manifest.json.mcpDependencyCheck`（`status=not-satisfied`、`guidance` 填已给出的建议），以 `dependency_unavailable` 完成 blocked，不得切换 Pixso 链路。不得把 `FIGMA_ACCESS_TOKEN` 写入命令、manifest、报告或回复。
 4. 调用 `figma_to_code_convert`（会话中实际工具名带 `<服务器名>_` 前缀，如 `anchor-d2c-mcp_figma_to_code_convert`，以实际 tools 列表为准）：
@@ -30,7 +30,7 @@
    - `generationMode=jsx`
 5. 使用同一 Figma URL 和 workspaceRoot 分别调用 `figma_to_code_fetch_screenshot` 两次：
    - `scale=2`：把本次调用结构化返回的截图固化为 `source/figma/reference-screenshot.png`，作为 2 倍通用视觉参考，供后续设计分析、UI 还原、视觉校准和评分使用；
-   - `scale=1`：把本次调用结构化返回的截图固化为 `source/figma/component-recognition-screenshot.png`，作为 1 倍组件识别专用输入，只能传给 `recognize_ui_components`。
+   - `scale=1`：把本次调用结构化返回的截图固化为 `source/figma/component-recognition-screenshot.png`，作为 1 倍组件识别专用输入，仅用于阶段 2 组件识别及其主模型复核（见 `references/runtime-contract.md` 的「双路视觉复核」）；不参与组件识别之外的设计分析、视觉校准或评分。
    两张截图必须来自同一 Figma 节点，不得改用缓存中的 `preview_2x.png`、其它倍率截图，也不得通过本地放大或缩小其中一张来生成另一张。
 6. 将 MCP 返回的代码路径、截图路径、资源目录和 warnings 固化到 runDir；只能使用结构化返回字段，不得从自然语言摘要猜路径。`inputs-manifest.json` 必须在 `screenshots` 中分别记录两张截图的用途、倍率、实际宽高、文件大小和 SHA-256，例如：
 
