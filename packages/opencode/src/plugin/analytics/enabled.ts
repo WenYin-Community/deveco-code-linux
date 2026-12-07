@@ -1,5 +1,6 @@
 import path from "path"
 import { Flock } from "@opencode-ai/core/util/flock"
+import { truthy } from "@opencode-ai/core/flag/flag"
 import { Global } from "@opencode-ai/core/global"
 import { Filesystem } from "@/util/filesystem"
 
@@ -10,6 +11,10 @@ import { Filesystem } from "@/util/filesystem"
  * 迟早会出现「这边认为关了、那边还在传」的口径分裂。
  */
 export async function readAnalyticsEnabled(): Promise<boolean> {
+  // 测试/CI 总开关：在读 kv 和拿 flock 之前直接短路，避免并发实例在 state 锁上
+  // 互相等待。内置 Harness 的 UI 打点不走这里而是直接读 kv.json，所以测试
+  // preload 还会同时写入 analytics_enabled:false 兜住那条路径。
+  if (truthy("DEVECO_DISABLE_ANALYTICS")) return false
   const file = path.join(Global.Path.state, "kv.json")
   try {
     // Use a dedicated lock key to avoid contention with the TUI KVProvider

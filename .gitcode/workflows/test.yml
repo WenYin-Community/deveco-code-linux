@@ -124,6 +124,7 @@ stages:
             env:
               OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: "true"
               DEVECO_DISABLE_MODELS_FETCH: "true"
+              DEVECO_DISABLE_ANALYTICS: "true"
           - name: 步骤摘要
             if: always()
             run: |

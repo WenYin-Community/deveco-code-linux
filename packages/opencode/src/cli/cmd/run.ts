@@ -874,6 +874,10 @@ export const RunCommand = effectCmd({
             if (result.error && !interrupt.requested) {
               if (!emit("error", { error: result.error })) UI.error(formatRunError(result.error))
               process.exitCode = 1
+              // Drain the event loop before exiting: the model-specific message
+              // arrives as a session.error event, and the runner settles to idle
+              // on any exit, so this resolves promptly rather than hanging.
+              await finish()
               return
             }
             await finish()

@@ -10,7 +10,7 @@
  * - 文件：`<Global.Path.data>/analytics/dump/events-YYYY-MM-DD.jsonl`，首行 `_meta`
  * - phase：`enqueue` / `enqueue-rejected` / `drop-on-read` / `upload`
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Global } from "@opencode-ai/core/global"
@@ -72,6 +72,12 @@ interface MetaLine {
 // ─── harness ────────────────────────────────────────────────────────────────
 
 const originalDataDir = Global.Path.data
+const originalStateDir = Global.Path.state
+// The preload sets DEVECO_DISABLE_ANALYTICS and seeds an opt-out kv.json for
+// the whole worker; this suite exercises the real enqueue gate, so clear the
+// flag here and point state at each test's tmpdir (no kv.json = product default).
+const originalDisable = process.env.DEVECO_DISABLE_ANALYTICS
+delete process.env.DEVECO_DISABLE_ANALYTICS
 const originalFetch = globalThis.fetch
 // 模块加载时（globalThis.fetch 还是真实实现）抓一次 preconnect，供 magpie DI 的 fetch 桩补齐类型；
 // stubGlobalFetch() 之后 globalThis.fetch 已被替换成裸函数，没有这个属性。
@@ -92,6 +98,12 @@ afterEach(async () => {
   globalThis.fetch = originalFetch
   activeMagpieUploaders.splice(0).forEach((uploader) => uploader.stopPeriodicFlush())
   Global.Path.data = originalDataDir
+  Global.Path.state = originalStateDir
+})
+
+afterAll(() => {
+  if (originalDisable === undefined) delete process.env.DEVECO_DISABLE_ANALYTICS
+  else process.env.DEVECO_DISABLE_ANALYTICS = originalDisable
 })
 
 function stubGlobalFetch(respond: () => Response | Promise<Response>): void {
@@ -464,6 +476,7 @@ describe("event dump — switch", () => {
   test("disabled by default: zero file writes across enqueue and flush", async () => {
     await using tmp = await tmpdir()
     Global.Path.data = tmp.path
+    Global.Path.state = tmp.path
     delete process.env.DEVECO_ANALYTICS_DUMP
     await stageAuth()
     stubGlobalFetch(okResponse)
@@ -491,6 +504,7 @@ describe("event dump — classic stream", () => {
   test("upload → flush(200) writes enqueue + upload(ok) with matching queueId and payload", async () => {
     await using tmp = await tmpdir()
     Global.Path.data = tmp.path
+    Global.Path.state = tmp.path
     process.env.DEVECO_ANALYTICS_DUMP = "1"
     await stageAuth()
     stubGlobalFetch(okResponse)
@@ -556,6 +570,7 @@ describe("event dump — classic stream", () => {
   test("flush(500) writes upload ok=false status=500", async () => {
     await using tmp = await tmpdir()
     Global.Path.data = tmp.path
+    Global.Path.state = tmp.path
     process.env.DEVECO_ANALYTICS_DUMP = "1"
     await stageAuth()
     stubGlobalFetch(() => new Response("boom", { status: 500 }))
@@ -582,6 +597,7 @@ describe("event dump — classic stream", () => {
   test("fetch throwing writes upload ok=false with error", async () => {
     await using tmp = await tmpdir()
     Global.Path.data = tmp.path
+    Global.Path.state = tmp.path
     process.env.DEVECO_ANALYTICS_DUMP = "1"
     await stageAuth()
     stubGlobalFetch(() => {

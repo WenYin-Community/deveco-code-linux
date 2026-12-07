@@ -12,6 +12,12 @@ const { globalCollector } = await import("../../../src/plugin/analytics/collecto
 const kvFile = path.join(Path.state, "kv.json")
 const original = await fs.readFile(kvFile, "utf8").catch(() => undefined)
 
+// The preload sets DEVECO_DISABLE_ANALYTICS for the whole worker; this suite
+// exercises the kv.json semantics underneath that kill switch, so clear it
+// here and restore it when done.
+const originalDisable = process.env.DEVECO_DISABLE_ANALYTICS
+delete process.env.DEVECO_DISABLE_ANALYTICS
+
 const writeKv = async (value: Record<string, unknown>) => {
   const existing = await fs.readFile(kvFile, "utf8")
     .then((text) => JSON.parse(text) as Record<string, unknown>)
@@ -23,6 +29,8 @@ const writeKv = async (value: Record<string, unknown>) => {
 afterAll(async () => {
   if (original === undefined) await fs.rm(kvFile, { force: true })
   else await fs.writeFile(kvFile, original)
+  if (originalDisable === undefined) delete process.env.DEVECO_DISABLE_ANALYTICS
+  else process.env.DEVECO_DISABLE_ANALYTICS = originalDisable
 })
 
 describe("readAnalyticsEnabled", () => {
@@ -51,5 +59,15 @@ describe("readAnalyticsEnabled", () => {
   test("honors an explicit opt-in", async () => {
     await writeKv({ analytics_enabled: true })
     expect(await globalCollector.analyticsEnabled()).toBe(true)
+  })
+
+  test("DEVECO_DISABLE_ANALYTICS forces the gate closed even with an explicit opt-in", async () => {
+    await writeKv({ analytics_enabled: true })
+    process.env.DEVECO_DISABLE_ANALYTICS = "true"
+    try {
+      expect(await globalCollector.analyticsEnabled()).toBe(false)
+    } finally {
+      delete process.env.DEVECO_DISABLE_ANALYTICS
+    }
   })
 })

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import path from "path"
 import { mkdtemp, writeFile } from "fs/promises"
 import os from "os"
@@ -6,6 +6,16 @@ import { Flock } from "@opencode-ai/core/util/flock"
 import { Global } from "@opencode-ai/core/global"
 import { ANALYTICS_ENABLED_KEY, TOOL_IMPROVEMENT_ENABLED_KEY, readPrivacyBoolean } from "@/cli/deveco-privacy-settings"
 import { readAnalyticsEnabled } from "@/plugin/analytics/enabled"
+
+// The preload sets DEVECO_DISABLE_ANALYTICS for the whole worker; the gate
+// assertions below exercise the kv.json defaults underneath that kill switch.
+const originalDisable = process.env.DEVECO_DISABLE_ANALYTICS
+delete process.env.DEVECO_DISABLE_ANALYTICS
+
+afterAll(() => {
+  if (originalDisable === undefined) delete process.env.DEVECO_DISABLE_ANALYTICS
+  else process.env.DEVECO_DISABLE_ANALYTICS = originalDisable
+})
 
 test("privacy settings use independent defaults", async () => {
   const state = await mkdtemp(path.join(os.tmpdir(), "deveco-privacy-"))
