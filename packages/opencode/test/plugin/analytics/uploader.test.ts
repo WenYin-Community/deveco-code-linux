@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test"
 import { Effect } from "effect"
 import fs from "fs"
 import path from "path"
@@ -11,6 +11,7 @@ import {
   sanitizeServerMessage,
 } from "@/plugin/analytics/trace-response"
 import { enqueuePendingEvent, getPendingEvents } from "@/plugin/analytics/storage"
+import { readAnalyticsEnabled } from "@/plugin/analytics/enabled"
 import { tmpdir } from "../../fixture/fixture"
 import { pollWithTimeout } from "../../lib/effect"
 import { ANALYTICS_ACTION } from "@/plugin/analytics/types"
@@ -18,6 +19,16 @@ import type { QueuedAnalyticsSubmission } from "@/plugin/analytics/types"
 
 const { devecoAuth, saveAuthToDisk } = await import("@/plugin/deveco")
 const tokenRefresh = await import("@/plugin/deveco/token-refresh")
+
+// This suite exercises real queue gates and uploads; opt out of the preload's
+// worker-wide CI kill switch and restore it for subsequent suites.
+const originalDisable = process.env.DEVECO_DISABLE_ANALYTICS
+delete process.env.DEVECO_DISABLE_ANALYTICS
+
+afterAll(() => {
+  if (originalDisable === undefined) delete process.env.DEVECO_DISABLE_ANALYTICS
+  else process.env.DEVECO_DISABLE_ANALYTICS = originalDisable
+})
 
 // flush() 的登录态守卫走 devecoAuth.isLoggedIn()，读的是 <Global.Path.config>/token.enc：TokenStorage 单例在
 // 模块加载时按 Global.Path.config 定位文件，各用例把 Global.Path.data 指到临时目录隔离不了它。bun test 下
@@ -677,11 +688,11 @@ test("server error text is flattened, truncated and dropped when it echoes the r
 test("describeTraceResponse always shows the server code next to the HTTP status", () => {
   // 成功：HTTP 200 + 业务码 200 + 服务端消息。
   expect(describeTraceResponse(parseTraceVerdict('{"code":200,"message":"success"}'), 200)).toBe(
-    'HTTP 200, server=code=200 "success"',
+    'HTTP 200, server-code=200 "success"',
   )
   // 失败：HTTP 200 但业务码 500，消息照常带上。
   expect(describeTraceResponse(parseTraceVerdict('{"code":500,"message":"Upload count exceeds the limit!"}'), 200)).toBe(
-    'HTTP 200, server=code=500 "Upload count exceeds the limit!"',
+    'HTTP 200, server-code=500 "Upload count exceeds the limit!"',
   )
   // 没有业务码（空体、网关错误页）：只写 HTTP 状态，不编造业务码。
   expect(describeTraceResponse(parseTraceVerdict(""), 502)).toBe("HTTP 502")
@@ -718,6 +729,53 @@ test("keeps the batch when the response body cannot be read", async () => {
   }
 })
 
+test("shutdown waits for an in-flight flush instead of returning early", async () => {
+  await using tmp = await tmpdir()
+  Global.Path.data = tmp.path
+  await enqueuePendingEvent({
+    action: ANALYTICS_ACTION.AI_CODE_ATTRIBUTION,
+    event: {
+      projectId: "550e8400-e29b-41d4-a716-446655440000",
+      aiGeneratedLines: 1,
+      humanGeneratedLines: 0,
+      unknownGeneratedLines: 0,
+      totalGeneratedLines: 1,
+    },
+  })
+
+  let signalFetch!: () => void
+  const fetchStarted = new Promise<void>((resolve) => {
+    signalFetch = resolve
+  })
+  let releaseFetch!: () => void
+  const fetchRelease = new Promise<void>((resolve) => {
+    releaseFetch = resolve
+  })
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (async () => {
+    signalFetch()
+    await fetchRelease
+    return new Response(JSON.stringify({ code: 200 }), { status: 200 })
+  }) as unknown as typeof fetch
+
+  const uploader = new AnalyticsUploader({ endpoint: "https://trace.invalid/upload", batchSize: 10 })
+  const flushing = uploader.flush()
+  await fetchStarted
+  let shutdownDone = false
+  const shutdown = uploader.shutdown().then(() => {
+    shutdownDone = true
+  })
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(shutdownDone).toBe(false)
+  } finally {
+    releaseFetch()
+    globalThis.fetch = originalFetch
+  }
+  await Promise.all([flushing, shutdown])
+  expect(await getPendingEvents()).toHaveLength(0)
+})
+
 test("refuses to enqueue new events once the privacy switch is off", async () => {
   await using tmp = await tmpdir()
   Global.Path.data = tmp.path
@@ -737,6 +795,40 @@ test("refuses to enqueue new events once the privacy switch is off", async () =>
 
   expect(accepted).toBe(false)
   expect(await getPendingEvents()).toHaveLength(0)
+})
+
+test("default enqueue gate bypasses a warm enabled cache after the disk switch turns off", async () => {
+  await using tmp = await tmpdir()
+  const originalData = Global.Path.data
+  const originalState = Global.Path.state
+  Global.Path.data = path.join(tmp.path, "data")
+  Global.Path.state = path.join(tmp.path, "state")
+  const kv = path.join(Global.Path.state, "kv.json")
+
+  try {
+    fs.mkdirSync(Global.Path.state, { recursive: true })
+    fs.writeFileSync(kv, JSON.stringify({ analytics_enabled: true }))
+    expect(await readAnalyticsEnabled()).toBe(true)
+    fs.writeFileSync(kv, JSON.stringify({ analytics_enabled: false }))
+
+    const uploader = new AnalyticsUploader({ endpoint: "https://trace.invalid/upload", batchSize: 10 })
+    const accepted = await uploader.upload({
+      action: ANALYTICS_ACTION.AI_CODE_ATTRIBUTION,
+      event: {
+        projectId: "550e8400-e29b-41d4-a716-446655440000",
+        aiGeneratedLines: 1,
+        humanGeneratedLines: 0,
+        unknownGeneratedLines: 0,
+        totalGeneratedLines: 1,
+      },
+    })
+
+    expect(accepted).toBe(false)
+    expect(await getPendingEvents()).toHaveLength(0)
+  } finally {
+    Global.Path.data = originalData
+    Global.Path.state = originalState
+  }
 })
 
 test("still drains events queued before the privacy switch was turned off", async () => {

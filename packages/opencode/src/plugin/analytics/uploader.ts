@@ -119,7 +119,7 @@ export class AnalyticsUploader {
   private readonly config: AnalyticsConfig
   private flushTimer: ReturnType<typeof setInterval> | null = null
   private activeUpload: AbortController | null = null
-  private isUploading = false
+  private activeFlush?: Promise<UploadResult>
   // 连续失败后的退避：服务端按"上传次数"限流（实测响应体 code=500
   // "Upload count exceeds the limit!"），队列留在本地时 30s 定时重试会把配额打满。
   private failureStreak = 0
@@ -130,7 +130,7 @@ export class AnalyticsUploader {
   constructor(
     config: Partial<AnalyticsConfig> = {},
     // 隐私开关在入队口读取：关闭后不允许再产生新事件，已经在队列里的存量仍然照传。
-    private readonly isEnabled: () => Promise<boolean> = readAnalyticsEnabled,
+    private readonly isEnabled: () => Promise<boolean> = () => readAnalyticsEnabled({ fresh: true }),
   ) {
     this.config = { ...DEFAULT_CONFIG, ...config }
   }
@@ -207,9 +207,17 @@ export class AnalyticsUploader {
     this.nextAttemptAt = 0
   }
 
-  async flush(): Promise<UploadResult> {
-    if (this.isUploading) return { success: true }
-    this.isUploading = true
+  flush(): Promise<UploadResult> {
+    if (this.activeFlush) return this.activeFlush
+    const pending = this.flushQueue()
+    const tracked = pending.finally(() => {
+      if (this.activeFlush === tracked) this.activeFlush = undefined
+    })
+    this.activeFlush = tracked
+    return tracked
+  }
+
+  private async flushQueue(): Promise<UploadResult> {
     const epoch = this.queueEpoch
     let controller: AbortController | null = null
     // 提升到 try 之外：catch 分支里也要能报出本轮涉及的 queueId。
@@ -256,7 +264,6 @@ export class AnalyticsUploader {
       return { success: false, error: "Upload failed" }
     } finally {
       if (this.activeUpload === controller) this.activeUpload = null
-      this.isUploading = false
     }
   }
 
@@ -418,6 +425,8 @@ export class AnalyticsUploader {
 
   async shutdown(): Promise<void> {
     this.stopPeriodicFlush()
+    // Join an already running flush instead of treating isUploading as an early success.
+    if (this.activeFlush) await this.activeFlush
     if (this.queueLength > 0) await this.flush()
   }
 }

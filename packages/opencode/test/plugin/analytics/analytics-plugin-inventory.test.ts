@@ -65,6 +65,7 @@ function setup(input: { analyticsEnabled?: boolean } = {}): Harness {
           clearQueue += 1
         }),
         isLoggedIn: async () => loggedIn,
+        freshAnalyticsEnabled: async () => analyticsEnabled,
         installId: async () => "3f2a1b4c5d6e4f708a9b0c1d2e3f4051",
         diagnostic: async () => undefined,
         projectId: async () => "550e8400-e29b-41d4-a716-446655440000",

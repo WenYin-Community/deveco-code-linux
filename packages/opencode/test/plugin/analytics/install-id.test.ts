@@ -184,7 +184,8 @@ test("returns undefined instead of throwing when the parent path is a regular fi
   expect(await fs.readFile(blocker, "utf8")).toBe("not a directory")
 })
 
-test("an unreadable existing file yields undefined instead of rotating the id", async () => {
+// Windows chmod(0000) 不会撤销 ACL 读取权限；目录读取失败用例仍覆盖 fail-closed 行为。
+test.skipIf(process.platform === "win32")("an unreadable existing file yields undefined instead of rotating the id", async () => {
   await using tmp = await tmpdir()
   const file = idFile(tmp.path)
   await fs.mkdir(path.dirname(file), { recursive: true })

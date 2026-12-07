@@ -30,6 +30,7 @@ import { DbCommand } from "./cli/cmd/db"
 import { errorMessage } from "./util/error"
 import { PluginCommand } from "./cli/cmd/plug"
 import { Heap } from "./cli/heap"
+import { InstanceRuntime } from "./project/instance-runtime"
 import { checkOnStartup as crashCheckOnStartup, cleanupOnExit as crashCleanupOnExit } from "./cli/crash-detect"
 
 const args = hideBin(process.argv)
@@ -147,6 +148,17 @@ try {
   }
   process.exitCode = 1
 } finally {
+  // Flush every instance-scoped plugin finalizer before the forced exit. Fire-and-forget
+  // analytics events may still hold the shared storage lock even after one command returned.
+  await Promise.race([
+    InstanceRuntime.disposeAllInstances().catch(() => undefined),
+    // Disposal must not disarm the forced exit when a plugin never settles. The unref'd
+    // timer also cannot keep the process alive after an otherwise clean cleanup.
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 5_000)
+      timer.unref?.()
+    }),
+  ])
   // Some subprocesses don't react properly to SIGTERM and similar signals.
   // Most notably, some docker-container-based MCP servers don't handle such signals unless
   // run using `docker run --init`.

@@ -1,3 +1,5 @@
+import fs from "fs/promises"
+
 export interface RetryOptions {
   attempts?: number
   delay?: number
@@ -39,4 +41,23 @@ export async function retry<T>(fn: () => Promise<T>, options: RetryOptions = {})
     }
   }
   throw lastError
+}
+
+/**
+ * Atomically publish a fully written file, tolerating transient Windows sharing violations.
+ * A lock-free reader can briefly hold the destination open; bounded retry keeps the writer
+ * from failing the whole privacy/update operation while preserving the original on errors.
+ */
+export async function renameWithRetry(source: string, destination: string): Promise<void> {
+  await retry(() => fs.rename(source, destination), {
+    attempts: 25,
+    delay: 2,
+    factor: 1.25,
+    maxDelay: 20,
+    retryIf: (error) => {
+      if (process.platform !== "win32") return false
+      const code = typeof error === "object" && error !== null && "code" in error ? (error as { code?: unknown }).code : undefined
+      return code === "EPERM" || code === "EACCES" || code === "EBUSY"
+    },
+  })
 }

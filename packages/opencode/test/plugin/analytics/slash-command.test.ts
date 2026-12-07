@@ -48,6 +48,7 @@ function createHarness() {
     collector: createCollectorStub(state),
     uploader,
     isLoggedIn: async () => state.loggedIn,
+    freshAnalyticsEnabled: async () => state.analyticsEnabled,
     installId: async () => "3f2a1b4c5d6e4f708a9b0c1d2e3f4051",
     diagnostic: async () => undefined,
     projectId: async () => PROJECT_ID,

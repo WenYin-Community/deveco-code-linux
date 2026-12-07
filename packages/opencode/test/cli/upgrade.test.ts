@@ -196,16 +196,19 @@ describe("readKvForWrite", () => {
     expect(await readKvForWrite(path.join(tmp.path, "absent.json"))).toEqual({})
   })
 
-  test("quarantines a corrupt store and rebuilds fresh", async () => {
+  test("quarantines a copy of a corrupt store without removing the original", async () => {
     await using tmp = await tmpdir()
     const file = path.join(tmp.path, "kv.json")
     const corrupt = '{"upgrade_channels": {"alpha"'
     await Bun.write(file, corrupt)
+    await fs.promises.chmod(file, 0o640)
+    const mode = fs.statSync(file).mode & 0o777
     expect(await readKvForWrite(file)).toEqual({})
     const quarantined = fs.readdirSync(tmp.path).filter((name) => name.startsWith("kv.json.corrupt-"))
     expect(quarantined.length).toBe(1)
     expect(fs.readFileSync(path.join(tmp.path, quarantined[0]!), "utf-8")).toBe(corrupt)
-    expect(fs.existsSync(file)).toBe(false)
+    expect(fs.statSync(path.join(tmp.path, quarantined[0])).mode & 0o777).toBe(mode)
+    expect(fs.readFileSync(file, "utf-8")).toBe(corrupt)
   })
 
   test("quarantines an empty store instead of treating it as missing", async () => {
@@ -257,8 +260,32 @@ describe("writeUpgradeState", () => {
       return await fn()
     } finally {
       Global.Path.state = previous
+      Flock.setGlobal({ state: previous })
     }
   }
+
+  test("restores the lock root after temporary state cleanup", async () => {
+    await using tmp = await tmpdir()
+    const previous = path.join(tmp.path, "previous")
+    const temporary = path.join(tmp.path, "temporary")
+    await Promise.all([fs.promises.mkdir(previous), fs.promises.mkdir(temporary)])
+    const original = Global.Path.state
+    Global.Path.state = previous
+    Flock.setGlobal({ state: previous })
+    try {
+      await withGlobalState(temporary, async () => {
+        expect(Global.Path.state).toBe(temporary)
+      })
+      await fs.promises.rm(temporary, { recursive: true, force: true })
+      await Flock.withLock("upgrade-state-restore-test", async () => {
+        expect(fs.existsSync(path.join(previous, "locks"))).toBe(true)
+      })
+      expect(fs.existsSync(temporary)).toBe(false)
+    } finally {
+      Global.Path.state = original
+      Flock.setGlobal({ state: original })
+    }
+  })
 
   test("preserves every other tenant and updates only its channel entry", async () => {
     await using tmp = await tmpdir()
@@ -305,6 +332,36 @@ describe("writeUpgradeState", () => {
     })
   })
 
+  test("keeps the original path present until the corrupt store is atomically replaced", async () => {
+    await using tmp = await tmpdir()
+    await withGlobalState(tmp.path, async () => {
+      const file = path.join(tmp.path, "kv.json")
+      const corrupt = '{"upgrade_chann'
+      await Bun.write(file, corrupt)
+      const rename = fs.promises.rename
+      let replacementStarted = false
+      try {
+        fs.promises.rename = async (source, target) => {
+          if (source === `${file}.${process.pid}.tmp` && target === file) {
+            replacementStarted = true
+            expect(fs.existsSync(file)).toBe(true)
+            expect(fs.readFileSync(file, "utf-8")).toBe(corrupt)
+          }
+          return rename(source, target)
+        }
+        await writeUpgradeState(state)
+      } finally {
+        fs.promises.rename = rename
+      }
+      expect(replacementStarted).toBe(true)
+      const quarantined = fs.readdirSync(tmp.path).filter((name) => name.startsWith("kv.json.corrupt-"))
+      expect(quarantined.length).toBe(1)
+      expect(fs.readFileSync(path.join(tmp.path, quarantined[0]), "utf-8")).toBe(corrupt)
+      const kv = JSON.parse(fs.readFileSync(file, "utf-8"))
+      expect(readUpgradeChannelState(kv, InstallationChannel)).toEqual(state)
+    })
+  })
+
   test("leaves an unreadable store untouched and writes nothing", async () => {
     await using tmp = await tmpdir()
     await withGlobalState(tmp.path, async () => {
@@ -318,14 +375,14 @@ describe("writeUpgradeState", () => {
     })
   })
 
-  test("keeps the corrupt store in place when the quarantine rename fails", async () => {
+  test("keeps the corrupt store in place when the quarantine copy fails", async () => {
     await using tmp = await tmpdir()
     await withGlobalState(tmp.path, async () => {
       const file = path.join(tmp.path, "kv.json")
       const corrupt = '{"upgrade_chann'
       await Bun.write(file, corrupt)
       // Freeze the quarantine name and occupy it with a directory so the
-      // rename fails deterministically, independent of filesystem permissions.
+      // copy fails deterministically, independent of filesystem permissions.
       const target = `${file}.corrupt-1796172345123`
       const originalNow = Date.now
       try {

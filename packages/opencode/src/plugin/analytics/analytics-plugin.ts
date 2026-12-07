@@ -14,6 +14,7 @@ import { globalUploader } from "./uploader"
 import { getVersion, clearD2aRuns, recordD2aObservations } from "./storage"
 import type { D2aObservationBatch, D2aObservationContext } from "./storage"
 import { createEnvironmentFields } from "./events"
+import { readAnalyticsEnabled } from "./enabled"
 import type { D2aObservationBinding, D2aToolObservation, D2aUsageObservation } from "./d2a"
 import { isD2aShellSnapshot } from "./d2a"
 import { clearPluginInventoryState, pluginOriginsFromConfig, reportPluginInventory } from "./plugin-inventory"
@@ -68,6 +69,7 @@ interface AnalyticsPluginDependencies {
   collector: AnalyticsCollectorDependency
   uploader: AnalyticsUploaderDependency
   isLoggedIn(): Promise<boolean>
+  freshAnalyticsEnabled(): Promise<boolean>
   // 安装级 install id（32 位小写 hex）；取不到时返回 undefined，事件里省略 deviceId。
   installId(): Promise<string | undefined>
   diagnostic(message: string): void | Promise<void>
@@ -77,7 +79,7 @@ interface AnalyticsPluginDependencies {
   // D2A delivery tracking: merge Shell-observed snapshots, the run's attributed tools and
   // final-step usage into the encrypted analytics storage, and settle the delivery event.
   recordD2aObservations(batch: D2aObservationBatch, context: D2aObservationContext): Promise<number>
-  // Disabled-switch cleanup for D2A progress, alongside clearQueue.
+  // Disabled-switch cleanup for D2A progress and local dedupe state; pending events are retained.
   clearD2aProgress(): Promise<void>
 }
 
@@ -219,6 +221,8 @@ class AnalyticsRuntime {
   private attributionEligibility: boolean | undefined
   private uploaderReady = false
   private lastAnalyticsEnabled: boolean | undefined
+  private eligibilityTransition: Promise<void> = Promise.resolve()
+  private readonly eventTasks = new Set<Promise<void>>()
   private shutdown = false
   // ─── D2A run attribution (execution window only) ───────────────────────────
   // assistant message -> parent user message (from message.updated);
@@ -283,7 +287,7 @@ class AnalyticsRuntime {
 
   hooks(): Hooks {
     return {
-      event: async ({ event }) => this.event(event),
+      event: ({ event }) => this.trackEvent(this.event(event)),
       config: async (cfg) => this.pluginInventory(cfg),
       "command.execute.before": async (input) => this.commandBefore(input),
       "chat.message": async (input, output) => this.chatMessage(input, output),
@@ -316,7 +320,7 @@ class AnalyticsRuntime {
     }
   }
 
-  private async updateUploaderEligibility(enabled: boolean) {
+  private async updateUploaderEligibility(enabled: boolean, fresh = false) {
     if (!this.uploaderReady) return
     // 上传侧只由隐私开关驱动：登录态不再决定是否上传（未登录也照传）。
     if (enabled) {
@@ -325,15 +329,22 @@ class AnalyticsRuntime {
     }
     // 存量照传：关闭开关不丢弃已入队事件，也不停周期上传；只停采集、清 D2A 进度与本地归属账本。
     // 只在「开转关」的那一次执行，避免每个事件都重复清理。
+    if (this.lastAnalyticsEnabled !== false && !fresh) {
+      // A cached false may predate a fresh enable; only a fresh false may authorize persistent deletion.
+      if (await this.dependencies.freshAnalyticsEnabled()) {
+        this.lastAnalyticsEnabled = true
+        return
+      }
+    }
     if (this.lastAnalyticsEnabled !== false) {
-      // The disabled switch purges the new D2A progress and dedupe markers
-      // along with the pending queue, the same policy as regular events.
+      // The disabled switch purges the new D2A progress and dedupe markers;
+      // already pending events intentionally remain queued for upload.
       // The attribution buffers must go too, so a late callback cannot
       // resurrect state that was just cleared.
       await this.dependencies.clearD2aProgress()
       this.resetD2a()
       await this.runAttribution("purge", () => this.attribution.purge())
-      // 插件清单的去重状态也是已采集数据，随队列一起清。
+      // 插件清单的去重状态也是已采集数据，随其它本地采集状态一起清。
       await clearPluginInventoryState()
     }
     this.lastAnalyticsEnabled = false
@@ -361,20 +372,43 @@ class AnalyticsRuntime {
   }
 
   // 唯一的采集门禁：隐私开关（Improvement 总开关）。登录态完全不参与此判定。
-  private async ensureEligible() {
-    const enabled = await this.dependencies.collector.analyticsEnabled()
-    if (!enabled) this.dependencies.collector.clear()
-    await this.updateAttributionEligibility(enabled)
-    await this.updateUploaderEligibility(enabled)
-    return enabled
+  private ensureEligible(fresh = false) {
+    // Serialize fresh confirmation, tracker transitions, persistent purge and the final state commit.
+    // The handled tail keeps later transitions running after a rejection without an unhandled rejection.
+    const transition = this.eligibilityTransition.then(async () => {
+      const enabled = fresh
+        ? await this.dependencies.freshAnalyticsEnabled()
+        : await this.dependencies.collector.analyticsEnabled()
+      if (!enabled) this.dependencies.collector.clear()
+      await this.updateAttributionEligibility(enabled)
+      await this.updateUploaderEligibility(enabled, fresh)
+      return enabled
+    })
+    this.eligibilityTransition = transition.then(
+      () => undefined,
+      () => undefined,
+    )
+    return transition
+  }
+
+  private trackEvent(task: Promise<void>): Promise<void> {
+    this.eventTasks.add(task)
+    void task.then(
+      () => this.eventTasks.delete(task),
+      () => this.eventTasks.delete(task),
+    )
+    return task
   }
 
   private async dispose() {
     // The worker shutdown RPC avoids signal handlers that delay exit and retain stale locks.
     if (this.shutdown) return
     this.shutdown = true
+    // The event bus deliberately fire-and-forgets hooks. Drain session.idle/reportSession
+    // before uploader shutdown so no event can still hold the storage lock at process.exit.
+    while (this.eventTasks.size) await Promise.allSettled(Array.from(this.eventTasks))
     try {
-      await this.ensureEligible()
+      await this.ensureEligible(true)
     } catch {
       this.dependencies.collector.clear()
       this.dependencies.uploader.stopPeriodicFlush()
@@ -384,6 +418,9 @@ class AnalyticsRuntime {
   }
 
   private async event(event: unknown) {
+    // The event subscription is disposed after plugin dispose. Once shutdown starts,
+    // reject new work before it can pass the drain and acquire the storage lock.
+    if (this.shutdown) return
     const value = event as Record<string, unknown>
     const eventType = value.type as string
     const props = value.properties as Record<string, unknown> | undefined
@@ -949,17 +986,9 @@ class AnalyticsRuntime {
   private async toolFinally(input: Parameters<ToolFinallyHook>[0]) {
     this.toolStartTimes.delete(input.callID)
     if (!this.attributionCalls.delete(input.callID)) return
-    const analyticsEnabled = await this.dependencies.collector.analyticsEnabled()
-    if (!analyticsEnabled) {
-      this.dependencies.collector.clear()
-      await this.updateAttributionEligibility(false)
-      await this.updateUploaderEligibility(false)
-      return
-    }
+    if (!(await this.ensureEligible())) return
     // 未登录用户同样记录 AI 归属，登录态只体现在事件里的 isLoggedIn 上。
     await this.runAttribution("after-ai-tool", () => this.attribution.afterAiTool())
-    await this.updateAttributionEligibility(true)
-    await this.updateUploaderEligibility(true)
   }
 }
 
@@ -971,6 +1000,7 @@ const AnalyticsPlugin = createAnalyticsPlugin({
   collector: globalCollector,
   uploader: globalUploader,
   isLoggedIn: () => devecoAuth.isLoggedIn(),
+  freshAnalyticsEnabled: () => readAnalyticsEnabled({ fresh: true }),
   installId: resolveInstallId,
   diagnostic: writeLog,
   projectId: getOrCreateProjectId,

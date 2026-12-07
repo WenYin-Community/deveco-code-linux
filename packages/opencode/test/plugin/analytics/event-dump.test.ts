@@ -92,10 +92,13 @@ describe("dumpAnalyticsEvent", () => {
       expect(meta).toMatchObject({ _meta: true, dumpVersion: 1, startedAt: at })
       expect(typeof meta.sourceVersion).toBe("string")
       expect(parseRecord(itemAt(lines, 1))).toEqual({ at, phase: "enqueue", action: "DevEcoCodeSession", queueId: "q-1", event: { a: 1 } })
-      const fileMode = (await fs.stat(file)).mode & 0o777
-      const dirMode = (await fs.stat(dumpDir(tmp.path))).mode & 0o777
-      expect(fileMode).toBe(0o600)
-      expect(dirMode).toBe(0o700)
+      // Windows 的 ACL 不映射为 Unix 0600/0700；内容、无提示等断言仍跨平台执行。
+      if (process.platform !== "win32") {
+        const fileMode = (await fs.stat(file)).mode & 0o777
+        const dirMode = (await fs.stat(dumpDir(tmp.path))).mode & 0o777
+        expect(fileMode).toBe(0o600)
+        expect(dirMode).toBe(0o700)
+      }
       // 开关打开不应有任何输出：横幅会混进 TUI / 子进程日志，容易被误读成打点故障。
       expect(errorSpy).not.toHaveBeenCalled()
     } finally {

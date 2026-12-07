@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Global } from "@opencode-ai/core/global"
@@ -35,9 +35,18 @@ import { tmpdir } from "../../fixture/fixture"
  */
 
 const originalDataDir = Global.Path.data
+const originalStateDir = Global.Path.state
+const originalDisable = process.env.DEVECO_DISABLE_ANALYTICS
+delete process.env.DEVECO_DISABLE_ANALYTICS
+
+afterAll(() => {
+  if (originalDisable === undefined) delete process.env.DEVECO_DISABLE_ANALYTICS
+  else process.env.DEVECO_DISABLE_ANALYTICS = originalDisable
+})
 
 afterEach(() => {
   Global.Path.data = originalDataDir
+  Global.Path.state = originalStateDir
 })
 
 const UUID = "bbd8747b-5e09-4386-afc5-826a68c5c9fd"
@@ -168,6 +177,9 @@ function d2aQueueEvent(options: ControllerStateOptions = {}): D2aWorkflowAnalyti
 async function isolate(): Promise<{ dataDir: string; file: string }> {
   await using tmp = await tmpdir()
   Global.Path.data = tmp.path
+  // The preload seeds a shared opt-out kv.json. Use a per-test state path so the
+  // default fresh D2A gate exercises missing-file opt-in semantics, not CI state.
+  Global.Path.state = path.join(tmp.path, "state")
   return { dataDir: tmp.path, file: path.join(tmp.path, "analytics", "analytics.json") }
 }
 

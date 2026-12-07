@@ -697,7 +697,7 @@ describe("event dump — classic stream", () => {
     expect((await preparePendingBatch(10)).map((item) => item.queueId)).toEqual(["queue-good"])
   })
 
-  test("dump file mode is 0600 and directory mode is 0700", async () => {
+  test.skipIf(process.platform === "win32")("dump file mode is 0600 and directory mode is 0700", async () => {
     await using tmp = await tmpdir()
     Global.Path.data = tmp.path
     process.env.DEVECO_ANALYTICS_DUMP = "1"
@@ -910,7 +910,7 @@ describe("event dump — magpie stream", () => {
     expect(phaseRecords(records, "enqueue")).toHaveLength(0)
   })
 
-  test("dump file mode is 0600 and directory mode is 0700 (magpie)", async () => {
+  test.skipIf(process.platform === "win32")("dump file mode is 0600 and directory mode is 0700 (magpie)", async () => {
     await using tmp = await tmpdir()
     Global.Path.data = tmp.path
     process.env.DEVECO_ANALYTICS_DUMP = "1"
