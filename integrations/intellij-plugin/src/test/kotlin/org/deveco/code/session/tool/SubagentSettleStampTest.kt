@@ -16,31 +16,33 @@ import org.junit.Test
 /** The live background-settle path must stamp the card's completion time. */
 internal class SubagentSettleStampTest {
 
-    private fun backgroundCard(id: String, jobId: String, createdAt: Long = 1_000):
-        ConversationItem.Assistant.ToolItem.Subagent =
-        ConversationItem.Assistant.ToolItem.Subagent(
-            native = SessionUpdate.ToolCall(
-                toolCallId = ToolCallId(id),
-                title = id,
-                kind = ToolKind.THINK,
-                status = ToolCallStatus.IN_PROGRESS,
-                content = emptyList(),
-                locations = emptyList(),
-                rawInput = null,
-                rawOutput = JsonObject(
-                    mapOf(
-                        "metadata" to JsonObject(
-                            mapOf(
-                                "background" to JsonPrimitive(true),
-                                "jobId" to JsonPrimitive(jobId),
-                            ),
+    private fun backgroundCard(
+        id: String,
+        jobId: String,
+        createdAt: Long = 1_000,
+    ): ConversationItem.Assistant.ToolItem.Subagent = ConversationItem.Assistant.ToolItem.Subagent(
+        native = SessionUpdate.ToolCall(
+            toolCallId = ToolCallId(id),
+            title = id,
+            kind = ToolKind.THINK,
+            status = ToolCallStatus.IN_PROGRESS,
+            content = emptyList(),
+            locations = emptyList(),
+            rawInput = null,
+            rawOutput = JsonObject(
+                mapOf(
+                    "metadata" to JsonObject(
+                        mapOf(
+                            "background" to JsonPrimitive(true),
+                            "jobId" to JsonPrimitive(jobId),
                         ),
                     ),
                 ),
             ),
-            description = null,
-            createdAt = createdAt,
-        )
+        ),
+        description = null,
+        createdAt = createdAt,
+    )
 
     @Test
     fun `live settle stamps the completion time onto the task card`() {

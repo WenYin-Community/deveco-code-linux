@@ -29,7 +29,10 @@ import org.deveco.code.MyMessageBundle
 // Both veto hooks live on legacy platform interfaces that ApplicationImpl and
 // ProjectManagerImpl still consult on every exit/close attempt.
 @Suppress("OVERRIDE_DEPRECATION")
-class ConversationExitGuard : Disposable, ApplicationListener, ProjectManagerListener {
+class ConversationExitGuard :
+    Disposable,
+    ApplicationListener,
+    ProjectManagerListener {
 
     private val shared = ApplicationManager.getApplication().getService(SharedAcpBackend::class.java)
 

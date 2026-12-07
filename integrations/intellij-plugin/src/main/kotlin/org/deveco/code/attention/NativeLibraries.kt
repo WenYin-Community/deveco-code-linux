@@ -51,6 +51,7 @@ internal fun pluginDirectoryFromCodeSource(location: URL?): Path? = runCatching 
     when {
         // A class loaded from lib/<plugin>.jar.
         Files.isRegularFile(codeSource) -> codeSource.parent?.parent
+
         // Some plugin class loaders report the plugin root or its lib/ directory.
         Files.isDirectory(codeSource) ->
             when {
@@ -58,6 +59,7 @@ internal fun pluginDirectoryFromCodeSource(location: URL?): Path? = runCatching 
                 Files.isDirectory(codeSource.resolve("lib")) -> codeSource
                 else -> null
             }
+
         else -> null
     }
 }.getOrNull()

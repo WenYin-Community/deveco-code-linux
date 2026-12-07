@@ -157,10 +157,9 @@ internal class PermissionRequests(private val host: SessionInteractionHost) {
     }
 
     /** True when [messageId] is still pending and [optionId] is one of its choices. */
-    fun hasPendingOption(messageId: String, optionId: String): Boolean =
-        synchronized(pending) {
-            pending.any { it.messageId == messageId && it.options.containsKey(optionId) }
-        }
+    fun hasPendingOption(messageId: String, optionId: String): Boolean = synchronized(pending) {
+        pending.any { it.messageId == messageId && it.options.containsKey(optionId) }
+    }
 
     fun select(messageId: String, optionId: String) {
         val entry = synchronized(pending) {

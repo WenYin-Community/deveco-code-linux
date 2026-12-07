@@ -524,10 +524,7 @@ internal class ConversationLoader(
     }
 }
 
-internal data class ReplayContextSelection(
-    val attachments: List<PromptPart>,
-    val fileReferences: List<FileReference>,
-)
+internal data class ReplayContextSelection(val attachments: List<PromptPart>, val fileReferences: List<FileReference>)
 
 /**
  * Legacy plugin decorations are a complete display source when present. Server context is only

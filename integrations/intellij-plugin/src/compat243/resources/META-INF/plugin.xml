@@ -39,8 +39,8 @@
     <applicationService serviceImplementation="org.deveco.code.attention.DesktopNotifierService" />
     <postStartupActivity implementation="org.deveco.code.notification.NotificationStartup" />
     <postStartupActivity implementation="org.deveco.code.attention.SessionAttentionStartup" />
-    <notificationGroup id="DevEco Code Notifications" displayType="STICKY_BALLOON" bundle="messages.MyMessageBundle"
-                       key="notification.group.title" />
+    <notificationGroup id="DevEco Code Notifications" displayType="STICKY_BALLOON"
+      bundle="messages.MyMessageBundle" key="notification.group.title" />
     <notificationGroup id="DevEco Code Sessions" displayType="BALLOON" />
     <applicationService serviceImplementation="org.deveco.code.skill.GlobalSkillStateService" />
     <applicationService serviceImplementation="org.deveco.code.acp.ConversationExitGuard" />

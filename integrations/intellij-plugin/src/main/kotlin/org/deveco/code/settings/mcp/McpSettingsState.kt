@@ -58,8 +58,7 @@ internal class McpSettingsState {
             )
         }
 
-    fun hasPendingIntent(name: String): Boolean =
-        stagedServerEnabled[name]?.let { it != originalEnabled[name] } == true
+    fun hasPendingIntent(name: String): Boolean = stagedServerEnabled[name]?.let { it != originalEnabled[name] } == true
 
     fun serverChanges(): List<Pair<String, Boolean>> = stagedServerEnabled.entries
         .filter { (name, intent) -> intent != originalEnabled[name] }

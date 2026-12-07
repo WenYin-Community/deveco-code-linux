@@ -8,11 +8,10 @@ internal data class MarkdownCodeBlock(val language: String?, val content: String
  * Returns the final fenced code block from the latest assistant reply that
  * contains one, matching Codex's "Copy last code block" command.
  */
-internal fun latestAssistantCodeBlock(messages: List<ConversationItem>): MarkdownCodeBlock? =
-    messages.asReversed()
-        .filterIsInstance<ConversationItem.Assistant.Text>()
-        .mapNotNull { markdownCodeBlocks(it.text).lastOrNull() }
-        .firstOrNull()
+internal fun latestAssistantCodeBlock(messages: List<ConversationItem>): MarkdownCodeBlock? = messages.asReversed()
+    .filterIsInstance<ConversationItem.Assistant.Text>()
+    .mapNotNull { markdownCodeBlocks(it.text).lastOrNull() }
+    .firstOrNull()
 
 internal fun markdownCodeBlocks(text: String): List<MarkdownCodeBlock> {
     val blocks = mutableListOf<MarkdownCodeBlock>()

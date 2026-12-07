@@ -20,5 +20,5 @@ internal fun deliveryContext(target: AttentionTarget?, event: AttentionEvent): S
  */
 internal fun shortPath(path: String?): String = path
     ?.takeIf { it.isNotBlank() }
-        ?.let { runCatching { Path.of(it).fileName?.toString() }.getOrNull() }
-        ?: "none"
+    ?.let { runCatching { Path.of(it).fileName?.toString() }.getOrNull() }
+    ?: "none"

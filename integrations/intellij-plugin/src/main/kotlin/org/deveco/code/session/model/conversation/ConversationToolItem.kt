@@ -178,10 +178,9 @@ private fun conversationToolItemType(native: SessionUpdate.ToolCall): Conversati
  * True for tools whose result changes file contents. IDE MCP tools report
  * `other` through ACP, so their input shape has to stand in for the kind.
  */
-internal fun ToolItem.isFileEdit(): Boolean =
-    kind() == ToolKind.EDIT ||
-        kind() == ToolKind.DELETE ||
-        AcpToolInputParser.isIdeFileEdit(rawInput())
+internal fun ToolItem.isFileEdit(): Boolean = kind() == ToolKind.EDIT ||
+    kind() == ToolKind.DELETE ||
+    AcpToolInputParser.isIdeFileEdit(rawInput())
 
 private fun conversationToolItemType(item: ToolItem): ConversationToolItemType = when (item) {
     is ConversationItem.Assistant.ToolItem.Subagent -> ConversationToolItemType.SUBAGENT

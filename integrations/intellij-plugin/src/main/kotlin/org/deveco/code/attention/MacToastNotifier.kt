@@ -357,20 +357,19 @@ internal class MacToastNotifier(
                     )
                     return null
                 }
-            fun load(candidate: ResolvedNativeLibrary): MacNotifyLibrary? =
-                runCatching {
-                    Native.load(
-                        candidate.path.toString(),
-                        MacNotifyLibrary::class.java,
-                        mapOf(Library.OPTION_STRING_ENCODING to "UTF-8"),
-                    )
-                }.onFailure {
-                    log.warn(
-                        "mac notify shim load failed source=${candidate.source.label} " +
-                            "path=${shortPath(candidate.path.toString())}",
-                        it,
-                    )
-                }.getOrNull()
+            fun load(candidate: ResolvedNativeLibrary): MacNotifyLibrary? = runCatching {
+                Native.load(
+                    candidate.path.toString(),
+                    MacNotifyLibrary::class.java,
+                    mapOf(Library.OPTION_STRING_ENCODING to "UTF-8"),
+                )
+            }.onFailure {
+                log.warn(
+                    "mac notify shim load failed source=${candidate.source.label} " +
+                        "path=${shortPath(candidate.path.toString())}",
+                    it,
+                )
+            }.getOrNull()
 
             var effective = resolved
             var retried = false

@@ -149,6 +149,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
     // mutation goes through the pure state machine and is written back to the
     // per-session view state atomically, so a session switch restores it.
     private val panelState = mutableStateOf(restoredViewState?.panel ?: PanelState())
+
     // Keeps the outgoing panel mounted while its width animates to zero. The
     // persisted panelState flips immediately; the visual state follows only
     // when the close animation finishes.

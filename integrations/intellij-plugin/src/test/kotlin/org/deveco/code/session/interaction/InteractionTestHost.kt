@@ -76,27 +76,29 @@ internal class InteractionTestHost : SessionInteractionHost {
  * by the handlers have no subscriber here, and asserting on conversation state
  * keeps these tests free of the platform application.
  */
-private fun noOpMessageBus(): MessageBus =
-    Proxy.newProxyInstance(
-        MessageBus::class.java.classLoader,
-        arrayOf(MessageBus::class.java),
-    ) { _, method, arguments ->
-        when {
-            method.name == "syncPublisher" || method.name == "asyncPublisher" ->
-                noOpProxy((arguments!![0] as Topic<*>).listenerClass)
-            method.returnType == java.lang.Boolean.TYPE -> false
-            method.returnType == java.lang.Integer.TYPE -> 0
-            method.returnType.isInterface -> noOpProxy(method.returnType)
-            else -> null
-        }
-    } as MessageBus
+private fun noOpMessageBus(): MessageBus = Proxy.newProxyInstance(
+    MessageBus::class.java.classLoader,
+    arrayOf(MessageBus::class.java),
+) { _, method, arguments ->
+    when {
+        method.name == "syncPublisher" || method.name == "asyncPublisher" ->
+            noOpProxy((arguments!![0] as Topic<*>).listenerClass)
 
-private fun noOpProxy(type: Class<*>): Any =
-    Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, _ ->
-        when {
-            method.returnType == java.lang.Boolean.TYPE -> false
-            method.returnType == java.lang.Integer.TYPE -> 0
-            method.returnType.isInterface -> noOpProxy(method.returnType)
-            else -> null
-        }
+        method.returnType == java.lang.Boolean.TYPE -> false
+
+        method.returnType == java.lang.Integer.TYPE -> 0
+
+        method.returnType.isInterface -> noOpProxy(method.returnType)
+
+        else -> null
     }
+} as MessageBus
+
+private fun noOpProxy(type: Class<*>): Any = Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, _ ->
+    when {
+        method.returnType == java.lang.Boolean.TYPE -> false
+        method.returnType == java.lang.Integer.TYPE -> 0
+        method.returnType.isInterface -> noOpProxy(method.returnType)
+        else -> null
+    }
+}

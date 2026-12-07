@@ -62,10 +62,13 @@ class McpConfigDialogTest {
             McpConfigDialog.validateConfig(
                 buildJsonObject {
                     put("type", "local")
-                    put("command", buildJsonArray {
-                        add("npx")
-                        add("-y")
-                    })
+                    put(
+                        "command",
+                        buildJsonArray {
+                            add("npx")
+                            add("-y")
+                        },
+                    )
                     put("timeout", 5000)
                 },
             ),
@@ -110,10 +113,13 @@ class McpConfigDialogTest {
             McpConfigDialog.validateConfig(
                 buildJsonObject {
                     put("type", "local")
-                    put("command", buildJsonArray {
-                        add(" ")
-                        add(JsonPrimitive(1))
-                    })
+                    put(
+                        "command",
+                        buildJsonArray {
+                            add(" ")
+                            add(JsonPrimitive(1))
+                        },
+                    )
                 },
             ),
         )

@@ -5,6 +5,7 @@ import java.util.Locale
 
 private const val BUNDLE = "messages.MyMessageBundle"
 private const val CLOUD_LANGUAGE_EN = "en"
+
 // The gateway spells Chinese `cn`, not the ISO code `zh`.
 private const val CLOUD_LANGUAGE_CN = "cn"
 private const val LOCALE_LANGUAGE_ZH = "zh"
@@ -29,15 +30,14 @@ object MyMessageBundle {
      * fallback. `Locale.forLanguageTag("cn")` reports language "cn" rather than ISO "zh", so accept both
      * spellings — the same rule the engine's normalizeLanguage applies to the TUI header.
      */
-    internal fun cloudLanguage(locale: Locale): String =
-        if (
-            locale.language.equals(LOCALE_LANGUAGE_ZH, ignoreCase = true) ||
-            locale.language.equals(CLOUD_LANGUAGE_CN, ignoreCase = true)
-        ) {
-            CLOUD_LANGUAGE_CN
-        } else {
-            CLOUD_LANGUAGE_EN
-        }
+    internal fun cloudLanguage(locale: Locale): String = if (
+        locale.language.equals(LOCALE_LANGUAGE_ZH, ignoreCase = true) ||
+        locale.language.equals(CLOUD_LANGUAGE_CN, ignoreCase = true)
+    ) {
+        CLOUD_LANGUAGE_CN
+    } else {
+        CLOUD_LANGUAGE_EN
+    }
 
     /** Exposed for tests: the IDE locale is process-fixed, so the JVM default cannot be used to switch it. */
     internal fun cloudLanguage(languageTag: String): String = cloudLanguage(Locale.forLanguageTag(languageTag))

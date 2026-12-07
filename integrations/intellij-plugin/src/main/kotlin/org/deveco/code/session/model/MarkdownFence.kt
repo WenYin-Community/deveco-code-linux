@@ -18,7 +18,9 @@ private fun parseMarkdownFenceLine(line: String): MarkdownFenceLine {
                 indentation++
                 cursor++
             }
+
             '\u200B', '\uFEFF' -> cursor++
+
             else -> break
         }
     }
@@ -55,11 +57,7 @@ internal data class MarkdownFenceEnd(val contentEnd: Int, val closeLineEnd: Int)
  * block as the end of the outer block. Generated Markdown often wraps a full
  * document in a `markdown` fence and includes `ts`/`kotlin` fences inside it.
  */
-internal fun findMarkdownFenceEnd(
-    text: String,
-    contentStart: Int,
-    opening: MarkdownFenceOpening,
-): MarkdownFenceEnd? {
+internal fun findMarkdownFenceEnd(text: String, contentStart: Int, opening: MarkdownFenceOpening): MarkdownFenceEnd? {
     var nestedFence: String? = null
     var cursor = contentStart
     while (cursor < text.length) {
@@ -68,8 +66,11 @@ internal fun findMarkdownFenceEnd(
         val activeNested = nestedFence
         when {
             activeNested != null && isMarkdownClosingFence(line, activeNested) -> nestedFence = null
+
             activeNested != null -> Unit
+
             isMarkdownClosingFence(line, opening.fence) -> return MarkdownFenceEnd(cursor, closeEnd)
+
             else -> {
                 val nestedOpening = parseMarkdownFenceOpening(line)
                 if (nestedOpening != null &&

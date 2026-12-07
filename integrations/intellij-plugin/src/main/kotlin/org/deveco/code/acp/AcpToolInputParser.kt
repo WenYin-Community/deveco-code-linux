@@ -69,8 +69,7 @@ internal object AcpToolInputParser {
      * the running stage on (the backend includes it in running tool updates),
      * and completed/error states carry it in both variants.
      */
-    fun childSessionId(rawOutput: Any?): String? =
-        rawOutput.field("metadata")?.field("sessionId")?.asString()
+    fun childSessionId(rawOutput: Any?): String? = rawOutput.field("metadata")?.field("sessionId")?.asString()
 
     /** Parent session id of a background task tool call, from rawOutput metadata. */
     fun backgroundParentId(rawOutput: Any?): String? {
