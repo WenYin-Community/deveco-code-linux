@@ -22,11 +22,23 @@ async function published(name: string, version: string) {
   return (await $`npm view ${name}@${version} version --registry ${registry}`.nothrow()).exitCode === 0
 }
 
+// Bun's shell aborts when a glob matches nothing (`rm -f *.tgz` fails in a clean dir),
+// so tarball cleanup goes through Bun APIs instead. delete() throws ENOENT on a missing
+// file, so each tarball is existence-checked first.
+async function removeTarballs(cwd: string) {
+  await Promise.all(
+    Array.from(new Bun.Glob("*.tgz").scanSync(cwd), async (file) => {
+      const tarball = Bun.file(path.join(cwd, file))
+      if (await tarball.exists()) await tarball.delete()
+    }),
+  )
+}
+
 async function publish(cwd: string, name: string, version: string) {
   if (process.platform !== "win32") await $`chmod -R 755 .`.cwd(cwd)
   if (await published(name, version)) {
     console.log(`already published ${name}@${version}`)
-    await $`rm -f *.tgz`.cwd(cwd)
+    await removeTarballs(cwd)
     return
   }
   await $`bun pm pack`.cwd(cwd)
@@ -37,7 +49,7 @@ async function publish(cwd: string, name: string, version: string) {
   } else {
     await $`npm publish *.tgz --access public --tag ${Script.channel}`.cwd(cwd)
   }
-  await $`rm -f *.tgz`.cwd(cwd)
+  await removeTarballs(cwd)
 }
 
 const ALLOWED_PLATFORMS = new Set(["darwin-arm64", "darwin-x64", "win32-x64"])
