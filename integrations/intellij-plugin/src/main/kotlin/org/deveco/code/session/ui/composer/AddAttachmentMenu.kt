@@ -47,6 +47,7 @@ internal fun AddAttachmentButton(
             key = DevEcoIcons.iconKey("add"),
             contentDescription = MyMessageBundle.message("composer.attachment.add"),
             modifier = Modifier.size(16.dp),
+            tint = DevEcoTheme.controlIcon,
         )
     }
 }

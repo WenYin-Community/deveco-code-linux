@@ -459,7 +459,7 @@ class SharedAcpBackend : Disposable {
     private fun startEventStream() {
         if (eventStream != null || attachments.isEmpty()) return
         val api = httpApi ?: return
-        eventStream = api.openGlobalEventStream(::dispatchSessionStatus, ::resyncSubagents)
+        eventStream = api.openGlobalEventStream(::dispatchSessionStatus, ::dispatchSessionTitle, ::resyncSubagents)
     }
 
     @Synchronized
@@ -473,6 +473,14 @@ class SharedAcpBackend : Disposable {
         if (facades.isEmpty()) return
         postStatusTask {
             for (facade in facades) facade.onSessionStatusEvent(sessionId, status)
+        }
+    }
+
+    private fun dispatchSessionTitle(directory: String, sessionId: String, title: String) {
+        val facades = synchronized(this) { attachments.keys.filter { it.projectDirectory == directory } }
+        if (facades.isEmpty()) return
+        postStatusTask {
+            for (facade in facades) facade.onSessionTitleEvent(sessionId, title)
         }
     }
 

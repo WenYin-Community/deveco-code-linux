@@ -25,7 +25,7 @@ internal fun userCommandChip(text: String, commands: List<CommandChoice>): UserC
         icon = when {
             command.kind == CommandKind.SKILL -> "skill"
             command.name.lowercase() in AGENT_COMMANDS -> "panel-subagent"
-            else -> "panel-terminal"
+            else -> "command"
         },
         body = commandBody(text),
     )

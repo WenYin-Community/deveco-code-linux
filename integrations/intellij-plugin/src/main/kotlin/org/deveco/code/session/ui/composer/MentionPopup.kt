@@ -512,7 +512,7 @@ private fun MentionListCard(
                 }
             }
         }
-        MentionFooter(muted = muted)
+        MentionFooter()
     }
 }
 
@@ -737,17 +737,20 @@ internal fun MentionKindIcon(kind: MentionKind, modifier: Modifier) {
             key = DevEcoIcons.iconKey("panel-terminal"),
             contentDescription = null,
             modifier = modifier,
+            tint = DevEcoTheme.controlIcon,
         )
         MentionKind.SUBAGENT -> Icon(
             key = DevEcoIcons.iconKey("panel-subagent"),
             contentDescription = null,
             modifier = modifier,
+            tint = DevEcoTheme.controlIcon,
         )
     }
 }
 
 @Composable
-private fun MentionFooter(muted: Color) {
+private fun MentionFooter() {
+    val hintColor = DevEcoTheme.controlIcon
     Row(
         Modifier
             .fillMaxWidth()
@@ -763,16 +766,16 @@ private fun MentionFooter(muted: Color) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            FooterHint(listOf("↑↓"), MyMessageBundle.message("composer.mention.footer.select"), muted)
-            FooterHint(listOf("←→"), MyMessageBundle.message("composer.mention.footer.switch"), muted)
+            FooterHint(listOf("↑↓"), MyMessageBundle.message("composer.mention.footer.select"), hintColor)
+            FooterHint(listOf("←→"), MyMessageBundle.message("composer.mention.footer.switch"), hintColor)
             FooterHint(
                 listOf("Enter", "Tab"),
                 MyMessageBundle.message("composer.mention.footer.add"),
-                muted,
+                hintColor,
             )
         }
         Spacer(Modifier.width(10.dp))
-        FooterHint(listOf("Esc"), MyMessageBundle.message("composer.mention.footer.close"), muted)
+        FooterHint(listOf("Esc"), MyMessageBundle.message("composer.mention.footer.close"), hintColor)
     }
 }
 

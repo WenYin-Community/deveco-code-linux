@@ -2,11 +2,9 @@ package org.deveco.code.action
 
 import com.intellij.openapi.project.Project
 import org.deveco.code.acp.AcpClientService
-import org.deveco.code.session.SessionStorage
 import org.deveco.code.session.SessionViewStateStore
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.sessions.SessionOps
-import org.deveco.code.sessions.ui.SessionItem
 import org.deveco.code.sessions.ui.SessionsUiState
 
 class DevEcoSessionActions(private val project: Project) {
@@ -128,29 +126,8 @@ class DevEcoSessionActions(private val project: Project) {
                 onRefresh = effectiveOnRefresh,
             )
         }
-        promptSentHandler = { sessionId, title ->
-            ops.markInteracted(sessionId)
-            if (title != null) {
-                SessionStorage.setCustomTitle(project, sessionId, title)
-            }
-            val now = java.time.LocalDateTime.now().toString()
-            effectiveOnStateChange { current ->
-                current.copy(
-                    sessions = current.sessions.map { item ->
-                        if (item.info.sessionId.value == sessionId) {
-                            SessionItem(
-                                info = item.info.copy(
-                                    title = title ?: item.info.title,
-                                    updatedAt = now,
-                                ),
-                                favorite = item.favorite,
-                            )
-                        } else {
-                            item
-                        }
-                    },
-                )
-            }
+        promptSentHandler = { sessionId, promptTitle ->
+            ops.promptSent(sessionId, promptTitle, effectiveOnStateChange)
         }
     }
 
@@ -177,8 +154,8 @@ class DevEcoSessionActions(private val project: Project) {
         stopSessionHandler?.invoke(sessionId)
     }
 
-    fun promptSent(sessionId: String, title: String?) {
-        promptSentHandler?.invoke(sessionId, title)
+    fun promptSent(sessionId: String, promptTitle: String? = null) {
+        promptSentHandler?.invoke(sessionId, promptTitle)
     }
 
     companion object {

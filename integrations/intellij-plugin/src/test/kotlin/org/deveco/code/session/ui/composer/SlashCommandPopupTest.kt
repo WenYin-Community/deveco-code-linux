@@ -318,7 +318,7 @@ class SlashCommandPopupTest {
 
         assertEquals("review", chip?.name)
         assertEquals("review", chip?.label)
-        assertEquals("panel-terminal", chip?.icon)
+        assertEquals("command", chip?.icon)
     }
 
     @Test

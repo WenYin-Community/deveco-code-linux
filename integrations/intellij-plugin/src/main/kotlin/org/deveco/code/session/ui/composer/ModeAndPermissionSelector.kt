@@ -129,7 +129,7 @@ internal fun ModeSelector(
                     key = modeIconKey(mode.id, mode.name),
                     contentDescription = if (showLabel) null else label,
                     modifier = Modifier.size(16.dp),
-                    tint = muted,
+                    tint = DevEcoTheme.controlIcon,
                 )
             }
             if (showLabel) {
@@ -308,7 +308,7 @@ private fun ModeOptionRow(
                 key = iconKey,
                 contentDescription = null,
                 modifier = Modifier.size(15.dp),
-                tint = muted,
+                tint = DevEcoTheme.controlIcon,
             )
         }
         Spacer(Modifier.width(7.dp))
@@ -473,7 +473,7 @@ internal fun PermissionSelector(
                 key = permissionIconKey(normalizedMode),
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
-                tint = if (fullAccess) warningColor else muted,
+                tint = if (fullAccess) warningColor else DevEcoTheme.controlIcon,
             )
             if (showLabel) {
                 Spacer(Modifier.width(4.dp))
@@ -645,7 +645,7 @@ private fun PermissionOptionRow(
                 key = iconKey,
                 contentDescription = null,
                 modifier = Modifier.size(15.dp),
-                tint = if (fullAccess) warningColor else muted,
+                tint = if (fullAccess) warningColor else DevEcoTheme.controlIcon,
             )
         }
         Spacer(Modifier.width(7.dp))

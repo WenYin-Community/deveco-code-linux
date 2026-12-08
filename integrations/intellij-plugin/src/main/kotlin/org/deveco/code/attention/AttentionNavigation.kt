@@ -73,6 +73,7 @@ internal object AttentionNavigation {
         }
         val resolvedTitle =
             title?.takeIf { it.isNotBlank() }
+                ?: project.getService(AcpClientService::class.java).sessionTitle(sessionId)
                 ?: SessionStorage.customTitle(project, sessionId)
                 ?: MyMessageBundle.message("attention.title")
         log.info("attention navigation opening session=$sessionId titleChars=${resolvedTitle.length}")

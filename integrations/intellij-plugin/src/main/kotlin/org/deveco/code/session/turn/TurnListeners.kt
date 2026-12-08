@@ -12,7 +12,6 @@ import org.deveco.code.session.model.conversation.ConversationInput
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.localizedCreditExhaustedError
 import org.deveco.code.session.model.prompt.promptMimeType
-import org.deveco.code.session.model.prompt.promptName
 
 internal class TurnStatusListener(private val context: SessionContext, connection: MessageBusConnection) :
     TurnEventListener {
@@ -44,7 +43,7 @@ internal class TurnStatusListener(private val context: SessionContext, connectio
     }
 }
 
-internal class TurnTitleListener(
+internal class TurnPromptListener(
     private val context: SessionContext,
     private val promptSent: (String, String?) -> Unit,
     connection: MessageBusConnection,
@@ -55,29 +54,7 @@ internal class TurnTitleListener(
 
     override fun onTurnEvent(event: TurnEvent) {
         if (event is TurnEvent.Started && event.sessionId == context.sessionId) {
-            val conversation = context.conversation
-            if (!conversation.isFirstUserActivity(event.activityId)) {
-                promptSent(event.sessionId, null)
-                return
-            }
-            if (!SessionStorage.customTitle(context.project, context.sessionId).isNullOrBlank()) {
-                promptSent(event.sessionId, null)
-                return
-            }
-            val anchorId = conversation.activity(event.activityId)?.userAnchorId
-            val user = anchorId?.let(conversation::message) as? ConversationItem.User
-            val titleText = user?.text
-                ?.trim()
-                .orEmpty()
-                .ifBlank {
-                    user?.attachments
-                        ?.joinToString(", ") { it.promptName().orEmpty() }
-                        .orEmpty()
-                }
-            val title = titleText
-                .takeIf { it.isNotEmpty() }
-                ?.let { if (it.length > MAX_TITLE_LEN) it.take(MAX_TITLE_LEN) + "..." else it }
-            promptSent(event.sessionId, title)
+            promptSent(event.sessionId, event.promptTitle)
         }
     }
 }
@@ -195,5 +172,3 @@ internal class TurnDurationListener(private val context: SessionContext, connect
         SessionStorage.saveLastDuration(context.project, context.sessionId, completedAt - activity.startedAt)
     }
 }
-
-private const val MAX_TITLE_LEN = 50

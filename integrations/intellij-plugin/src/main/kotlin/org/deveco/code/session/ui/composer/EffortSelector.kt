@@ -188,7 +188,7 @@ internal fun EffortPickerContent(
                 key = ModelIconKey,
                 contentDescription = null,
                 modifier = Modifier.size(12.dp),
-                tint = muted,
+                tint = DevEcoTheme.controlIcon,
             )
             Spacer(Modifier.width(5.dp))
             Text(

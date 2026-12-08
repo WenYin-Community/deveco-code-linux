@@ -20,6 +20,7 @@ import org.jetbrains.jewel.bridge.toComposeColor
 object DevEcoTheme {
     val panel: Color get() = JBColor.namedColor("Panel.background", 0xF7F8FA).toComposeColor()
     val muted: Color get() = JBColor.namedColor("Label.infoForeground", 0x6C707E).toComposeColor()
+    val controlIcon: Color get() = if (JBColor.isBright()) foreground else muted
     val accent: Color get() = JBColor.namedColor("Component.accentColor", 0x3574F0).toComposeColor()
     val foreground: Color get() = JBColor.namedColor("Label.foreground", 0xDFE1E5).toComposeColor()
     val hover: Color get() = JBColor.namedColor("List.hoverBackground", 0xEDF3FF).toComposeColor()

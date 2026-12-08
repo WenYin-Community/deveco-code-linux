@@ -94,7 +94,7 @@ import org.deveco.code.session.turn.PromptTurn
 import org.deveco.code.session.turn.TurnDurationListener
 import org.deveco.code.session.turn.TurnEventListener
 import org.deveco.code.session.turn.TurnStatusListener
-import org.deveco.code.session.turn.TurnTitleListener
+import org.deveco.code.session.turn.TurnPromptListener
 import org.deveco.code.session.turn.TurnWatchdog
 import org.deveco.code.session.turn.TurnNoResponseListener
 import org.deveco.code.session.turn.publishTurnEvent
@@ -1246,7 +1246,7 @@ internal class SessionController(
         log = log,
     ).also { sessionContext.promptRecovery = it }
     private val turnStatusListener = TurnStatusListener(sessionContext, turnEventConnection)
-    private val turnTitleListener = TurnTitleListener(
+    private val turnPromptListener = TurnPromptListener(
         context = sessionContext,
         promptSent = { sid, title ->
             DevEcoSessionActions.forProject(project).promptSent(sid, title)

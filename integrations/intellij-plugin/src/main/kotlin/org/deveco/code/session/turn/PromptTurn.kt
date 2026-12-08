@@ -7,6 +7,7 @@ import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.promptActivityResult
 import org.deveco.code.acp.toAcpBlocks
 import org.deveco.code.session.SessionContext
+import org.deveco.code.session.SessionTitlePolicy
 import org.deveco.code.session.model.conversation.ActivityError
 import org.deveco.code.session.model.conversation.ActivityResult
 import org.deveco.code.session.model.conversation.AssistantContentState
@@ -40,6 +41,7 @@ internal class PromptTurn(
     private companion object {
         const val CANONICAL_FAILURE_ATTEMPTS = 5
         const val CANONICAL_FAILURE_RETRY_MS = 100L
+        const val MAX_LOCAL_TITLE_LENGTH = 80
     }
 
     @Volatile
@@ -106,8 +108,18 @@ internal class PromptTurn(
             ?.also(conversation::retargetTurn)
             ?: admission.activityId
         chatSession.promptHistory.resetNavigation()
+        val promptTitle = if (
+            !internalOnly &&
+            !compactionDivider &&
+            conversation.isFirstUserActivity(turnId)
+        ) {
+            SessionTitlePolicy.fromFirstPrompt(typedText).take(MAX_LOCAL_TITLE_LENGTH)
+                .takeIf { !SessionTitlePolicy.isUntitled(it) }
+        } else {
+            null
+        }
         project.messageBus.publishTurnEvent(
-            TurnEvent.Started(sessionId = sessionId(), activityId = turnId),
+            TurnEvent.Started(sessionId = sessionId(), activityId = turnId, promptTitle = promptTitle),
         )
         val turnStartMs = System.currentTimeMillis()
         chatSession.turnTiming.begin(turnStartMs)

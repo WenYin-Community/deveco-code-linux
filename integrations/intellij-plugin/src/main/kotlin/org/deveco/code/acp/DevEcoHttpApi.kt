@@ -1624,9 +1624,10 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
     /** See [GlobalEventStream]: one reader thread with reconnect and resync. */
     internal fun openGlobalEventStream(
         onStatus: (directory: String, sessionId: String, status: SessionStatusInfo) -> Unit,
+        onTitle: (directory: String, sessionId: String, title: String) -> Unit,
         onResync: () -> Unit,
     ): GlobalEventStream {
-        val stream = GlobalEventStream(onStatus, onResync)
+        val stream = GlobalEventStream(onStatus, onTitle, onResync)
         stream.start()
         return stream
     }
@@ -1745,11 +1746,13 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
     /**
      * Reader for /global/event. One daemon thread owns the connection and its
      * reconnection; a watchdog closes a stream that stops heartbeating so a
-     * half-dead socket cannot masquerade as live. Only session.status events are
-     * forwarded — everything else is dropped without logging.
+     * half-dead socket cannot masquerade as live. Only session.status and
+     * session.updated events are forwarded — everything else is dropped
+     * without logging.
      */
     internal inner class GlobalEventStream(
         private val onStatus: (directory: String, sessionId: String, status: SessionStatusInfo) -> Unit,
+        private val onTitle: (directory: String, sessionId: String, title: String) -> Unit,
         private val onResync: () -> Unit,
     ) {
         private val closed = AtomicBoolean(false)
@@ -1815,19 +1818,26 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         private fun handle(payload: String) {
             val envelope = runCatching { Json.parseToJsonElement(payload) as? JsonObject }.getOrNull() ?: return
             val event = envelope.obj("payload") ?: return
-            if (event.str("type") != "session.status") return
             val directory = envelope.str("directory") ?: return
             val properties = event.obj("properties") ?: return
             val sessionId = properties.str("sessionID") ?: return
-            val statusObj = properties.obj("status") ?: return
-            val type = statusObj.str("type") ?: return
-            val info = SessionStatusInfo(
-                type = type,
-                attempt = (statusObj["attempt"] as? JsonPrimitive)?.intOrNull,
-                message = statusObj.str("message"),
-                next = (statusObj["next"] as? JsonPrimitive)?.longOrNull,
-            )
-            onStatus(directory, sessionId, info)
+            when (event.str("type")) {
+                "session.status" -> {
+                    val statusObj = properties.obj("status") ?: return
+                    val type = statusObj.str("type") ?: return
+                    val info = SessionStatusInfo(
+                        type = type,
+                        attempt = (statusObj["attempt"] as? JsonPrimitive)?.intOrNull,
+                        message = statusObj.str("message"),
+                        next = (statusObj["next"] as? JsonPrimitive)?.longOrNull,
+                    )
+                    onStatus(directory, sessionId, info)
+                }
+                "session.updated" -> {
+                    val title = properties.obj("info")?.str("title") ?: return
+                    onTitle(directory, sessionId, title)
+                }
+            }
         }
     }
 

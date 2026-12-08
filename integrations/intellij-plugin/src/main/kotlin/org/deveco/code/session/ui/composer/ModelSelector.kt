@@ -1,5 +1,10 @@
 package org.deveco.code.session.ui.composer
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
@@ -181,17 +186,24 @@ internal fun ModelSelector(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (editingEffort) {
-                Text(
-                    MyMessageBundle.message("session.effort.selector"),
-                    color = if (enabled) Color.Unspecified else muted,
-                    maxLines = 1,
-                )
+                val effortLabelVisible = remember { MutableTransitionState(false) }
+                effortLabelVisible.targetState = true
+                AnimatedVisibility(
+                    visibleState = effortLabelVisible,
+                    enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 3 },
+                ) {
+                    Text(
+                        MyMessageBundle.message("session.effort.selector"),
+                        color = if (enabled) Color.Unspecified else muted,
+                        maxLines = 1,
+                    )
+                }
             } else {
                 Icon(
                     key = ModelIconKey,
                     contentDescription = if (showText) null else modelDescription,
                     modifier = Modifier.size(14.dp),
-                    tint = if (enabled) DevEcoTheme.muted else muted,
+                    tint = if (enabled) DevEcoTheme.controlIcon else muted,
                 )
                 if (showText) {
                     Spacer(Modifier.width(5.dp))
@@ -601,7 +613,7 @@ internal fun ModelDropdownItem(
                     key = it,
                     contentDescription = null,
                     modifier = Modifier.size(15.dp),
-                    tint = DevEcoTheme.muted,
+                    tint = DevEcoTheme.controlIcon,
                 )
             }
             Spacer(Modifier.width(7.dp))

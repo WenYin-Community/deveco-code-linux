@@ -139,14 +139,19 @@ private fun rememberSessionActivityTracking(
     activityMap: MutableMap<String, String>,
     onRunningChanged: () -> Unit,
     onSessionDone: (String) -> Unit,
+    onSessionTitleChanged: (String, String) -> Unit,
     onAbnormalChanged: (String) -> Unit,
 ) {
     DisposableEffect(project) {
         val runningChanged: () -> Unit = { project.runInEdt { onRunningChanged() } }
         val sessionDone: (String) -> Unit = { id -> project.runInEdt { onSessionDone(id) } }
+        val sessionTitleChanged: (String, String) -> Unit = { id, title ->
+            project.runInEdt { onSessionTitleChanged(id, title) }
+        }
         val abnormalChanged: (String) -> Unit = { id -> project.runInEdt { onAbnormalChanged(id) } }
         service.addOnRunningChanged(runningChanged)
         service.addOnSessionDone(sessionDone)
+        service.addOnSessionTitleChanged(sessionTitleChanged)
         service.addOnAbnormalChanged(abnormalChanged)
         val listener: (AcpSessionUpdate) -> Unit = { notification ->
             val id = notification.sessionId.value
@@ -161,6 +166,7 @@ private fun rememberSessionActivityTracking(
             service.removeSessionListener(listener)
             service.removeOnRunningChanged(runningChanged)
             service.removeOnSessionDone(sessionDone)
+            service.removeOnSessionTitleChanged(sessionTitleChanged)
             service.removeOnAbnormalChanged(abnormalChanged)
         }
     }
@@ -226,6 +232,9 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
         startedAtMap.keys + service.extraRunningIds()
     }
     val activityMap = remember { mutableStateMapOf<String, String>() }
+    // A rename is optimistic in the list until the server echoes the new title.
+    // Keep unrelated session.updated touches from rolling it back in the meantime.
+    val pendingRenames = remember { mutableSetOf<String>() }
 
     val panel = DevEcoTheme.panel
     val muted = DevEcoTheme.muted
@@ -248,6 +257,27 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
             onRefresh()
             if (sessionId == selectedSessionId) SessionStorage.markRead(project, sessionId)
             else SessionStorage.markUnread(project, sessionId)
+        },
+        onSessionTitleChanged = { sessionId, title ->
+            val currentTitle = state.sessions.firstOrNull { it.info.sessionId.value == sessionId }?.info?.title
+            if (!SessionTitlePolicy.isUntitled(title)) {
+                if (sessionId in pendingRenames) {
+                    if (title == SessionStorage.customTitle(project, sessionId)) {
+                        pendingRenames.remove(sessionId)
+                        SessionStorage.removeCustomTitle(project, sessionId)
+                    }
+                } else {
+                    // The backend title replaces any older first-prompt/local title.
+                    SessionStorage.removeCustomTitle(project, sessionId)
+                    if (currentTitle != title) {
+                        state = state.copy(
+                            sessions = state.sessions.map { item ->
+                                if (item.info.sessionId.value == sessionId) item.copy(info = item.info.copy(title = title)) else item
+                            },
+                        )
+                    }
+                }
+            }
         },
         onAbnormalChanged = { _ ->
         },
@@ -379,16 +409,27 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
                 },
                 onRename = { session ->
                     val id = session.sessionId.value
+                    val previousTitle = session.title
                     showRenameDialog(project, session.title, java.awt.Color(hoverColor.toArgb())) { newName ->
+                        pendingRenames.add(id)
                         SessionStorage.setCustomTitle(project, id, newName)
                         state = state.copy(sessions = state.sessions.map { item ->
                             if (item.info.sessionId.value == id) item.copy(info = item.info.copy(title = newName)) else item
                         })
-                        onRefresh()
                         ApplicationManager.getApplication().executeOnPooledThread {
                             try {
                                 service.renameSession(id, newName)
+                                project.runInEdt { onRefresh() }
                             } catch (e: Exception) {
+                                project.runInEdt {
+                                    pendingRenames.remove(id)
+                                    SessionStorage.removeCustomTitle(project, id)
+                                    state = state.copy(sessions = state.sessions.map { item ->
+                                        if (item.info.sessionId.value == id) item.copy(info = item.info.copy(title = previousTitle))
+                                        else item
+                                    })
+                                    onRefresh()
+                                }
                                 log.warn("Server-side rename failed for $id", e)
                             }
                         }
@@ -491,6 +532,20 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
             modifier = Modifier.weight(1f),
         )
     }
+}
+
+/**
+ * The backend's generated title is authoritative. The in-memory title only
+ * covers the window before a stale list response catches up, matching the
+ * TUI's synced session store.
+ */
+internal fun resolveSessionTitle(
+    backendTitle: String?,
+    inMemoryTitle: String?,
+): String? = when {
+    !SessionTitlePolicy.isUntitled(backendTitle) -> backendTitle
+    !inMemoryTitle.isNullOrBlank() -> inMemoryTitle
+    else -> backendTitle
 }
 
 @Composable
@@ -660,6 +715,39 @@ internal class SessionOps(
 
     fun markInteracted(sessionId: String) {
         SessionStorage.markInteracted(project, sessionId)
+    }
+
+    fun promptSent(
+        sessionId: String,
+        promptTitle: String?,
+        onStateChange: ((SessionsUiState) -> SessionsUiState) -> Unit,
+    ) {
+        SessionStorage.markInteracted(project, sessionId)
+        val title = promptTitle
+            ?.takeIf { it.isNotBlank() }
+            ?.let { SessionTitlePolicy.fromFirstPrompt(it) }
+            ?.takeIf { !SessionTitlePolicy.isUntitled(it) }
+        val now = java.time.LocalDateTime.now().toString()
+        onStateChange { current ->
+            val item = current.sessions.firstOrNull { it.info.sessionId.value == sessionId }
+            val replaceTitle = title != null && (item == null || SessionTitlePolicy.isUntitled(item.info.title))
+            if (replaceTitle) {
+                service.setProvisionalSessionTitle(sessionId, title)
+            } else if (title != null) {
+                service.clearProvisionalSessionTitle(sessionId)
+            }
+            current.copy(
+                sessions = current.sessions.map { sessionItem ->
+                    if (sessionItem.info.sessionId.value != sessionId) return@map sessionItem
+                    sessionItem.copy(
+                        info = sessionItem.info.copy(
+                            title = if (replaceTitle) title else sessionItem.info.title,
+                            updatedAt = now,
+                        ),
+                    )
+                },
+            )
+        }
     }
 
     /**
@@ -927,37 +1015,19 @@ internal class SessionOps(
             SessionStorage.pruneAbnormalIds(project, liveIds)
             SessionStorage.pruneUnreadIds(project, liveIds)
             SessionStorage.rebuildNewSessionIds(project, liveIds)
-            val customTitles = SessionStorage.customTitles(project)
             onStateChange { current ->
                 val existingTitles = current.sessions
                     .filter { !it.info.title.isNullOrBlank() }
                     .associate { it.info.sessionId.value to it.info.title }
                 val mergedItems = items.map { item ->
-                    val id = item.info.sessionId.value
                     val backendTitle = item.info.title
-                    val customTitle = customTitles[id]
-                    when {
-                        !customTitle.isNullOrBlank() ->
-                            item.copy(info = item.info.copy(title = customTitle))
-                        backendTitle.isNullOrBlank() ->
-                            existingTitles[id]?.let { inMemoryTitle ->
-                                item.copy(info = item.info.copy(title = inMemoryTitle))
-                            } ?: item
-                        else -> item
-                    }
+                    val title = resolveSessionTitle(backendTitle, existingTitles[item.info.sessionId.value])
+                    if (title == null || title == backendTitle) item
+                    else item.copy(info = item.info.copy(title = title))
                 }
                 val loadedIds = items.map { it.info.sessionId.value }.toSet()
                 val preserved = current.sessions
                     .filter { it.info.sessionId.value !in loadedIds }
-                    .map { item ->
-                        val id = item.info.sessionId.value
-                        val customTitle = customTitles[id]
-                        if (!customTitle.isNullOrBlank()) {
-                            item.copy(info = item.info.copy(title = customTitle))
-                        } else {
-                            item
-                        }
-                    }
                 val allItems = (preserved + mergedItems).distinctBy { it.info.sessionId.value }
                 SessionsUiState(
                     sessions = allItems,

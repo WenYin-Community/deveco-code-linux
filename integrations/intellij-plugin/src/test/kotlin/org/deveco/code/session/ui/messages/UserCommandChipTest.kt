@@ -64,11 +64,11 @@ class UserCommandChipTest {
     }
 
     @Test
-    fun `keeps server commands on the terminal icon`() {
+    fun `keeps server commands on the command icon`() {
         val chip = userCommandChip("/review fix this", commands)
 
         assertEquals("review", chip?.name)
-        assertEquals("panel-terminal", chip?.icon)
+        assertEquals("command", chip?.icon)
         assertEquals("fix this", chip?.body)
     }
 

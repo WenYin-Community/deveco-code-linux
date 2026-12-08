@@ -11,6 +11,7 @@ import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.WindowManager
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.acp.AcpClientService
 import org.deveco.code.session.editor.SessionVirtualFile
 import java.util.concurrent.ConcurrentHashMap
 
@@ -90,8 +91,11 @@ class SessionCompletionNotifier(private val project: Project) : Disposable {
         it is SessionVirtualFile && it.sessionId == sessionId
     }
 
-    private fun sessionLabel(sessionId: String): String = SessionStorage.customTitle(project, sessionId)
-        ?.takeIf { it.isNotBlank() && !SessionTitlePolicy.isUntitled(it) }
+    private fun sessionLabel(sessionId: String): String = project.getService(AcpClientService::class.java)
+        .sessionTitle(sessionId)
+        ?.takeIf { !SessionTitlePolicy.isUntitled(it) }
+        ?: SessionStorage.customTitle(project, sessionId)
+        ?.takeIf { !SessionTitlePolicy.isUntitled(it) }
         ?: MyMessageBundle.message("session.new.title")
 
     override fun dispose() {
