@@ -36,7 +36,8 @@ internal fun TodoDock(
     // open items back. Cancelled/in-progress entries keep it visible so the
     // "Interrupted" badge can render.
     if (items.isEmpty() || items.all { it.status == TodoDockStatus.COMPLETED }) return
-    var expanded by remember { mutableStateOf(true) }
+    // Collapsed on first show — unlike the TUI sidebar, which defaults open.
+    var expanded by remember { mutableStateOf(false) }
     val borderColor = DevEcoTheme.toolOutputBorder
     val itemRowBg = DevEcoTheme.toolReadBg
     // Section 3: the dock must not fake execution after the turn ends —
