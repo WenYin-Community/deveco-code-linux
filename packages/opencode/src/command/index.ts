@@ -48,6 +48,9 @@ export const Info = Schema.Struct({
   // Some command templates are lazy promises from MCP prompt resolution.
   template: Schema.Unknown,
   subtask: Schema.optional(Schema.Boolean),
+  // Keep the command in the current session and ask the main agent to call the
+  // task tool for `agent` instead of opening a subtask immediately.
+  dispatch: Schema.optional(Schema.Boolean),
   loop: Schema.optional(Schema.Boolean),
   hints: Schema.Array(Schema.String),
 }).annotate({ identifier: "Command" })
@@ -68,6 +71,11 @@ export const Default = {
   DEBUG: "debug",
   INIT: "init",
   REVIEW: "review",
+} as const
+
+const SUBAGENT_COMMANDS = {
+  explore: "Run the explore subagent with the provided question.",
+  general: "Run the general subagent with the provided task.",
 } as const
 
 export interface Interface {
@@ -119,6 +127,18 @@ export const layer = Layer.effect(
         },
         subtask: true,
         hints: hints(PROMPT_REVIEW),
+      }
+      for (const [name, description] of Object.entries(SUBAGENT_COMMANDS)) {
+        commands[name] = {
+          name,
+          description,
+          source: "command",
+          agent: name,
+          dispatch: true,
+          subtask: false,
+          template: "$ARGUMENTS",
+          hints: hints("$ARGUMENTS"),
+        }
       }
       for (const [name, command] of Object.entries(cfg.command ?? {})) {
         if (flags.disableMemory && MEMORY_SKILL_NAMES.has(name)) continue

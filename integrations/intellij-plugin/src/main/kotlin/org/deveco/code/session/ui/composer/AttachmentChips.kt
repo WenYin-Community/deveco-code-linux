@@ -4,7 +4,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -17,22 +16,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import com.intellij.openapi.application.ApplicationManager
 import org.deveco.code.DevEcoTheme
-import org.deveco.code.DevEcoIcons
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.model.prompt.promptName
 import org.deveco.code.session.model.prompt.promptPath
 import org.deveco.code.session.ui.messages.FileIcon
+import org.deveco.code.util.handCursor
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
-import org.jetbrains.jewel.ui.component.Tooltip
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
 
 private const val THUMB_MAX_PX = 256
@@ -78,6 +76,7 @@ internal fun ComposerAttachments(
     onOpenFile: (String) -> Unit = {},
 ) {
     if (attachments.isNotEmpty()) {
+        val openMentionReference = LocalOpenMentionReference.current
         val images = attachments.withIndex().filter { it.value is PromptPart.Image }
         val texts = attachments.withIndex().filter { it.value !is PromptPart.Image }
 
@@ -116,13 +115,24 @@ internal fun ComposerAttachments(
                 texts.forEach { indexed ->
                     val part = indexed.value
                     val path = part.promptPath().orEmpty()
+                    val contextPart = part as? PromptPart.Resource.Text
+                    val mentionKind = contextPart?.takeIf { it.isMentionContext() }?.mentionContextKind()
+                    val reference = contextPart?.mentionReference()
+                    val onOpen: (() -> Unit)? = when {
+                        contextPart == null -> ({ onOpenFile(path) })
+                        mentionKind?.isNavigableReference == true -> ({
+                            openMentionReference(mentionKind, reference.orEmpty(), part.promptName().orEmpty())
+                        })
+                        else -> null
+                    }
                     AttachmentChip(
                         name = part.promptName().orEmpty(),
                         path = path,
                         isImage = false,
                         thumbnail = null,
+                        contextKind = mentionKind,
                         onRemove = { onRemove(indexed.index) },
-                        onOpen = { onOpenFile(path) },
+                        onOpen = onOpen,
                     )
                 }
             }
@@ -153,7 +163,8 @@ private fun ImageThumbnail(
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-            ) { onPreview() },
+            ) { onPreview() }
+            .handCursor(),
     ) {
         if (imageBitmap != null) {
             Image(
@@ -178,6 +189,7 @@ private fun ImageThumbnail(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                 ) { onRemove() }
+                .handCursor()
                 .padding(2.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -191,144 +203,38 @@ private fun ImageThumbnail(
     }
 }
 
-
-// --- Attachment support ---
-
-@Composable
-internal fun AddAttachmentButton(
-    muted: Color,
-    onSelectFile: () -> Unit,
-    onSelectImage: () -> Unit,
-    imageEnabled: Boolean = true,
-) {
-    var expanded by remember { mutableStateOf(false) }
-    val interactionSource = remember { MutableInteractionSource() }
-    val hovered by interactionSource.collectIsHoveredAsState()
-    Box {
-        Box(
-            Modifier.clip(RoundedCornerShape(7.dp))
-                .background(if (hovered || expanded) DevEcoTheme.pressedAccentSoft else Color.Transparent)
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = null,
-                ) { expanded = true }
-                .padding(5.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                key = DevEcoIcons.iconKey("add"),
-                contentDescription = "Add attachment",
-                modifier = Modifier.size(16.dp),
-            )
-        }
-
-        if (expanded) {
-            Popup(
-                popupPositionProvider = DropdownPositionProvider(endAligned = false),
-                onDismissRequest = { expanded = false },
-                properties = PopupProperties(focusable = true, dismissOnBackPress = true, dismissOnClickOutside = true),
-            ) {
-                Column(
-                    Modifier.width(IntrinsicSize.Max)
-                        .background(DevEcoTheme.popupBackground, RoundedCornerShape(6.dp))
-                        .border(1.dp, DevEcoTheme.popupBorder, RoundedCornerShape(6.dp))
-                        .padding(vertical = 4.dp),
-                ) {
-                    AttachmentTypeItem(
-                        iconKey = DevEcoIcons.iconKey("file"),
-                        text = MyMessageBundle.message("composer.attachment.file"),
-                        onClick = {
-                            expanded = false
-                            onSelectFile()
-                        },
-                    )
-                    AttachmentTypeItem(
-                        iconKey = DevEcoIcons.iconKey("picture"),
-                        text = MyMessageBundle.message("composer.attachment.image"),
-                        enabled = imageEnabled,
-                        disabledTooltip = MyMessageBundle.message("composer.attachment.image.unsupported"),
-                        onClick = {
-                            expanded = false
-                            onSelectImage()
-                        },
-                    )
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun AttachmentTypeItem(
-    iconKey: org.jetbrains.jewel.ui.icon.IconKey,
-    text: String,
-    onClick: () -> Unit,
-    enabled: Boolean = true,
-    disabledTooltip: String? = null,
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isHovered by interactionSource.collectIsHoveredAsState()
-    val foreground = if (enabled) DevEcoTheme.mutedGray else DevEcoTheme.muted.copy(alpha = 0.55f)
-    val content: @Composable () -> Unit = {
-        Row(
-            Modifier.fillMaxWidth()
-                .padding(horizontal = 4.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .then(if (enabled) Modifier.hoverable(interactionSource) else Modifier)
-                .background(if (enabled && isHovered) DevEcoTheme.pressedAccentSoft else Color.Transparent)
-                .then(
-                    if (enabled) {
-                        Modifier.clickable(interactionSource = interactionSource, indication = null) { onClick() }
-                    } else {
-                        Modifier
-                    },
-                )
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                key = iconKey,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-                tint = if (enabled) Color.Unspecified else foreground,
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text,
-                color = foreground,
-                fontSize = 12.sp,
-            )
-        }
-    }
-    if (enabled || disabledTooltip == null) {
-        content()
-    } else {
-        Tooltip(tooltip = { Text(disabledTooltip, fontSize = 11.sp) }) { content() }
-    }
-}
-
 @Composable
 private fun AttachmentChip(
     name: String,
     path: String,
     isImage: Boolean,
     thumbnail: ByteArray? = null,
+    contextKind: MentionKind? = null,
     onRemove: () -> Unit,
     onPreview: () -> Unit = {},
-    onOpen: () -> Unit = {},
+    onOpen: (() -> Unit)? = null,
 ) {
+    val openAction = when {
+        isImage && thumbnail != null -> onPreview
+        !isImage -> onOpen
+        else -> null
+    }
     Row(
-        Modifier.clip(RoundedCornerShape(6.dp))
+        Modifier.height(26.dp)
+            .clip(RoundedCornerShape(6.dp))
             .background(DevEcoTheme.muted.copy(alpha = 0.12f))
             .then(
-                if (isImage && thumbnail != null)
-                    Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onPreview() }
-                else if (!isImage)
-                    Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onOpen() }
+                if (openAction != null)
+                    Modifier
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = openAction,
+                        )
+                        .pointerHoverIcon(PointerIcon.Hand, overrideDescendants = true)
                 else Modifier
             )
-            .padding(horizontal = 8.dp, vertical = 5.dp),
+            .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (isImage && thumbnail != null) {
@@ -350,6 +256,9 @@ private fun AttachmentChip(
                 )
                 Spacer(Modifier.width(4.dp))
             }
+        } else if (contextKind != null) {
+            MentionKindIcon(contextKind, Modifier.size(14.dp))
+            Spacer(Modifier.width(4.dp))
         } else {
             FileIcon(filePath = path, modifier = Modifier.size(14.dp))
             Spacer(Modifier.width(4.dp))
@@ -358,7 +267,6 @@ private fun AttachmentChip(
             name,
             color = DevEcoTheme.attachmentNameFg,
             fontSize = 13.sp,
-            fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
             lineHeight = 16.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -368,6 +276,7 @@ private fun AttachmentChip(
         Box(
             Modifier.clip(CircleShape)
                 .clickable { onRemove() }
+                .handCursor()
                 .padding(2.dp),
             contentAlignment = Alignment.Center,
         ) {

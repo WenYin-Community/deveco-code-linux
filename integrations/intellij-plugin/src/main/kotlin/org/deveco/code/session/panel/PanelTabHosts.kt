@@ -30,6 +30,11 @@ internal class PanelTabHosts : Disposable {
         TerminalHost(project, tabId).also { Disposer.register(this, it) }
     }
 
+    fun browserUrl(tabId: String): String? =
+        browsers[tabId]?.browser?.currentUrl?.takeIf { it.isNotBlank() }
+
+    fun terminalText(tabId: String): String? = terminals[tabId]?.text()
+
     /** Activation and collapse never enter here; only close/type change destroys a widget. */
     fun retain(tabs: List<PanelTab>) {
         val browserIds = tabs.filter { it.type == PanelTabType.BROWSER }.mapTo(mutableSetOf()) { it.id }
@@ -110,6 +115,9 @@ internal class PanelTabHosts : Disposable {
                 if (mounted && !disposed) widget?.requestFocus()
             }
         }
+
+        fun text(): String? =
+            if (mounted && !disposed) widget?.getText()?.toString()?.trim()?.takeIf { it.isNotEmpty() } else null
 
         override fun dispose() {
             if (disposed) return

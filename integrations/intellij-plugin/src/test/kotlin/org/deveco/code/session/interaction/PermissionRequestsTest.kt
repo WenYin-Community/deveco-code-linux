@@ -61,6 +61,27 @@ class PermissionRequestsTest {
     }
 
     @Test
+    fun `auto approve selects allow once and skips reject`() = runBlocking {
+        val requests = PermissionRequests(host, autoApprove = { true })
+        val response = requests.handle(
+            request(
+                "Read file",
+                listOf(
+                    option("reject", "Reject", PermissionOptionKind.REJECT_ONCE),
+                    option("always", "Always allow", PermissionOptionKind.ALLOW_ALWAYS),
+                    option("allow", "Allow once"),
+                ),
+            ),
+        )
+
+        val selected = response?.outcome as RequestPermissionOutcome.Selected
+        assertEquals("allow", selected.optionId.value)
+        assertEquals(1, host.capturedPermissions)
+        assertTrue(host.appended.isEmpty())
+        assertEquals(0, requests.pendingCount)
+    }
+
+    @Test
     fun `mismatched or disposed sessions are ignored`() = runBlocking {
         val mismatched = RequestPermissionRequest(
             sessionId = SessionId("other"),

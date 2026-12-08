@@ -14,6 +14,8 @@ import org.deveco.code.session.ui.messages.ThoughtItem
 import org.deveco.code.session.ui.messages.UserMessage
 import org.deveco.code.session.ui.messages.tool.ToolMessageItem
 
+internal val LocalOpenChatSession = staticCompositionLocalOf<(String, String) -> Unit> { { _, _ -> } }
+
 @Composable
 internal fun SessionMessageItem(
     item: ConversationItem,

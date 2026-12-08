@@ -8,6 +8,7 @@ import com.intellij.ui.components.JBLabel
 import com.intellij.util.concurrency.AppExecutorUtil
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.action.DevEcoSessionActions
+import org.deveco.code.session.ui.composer.installComposerPasteDispatcher
 import org.deveco.code.sessions.DevEcoSessions
 import org.jetbrains.jewel.bridge.JewelComposePanel
 import java.awt.Dimension
@@ -59,7 +60,9 @@ internal fun ToolWindow.addDevEcoComposeTab(project: Project) {
         ApplicationManager.getApplication().invokeLater {
             if (project.isDisposed || !content.isValid) return@invokeLater
             wrapper.removeAll()
-            wrapper.add(JewelComposePanel { DevEcoSessions(project) })
+            val panel = JewelComposePanel { DevEcoSessions(project) }
+            installComposerPasteDispatcher(panel)
+            wrapper.add(panel)
             wrapper.revalidate()
             wrapper.repaint()
         }

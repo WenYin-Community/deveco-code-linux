@@ -173,6 +173,7 @@ class ModelSettingsConfigurable(private val project: Project) : Configurable {
     // both expose it because the backend may have warmed up by the retry.
     private val statusLabel = JBLabel()
     private val retryLink = ActionLink(MyMessageBundle.message("settings.models.retry")).apply {
+        cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
         isVisible = false
         addActionListener { reload() }
     }

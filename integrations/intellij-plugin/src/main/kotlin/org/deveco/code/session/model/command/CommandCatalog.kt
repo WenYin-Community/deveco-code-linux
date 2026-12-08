@@ -33,6 +33,7 @@ internal fun buildCommandCatalog(
                 name = it.name,
                 description = it.description ?: "",
                 kind = CommandKindInference.infer(it.name, it.source),
+                source = it.source,
             )
         }
     return CommandCatalog(

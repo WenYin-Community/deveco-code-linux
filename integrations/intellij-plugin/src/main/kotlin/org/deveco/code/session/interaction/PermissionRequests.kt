@@ -1,6 +1,7 @@
 package org.deveco.code.session.interaction
 
 import com.agentclientprotocol.model.PermissionOption
+import com.agentclientprotocol.model.PermissionOptionKind
 import com.agentclientprotocol.model.RequestPermissionOutcome
 import com.agentclientprotocol.model.RequestPermissionRequest
 import com.agentclientprotocol.model.RequestPermissionResponse
@@ -24,7 +25,10 @@ import java.util.concurrent.CompletableFuture
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-internal class PermissionRequests(private val host: SessionInteractionHost) {
+internal class PermissionRequests(
+    private val host: SessionInteractionHost,
+    private val autoApprove: () -> Boolean = { false },
+) {
     private data class PendingPermission(
         val messageId: String,
         val response: CompletableFuture<RequestPermissionResponse>,
@@ -72,6 +76,17 @@ internal class PermissionRequests(private val host: SessionInteractionHost) {
         if (request.options.isEmpty()) {
             host.log.debug("No permission options available for $toolTitle, cancelling")
             return cancelledPermission()
+        }
+        if (autoApprove()) {
+            val option = request.options.firstOrNull { it.kind == PermissionOptionKind.ALLOW_ONCE }
+                ?: request.options.firstOrNull { it.kind == PermissionOptionKind.ALLOW_ALWAYS }
+                ?: request.options.firstOrNull {
+                    it.kind != PermissionOptionKind.REJECT_ONCE &&
+                        it.kind != PermissionOptionKind.REJECT_ALWAYS
+                }
+                ?: return cancelledPermission()
+            host.log.debug("Auto-approved $toolTitle -> ${option.name}")
+            return RequestPermissionResponse(RequestPermissionOutcome.Selected(option.optionId))
         }
 
         host.log.debug("Showing permission prompt: $toolTitle")

@@ -1,6 +1,6 @@
 package org.deveco.code.session.ui.messages.tool
 
-import androidx.compose.foundation.clickable
+import org.deveco.code.util.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,8 +14,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.pointer.PointerIcon
-import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.Color
 import org.deveco.code.MyMessageBundle
@@ -32,7 +30,6 @@ internal fun ToolCallCard(
         Row(
             Modifier
                 .fillMaxWidth()
-                .pointerHoverIcon(PointerIcon.Default, overrideDescendants = true)
                 .clickable(onClick = onToggle),
             verticalAlignment = Alignment.CenterVertically,
         ) {

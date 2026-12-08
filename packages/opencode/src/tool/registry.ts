@@ -58,6 +58,7 @@ import { SessionDebugState } from "@/session/debug-state"
 import { UpdateGoalTool } from "./goal"
 import { SessionGoal } from "@/session/goal"
 import { fileWriteNotifier } from "./file-write"
+import { ListChatSessionsTool, ReadChatSessionTool } from "./chat-session"
 
 export function webSearchEnabled(providerID: ProviderV2.ID, flags = { exa: false, parallel: false }) {
   return providerID === ProviderV2.ID.opencode || flags.exa || flags.parallel
@@ -115,6 +116,8 @@ export const layer = Layer.effect(
     const compareimages = yield* CompareImagesTool
     const recognizeuicomponents = yield* RecognizeUIComponentsTool
     const updategoal = yield* UpdateGoalTool
+    const listchatsessions = yield* ListChatSessionsTool
+    const readchatsession = yield* ReadChatSessionTool
     const agent = yield* Agent.Service
     const notifyFileChange = yield* fileWriteNotifier
 
@@ -229,6 +232,8 @@ export const layer = Layer.effect(
           recognize_ui_components: Tool.init(recognizeuicomponents),
           debugexit: Tool.init(debugexit),
           updategoal: Tool.init(updategoal),
+          list_chat_sessions: Tool.init(listchatsessions),
+          read_chat_session: Tool.init(readchatsession),
         })
 
         return {
@@ -253,6 +258,8 @@ export const layer = Layer.effect(
             tool.recognize_ui_components,
             tool.debugexit,
             tool.updategoal,
+            tool.list_chat_sessions,
+            tool.read_chat_session,
           ],
           task: tool.task,
           read: tool.read,

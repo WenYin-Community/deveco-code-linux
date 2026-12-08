@@ -11,19 +11,24 @@ import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.ToolWindowManager
 import org.deveco.code.DevEcoTheme
-import org.deveco.code.MyMessageBundle
 import java.awt.BorderLayout
 import javax.swing.JPanel
 
 /** Detaching this composition never ends the shell; the tab host owns that lifecycle. */
 @Composable
-internal fun TerminalView(project: Project, host: PanelTabHosts.TerminalHost, visible: Boolean, onTitle: (String) -> Unit) {
+internal fun TerminalView(
+    project: Project,
+    host: PanelTabHosts.TerminalHost,
+    visible: Boolean,
+    title: String,
+    onTitle: (String) -> Unit,
+) {
     val swingHost = remember(host) { JPanel(BorderLayout()).apply { add(host.panel, BorderLayout.CENTER) } }
-    DisposableEffect(host, visible) {
+    DisposableEffect(host, visible, title) {
         if (visible) {
             host.attach()
             host.focus()
-            onTitle(MyMessageBundle.message("panel.tab.terminal"))
+            onTitle(title)
         }
         onDispose { }
     }

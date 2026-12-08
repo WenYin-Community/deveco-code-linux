@@ -224,7 +224,14 @@ internal class SessionCommands(
             ).toSet()
         val skillCommands = if (dataLoaded) {
             SkillStore.filterSlashSkills(lastSkillEntries, lastDiskEntries, project, availableNames)
-                .map { CommandChoice(it.name, it.description, CommandKind.SKILL) }
+                .map {
+                    CommandChoice(
+                        it.name,
+                        it.description,
+                        CommandKind.SKILL,
+                        it.scope.name.lowercase(),
+                    )
+                }
         } else {
             commands.filter { it.kind == CommandKind.SKILL }
         }

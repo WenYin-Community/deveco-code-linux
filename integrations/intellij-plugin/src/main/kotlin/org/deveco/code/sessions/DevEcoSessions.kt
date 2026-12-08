@@ -15,7 +15,7 @@ import com.agentclientprotocol.model.SessionInfo
 import com.agentclientprotocol.model.SessionUpdate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import org.deveco.code.util.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState

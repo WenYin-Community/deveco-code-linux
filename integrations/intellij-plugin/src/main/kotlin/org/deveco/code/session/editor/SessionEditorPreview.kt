@@ -44,6 +44,7 @@ import org.jetbrains.jewel.bridge.JewelComposePanel
 import org.jetbrains.jewel.bridge.toComposeColor
 import java.awt.BorderLayout
 import java.awt.Color
+import java.awt.Cursor
 import java.awt.Dimension
 import java.util.concurrent.atomic.AtomicLong
 import javax.swing.JButton
@@ -317,6 +318,7 @@ internal class SessionEditorPreview(
         )
         add(
             JButton("×").apply {
+                cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
                 isFocusable = false
                 isOpaque = false
                 isContentAreaFilled = false

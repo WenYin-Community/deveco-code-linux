@@ -116,4 +116,25 @@ internal class AcpToolInputParserTest {
         assertNull(AcpToolInputParser.backgroundJobId(rawOutput))
         assertNull(AcpToolInputParser.backgroundJobId(null))
     }
+
+    @Test
+    fun `chatSessionRef reads the session id and completed metadata`() {
+        val rawInput = JsonObject(mapOf("sessionID" to JsonPrimitive("ses_target")))
+        val rawOutput = JsonObject(
+            mapOf(
+                "metadata" to JsonObject(
+                    mapOf(
+                        "title" to JsonPrimitive("你好"),
+                        "status" to JsonPrimitive("interrupted"),
+                    ),
+                ),
+            ),
+        )
+
+        assertEquals(
+            ChatSessionRef("ses_target", "你好", "interrupted"),
+            AcpToolInputParser.chatSessionRef(rawInput, rawOutput),
+        )
+        assertNull(AcpToolInputParser.chatSessionRef(JsonObject(emptyMap()), rawOutput))
+    }
 }

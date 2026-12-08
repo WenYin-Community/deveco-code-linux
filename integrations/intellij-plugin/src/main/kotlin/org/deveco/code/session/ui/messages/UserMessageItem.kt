@@ -6,7 +6,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import org.deveco.code.util.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -27,6 +27,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
@@ -49,9 +51,17 @@ import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.model.prompt.promptName
 import org.deveco.code.session.model.prompt.promptPath
+import org.deveco.code.session.ui.composer.ComposerSlashCommand
 import org.deveco.code.session.ui.composer.FileReferenceChipRow
 import org.deveco.code.session.ui.composer.LocalImagePreview
+import org.deveco.code.session.ui.composer.LocalOpenMentionReference
+import org.deveco.code.session.ui.composer.MentionKindIcon
+import org.deveco.code.session.ui.composer.SlashCommandChip
 import org.deveco.code.session.ui.composer.decodeToImageBitmap
+import org.deveco.code.session.ui.composer.isMentionContext
+import org.deveco.code.session.ui.composer.isNavigableReference
+import org.deveco.code.session.ui.composer.mentionContextKind
+import org.deveco.code.session.ui.composer.mentionReference
 import org.deveco.code.session.ui.composer.resolveMentions
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
@@ -72,7 +82,14 @@ internal fun UserMessage(
     onOverlayLift: ((Boolean) -> Unit)? = null,
 ) {
     // Server-side injections tagged audience=[assistant] are model-facing, not user-facing.
-    if (item.internalOnly) return
+    val command = controller?.let { userCommandChip(item, it.commands) }
+    if (item.internalOnly) {
+        // Subtask commands still run, but their prompt is expanded for the model.
+        // Show the invocation as a chip so the turn keeps a visible user record.
+        val sendableSubtask = command != null && controller != null &&
+            controller.subtaskCommandNames.any { it.equals(command.name, ignoreCase = true) }
+        if (!sendableSubtask) return
+    }
     if (controller != null) {
         val editing = controller.editingPrompt?.takeIf { it.sourceLocalId == item.id }
         if (editing != null) {
@@ -115,7 +132,9 @@ internal fun UserMessage(
                         vertical = DevEcoTheme.userBubblePaddingV.dp,
                     ),
             ) {
-                val hasTextAfter = item.displayText.isNotBlank()
+                val bodyText = command?.body ?: item.displayText
+                val hasBodyText = bodyText.isNotBlank()
+                val hasTextAfter = command != null || hasBodyText
                 if (item.attachments.isNotEmpty()) {
                     UserAttachmentChips(item.attachments, controller)
                     if (item.fileReferences.isNotEmpty() || hasTextAfter) {
@@ -134,11 +153,17 @@ internal fun UserMessage(
                         modifier = Modifier.then(if (hasTextAfter) Modifier.padding(bottom = 6.dp) else Modifier),
                     )
                 }
-                // User bubble is deliberately plain text: no markdown rendering, so typed
-                // line breaks and log/path content show exactly as entered.
-                if (item.displayText.isNotBlank()) {
+                // A leading slash command keeps the composer's chip so a sent skill or
+                // subagent prompt still reads as a command, not raw "/name" text.
+                if (command != null) {
+                    SlashCommandChip(ComposerSlashCommand(command.name, command.name, command.icon))
+                    if (hasBodyText) Spacer(Modifier.height(6.dp))
+                }
+                // The task text stays plain: no markdown rendering, so typed line
+                // breaks and log/path content show exactly as entered.
+                if (hasBodyText) {
                     Text(
-                        text = item.displayText,
+                        text = bodyText,
                         color = DevEcoTheme.foreground,
                         fontSize = 14.sp,
                         modifier = Modifier.wrapContentWidth(),
@@ -510,10 +535,11 @@ private fun InlineEditButton(
 private fun UserAttachmentChips(attachments: List<PromptPart>, controller: SessionController?) {
     val images = attachments.filterIsInstance<PromptPart.Image>()
     val files = attachments.filterNot { it is PromptPart.Image }
+    val openMentionReference = LocalOpenMentionReference.current
 
     if (images.isNotEmpty()) {
         FlowRow(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+            modifier = Modifier.padding(bottom = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -524,33 +550,58 @@ private fun UserAttachmentChips(attachments: List<PromptPart>, controller: Sessi
     }
     if (files.isNotEmpty()) {
         FlowRow(
-            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             files.forEach { att ->
                 val path = att.promptPath().orEmpty()
+                val contextKind = (att as? PromptPart.Resource.Text)
+                    ?.takeIf { it.isMentionContext() }
+                    ?.mentionContextKind()
+                val reference = (att as? PromptPart.Resource.Text)?.mentionReference()
+                val onClick: (() -> Unit)? = when {
+                    contextKind != null && contextKind.isNavigableReference -> ({
+                        openMentionReference(contextKind, reference.orEmpty(), att.promptName().orEmpty())
+                    })
+                    controller != null && contextKind == null -> ({
+                        controller.openFileAtLine(path, 0)
+                    })
+                    else -> null
+                }
                 Row(
                     modifier = Modifier
+                        .height(26.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(DevEcoTheme.muted.copy(alpha = 0.12f))
                         .then(
-                            if (controller != null)
-                                Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                    controller.openFileAtLine(path, 0)
-                                }
-                            else Modifier
+                            if (onClick != null) {
+                                Modifier
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = onClick,
+                                    )
+                                    .pointerHoverIcon(PointerIcon.Hand, overrideDescendants = true)
+                            } else Modifier
                         )
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                        .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    FileIcon(filePath = path, modifier = Modifier.size(14.dp))
+                    if (contextKind != null) {
+                        MentionKindIcon(contextKind, Modifier.size(14.dp))
+                    } else {
+                        FileIcon(filePath = path, modifier = Modifier.size(14.dp))
+                    }
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = att.promptName().orEmpty(),
                         color = DevEcoTheme.mutedGray,
                         fontSize = 12.sp,
-                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        fontFamily = if (contextKind == null) {
+                            androidx.compose.ui.text.font.FontFamily.Monospace
+                        } else {
+                            androidx.compose.ui.text.font.FontFamily.Default
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.widthIn(max = 180.dp),

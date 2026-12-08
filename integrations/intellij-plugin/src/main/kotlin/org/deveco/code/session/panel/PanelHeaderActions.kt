@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import org.deveco.code.DevEcoIcons
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.util.handCursor
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.Tooltip
@@ -180,6 +181,7 @@ private fun HeaderButton(
                 .size(DevEcoTheme.actionButtonSize.dp)
                 .clip(shape)
                 .background(background)
+                .handCursor()
                 .onGloballyPositioned(onCoordinatesChange)
                 .hoverable(interaction)
                 .focusable(interactionSource = interaction)

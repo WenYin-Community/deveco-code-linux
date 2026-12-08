@@ -18,6 +18,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import com.intellij.openapi.project.Project
+import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.SessionController
 import org.deveco.code.session.model.ToolFileLocation
 import org.deveco.code.session.ui.SessionMarkdownTheme
@@ -224,7 +225,13 @@ private fun PanelTabContent(
         }
 
         PanelTabType.TERMINAL -> if (mounted && visible) {
-            TerminalView(project, hosts.terminal(project, tab.id), visible, onTitle)
+            TerminalView(
+                project,
+                hosts.terminal(project, tab.id),
+                visible,
+                terminalTabTitle(project.name, state, tab.id),
+                onTitle,
+            )
         }
 
         PanelTabType.SIDE_CHAT -> if (visible) {
@@ -316,6 +323,16 @@ private fun PanelTabContent(
             }
         }
     }
+}
+
+internal fun terminalTabTitle(projectName: String, state: PanelState, tabId: String): String {
+    val terminal = MyMessageBundle.message("panel.tab.terminal")
+    val base = projectName.ifBlank { terminal }
+    val index = state.tabs
+        .filter { it.type == PanelTabType.TERMINAL }
+        .indexOfFirst { it.id == tabId }
+        .coerceAtLeast(0) + 1
+    return "$base · $terminal $index"
 }
 
 /**

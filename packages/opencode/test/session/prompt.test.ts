@@ -2820,6 +2820,40 @@ it.instance("a configured analysis command runs its agent in an isolated sub-ses
   }),
 )
 
+it.instance("explore command asks the main agent to dispatch a subagent", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const { prompt, sessions, chat } = yield* boot()
+
+    yield* llm.text("I will dispatch the explorer.")
+    const result = yield* prompt.command({
+      sessionID: chat.id,
+      command: "explore",
+      arguments: "find the session parser",
+      agent: "build",
+    })
+
+    expect(result.info.role).toBe("assistant")
+    expect(result.info.agent).toBe("build")
+    const messages = yield* sessions.messages({ sessionID: chat.id })
+    const user = messages.find((message) => message.info.role === "user")
+    expect(user?.parts.some((part) => part.type === "subtask")).toBe(false)
+    expect(
+      user?.parts.some((part) => part.type === "text" && part.text === "find the session parser"),
+    ).toBe(true)
+    expect(
+      user?.parts.some(
+        (part) => part.type === "text" && part.text.includes("call the task tool with subagent: explore"),
+      ),
+    ).toBe(true)
+    expect(yield* sessions.children(chat.id)).toHaveLength(0)
+    const rendered = JSON.stringify((yield* llm.inputs).at(-1)?.messages)
+    expect(rendered).toContain("find the session parser")
+    expect(rendered).toContain("call the task tool with subagent: explore")
+  }),
+  10_000,
+)
+
 it.instance(
   "records aborted errors when prompt is cancelled mid-stream",
   () =>

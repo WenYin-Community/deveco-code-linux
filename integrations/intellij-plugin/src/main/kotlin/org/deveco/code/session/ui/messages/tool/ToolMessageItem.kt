@@ -3,9 +3,14 @@ package org.deveco.code.session.ui.messages.tool
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import com.agentclientprotocol.model.ToolCallStatus
+import org.deveco.code.acp.AcpToolInputParser
 import org.deveco.code.session.model.ToolFileLocation
 import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.name
+import org.deveco.code.session.model.conversation.rawInput
+import org.deveco.code.session.model.conversation.rawOutput
+import org.deveco.code.session.model.conversation.status
 
 @Composable
 internal fun ToolMessageItem(
@@ -21,6 +26,19 @@ internal fun ToolMessageItem(
 ) {
     if (isChild) {
         ToolChildItem(item, onOpenFile)
+        return
+    }
+
+    val running = item.status() == ToolCallStatus.PENDING ||
+        item.status() == ToolCallStatus.IN_PROGRESS
+    val failed = item.status() == ToolCallStatus.FAILED
+    val chatSessionRef = AcpToolInputParser.chatSessionRef(item.rawInput(), item.rawOutput())
+    if (chatSessionRef != null) {
+        ChatSessionReadRow(item, chatSessionRef, muted, running, failed)
+        return
+    }
+    if (isListChatSessionsTool(item)) {
+        ChatSessionListRow(muted, running, failed)
         return
     }
 

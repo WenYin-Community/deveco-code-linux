@@ -71,6 +71,11 @@
     <applicationService serviceImplementation="org.deveco.code.session.panel.JcefBrowserService" />
     <fileEditorProvider implementation="org.deveco.code.session.editor.SessionFileEditorProvider" />
     <fileIconProvider implementation="org.deveco.code.session.editor.SessionFileIconProvider" />
+    <!-- Standalone builds do not receive the DevEco Studio product overlay, which
+         registers the other ai.coding.* settings pages. Keep the MCP page here so
+         it stays reachable when this plugin is installed on its own. -->
+    <projectConfigurable id="ai.coding.mcp" parentId="ai.coding" bundle="messages.MyMessageBundle"
+      key="settings.mcp.displayName" instance="org.deveco.code.settings.McpSettingsConfigurable" />
     <notificationGroup id="DevEco Code Migration" displayType="BALLOON" />
     <postStartupActivity implementation="org.deveco.code.action.NewSessionToolbarRegistrar" />
     <!-- Backstop only; the preload itself normally starts at app creation. -->

@@ -15,6 +15,8 @@ internal data class ReadRange(val offset: Int?, val limit: Int?)
 /** Parsed `<task …>` wrapper around a background subagent notification or receipt. */
 internal data class TaskWrapper(val id: String, val state: String, val body: String)
 
+internal data class ChatSessionRef(val sessionID: String, val title: String?, val status: String?)
+
 internal data class LineDiff(val added: Int, val removed: Int) {
     fun isEmpty(): Boolean = added == 0 && removed == 0
     fun format(): String = buildString {
@@ -70,6 +72,21 @@ internal object AcpToolInputParser {
      * and completed/error states carry it in both variants.
      */
     fun childSessionId(rawOutput: Any?): String? = rawOutput.field("metadata")?.field("sessionId")?.asString()
+
+    /** Session reference of a `read_chat_session` call, from its input and completed metadata. */
+    fun chatSessionRef(rawInput: JsonElement?, rawOutput: Any?): ChatSessionRef? {
+        val sessionID = (rawInput as? JsonObject)
+            ?.get("sessionID")
+            ?.let { (it as? JsonPrimitive)?.contentOrNull }
+            ?.takeIf { it.isNotBlank() }
+            ?: return null
+        val metadata = rawOutput.field("metadata")
+        return ChatSessionRef(
+            sessionID = sessionID,
+            title = metadata.field("title").asString(),
+            status = metadata.field("status").asString(),
+        )
+    }
 
     /** Parent session id of a background task tool call, from rawOutput metadata. */
     fun backgroundParentId(rawOutput: Any?): String? {

@@ -2,7 +2,7 @@ package org.deveco.code.session.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import org.deveco.code.util.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -95,6 +95,7 @@ import org.deveco.code.session.ui.composer.SessionComposer
 import org.deveco.code.session.ui.composer.TodoDock
 import org.deveco.code.session.ui.composer.ImageViewerPopup
 import org.deveco.code.session.ui.composer.LocalImagePreview
+import org.deveco.code.session.ui.composer.QueuedPromptsPanel
 import org.deveco.code.session.ui.messages.ElicitationDialog
 import org.deveco.code.session.ui.messages.MessageTimeFormatter
 import org.deveco.code.session.ui.messages.SubagentCompletionCard
@@ -116,7 +117,7 @@ import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
 
-private val WIDE_WIDTH_THRESHOLD = 924.dp
+private val WIDE_WIDTH_THRESHOLD = 784.dp
 
 /**
  * Clamps a requested subagent pane width against the window-derived maximum.
@@ -143,6 +144,7 @@ internal fun SessionScreen(
     onViewedTurnsChanged: (Set<String>) -> Unit = {},
     onFindQueryChanged: (String) -> Unit = {},
     welcomeHero: (@Composable (Modifier) -> Unit)? = null,
+    centerComposerOnWelcome: Boolean = true,
     dragOverHighlight: Boolean = false,
 ) {
     // Tab switches dispose the Compose composition and rebuild it from scratch.
@@ -171,6 +173,7 @@ internal fun SessionScreen(
                 onViewedTurnsChanged,
                 onFindQueryChanged,
                 welcomeHero,
+                centerComposerOnWelcome,
                 dragOverHighlight,
             )
             previewImageBytes?.let { bytes ->
@@ -197,6 +200,7 @@ private fun SessionContent(
     onViewedTurnsChanged: (Set<String>) -> Unit,
     onFindQueryChanged: (String) -> Unit,
     welcomeHero: (@Composable (Modifier) -> Unit)?,
+    centerComposerOnWelcome: Boolean,
     dragOverHighlight: Boolean = false,
 ) {
     val messages = controller.conversationThread.items()
@@ -535,25 +539,35 @@ private fun SessionContent(
                 ) {
                     // Column weight must stay > 0 (it throws at 0); a vanishing
                     // share still collapses the element to a sub-pixel height.
-                    Spacer(Modifier.fillMaxWidth().weight(welcomeAnim.value.coerceAtLeast(0.001f)))
-                    Box(
-                        Modifier
-                            .graphicsLayer { alpha = welcomeAnim.value }
-                            .clipToBounds()
-                            .layout { measurable, constraints ->
-                                // Collapse the reserved height with the animation; the
-                                // text stays full-size and fades out, clipped from below.
-                                val placeable = measurable.measure(constraints)
-                                layout(
-                                    placeable.width,
-                                    (placeable.height * welcomeAnim.value).roundToInt(),
-                                ) { placeable.place(0, 0) }
-                            },
-                    ) {
-                        if (welcomeHero != null) welcomeHero(Modifier.padding(bottom = 32.dp))
-                        else SessionWelcomeHeroText(Modifier.padding(bottom = 32.dp))
+                    Spacer(
+                        Modifier.fillMaxWidth().weight(
+                            (if (centerComposerOnWelcome) welcomeAnim.value else 0f).coerceAtLeast(0.001f),
+                        ),
+                    )
+                    if (centerComposerOnWelcome) {
+                        Box(
+                            Modifier
+                                .graphicsLayer { alpha = welcomeAnim.value }
+                                .clipToBounds()
+                                .layout { measurable, constraints ->
+                                    // Collapse the reserved height with the animation; the
+                                    // text stays full-size and fades out, clipped from below.
+                                    val placeable = measurable.measure(constraints)
+                                    layout(
+                                        placeable.width,
+                                        (placeable.height * welcomeAnim.value).roundToInt(),
+                                    ) { placeable.place(0, 0) }
+                                },
+                        ) {
+                            if (welcomeHero != null) welcomeHero(Modifier.padding(bottom = 32.dp))
+                            else SessionWelcomeHeroText(Modifier.padding(bottom = 32.dp))
+                        }
                     }
-                    Box(Modifier.fillMaxWidth().weight((1f - welcomeAnim.value).coerceAtLeast(0.001f))) {
+                    Box(
+                        Modifier.fillMaxWidth().weight(
+                            (if (centerComposerOnWelcome) 1f - welcomeAnim.value else 1f).coerceAtLeast(0.001f),
+                        ),
+                    ) {
                         MessageList(
                             projectBasePath = project.basePath,
                             groups = groups,
@@ -578,6 +592,19 @@ private fun SessionContent(
                             promptBookmarks = promptBookmarks,
                             onTogglePromptBookmark = ::togglePromptBookmark,
                         )
+                        // Side chat keeps the composer anchored at the bottom and
+                        // renders its identity hero as an overlay in the message
+                        // area, so an empty conversation still has a welcome page
+                        // without pushing the input into the middle.
+                        if (!centerComposerOnWelcome) {
+                            Box(
+                                Modifier.matchParentSize().graphicsLayer { alpha = welcomeAnim.value },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (welcomeHero != null) welcomeHero(Modifier.padding(bottom = 32.dp))
+                                else SessionWelcomeHeroText(Modifier.padding(bottom = 32.dp))
+                            }
+                        }
                         if (findVisible) SessionFindPanel(
                             query = findQuery,
                             results = findResults,
@@ -661,6 +688,11 @@ private fun SessionContent(
                         }
                         Spacer(Modifier.height(8.dp))
                     }
+                    QueuedPromptsPanel(
+                        controller = controller,
+                        muted = muted,
+                        accent = accent,
+                    )
                     SessionComposer(
                         controller = controller,
                         project = project,
@@ -673,7 +705,11 @@ private fun SessionContent(
                         focusRequestTick = composerFocusTick,
                         dragOverHighlight = dragOverHighlight,
                     )
-                    Spacer(Modifier.fillMaxWidth().weight(welcomeAnim.value.coerceAtLeast(0.001f)))
+                    Spacer(
+                        Modifier.fillMaxWidth().weight(
+                            (if (centerComposerOnWelcome) welcomeAnim.value else 0f).coerceAtLeast(0.001f),
+                        ),
+                    )
                 }
             }
             if (!rightPanelVisible) {

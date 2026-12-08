@@ -28,6 +28,7 @@ import org.deveco.code.acp.DevEcoHttpApi
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.session.model.PROVISIONAL_ERROR_ID_PREFIX
 import org.deveco.code.session.model.configuration.SessionConfiguration
+import org.deveco.code.session.model.command.slashCommandName
 import org.deveco.code.session.model.hasVisibleUserParts
 import org.deveco.code.session.model.interaction.PermissionInteraction
 import org.deveco.code.session.model.interaction.QuestionInteraction
@@ -248,7 +249,9 @@ internal class ConversationThread(
                     input
                 },
                 internalOnly = internalOnly,
-                pluginCachedDisplayText = pluginCachedDisplayText ?: existing.pluginCachedDisplayText,
+                pluginCachedDisplayText = pluginCachedDisplayText
+                    ?: existing.pluginCachedDisplayText
+                    ?: keptSlashInvocation(existing, input),
             )
             replaceMessageAt(existing.id, replacement)
             sourceMessageId?.let { putOrigin(replacement.id, it) }
@@ -267,6 +270,20 @@ internal class ConversationThread(
     fun removeTurnAnchor(activityId: String): Boolean = inTransaction {
         val anchorId = activity(activityId)?.userAnchorId ?: return@inTransaction false
         removeMessage(anchorId) != null
+    }
+
+    /**
+     * The server persists subagent/command turns as their expanded text, so an
+     * echo can replace a locally authored "/name args" prompt with plain args.
+     * Keep the authored invocation for display when the echo is exactly its
+     * argument text; sending is unaffected.
+     */
+    private fun keptSlashInvocation(existing: ConversationItem.User, incoming: ConversationInput): String? {
+        val typed = existing.text
+        val name = slashCommandName(typed) ?: return null
+        val body = typed.trimStart().removePrefix("/").removePrefix(name).trim()
+        if (body.isEmpty() || incoming.prompt.text.trim() != body) return null
+        return typed
     }
 
     fun queueInput(input: ConversationInput) {

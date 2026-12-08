@@ -26,6 +26,7 @@ import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.AcpClientService
 import org.deveco.code.action.DevEcoSessionActions
 import org.deveco.code.action.PendingChatHandoff
+import org.deveco.code.attention.AttentionNavigation
 import org.deveco.code.platform.devEcoComposePanel
 import org.deveco.code.session.SessionController
 import org.deveco.code.session.SessionControllerRegistry
@@ -54,8 +55,13 @@ import org.deveco.code.session.panel.PanelTabHosts
 import org.deveco.code.session.panel.PanelTabType
 import org.deveco.code.session.panel.SideChatControllers
 import org.deveco.code.session.panel.routePanelView
+import org.deveco.code.session.ui.LocalOpenChatSession
 import org.deveco.code.session.ui.SessionLinkOpener
 import org.deveco.code.session.ui.SessionScreen
+import org.deveco.code.session.ui.composer.LocalMentionExternalItems
+import org.deveco.code.session.ui.composer.LocalOpenMentionReference
+import org.deveco.code.session.ui.composer.MentionKind
+import org.deveco.code.session.ui.composer.panelMentionItems
 import org.deveco.code.session.ui.composer.ComposerDropHandle
 import org.deveco.code.session.ui.composer.detachComposerFileDrop
 import org.deveco.code.session.ui.composer.installComposerFileDrop
@@ -324,7 +330,50 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
     private val composePanel = devEcoComposePanel {
         key(currentSession.value, contentGeneration.value) {
             val store = ensurePanelStore()
-            CompositionLocalProvider(LocalPreviewedFilePath provides previewedFilePath.value) {
+            CompositionLocalProvider(
+                LocalPreviewedFilePath provides previewedFilePath.value,
+                LocalOpenChatSession provides { sessionId, title ->
+                    AttentionNavigation.open(project, sessionId, title.ifBlank { null })
+                },
+                LocalOpenMentionReference provides { kind, reference, title ->
+                    when (kind) {
+                        MentionKind.TASK -> {
+                            if (reference.isNotBlank()) {
+                                AttentionNavigation.open(project, reference, title.ifBlank { null })
+                            }
+                        }
+                        MentionKind.WEB -> if (reference.isNotBlank()) openWebReference(reference)
+                        MentionKind.TERMINAL -> updatePanel { state ->
+                            val tab = state.tabs.firstOrNull {
+                                it.type == PanelTabType.TERMINAL &&
+                                    (it.id == reference || (reference.isBlank() && it.title == title))
+                            }
+                            if (tab != null) {
+                                state.copy(opened = true, activeTabId = tab.id)
+                            } else {
+                                PanelStateMachine.openView(state, PanelTabType.TERMINAL, ::newPanelId)
+                            }
+                        }
+                        MentionKind.SUBAGENT -> updatePanel { state ->
+                            val target = reference.ifBlank {
+                                state.tabs
+                                    .firstOrNull {
+                                        it.type == PanelTabType.SUBAGENTS &&
+                                            it.title == title &&
+                                            state.tabState(it.id).subagentSessionId != null
+                                    }
+                                    ?.let { state.tabState(it.id).subagentSessionId }
+                                    .orEmpty()
+                            }
+                            routePanelView(state, PanelTabType.SUBAGENTS, target.ifBlank { null }, ::newPanelId)
+                        }
+                        else -> Unit
+                    }
+                },
+                LocalMentionExternalItems provides {
+                    panelMentionItems(panelState.value, panelHosts.value, project.basePath)
+                },
+            ) {
                 Column(Modifier.fillMaxSize()) {
                     PanelHeaderActions(
                         state = panelState.value,
@@ -885,6 +934,18 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
 
             null -> Unit
         }
+    }
+
+    private fun openWebReference(url: String) {
+        val current = panelState.value
+        val existing = current.tabs.firstOrNull {
+            it.type == PanelTabType.BROWSER && current.tabState(it.id).url == url
+        }
+        if (existing != null) {
+            updatePanel { it.copy(opened = true, activeTabId = existing.id) }
+            return
+        }
+        openSessionLink(url)
     }
 
     private fun closeFilePreview() {

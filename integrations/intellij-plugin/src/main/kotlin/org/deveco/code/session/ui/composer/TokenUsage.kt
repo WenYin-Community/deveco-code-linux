@@ -101,17 +101,19 @@ internal fun TokenUsageRing(
                 )
             }
         }
-    }
 
-    if (showPopup) {
-        TokenUsageTooltip(
-            used = used,
-            threshold = threshold,
-            percentStr = percentStr,
-            muted = muted,
-            popupInteractionSource = popupInteractionSource,
-            onDismiss = { showPopup = false },
-        )
+        // Keep the popup in the ring's layout scope so its position provider is
+        // anchored to the 16dp indicator, not the entire composer action row.
+        if (showPopup) {
+            TokenUsageTooltip(
+                used = used,
+                threshold = threshold,
+                percentStr = percentStr,
+                muted = muted,
+                popupInteractionSource = popupInteractionSource,
+                onDismiss = { showPopup = false },
+            )
+        }
     }
 }
 
@@ -176,8 +178,11 @@ private object TooltipAboveLeftProvider : PopupPositionProvider {
         layoutDirection: LayoutDirection,
         popupContentSize: IntSize,
     ): IntOffset {
-        val x = anchorBounds.left + anchorBounds.width
+        val x = anchorBounds.right - popupContentSize.width
         val y = anchorBounds.top - popupContentSize.height - 4
-        return IntOffset(maxOf(0, x), maxOf(0, y))
+        return IntOffset(
+            x.coerceIn(0, maxOf(0, windowSize.width - popupContentSize.width)),
+            maxOf(0, y),
+        )
     }
 }

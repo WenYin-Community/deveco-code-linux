@@ -22,6 +22,7 @@ import org.deveco.code.acp.AcpClientService
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Dimension
+import java.awt.Cursor
 import java.awt.datatransfer.StringSelection
 import javax.swing.Icon
 import javax.swing.JButton
@@ -281,6 +282,7 @@ internal class McpConfigDialog(
 
     private fun flatIconButton(icon: Icon, tooltipKey: String, action: () -> Unit): JButton = JButton(icon).apply {
         toolTipText = MyMessageBundle.message(tooltipKey)
+        cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
         isFocusable = false
         isContentAreaFilled = false
         isBorderPainted = false
@@ -300,6 +302,7 @@ internal class McpConfigDialog(
 
     private fun iconButton(icon: Icon, tooltipKey: String, action: () -> Unit): JButton = JButton(icon).apply {
         toolTipText = MyMessageBundle.message(tooltipKey)
+        cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
         isFocusable = false
         addActionListener { action() }
     }

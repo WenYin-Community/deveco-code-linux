@@ -12,11 +12,14 @@ import com.intellij.openapi.diagnostic.Logger
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.AcpClientService
 import org.deveco.code.session.SessionModelStore
+import org.deveco.code.session.model.EffortChoice
 import org.deveco.code.session.model.ModelPreferenceResolver
 import org.deveco.code.session.model.configuration.ModeChoice
 import org.deveco.code.session.model.configuration.ModelChoice
 import org.deveco.code.session.model.defaultEffortToApply
+import org.deveco.code.session.model.effortDisplayName
 import org.deveco.code.session.model.forwardedDefaultEffort
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Runtime model and mode catalog for one session. It owns only configuration
@@ -49,6 +52,18 @@ internal class SessionOptions(
 
     var selectedMode by mutableStateOf<ModeChoice?>(null)
         private set
+
+    var efforts by mutableStateOf(emptyList<EffortChoice>())
+        private set
+
+    var selectedEffort by mutableStateOf<EffortChoice?>(null)
+        private set
+
+    var defaultEffortId by mutableStateOf<String?>(null)
+        private set
+
+    private var effortConfigId: String? = null
+    private val effortSelectionGeneration = AtomicLong()
 
     @Volatile
     private var rawModels: List<ModelChoice> = emptyList()
@@ -139,6 +154,31 @@ internal class SessionOptions(
         }
     }
 
+    fun selectEffort(id: String) {
+        val option = efforts.firstOrNull { it.id == id } ?: return
+        if (option.id == selectedEffort?.id) return
+        val configId = effortConfigId ?: return
+        val previous = selectedEffort
+        val generation = effortSelectionGeneration.incrementAndGet()
+        selectedEffort = option
+        setStatus(MyMessageBundle.message("session.effort.switching", option.name))
+        ApplicationManager.getApplication().executeOnPooledThread {
+            try {
+                val options = service.setSessionConfigOption(sessionId(), configId, option.id)
+                dispatchUi {
+                    if (!isDisposed() && effortSelectionGeneration.get() == generation) {
+                        updateEfforts(options.filterIsInstance<SessionConfigOption.Select>())
+                    }
+                }
+            } catch (e: Exception) {
+                if (effortSelectionGeneration.get() == generation) selectedEffort = previous
+                reportError("session.effort.error", e)
+            } finally {
+                settleStatus()
+            }
+        }
+    }
+
     fun mirrorModeSelection(mode: String?) {
         if (mode == null || selectedMode?.id == mode) return
         selectMode(mode)
@@ -151,6 +191,7 @@ internal class SessionOptions(
     fun updateConfigOptions(options: List<SessionConfigOption>?, isNewSession: Boolean = false) {
         val selects = options.orEmpty().filterIsInstance<SessionConfigOption.Select>()
         updateModels(selects)
+        updateEfforts(selects)
         if (snapshotModelMatchesSelection(selects)) applyDefaultEffort(selects, isNewSession)
         updateModes(selects)
     }
@@ -379,6 +420,22 @@ internal class SessionOptions(
         selectedMode = choices.firstOrNull { it.id == option.currentValue.value }
     }
 
+    private fun updateEfforts(selects: List<SessionConfigOption.Select>) {
+        val (option, choices) = findSelectOption(selects, "effort") {
+            EffortChoice(it.value.value, effortDisplayName(it.value.value, it.name))
+        } ?: run {
+            effortConfigId = null
+            efforts = emptyList()
+            selectedEffort = null
+            defaultEffortId = null
+            return
+        }
+        effortConfigId = option.id.value
+        efforts = choices
+        selectedEffort = choices.firstOrNull { it.id == option.currentValue.value }
+        defaultEffortId = forwardedDefaultEffort(option._meta)?.takeIf { id -> choices.any { it.id == id } }
+    }
+
     private fun snapshotModelMatchesSelection(selects: List<SessionConfigOption.Select>): Boolean {
         val selected = selectedModel ?: return false
         if (models.none { it.id == selected.id }) return false
@@ -391,7 +448,11 @@ internal class SessionOptions(
     private fun writeModelAndApplyDefault(configId: String, modelId: String): List<SessionConfigOption> {
         val options = service.setSessionConfigOption(sessionId(), configId, modelId)
         dispatchUi {
-            if (!isDisposed()) applyDefaultEffort(options.filterIsInstance<SessionConfigOption.Select>())
+            if (!isDisposed()) {
+                val selects = options.filterIsInstance<SessionConfigOption.Select>()
+                updateEfforts(selects)
+                applyDefaultEffort(selects)
+            }
         }
         return options
     }
@@ -404,8 +465,17 @@ internal class SessionOptions(
             forwardedDefaultEffort(option._meta),
             isNewSession,
         ) ?: return
+        val generation = effortSelectionGeneration.get()
         ApplicationManager.getApplication().executeOnPooledThread {
+            if (effortSelectionGeneration.get() != generation) return@executeOnPooledThread
             runCatching { service.setSessionConfigOption(sessionId(), option.id.value, target) }
+                .onSuccess { options ->
+                    dispatchUi {
+                        if (!isDisposed() && effortSelectionGeneration.get() == generation) {
+                            updateEfforts(options.filterIsInstance<SessionConfigOption.Select>())
+                        }
+                    }
+                }
                 .onFailure { log.warn("applyDefaultEffort: failed to apply $target", it) }
         }
     }

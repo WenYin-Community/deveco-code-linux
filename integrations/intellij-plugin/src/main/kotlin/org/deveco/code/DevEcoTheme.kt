@@ -63,6 +63,7 @@ object DevEcoTheme {
     val mutedActionAlpha: Float get() = 0.7f
     val borderAlpha: Float get() = 0.38f
     val pressedAccentSoft: Color get() = pressedAccent.copy(alpha = 0.4f)
+    val controlHoverBg: Color get() = subtleOverlay.copy(alpha = 0.65f)
     val selectedHoveredSessionBg: Color get() = JBColor(0xD4E2FF, 0x2E436E).toComposeColor()
     val selectedSessionBg: Color get() = JBColor(0xDFE1E5, 0x4E5157).toComposeColor()
     val hoveredSessionBg: Color get() = JBColor(0xEBECF0, 0x393B40).toComposeColor()

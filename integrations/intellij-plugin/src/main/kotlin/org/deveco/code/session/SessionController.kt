@@ -1,6 +1,7 @@
 package org.deveco.code.session
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -53,9 +54,12 @@ import org.deveco.code.session.model.command.SkillExpansionIndex
 import org.deveco.code.session.model.SubagentStore
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.session.model.PROVISIONAL_ERROR_ID_PREFIX
+import org.deveco.code.session.model.PermissionMode
+import org.deveco.code.session.model.QueuedPrompt
 import org.deveco.code.session.model.SessionViewState
 import org.deveco.code.session.model.SnapshotPlan
 import org.deveco.code.session.model.hasVisibleUserParts
+import org.deveco.code.session.model.command.slashCommandName
 import org.deveco.code.session.model.conversation.ActivityResult
 import org.deveco.code.session.panel.ChangeEntry
 import org.deveco.code.session.panel.ChangeStatus
@@ -103,6 +107,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
 
 // AI benefits page opened from the credit-exhausted card. The system property
 // still overrides it so an intranet test environment can point elsewhere.
@@ -186,7 +191,9 @@ internal class SessionController(
 
     val expandedThoughts = mutableStateMapOf<String, Boolean>()
     val expandedTools = mutableStateMapOf<String, Boolean>()
-    private val permissionRequests by lazy { PermissionRequests(sessionContext) }
+    private val permissionRequests by lazy {
+        PermissionRequests(sessionContext, autoApprove = { permissionMode == PermissionMode.AUTO })
+    }
     private val elicitationQuestions by lazy { ElicitationQuestions(sessionContext) }
     val questionInteractions get() = chatSession.conversation.questionInteractions
     fun permissionInteraction(id: String) = chatSession.conversation.permissionInteraction(id)
@@ -235,6 +242,15 @@ internal class SessionController(
     @Volatile
     var onReady: (() -> Unit)? = null
 
+    var permissionMode by mutableStateOf(PermissionMode.RECOMMENDED)
+        private set
+
+    val queuedPrompts = mutableStateListOf<QueuedPrompt>()
+    var queuedPromptToEdit by mutableStateOf<QueuedPrompt?>(null)
+    private val queuedPromptSequence = AtomicLong()
+    @Volatile
+    private var dispatchingQueuedPrompt = false
+
     init {
         chatSession.updateLifecycle { it.copy(hasAttachedEditor = true) }
         restoredState?.let {
@@ -243,6 +259,7 @@ internal class SessionController(
             chatSession.draft.text = it.draft
             it.promptParts.forEach(chatSession.draft::addContextPart)
             chatSession.draft.restoreTextOrder(it.textFollowsContext)
+            queuedPrompts.addAll(it.queuedPrompts)
         }
     }
 
@@ -315,6 +332,9 @@ internal class SessionController(
     val selectedModel get() = sessionOptions.selectedModel
     val modes get() = sessionOptions.modes
     val selectedMode get() = sessionOptions.selectedMode
+    val efforts get() = sessionOptions.efforts
+    val selectedEffort get() = sessionOptions.selectedEffort
+    val defaultEffortId get() = sessionOptions.defaultEffortId
     private val sessionUpdateQueue = SessionUpdateQueue(
         isDisposed = { disposed },
         reportFailure = { message, error -> log.error("$message, sessionId=$sessionId", error) },
@@ -437,6 +457,7 @@ internal class SessionController(
         log = log,
     )
     val commands get() = sessionCommands.commands
+    val subtaskCommandNames get() = sessionCommands.subtaskCommandNames()
     private val promptTurn: PromptTurn = PromptTurn(sessionContext, log)
     private val conversationReplay = ConversationReplay()
     private val conversationStream = ConversationStream(
@@ -460,7 +481,11 @@ internal class SessionController(
         },
         resetActiveMessage = conversationStream::resetActiveAssistantMessage,
         consumeOnLoaded = { onLoaded.also { onLoaded = null } },
-        consumeOnReady = { onReady.also { onReady = null } },
+        consumeOnReady = {
+            val callback = onReady
+            onReady = null
+            { callback?.invoke(); dispatchNextQueuedPrompt() }
+        },
         consumeAutoSendOnReady = { autoSendOnReady.also { autoSendOnReady = null } },
         sendPrompt = ::sendPrompt,
         restoreCommands = ::refreshCommands,
@@ -512,7 +537,10 @@ internal class SessionController(
             // A stopped server-driven turn never passes through the local
             // onDone; release the stopping state once it disappears. Local
             // turns settle through onDone instead (responding still true here).
-            if (!serverTurn && !responding) stopping = false
+            if (!serverTurn && !responding) {
+                stopping = false
+                dispatchNextQueuedPrompt()
+            }
         }
     }
 
@@ -1001,6 +1029,91 @@ internal class SessionController(
         return promptTurn.submitPending(pending, draft)
     }
 
+    fun recentSlashCommandNames(limit: Int = 12): List<String> =
+        chatSession.promptHistory.prompts.asSequence()
+            .mapNotNull { slashCommandName(it.text) }
+            .filterNot { it.equals("models", ignoreCase = true) }
+            .distinctBy { it.lowercase() }
+            .take(limit)
+            .toList()
+
+    fun enqueuePrompt(
+        text: String,
+        parts: List<org.deveco.code.session.model.prompt.PromptPart> = chatSession.draft.parts.toList(),
+    ): QueuedPrompt {
+        val item = QueuedPrompt(
+            id = "queue-${System.nanoTime()}-${queuedPromptSequence.incrementAndGet()}",
+            text = text.trim(),
+            parts = parts,
+        )
+        queuedPrompts.add(item)
+        persistQueuedPrompts()
+        return item
+    }
+
+    fun removeQueuedPrompt(id: String) {
+        if (queuedPrompts.removeAll { it.id == id }) persistQueuedPrompts()
+    }
+
+    fun moveQueuedPrompt(from: Int, to: Int) {
+        if (from !in queuedPrompts.indices) return
+        val target = to.coerceIn(0, queuedPrompts.lastIndex)
+        if (from == target) return
+        val item = queuedPrompts.removeAt(from)
+        queuedPrompts.add(target, item)
+        persistQueuedPrompts()
+    }
+
+    fun editQueuedPrompt(id: String) {
+        val index = queuedPrompts.indexOfFirst { it.id == id }
+        if (index < 0) return
+        queuedPromptToEdit = queuedPrompts.removeAt(index)
+        persistQueuedPrompts()
+    }
+
+    fun sendQueuedPromptNow(id: String) {
+        val index = queuedPrompts.indexOfFirst { it.id == id }
+        if (index < 0) return
+        if (index > 0) {
+            val item = queuedPrompts.removeAt(index)
+            queuedPrompts.add(0, item)
+            persistQueuedPrompts()
+        }
+        if (responding || serverTurn) {
+            stopSession()
+        } else {
+            dispatchNextQueuedPrompt()
+        }
+    }
+
+    private fun persistQueuedPrompts() {
+        project.getService(SessionViewStateStore::class.java)?.update(sessionId) { existing ->
+            (existing ?: SessionViewState.initial()).copy(queuedPrompts = queuedPrompts.toList())
+        }
+    }
+
+    private fun dispatchNextQueuedPrompt() {
+        if (dispatchingQueuedPrompt || queuedPrompts.isEmpty() ||
+            !ready || responding || serverTurn || memoryLimitReached
+        ) {
+            return
+        }
+        val item = queuedPrompts.first()
+        val draft = PromptDraft().apply {
+            text = item.text
+            parts.addAll(item.parts)
+        }
+        dispatchingQueuedPrompt = true
+        try {
+            if (promptTurn.submit(draft)) {
+                queuedPrompts.removeAt(0)
+                persistQueuedPrompts()
+            }
+        } finally {
+            dispatchingQueuedPrompt = false
+        }
+    }
+
     fun clearConversation() {
         enqueueSessionUiUpdate {
             conversationReset.clear()
@@ -1041,6 +1154,18 @@ internal class SessionController(
 
     fun selectMode(id: String) {
         sessionOptions.selectMode(id)
+    }
+
+    fun selectEffort(id: String) {
+        sessionOptions.selectEffort(id)
+    }
+
+    fun selectPermissionMode(mode: PermissionMode) {
+        permissionMode = mode
+    }
+
+    fun selectPermissionModeById(id: String) {
+        PermissionMode.entries.firstOrNull { it.id == id }?.let(::selectPermissionMode)
     }
 
     /**
@@ -1159,6 +1284,7 @@ internal class SessionController(
                         )
                     }
                     if (chatSession.snapshotDirty) conversationLoader.refreshSnapshot("turn-dirty")
+                    dispatchNextQueuedPrompt()
                 }
             }
         }

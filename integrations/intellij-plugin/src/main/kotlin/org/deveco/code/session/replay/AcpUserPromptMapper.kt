@@ -7,6 +7,7 @@ import org.deveco.code.session.media.PromptImageViewCache
 import org.deveco.code.session.model.prompt.Prompt
 import org.deveco.code.session.model.prompt.PromptAudience
 import org.deveco.code.session.model.prompt.PromptPart
+import org.deveco.code.session.model.prompt.devecoContextUriTitle
 import org.deveco.code.session.model.prompt.promptUriToPath
 import org.deveco.code.util.fileNameFromPath
 import java.util.Base64
@@ -55,8 +56,9 @@ internal object AcpUserPromptMapper {
         val content = block.resource
         return when (content) {
             is EmbeddedResourceResource.TextResourceContents -> {
-                val name = fileNameFromPath(promptUriToPath(content.uri))
                 val uri = content.uri
+                val name = devecoContextUriTitle(uri)
+                    ?: fileNameFromPath(promptUriToPath(uri))
                 val mimeType = content.mimeType?.takeIf { it.isNotBlank() } ?: "text/plain"
                 if (content.text.isEmpty()) {
                     PromptPart.ResourceLink(uri, name.ifBlank { "file" })

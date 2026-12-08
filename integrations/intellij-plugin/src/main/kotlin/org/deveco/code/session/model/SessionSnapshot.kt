@@ -21,6 +21,7 @@ import org.deveco.code.session.model.conversation.toolItemFrom
 import org.deveco.code.session.model.prompt.PromptAudience
 import org.deveco.code.session.model.prompt.PromptDraft
 import org.deveco.code.session.model.prompt.PromptPart
+import org.deveco.code.session.model.prompt.devecoContextUriTitle
 import org.deveco.code.session.model.prompt.withTextAudience
 
 internal const val SNAPSHOT_SYSTEM_ID_PREFIX = "SNAPSHOT-SYSTEM-"
@@ -460,7 +461,7 @@ private fun DevEcoHttpApi.SessionPart.toDevecoResourceAttachment(): PromptPart.R
     if (type != "text" || data.bool("synthetic") || data.bool("ignored")) return null
     val uri = devecoResourceUri() ?: return null
     val text = data.str("text")?.takeIf { it.isNotEmpty() } ?: return null
-    return PromptPart.Resource.Text(uri = uri, text = text)
+    return PromptPart.Resource.Text(uri = uri, text = text, name = devecoContextUriTitle(uri))
 }
 
 /**

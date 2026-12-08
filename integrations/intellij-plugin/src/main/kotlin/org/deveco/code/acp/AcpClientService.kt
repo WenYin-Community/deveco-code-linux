@@ -619,6 +619,7 @@ class AcpClientService(val project: Project) : Disposable {
                     it.first,
                     it.second,
                     org.deveco.code.session.model.command.CommandKindInference.infer(it.first, it.third),
+                    it.third,
                 )
             }
 

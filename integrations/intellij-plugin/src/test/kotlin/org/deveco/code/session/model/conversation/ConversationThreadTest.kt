@@ -43,6 +43,33 @@ import kotlinx.coroutines.withTimeout
 @OptIn(ExperimentalComposeApi::class)
 internal class ConversationThreadTest {
     @Test
+    fun `keeps authored slash invocation when the echo carries only arguments`() {
+        val thread = ConversationThread("session-slash")
+
+        thread.upsertUser(ConversationInput.text("u1", "/explore 分析工程"), sourceMessageId = "server-u1")
+        val echoed = thread.upsertUser(
+            ConversationInput.text("u1", "分析工程"),
+            sourceMessageId = "server-u1",
+        )
+
+        assertEquals("/explore 分析工程", echoed.displayText)
+        assertEquals("分析工程", echoed.text)
+    }
+
+    @Test
+    fun `does not keep slash text when the echo differs from the arguments`() {
+        val thread = ConversationThread("session-plain")
+
+        thread.upsertUser(ConversationInput.text("u1", "/review diff"), sourceMessageId = "server-u1")
+        val echoed = thread.upsertUser(
+            ConversationInput.text("u1", "Review the changes in this workspace."),
+            sourceMessageId = "server-u1",
+        )
+
+        assertEquals("Review the changes in this workspace.", echoed.displayText)
+    }
+
+    @Test
     fun `credit system notices carry the dedicated card flag`() {
         val thread = ConversationThread("session-1")
 

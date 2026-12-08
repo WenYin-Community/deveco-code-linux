@@ -21,6 +21,8 @@ import org.deveco.code.session.model.conversation.status
 import org.deveco.code.session.model.conversation.turnFooterAnchors
 import org.deveco.code.session.model.prompt.Prompt
 import org.deveco.code.session.model.prompt.PromptPart
+import org.deveco.code.session.model.prompt.devecoContextUri
+import org.deveco.code.session.model.prompt.promptName
 import org.deveco.code.session.ui.messages.tool.ToolItemTestFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -535,6 +537,30 @@ internal class SessionSnapshotTest {
         )
 
         assertEquals(listOf("USER-live", "thought-a1", "a1"), rendered.map { it.id })
+    }
+
+    @Test
+    fun `mention context attachments restore their display title`() {
+        val uri = devecoContextUri("task", "ses_target", "简单问候")
+        val resource = DevEcoHttpApi.SessionPart(
+            id = "resource",
+            messageID = "u1",
+            type = "text",
+            data = buildJsonObject {
+                put("type", "text")
+                put("text", "<deveco_chat_session_references/>")
+                putJsonObject("metadata") {
+                    putJsonObject("deveco") { put("uri", uri) }
+                }
+            },
+        )
+
+        val rendered = renderSessionSnapshot(
+            snapshot = listOf(user("u1", 10, parts = listOf(resource))),
+        )
+
+        val attachment = rendered.filterIsInstance<ConversationItem.User>().single().attachments.single()
+        assertEquals("简单问候", attachment.promptName())
     }
 
     @Test

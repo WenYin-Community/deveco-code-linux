@@ -1654,7 +1654,9 @@ export const layer = Layer.effect(
       }
 
       const requestedAgent = (yield* agentMode.resolveCommandAgent(input)) ?? input.agent
-      const agentName = cmd.agent ?? requestedAgent
+      // Dispatch commands run in the current session: the main agent decides
+      // when to call the task tool, matching the TUI's @agent flow.
+      const agentName = cmd.dispatch ? requestedAgent : (cmd.agent ?? requestedAgent)
 
       const templateCommand = yield* Effect.promise(async () => cmd.template)
 
@@ -1676,7 +1678,7 @@ export const layer = Layer.effect(
 
       const taskModel = yield* Effect.gen(function* () {
         if (cmd.model) return Provider.parseModel(cmd.model)
-        if (cmd.agent) {
+        if (!cmd.dispatch && cmd.agent) {
           const cmdAgent = yield* agents.get(cmd.agent)
           if (cmdAgent?.model) return cmdAgent.model
         }
@@ -1703,6 +1705,10 @@ export const layer = Layer.effect(
         (part) => part.type !== "file" || !inputFiles.has(fileURLToPath(part.url)),
       )
       const isSubtask = (agent.mode === "subagent" && cmd.subtask !== false) || cmd.subtask === true
+      const dispatchText = cmd.dispatch
+        ? " Use the above message and context to generate a prompt and call the task tool with subagent: " +
+          (cmd.agent ?? input.command)
+        : undefined
       const parts = isSubtask
         ? [
             {
@@ -1714,7 +1720,11 @@ export const layer = Layer.effect(
               prompt: templateParts.find((y) => y.type === "text")?.text ?? "",
             },
           ]
-        : [...uniqueTemplateParts, ...(input.parts ?? [])]
+        : [
+            ...uniqueTemplateParts,
+            ...(input.parts ?? []),
+            ...(dispatchText ? [{ type: "text" as const, synthetic: true, text: dispatchText }] : []),
+          ]
 
       const userAgent = isSubtask ? (requestedAgent ?? (yield* agents.defaultInfo()).name) : agent.name
       const userModel = isSubtask

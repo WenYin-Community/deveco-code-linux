@@ -77,6 +77,7 @@ import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.MessageGroup
 import org.deveco.code.session.ui.messages.ActionButton
+import org.deveco.code.util.handCursor
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
@@ -380,6 +381,7 @@ internal fun PromptPianoRail(
                 )
                 .onPromptRailScroll { delta -> scrollState.value(delta) }
                 .focusable()
+                .handCursor()
                 .onFocusChanged { focused = it.isFocused }
                 .onPreviewKeyEvent { event ->
                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false

@@ -1,6 +1,8 @@
 package org.deveco.code.session.model
 
+import org.deveco.code.session.model.prompt.Prompt
 import org.deveco.code.session.model.prompt.PromptPart
+import org.deveco.code.session.model.prompt.toFileReferences
 import org.deveco.code.session.panel.PanelState
 
 internal data class SessionViewState(
@@ -31,6 +33,7 @@ internal data class SessionViewState(
     val promptBookmarks: Set<String> = emptySet(),
     val viewedTurnIds: Set<String> = emptySet(),
     val findQuery: String = "",
+    val queuedPrompts: List<QueuedPrompt> = emptyList(),
 ) {
     companion object {
         fun initial() = SessionViewState(
@@ -47,6 +50,12 @@ internal data class SessionViewState(
             previewProportion = 0f,
         )
     }
+}
+
+internal data class QueuedPrompt(val id: String, val text: String, val parts: List<PromptPart> = emptyList()) {
+    val prompt: Prompt get() = Prompt(parts)
+    val attachments: List<PromptPart> get() = prompt.attachmentParts
+    val fileReferences: List<FileReference> get() = prompt.toFileReferences()
 }
 
 internal data class SessionViewportState(

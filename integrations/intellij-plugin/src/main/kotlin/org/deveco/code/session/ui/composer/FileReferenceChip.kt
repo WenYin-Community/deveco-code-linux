@@ -18,6 +18,7 @@ import com.intellij.openapi.util.text.StringUtil
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.session.ui.messages.FileIcon
+import org.deveco.code.util.handCursor
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.Tooltip
@@ -88,6 +89,7 @@ private fun ChipContent(
             .clip(RoundedCornerShape(6.dp))
             .background(backgroundColor)
             .clickable(interactionSource = null, indication = null, onClick = onClick)
+            .handCursor()
             .padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -117,7 +119,8 @@ private fun ChipContent(
                 modifier = Modifier
                     .size(14.dp)
                     .clip(RoundedCornerShape(3.dp))
-                    .clickable { onRemove() },
+                    .clickable { onRemove() }
+                    .handCursor(),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(

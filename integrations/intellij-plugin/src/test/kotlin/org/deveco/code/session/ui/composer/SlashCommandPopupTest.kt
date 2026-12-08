@@ -5,6 +5,7 @@ import org.deveco.code.session.model.command.CommandChoice
 import org.deveco.code.session.model.command.CommandKind
 import org.deveco.code.session.model.configuration.ModelChoice
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -92,6 +93,48 @@ class SlashCommandPopupTest {
         val item = computeSlashItems("/review", noModels, commands).single()
 
         assertEquals(MyMessageBundle.message("slash.command.review.desc"), item.description)
+    }
+
+    @Test
+    fun testSubagentCommandsUseLocalizedDescriptionsAndIcon() {
+        val commands = listOf(
+            CommandChoice("explore", "fallback-explore", CommandKind.COMMAND),
+            CommandChoice("general", "fallback-general", CommandKind.COMMAND),
+        )
+
+        val items = computeSlashItems("/", noModels, commands)
+        val explore = items.first { it.payload == "explore" }
+        val general = items.first { it.payload == "general" }
+
+        assertEquals(MyMessageBundle.message("slash.command.explore.desc"), explore.description)
+        assertEquals(MyMessageBundle.message("slash.command.general.desc"), general.description)
+        assertEquals("panel-subagent", explore.toComposerSlashCommand()?.icon)
+        assertEquals("panel-subagent", general.toComposerSlashCommand()?.icon)
+        assertTrue(explore.isAgentCommand())
+        assertTrue(general.isAgentCommand())
+    }
+
+    @Test
+    fun testSubagentCommandsHaveTheirOwnSection() {
+        val commands = listOf(
+            CommandChoice("explore", "fallback-explore", CommandKind.COMMAND),
+            CommandChoice("general", "fallback-general", CommandKind.COMMAND),
+            CommandChoice("review", "review-desc", CommandKind.COMMAND),
+        )
+        val items = computeSlashItems("/", noModels, commands)
+
+        val sections = slashSections(items)
+        val agents = sections.single { it.labelKey == "slash.section.agents" }
+        val regular = sections.single { it.labelKey == "slash.section.commands" }
+
+        assertEquals(
+            listOf("explore", "general"),
+            agents.indices.map { items[it].payload },
+        )
+        assertEquals(
+            listOf("compact", "new", "review"),
+            regular.indices.map { items[it].payload },
+        )
     }
 
     @Test
@@ -252,5 +295,79 @@ class SlashCommandPopupTest {
         val many = (1..12).map { CommandChoice("cmdx$it", "desc $it", CommandKind.COMMAND) }
 
         assertEquals(10, computeSlashItems("/x", noModels, many).size)
+    }
+
+    // --- composer chips ---
+
+    @Test
+    fun testSkillMapsToComposerChipWithoutSlash() {
+        val commands = listOf(CommandChoice("qoder-desktop-pet-skill", "skill-desc", CommandKind.SKILL))
+
+        val chip = computeSlashItems("/qoder", noModels, commands).single().toComposerSlashCommand()
+
+        assertEquals("qoder-desktop-pet-skill", chip?.name)
+        assertEquals("qoder-desktop-pet-skill", chip?.label)
+        assertEquals("skill", chip?.icon)
+    }
+
+    @Test
+    fun testServerCommandMapsToComposerChipWithSlash() {
+        val commands = listOf(CommandChoice("review", "review-desc", CommandKind.COMMAND))
+
+        val chip = computeSlashItems("/review", noModels, commands).single().toComposerSlashCommand()
+
+        assertEquals("review", chip?.name)
+        assertEquals("review", chip?.label)
+        assertEquals("panel-terminal", chip?.icon)
+    }
+
+    @Test
+    fun testClientCommandDoesNotBecomeComposerChip() {
+        val item = computeSlashItems("/compact", noModels, noCommands).single()
+
+        assertEquals(null, item.toComposerSlashCommand())
+    }
+
+    @Test
+    fun testComposerPromptKeepsCommandFirst() {
+        val chip = ComposerSlashCommand("review", "review", "terminal")
+
+        assertEquals("/review", buildComposerPrompt(chip, ""))
+        assertEquals("/review fix this", buildComposerPrompt(chip, "  fix this  "))
+        assertEquals("fix this", buildComposerPrompt(null, "  fix this  "))
+    }
+
+    @Test
+    fun testBareAgentCommandRequiresTaskPrompt() {
+        assertTrue(isBareAgentCommand("/explore"))
+        assertTrue(isBareAgentCommand("  /explore   "))
+        assertTrue(isBareAgentCommand("/general\n"))
+
+        assertFalse(isBareAgentCommand("/explore 登录流程"))
+        assertFalse(isBareAgentCommand("/general\n检查构建失败"))
+        assertFalse(isBareAgentCommand("/review"))
+        assertFalse(isBareAgentCommand("explore 登录流程"))
+    }
+
+    // --- recent section ---
+
+    @Test
+    fun testRecentSectionStaysVisibleWhenEmpty() {
+        val sections = slashSections(computeSlashItems("/", noModels, noCommands))
+
+        assertEquals("slash.section.recent", sections.first().labelKey)
+        assertTrue(sections.first().indices.isEmpty())
+    }
+
+    @Test
+    fun testRecentSectionMatchesStoredSkillKeyAndHistoryName() {
+        val commands = listOf(CommandChoice("customize-deveco", "skill-desc", CommandKind.SKILL))
+        val items = computeSlashItems("/", noModels, commands)
+
+        val stored = slashSections(items, recentKeys = listOf("skill:customize-deveco"))
+        val fromHistory = slashSections(items, recentKeys = listOf("command:customize-deveco"))
+
+        assertEquals(listOf(2), stored.first().indices)
+        assertEquals(listOf(2), fromHistory.first().indices)
     }
 }
