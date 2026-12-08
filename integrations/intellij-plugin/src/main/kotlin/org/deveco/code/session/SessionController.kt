@@ -246,6 +246,7 @@ internal class SessionController(
         private set
 
     val queuedPrompts = mutableStateListOf<QueuedPrompt>()
+    private val pendingInterjects = mutableListOf<QueuedPrompt>()
     var queuedPromptToEdit by mutableStateOf<QueuedPrompt?>(null)
     private val queuedPromptSequence = AtomicLong()
     @Volatile
@@ -1039,7 +1040,7 @@ internal class SessionController(
 
     fun enqueuePrompt(
         text: String,
-        parts: List<org.deveco.code.session.model.prompt.PromptPart> = chatSession.draft.parts.toList(),
+        parts: List<PromptPart> = chatSession.draft.parts.toList(),
     ): QueuedPrompt {
         val item = QueuedPrompt(
             id = "queue-${System.nanoTime()}-${queuedPromptSequence.incrementAndGet()}",
@@ -1049,6 +1050,33 @@ internal class SessionController(
         queuedPrompts.add(item)
         persistQueuedPrompts()
         return item
+    }
+
+    fun interjectPrompt(
+        text: String,
+        parts: List<PromptPart> = chatSession.draft.parts.toList(),
+    ): Boolean {
+        val promptText = text.trim()
+        if (promptText.isEmpty() && parts.isEmpty()) return false
+        if (!responding && !serverTurn) {
+            return promptTurn.submit(
+                PromptDraft().apply {
+                    this.text = promptText
+                    this.parts.addAll(parts)
+                },
+            )
+        }
+        // Interject never enters the visible queue: stop the active turn and resend
+        // this prompt as the next turn once the interruption settles.
+        pendingInterjects.add(
+            QueuedPrompt(
+                id = "interject-${System.nanoTime()}-${queuedPromptSequence.incrementAndGet()}",
+                text = promptText,
+                parts = parts,
+            ),
+        )
+        stopSession()
+        return true
     }
 
     fun removeQueuedPrompt(id: String) {
@@ -1093,12 +1121,13 @@ internal class SessionController(
     }
 
     private fun dispatchNextQueuedPrompt() {
-        if (dispatchingQueuedPrompt || queuedPrompts.isEmpty() ||
+        if (disposed || dispatchingQueuedPrompt ||
             !ready || responding || serverTurn || memoryLimitReached
         ) {
             return
         }
-        val item = queuedPrompts.first()
+        val fromInterject = pendingInterjects.isNotEmpty()
+        val item = pendingInterjects.firstOrNull() ?: queuedPrompts.firstOrNull() ?: return
         val draft = PromptDraft().apply {
             text = item.text
             parts.addAll(item.parts)
@@ -1106,8 +1135,12 @@ internal class SessionController(
         dispatchingQueuedPrompt = true
         try {
             if (promptTurn.submit(draft)) {
-                queuedPrompts.removeAt(0)
-                persistQueuedPrompts()
+                if (fromInterject) {
+                    pendingInterjects.removeAt(0)
+                } else {
+                    queuedPrompts.removeAt(0)
+                    persistQueuedPrompts()
+                }
             }
         } finally {
             dispatchingQueuedPrompt = false
@@ -1243,9 +1276,12 @@ internal class SessionController(
         markInterrupted = { notBeforeMs ->
             conversationThread.markLastAgentInterrupted(notBeforeMs)
         },
+        onSettled = { dispatchNextQueuedPrompt() },
         log = log,
     ).also { sessionContext.promptRecovery = it }
-    private val turnStatusListener = TurnStatusListener(sessionContext, turnEventConnection)
+    private val turnStatusListener = TurnStatusListener(sessionContext, turnEventConnection) {
+        dispatchNextQueuedPrompt()
+    }
     private val turnPromptListener = TurnPromptListener(
         context = sessionContext,
         promptSent = { sid, title ->
@@ -1284,7 +1320,6 @@ internal class SessionController(
                         )
                     }
                     if (chatSession.snapshotDirty) conversationLoader.refreshSnapshot("turn-dirty")
-                    dispatchNextQueuedPrompt()
                 }
             }
         }

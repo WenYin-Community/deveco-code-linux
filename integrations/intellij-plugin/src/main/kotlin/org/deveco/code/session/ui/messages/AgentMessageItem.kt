@@ -163,13 +163,13 @@ internal fun AiMessageActions(
         horizontalArrangement = Arrangement.Start,
     ) {
         if (copyText != null) {
-            CopyActionButtons(copyText, muted)
+            CopyActionButtons(copyText)
             Spacer(Modifier.width(1.dp))
         }
         // FeedbackActionButtons (like/dislike/report) hidden — keeping layout intact.
         val canFork = item?.isComplete == true
         if (canFork && onFork != null) {
-            MessageActionsMenu(DevEcoTheme.foreground.copy(alpha = 0.82f), onFork)
+            MessageActionsMenu(onFork)
             Spacer(Modifier.width(8.dp))
         }
         // Timestamp - always visible. On hover, the relative time ("13分钟前")
@@ -255,10 +255,7 @@ internal fun AiMessageActions(
 }
 
 @Composable
-private fun CopyActionButtons(
-    copyText: () -> String,
-    muted: Color,
-) {
+private fun CopyActionButtons(copyText: () -> String) {
     val clipboardManager = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
 
@@ -267,11 +264,11 @@ private fun CopyActionButtons(
             clipboardManager.setText(AnnotatedString(copyText()))
             copied = true
         },
-        tint = muted.copy(alpha = DevEcoTheme.mutedActionAlpha),
-        hoverTint = DevEcoTheme.linkAccent,
+        tint = DevEcoTheme.messageActionIcon,
+        hoverTint = DevEcoTheme.messageActionIcon,
         hoverBackground = DevEcoTheme.copyActionHoverBackground,
         tooltipText = MyMessageBundle.message("message.tooltip.copy"),
-    ) { _ ->
+    ) { color ->
         if (copied) {
             Icon(
                 key = CheckmarkIconKey,
@@ -283,6 +280,7 @@ private fun CopyActionButtons(
             Icon(
                 key = DevEcoIcons.iconKey("copy"),
                 contentDescription = "Copy",
+                tint = color,
                 modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
             )
         }
@@ -559,7 +557,7 @@ private fun TurnTextAction(
  * not keep its focused blue highlight.
  */
 @Composable
-private fun MessageActionsMenu(muted: Color, onFork: () -> Unit) {
+private fun MessageActionsMenu(onFork: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     // The fork re-binds the chat editor to the new session, which replaces the
     // whole conversation compose tree. Running it in the same frame as the
@@ -599,8 +597,9 @@ private fun MessageActionsMenu(muted: Color, onFork: () -> Unit) {
                         open = true
                     }
                 },
-                tint = muted,
-                hoverTint = DevEcoTheme.linkAccent,
+                tint = DevEcoTheme.messageActionIcon,
+                hoverTint = DevEcoTheme.messageActionIcon,
+                hoverBackground = DevEcoTheme.copyActionHoverBackground,
                 tooltipText = MyMessageBundle.message("message.menu.more"),
                 contentDescription = MyMessageBundle.message("message.menu.more"),
             ) { color ->

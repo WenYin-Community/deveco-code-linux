@@ -72,6 +72,12 @@ private val CheckmarkIconKey = PathIconKey("/icons/checkmark.svg", DevEcoTheme::
 private const val USER_EDITOR_MAX_WIDTH_DP = 760
 private const val USER_EDITOR_MIN_HEIGHT_DP = 63
 private const val USER_EDITOR_MAX_HEIGHT_DP = 260
+private val UserBubbleShape = RoundedCornerShape(
+    topStart = DevEcoTheme.userBubbleRadius.dp,
+    topEnd = DevEcoTheme.userBubbleRadius.dp,
+    bottomEnd = 0.dp,
+    bottomStart = DevEcoTheme.userBubbleRadius.dp,
+)
 
 @Composable
 internal fun UserMessage(
@@ -125,7 +131,7 @@ internal fun UserMessage(
             Column(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .clip(RoundedCornerShape(DevEcoTheme.userBubbleRadius.dp))
+                    .clip(UserBubbleShape)
                     .background(DevEcoTheme.userBubbleBg)
                     .padding(
                         horizontal = DevEcoTheme.userBubblePaddingH.dp,
@@ -280,13 +286,13 @@ internal fun UserMessage(
                                 clipboardManager.setText(AnnotatedString(item.displayText))
                                 copied = true
                             },
-                            tint = DevEcoTheme.muted.copy(alpha = DevEcoTheme.mutedActionAlpha),
-                            hoverTint = DevEcoTheme.linkAccent,
+                            tint = DevEcoTheme.messageActionIcon,
+                            hoverTint = DevEcoTheme.messageActionIcon,
                             hoverBackground = DevEcoTheme.copyActionHoverBackground,
                             tooltipText = if (overlayVisible) MyMessageBundle.message("message.tooltip.copy") else null,
                             contentDescription = MyMessageBundle.message("message.tooltip.copy"),
                             interactionSource = copyInteractionSource,
-                        ) { _ ->
+                        ) { color ->
                             if (copied) {
                                 Icon(
                                     key = CheckmarkIconKey,
@@ -298,6 +304,7 @@ internal fun UserMessage(
                                 Icon(
                                     key = DevEcoIcons.iconKey("copy"),
                                     contentDescription = null,
+                                    tint = color,
                                     modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
                                 )
                             }
@@ -309,8 +316,8 @@ internal fun UserMessage(
                             val editBlockedReason = controller.editPromptBlockedReason(item)
                             ActionButton(
                                 onClick = { controller.beginEditPrompt(item) },
-                                tint = DevEcoTheme.muted.copy(alpha = DevEcoTheme.mutedActionAlpha),
-                                hoverTint = DevEcoTheme.linkAccent,
+                                tint = DevEcoTheme.messageActionIcon,
+                                hoverTint = DevEcoTheme.messageActionIcon,
                                 hoverBackground = DevEcoTheme.copyActionHoverBackground,
                                 enabled = editBlockedReason == null,
                                 tooltipText = if (overlayVisible) MyMessageBundle.message("message.tooltip.edit") else null,
@@ -384,12 +391,12 @@ private fun InlineUserMessageEditor(
             modifier = Modifier
                 .widthIn(max = USER_EDITOR_MAX_WIDTH_DP.dp)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(DevEcoTheme.userBubbleRadius.dp))
+                .clip(UserBubbleShape)
                 .background(DevEcoTheme.userBubbleBg)
                 .border(
                     1.dp,
                     DevEcoTheme.linkAccent.copy(alpha = 0.55f),
-                    RoundedCornerShape(DevEcoTheme.userBubbleRadius.dp),
+                    UserBubbleShape,
                 )
                 .padding(
                     horizontal = DevEcoTheme.userBubblePaddingH.dp,

@@ -38,8 +38,8 @@ import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.component.Text
 
 private const val TOOLTIP_HIDE_DELAY_MS = 300L
-private val RING_SIZE = 16.dp
-private val RING_STROKE = 3.dp
+private val RING_SIZE = 14.dp
+private val RING_STROKE = 2.5.dp
 
 @OptIn(ExperimentalTextApi::class)
 @Composable
@@ -103,7 +103,7 @@ internal fun TokenUsageRing(
         }
 
         // Keep the popup in the ring's layout scope so its position provider is
-        // anchored to the 16dp indicator, not the entire composer action row.
+        // anchored to the 14dp indicator, not the entire composer action row.
         if (showPopup) {
             TokenUsageTooltip(
                 used = used,

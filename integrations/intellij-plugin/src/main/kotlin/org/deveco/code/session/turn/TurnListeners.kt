@@ -13,7 +13,11 @@ import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.localizedCreditExhaustedError
 import org.deveco.code.session.model.prompt.promptMimeType
 
-internal class TurnStatusListener(private val context: SessionContext, connection: MessageBusConnection) :
+internal class TurnStatusListener(
+    private val context: SessionContext,
+    connection: MessageBusConnection,
+    private val onSettled: () -> Unit = {},
+) :
     TurnEventListener {
     init {
         connection.subscribeTurnEvents(this)
@@ -37,6 +41,9 @@ internal class TurnStatusListener(private val context: SessionContext, connectio
                         readiness = !retracting,
                         statusText = MyMessageBundle.message("session.status.connected"),
                     )
+                    // Readiness is restored on the EDT; draining any queued prompt
+                    // before this point is rejected by the submit guard.
+                    onSettled()
                 }
             }
         }

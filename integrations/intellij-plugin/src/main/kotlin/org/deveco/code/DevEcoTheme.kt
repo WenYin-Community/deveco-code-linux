@@ -48,6 +48,8 @@ object DevEcoTheme {
     val inputBackground: Color get() = JBColor.namedColor("TextField.background", 0xFFFFFF).toComposeColor()
     val popupBackground: Color get() = JBColor(0xF2F2F2, 0x2B2B2B).toComposeColor()
     val popupBorder: Color get() = JBColor(0x999999, 0x3C3C3C).toComposeColor()
+    val queuedPromptBackground: Color get() = JBColor(0xF3F9FD, 0x2B2B2B).toComposeColor()
+    val queuedPromptBorder: Color get() = JBColor(0xD5E5F7, 0x3C3C3C).toComposeColor()
     val tooltipShadow: Color get() = JBColor(0x1B1F26, 0x000000).toComposeColor()
     val actionTooltipBackground: Color get() = JBColor(0xF5F5F5, 0x2B2B2B).toComposeColor()
     val actionTooltipForeground: Color get() = JBColor(0x1E1F22, 0xDFE1E5).toComposeColor()
@@ -79,10 +81,11 @@ object DevEcoTheme {
     // Message-specific tokens
     val messageBackground: Color get() = JBColor.namedColor("Editor.background", 0xFFFFFF).toComposeColor()
     val userBubbleBg: Color get() = messageBackground
-    val userBubbleRadius: Int get() = 8
+    val userBubbleRadius: Int get() = 10
     val userBubblePaddingH: Int get() = 14
     val userBubblePaddingV: Int get() = 10
     val userBubbleMaxWidth: Int get() = 544
+    val messageActionIcon: Color get() = JBColor(0x6C707E, 0xCED0D6).toComposeColor()
 
     val agentMessageRadius: Int get() = 8
     val agentMessagePaddingV: Int get() = 4
