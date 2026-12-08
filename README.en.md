@@ -203,17 +203,9 @@ Building requires [Bun](https://bun.sh) **1.4.2 or newer**.
 
 ## Login & Logout
 
-DevEco Code requires signing in with a Huawei account. The first time you run `deveco`, the terminal guides you through sign-in; you can also run:
+The first time you run `deveco`, sign in with a Huawei account from the terminal UI. The sign-in state is stored locally and reused on later launches; use the account entry in the UI to switch accounts.
 
-```bash
-deveco auth login
-```
-
-Logging out clears the local sign-in state for the current Huawei account; you will need to sign in again on the next launch:
-
-```bash
-deveco auth logout
-```
+The Linux build does not provide standalone login or logout commands: `deveco auth` is an alias for AI provider authentication and is unrelated to the Huawei account.
 
 ## Model Configuration
 
