@@ -109,7 +109,7 @@ class NotificationTest {
             assertEquals(listOf(first), http.fetch("zh").items)
             assertEquals("zh", language)
             assertEquals("GET", method)
-            assertEquals(listOf("clientName=deveco-code", "clientVersion=1.2.3+test"), query.sorted())
+            assertEquals(listOf("clientName=deveco-code-plugin", "clientVersion=1.2.3+test"), query.sorted())
             assertNull(authorization)
         } finally {
             http.cancel()

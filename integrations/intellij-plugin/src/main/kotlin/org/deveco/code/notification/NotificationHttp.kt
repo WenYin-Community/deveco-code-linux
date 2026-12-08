@@ -17,7 +17,7 @@ internal class NotificationHttp(private val endpoint: () -> URI, private val ver
 
     fun fetch(language: String): NotificationResponse {
         val clientVersion = URLEncoder.encode(version(), Charsets.UTF_8)
-        val uri = URI.create("${endpoint()}?clientName=deveco-code&clientVersion=$clientVersion")
+        val uri = URI.create("${endpoint()}?clientName=deveco-code-plugin&clientVersion=$clientVersion")
         val request = HttpRequest.newBuilder(uri)
             .timeout(Duration.ofSeconds(10))
             .header("Accept", "application/json")
