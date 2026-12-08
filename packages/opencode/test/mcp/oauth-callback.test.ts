@@ -5,18 +5,27 @@ import { parseRedirectUri } from "../../src/mcp/oauth-provider"
 describe("parseRedirectUri", () => {
   test("returns defaults when no URI provided", () => {
     const result = parseRedirectUri()
+    expect(result.host).toBe("127.0.0.1")
     expect(result.port).toBe(19876)
     expect(result.path).toBe("/mcp/oauth/callback")
   })
 
-  test("parses port and path from URI", () => {
-    const result = parseRedirectUri("http://127.0.0.1:8080/oauth/callback")
+  test("parses host, port and path from URI", () => {
+    const result = parseRedirectUri("http://localhost:8080/oauth/callback")
+    expect(result.host).toBe("localhost")
     expect(result.port).toBe(8080)
     expect(result.path).toBe("/oauth/callback")
   })
 
+  test("strips IPv6 brackets from host", () => {
+    const result = parseRedirectUri("http://[::1]:8080/oauth/callback")
+    expect(result.host).toBe("::1")
+    expect(result.port).toBe(8080)
+  })
+
   test("returns defaults for invalid URI", () => {
     const result = parseRedirectUri("not-a-valid-url")
+    expect(result.host).toBe("127.0.0.1")
     expect(result.port).toBe(19876)
     expect(result.path).toBe("/mcp/oauth/callback")
   })
