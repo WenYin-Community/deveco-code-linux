@@ -4,7 +4,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import org.deveco.code.util.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -33,6 +33,7 @@ import com.intellij.ui.JBColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.deveco.code.DevEcoTheme
+import org.deveco.code.util.fileNameFromPath
 import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.component.Icon as JewelIcon
 import org.jetbrains.jewel.ui.component.Text
@@ -129,7 +130,7 @@ internal fun FileIcon(
 
         val swingIcon = remember(virtualFile, filePath) {
             virtualFile?.fileType?.icon
-                ?: iconByFileName(filePath.substringAfterLast('/').substringAfterLast('\\'))
+                ?: iconByFileName(fileNameFromPath(filePath))
         }
         val imageBitmap = remember(swingIcon) {
             swingIcon?.let { iconToImageBitmap(it, 16) }

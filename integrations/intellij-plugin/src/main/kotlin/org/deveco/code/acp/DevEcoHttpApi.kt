@@ -51,6 +51,8 @@ internal data class SessionStatusInfo(
     val next: Long? = null,
 )
 
+internal data class ForkedSession(val id: String, val inheritedMessages: Int?)
+
 /**
  * Minimal client for the DevEco Code HTTP endpoints that ACP does not expose:
  * session archive/diff, MCP server management, provider and model catalog, and
@@ -141,6 +143,8 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val deletions: Int,
         val beforeText: String?,
         val afterText: String?,
+        val status: String? = null,
+        val patch: String? = null,
     )
 
     data class SessionMessageTime(
@@ -150,10 +154,14 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val completedAt: Long?,
         val errorName: String? = null,
         val errorMessage: String? = null,
+        val errorType: String? = null,
         val parentID: String? = null,
         val partIds: Set<String> = emptySet(),
         val hasSubtaskPart: Boolean = false,
         val finish: String? = null,
+        val providerId: String? = null,
+        val modelId: String? = null,
+        val contextTokens: Long = 0L,
         // The turn's user message carries only a compaction part: ACP replay emits
         // no chunk for it, so callers reconciling replayed USER rows must skip it.
         val hasCompactionPart: Boolean = false,
@@ -179,6 +187,11 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
     )
     data class PendingQuestion(val id: String, val sessionId: String, val fields: List<PendingQuestionField>)
 
+    fun renameSession(sessionId: String, directory: String, title: String) {
+        val body = buildJsonObject { put("title", title) }
+        sendJson(sessionPath(sessionId, directory), "PATCH", body, "session rename")
+    }
+
     fun archiveSession(sessionId: String, directory: String, archivedAt: Long) {
         val body = buildJsonObject {
             put("time", buildJsonObject { put("archived", archivedAt) })
@@ -194,6 +207,72 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val path = "session/${encode(sessionId)}?directory=${encQuery(directory)}"
         sendJson(path, "PATCH", body, "session unarchive")
     }
+
+    /**
+     * Copies the source session's history up to, but not including, [messageID].
+     * A normal branch omits [sideChat]; side chats additionally persist their
+     * inherited-message boundary.
+     */
+    fun forkSession(
+        sessionId: String,
+        directory: String,
+        messageID: String? = null,
+        sideChat: Boolean = true,
+    ): ForkedSession {
+        val path = "session/${encode(sessionId)}/fork?directory=${encQuery(directory)}"
+        val body = buildJsonObject {
+            if (messageID != null) put("messageID", messageID)
+            if (sideChat) put("sideChat", true)
+        }
+        val parsed = Json.parseToJsonElement(sendJsonForResult(path, "POST", body, "session fork")) as? JsonObject
+        val id = parsed?.str("id") ?: throw IOException("DevEco Code session fork returned no session id")
+        val inheritedMessages = if (sideChat) {
+            validSideChatBoundary(parsed)
+                ?: throw IOException("DevEco Code session fork returned an invalid side-chat boundary")
+        } else {
+            null
+        }
+        return ForkedSession(id, inheritedMessages)
+    }
+
+    /**
+     * Reverts the session to immediately before [messageId], restoring file snapshots.
+     * The backend keeps the revert pending until the next prompt, which is the
+     * "revert to this prompt" behavior.
+     */
+    fun revertMessage(sessionId: String, messageId: String, directory: String, partId: String? = null) {
+        val body = buildJsonObject {
+            put("messageID", messageId)
+            if (partId != null) put("partID", partId)
+        }
+        val path = "session/${encode(sessionId)}/revert?directory=${encQuery(directory)}"
+        sendJson(path, "POST", body, "message revert")
+    }
+
+    fun unrevertSession(sessionId: String, directory: String) {
+        val path = "session/${encode(sessionId)}/unrevert?directory=${encQuery(directory)}"
+        postEmpty(path, "message unrevert")
+    }
+
+    /** True while the session has a revert pending cleanup by the next prompt. */
+    fun sessionHasRevert(sessionId: String, directory: String): Boolean {
+        val path = "session/${encode(sessionId)}?directory=${encQuery(directory)}"
+        val parsed = Json.parseToJsonElement(get(path)) as? JsonObject ?: return false
+        return parsed["revert"] != null && parsed["revert"] !is JsonNull
+    }
+
+    /** The persisted branch boundary is needed when a panel-side controller is recreated. */
+    fun sideChatInheritedMessages(sessionId: String, directory: String): Int? {
+        val path = "session/${encode(sessionId)}?directory=${encQuery(directory)}"
+        val parsed = Json.parseToJsonElement(get(path)) as? JsonObject
+        val sideChat = parsed?.obj("metadata")?.obj("sideChat") ?: return null
+        val boundary = validSideChatBoundary(parsed)
+        if (boundary == null) throw IOException("DevEco Code session $sessionId has an invalid side-chat boundary")
+        return boundary
+    }
+
+    private fun validSideChatBoundary(session: JsonObject): Int? = session.obj("metadata")?.obj("sideChat")
+        ?.get("inheritedMessages")?.jsonPrimitive?.intOrNull?.takeIf { it >= 0 }
 
     /** Deletes a session; true when the backend confirms the delete. */
     fun deleteSession(sessionId: String, directory: String): Boolean {
@@ -214,11 +293,53 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         return response.body()?.trim()?.toBooleanStrictOrNull() == true
     }
 
-    fun sessionDiff(sessionId: String, directory: String): List<FileEditDiff> {
-        val path = "session/${encode(sessionId)}/diff?directory=${encQuery(directory)}"
-        val response = get(path)
-        val parsed = Json.parseToJsonElement(response)
-        if (parsed !is JsonArray) return emptyList()
+    /**
+     * Turn diff by default (no query beyond directory, or an explicit messageID).
+     * [sessionScope] opts into the backend's whole-conversation range: without it
+     * the endpoint returns `[]`, so the extension panel must pass true.
+     */
+    fun sessionDiff(
+        sessionId: String,
+        directory: String,
+        messageId: String? = null,
+        sessionScope: Boolean = false,
+    ): List<FileEditDiff> {
+        val scopeQuery = when {
+            messageId != null -> "&messageID=${encQuery(messageId)}"
+            sessionScope -> "&scope=session"
+            else -> ""
+        }
+        val path = "session/${encode(sessionId)}/diff?directory=${encQuery(directory)}$scopeQuery"
+        return parseFileDiffs(get(path)) ?: emptyList()
+    }
+
+    /**
+     * Git worktree ranges (`git` | `unstaged` | `staged` | `committed` | `branch`).
+     * Null means the request failed; a project without git answers with an empty
+     * list, which the panel shows as "nothing here" rather than as an error.
+     */
+    fun vcsDiff(directory: String, mode: String): List<FileEditDiff>? {
+        val response = runCatching { get("vcs/diff?directory=${encQuery(directory)}&mode=${encQuery(mode)}") }
+            .onFailure { log.debug("vcs diff read failed for mode $mode", it) }
+            .getOrNull() ?: return null
+        return parseFileDiffs(response)
+    }
+
+    /** True when the project resolves to a git worktree (`/vcs` reports a branch). */
+    fun vcsHasWorktree(directory: String): Boolean? {
+        val response = runCatching { get("vcs?directory=${encQuery(directory)}") }
+            .onFailure { log.debug("vcs info read failed", it) }
+            .getOrNull() ?: return null
+        val parsed = runCatching { Json.parseToJsonElement(response) }.getOrNull() as? JsonObject ?: return null
+        // A detached HEAD reports no branch although the worktree exists; the
+        // caller only greys the entries out, never hides them, so the trade-off is
+        // a briefly disabled entry rather than a wrong "no changes" list.
+        return !parsed.str("branch").isNullOrBlank()
+    }
+
+    private fun parseFileDiffs(response: String): List<FileEditDiff>? {
+        val parsed = runCatching { Json.parseToJsonElement(response) }.getOrNull()
+        if (parsed !is JsonArray) return null
         return parsed.mapNotNull { item ->
             val file = item as? JsonObject ?: return@mapNotNull null
             val pathValue = file.str("file") ?: return@mapNotNull null
@@ -226,7 +347,7 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             val deletions = file["deletions"]?.jsonPrimitive?.intOrNull ?: -1
             val patch = file.str("patch")
             val texts = patchTexts(patch)
-            FileEditDiff(pathValue, additions, deletions, texts.first, texts.second)
+            FileEditDiff(pathValue, additions, deletions, texts.first, texts.second, file.str("status"), patch)
         }
     }
 
@@ -246,7 +367,13 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             val error = info.obj("error")
             val errorName = error?.str("name")
             val errorMessage = error?.obj("data")?.str("message")
+            val errorType = error?.obj("data")?.str("responseBody")?.let(::gatewayErrorType)
             val parentID = info.str("parentID")
+            val providerId = info.str("providerID")
+            val modelId = info.str("modelID")
+            val tokens = info.obj("tokens")
+            val inputTokens = tokens?.get("input")?.jsonPrimitive?.longOrNull ?: 0L
+            val cachedReadTokens = tokens?.obj("cache")?.get("read")?.jsonPrimitive?.longOrNull ?: 0L
             val parts = message["parts"]?.jsonArray.orEmpty()
             val partIds = parts.flatMap { part ->
                 val value = part as? JsonObject ?: return@flatMap emptyList()
@@ -263,9 +390,13 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
                 completedAt = completed,
                 errorName = errorName,
                 errorMessage = errorMessage,
+                errorType = errorType,
                 parentID = parentID,
                 partIds = partIds,
                 hasSubtaskPart = hasSubtaskPart,
+                providerId = providerId,
+                modelId = modelId,
+                contextTokens = inputTokens + cachedReadTokens,
                 hasCompactionPart = hasCompactionPart,
                 hasDebugStatePart = hasDebugStatePart,
                 hasTextPart = hasTextPart,
@@ -285,6 +416,27 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
                 },
             )
         }
+    }
+
+    /**
+     * Gateway error type and message of a session's newest assistant message,
+     * or null when the newest message is not an assistant message carrying an
+     * error. The paged message endpoint returns newest-first, so limit=1 reads
+     * the last word of the conversation. ACP does not carry backend errors
+     * (e.g. credit exhaustion), so the plugin reads them back over HTTP after
+     * a turn.
+     */
+    fun lastAssistantCreditError(
+        sessionId: String,
+        directory: String,
+        expectedParentId: String? = null,
+    ): Pair<String, String>? {
+        val path = "session/${encode(sessionId)}/message?directory=${encQuery(directory)}&limit=1"
+        val body = runCatching { get(path, Duration.ofSeconds(2)) }.getOrNull() ?: return null
+        val error = parseLastAssistantError(body) ?: return null
+        if (expectedParentId != null && error.parentID != null && error.parentID != expectedParentId) return null
+        val type = error.responseBody?.let(::gatewayErrorType).orEmpty()
+        return type to error.message
     }
 
     /** Busy session ids plus the roots that own them (a busy descendant each). */
@@ -377,6 +529,229 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val reason = error.obj("data")?.str("message")
         val state = if (error.str("name") == "MessageAbortedError") "cancelled" else "error"
         return SubagentOutcome(state, text ?: reason)
+    }
+
+    // ── Subagent transcript (details view) ─────────────────────────────────
+
+    enum class TranscriptKind { TEXT, REASONING, TOOL, ERROR }
+
+    data class TranscriptToolCall(
+        val name: String,
+        val status: String,
+        val title: String?,
+        val input: String?,
+        val output: String?,
+    )
+
+    /** One renderable row of a session transcript. */
+    data class TranscriptEntry(
+        val id: String,
+        val role: String,
+        val kind: TranscriptKind,
+        val text: String,
+        val tool: TranscriptToolCall? = null,
+        // Message-level stamps: the footer's end time must survive replayed
+        // cancelled cards whose tool part lost its metadata, so the transcript
+        // itself is the authoritative end-time source.
+        val createdAt: Long = 0,
+        val completedAt: Long = 0,
+    )
+
+    data class TranscriptResult(
+        val entries: List<TranscriptEntry>,
+        val messageCount: Int,
+        /** True when the endpoint hit the page cap, so older messages are dropped. */
+        val truncated: Boolean,
+    )
+
+    /**
+     * Full transcript of a (sub)session for the subagent details view. The paged
+     * endpoint returns newest-first, so messages are reversed into chronological
+     * order. Tool inputs/outputs are pretty-printed and capped per field so a
+     * giant read cannot blow up the renderer.
+     */
+    fun sessionTranscript(sessionId: String, directory: String): TranscriptResult {
+        val path = "session/${encode(
+            sessionId,
+        )}/message?directory=${encQuery(directory)}&limit=$TRANSCRIPT_MESSAGE_LIMIT"
+        return parseTranscript(get(path))
+    }
+
+    /** Response-body parser split out from [sessionTranscript] so tests need no HTTP. */
+    internal fun parseTranscript(response: String): TranscriptResult {
+        val parsed = runCatching { Json.parseToJsonElement(response) }.getOrNull() as? JsonArray
+            ?: return TranscriptResult(emptyList(), 0, false)
+        // Order by creation time, not response order: the paged endpoint's
+        // direction is not dependable across backends, while info.time.created
+        // is always stamped. Ties (or missing stamps) keep the response order.
+        val chronological = parsed.withIndex()
+            .sortedWith(compareBy({ it.value.messageCreated() }, { it.index }))
+            .map { it.value }
+        val entries = chronological.flatMap { item ->
+            transcriptEntries(item as? JsonObject ?: return@flatMap emptyList())
+        }
+        return TranscriptResult(entries, parsed.size, parsed.size >= TRANSCRIPT_MESSAGE_LIMIT)
+    }
+
+    private fun JsonElement.messageCreated(): Long =
+        (this as? JsonObject)?.obj("info")?.obj("time")?.get("created")?.jsonPrimitive?.longOrNull ?: 0L
+
+    private fun transcriptEntries(message: JsonObject): List<TranscriptEntry> {
+        val info = message.obj("info") ?: return emptyList()
+        val messageId = info.str("id") ?: return emptyList()
+        val role = info.str("role") ?: return emptyList()
+        if (role != "user" && role != "assistant") return emptyList()
+        // Message stamps ride along on every part so the details footer can end
+        // on the transcript's own time even when the tool part lost its metadata.
+        val time = info.obj("time")
+        val created = time?.get("created")?.jsonPrimitive?.longOrNull ?: 0L
+        val completed = time?.get("completed")?.jsonPrimitive?.longOrNull ?: 0L
+        val entries = message.array("parts").orEmpty()
+            .mapNotNull { transcriptEntry(messageId, role, it as? JsonObject, created, completed) }
+        // A failed turn is durable on the message; surface it as its own row so
+        // the details view explains why the transcript stops.
+        val error = info.obj("error")
+        val errorText = error?.let { it.obj("data")?.str("message") ?: it.str("name") }
+        return if (errorText.isNullOrBlank()) {
+            entries
+        } else {
+            entries +
+                TranscriptEntry(
+                    "$messageId-error",
+                    role,
+                    TranscriptKind.ERROR,
+                    errorText,
+                    createdAt = created,
+                    completedAt = completed,
+                )
+        }
+    }
+
+    private fun transcriptEntry(
+        messageId: String,
+        role: String,
+        part: JsonObject?,
+        createdAt: Long,
+        completedAt: Long,
+    ): TranscriptEntry? {
+        if (part == null) return null
+        val partId = part.str("id") ?: messageId
+        return when (part.str("type")) {
+            // Server-ignored text parts are model-facing injections, not transcript.
+            "text" -> if (part["ignored"]?.jsonPrimitive?.booleanOrNull == true) {
+                null
+            } else {
+                part.str("text")?.let {
+                    TranscriptEntry(
+                        partId,
+                        role,
+                        TranscriptKind.TEXT,
+                        it,
+                        createdAt = createdAt,
+                        completedAt = completedAt,
+                    )
+                }
+            }
+
+            "reasoning" -> part.str("text")
+                ?.let {
+                    TranscriptEntry(
+                        partId,
+                        role,
+                        TranscriptKind.REASONING,
+                        it,
+                        createdAt = createdAt,
+                        completedAt = completedAt,
+                    )
+                }
+
+            "tool" -> transcriptToolEntry(partId, role, part, createdAt, completedAt)
+
+            else -> null
+        }
+    }
+
+    private fun transcriptToolEntry(
+        partId: String,
+        role: String,
+        part: JsonObject,
+        createdAt: Long,
+        completedAt: Long,
+    ): TranscriptEntry? {
+        val state = part.obj("state") ?: return null
+        val status = state.str("status") ?: "pending"
+        val output = when (status) {
+            "completed" -> state.str("output")
+            "error" -> state.str("error")
+            else -> null
+        }
+        val tool = TranscriptToolCall(
+            name = part.str("tool") ?: "tool",
+            status = status,
+            title = state.str("title"),
+            input = state.obj("input")?.let { capTranscriptField(prettyJson(it)) },
+            output = output?.let { capTranscriptField(it) },
+        )
+        return TranscriptEntry(
+            partId,
+            role,
+            TranscriptKind.TOOL,
+            tool.title.orEmpty(),
+            tool,
+            createdAt = createdAt,
+            completedAt = completedAt,
+        )
+    }
+
+    private fun prettyJson(value: JsonElement): String =
+        runCatching { TRANSCRIPT_JSON.encodeToString(JsonElement.serializer(), value) }
+            .getOrDefault(value.toString())
+
+    private fun capTranscriptField(text: String): String =
+        if (text.length <= TRANSCRIPT_FIELD_LIMIT) text else text.take(TRANSCRIPT_FIELD_LIMIT) + "…"
+
+    /**
+     * Aborts a (sub)session's running execution. The HTTP abort is session-id
+     * based, unlike ACP cancel which only resolves ACP-registered sessions and
+     * therefore never reaches task subagent children.
+     */
+    fun abortSession(sessionId: String, directory: String) {
+        postEmpty("session/${encode(sessionId)}/abort?directory=${encQuery(directory)}", "abortSession")
+    }
+
+    /** A child (subagent) session row, for relinking replayed cards. */
+    data class ChildSessionInfo(
+        val id: String,
+        val title: String,
+        val created: Long,
+        val modelId: String?,
+        val providerId: String?,
+    )
+
+    /**
+     * Direct children of a session, oldest-first. Error/abort part states drop
+     * their metadata, so replayed cancelled THINK cards lose the child link;
+     * the child rows survive server-side and are matched back by title/order.
+     */
+    fun sessionChildren(parentId: String, directory: String): List<ChildSessionInfo> =
+        parseChildren(get("session/${encode(parentId)}/children?directory=${encQuery(directory)}"))
+
+    /** Response-body parser split out from [sessionChildren] so tests need no HTTP. */
+    internal fun parseChildren(response: String): List<ChildSessionInfo> {
+        val parsed = runCatching { Json.parseToJsonElement(response) }.getOrNull() as? JsonArray
+            ?: return emptyList()
+        return parsed.mapNotNull { item ->
+            val obj = item as? JsonObject ?: return@mapNotNull null
+            val id = obj.str("id") ?: return@mapNotNull null
+            val model = obj.obj("model")
+            ChildSessionInfo(
+                id = id,
+                title = obj.str("title").orEmpty(),
+                created = obj.obj("time")?.get("created")?.jsonPrimitive?.longOrNull ?: 0L,
+                modelId = model?.str("modelID") ?: model?.str("id"),
+                providerId = model?.str("providerID"),
+            )
+        }.sortedBy { it.created }
     }
 
     /** Server-authoritative non-archived root session ids for a workspace. */
@@ -519,6 +894,253 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
                 template = value.str("template"),
             )
         }
+    }
+
+    // ---- MCP settings management (dedicated endpoints; never instance/dispose) ----
+
+    /** Runtime status of one MCP server, as returned by PUT/enabled/connect responses. */
+    data class McpStatusInfo(val status: String, val error: String?)
+
+    /** Manual OAuth flow step 1 result (POST /mcp/:name/auth): the URL to
+     *  open in the browser, or null when the server connected directly with
+     *  existing credentials (they are shared per server name, so another
+     *  project's auth or a just-finished auto flow can satisfy this start)
+     *  — no new authorization is needed and the caller reruns the auto flow,
+     *  whose startAuth direct-connect branch stores the connection. The
+     *  response's oauthState is backend-internal (the callback validates it
+     *  against the stored flow); the plugin never needs it. */
+    data class McpAuthStartInfo(val authorizationUrl: String?)
+
+    /** One row of GET /mcp/detail: global-side config + runtime status. */
+    data class McpServerDetail(
+        val name: String,
+        val config: JsonObject,
+        val scope: String,
+        val overridden: Boolean,
+        val status: String?,
+        val statusError: String?,
+    )
+
+    data class McpToolParameter(val name: String, val description: String, val required: Boolean)
+
+    /** Tool entry of GET /mcp/:name/tools. No per-tool enablement: FR-9 was
+     *  removed from the backend contract, tools list only what the server
+     *  exposes. */
+    data class McpToolInfo(
+        val id: String,
+        val name: String,
+        val description: String,
+        val parameters: List<McpToolParameter>,
+    )
+
+    data class McpToolsResponse(
+        val name: String,
+        val status: String?,
+        val statusError: String?,
+        val tools: List<McpToolInfo>,
+    )
+
+    /**
+     * Live view of configured MCP servers (GET /mcp/detail): configs merged
+     * from the files in loader priority, runtime status, per-entry scope and
+     * the project-override flag. Values are masked unless [reveal] is set
+     * (edit-dialog prefill only).
+     */
+    fun mcpDetail(directory: String, reveal: Boolean = false): List<McpServerDetail> {
+        val path = "mcp/detail?directory=${encQuery(directory)}" + if (reveal) "&reveal=true" else ""
+        // First call after a backend restart pays the instance bootstrap, which
+        // connects enabled remote MCP servers (~30s worst case) — see
+        // McpSettingsConfigurable.reload for the matching poll guard.
+        val parsed = Json.parseToJsonElement(get(path, Duration.ofSeconds(35)))
+        if (parsed !is JsonObject) return emptyList()
+        val servers = parsed.obj("servers") ?: return emptyList()
+        return servers.entries.mapNotNull { (name, value) ->
+            val obj = value as? JsonObject ?: return@mapNotNull null
+            val config = obj.obj("config") ?: JsonObject(emptyMap())
+            McpServerDetail(
+                name = name,
+                config = config,
+                scope = obj.str("scope") ?: "global",
+                overridden = obj["overridden"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false,
+                status = obj.obj("status")?.str("status"),
+                statusError = obj.obj("status")?.str("error"),
+            )
+        }.sortedBy { it.name.lowercase() }
+    }
+
+    /** Tool list of one server (GET /mcp/:name/tools); empty while not connected. */
+    fun mcpTools(name: String, directory: String): McpToolsResponse {
+        val path = "mcp/${encode(name)}/tools?directory=${encQuery(directory)}"
+        val parsed = Json.parseToJsonElement(get(path, Duration.ofSeconds(35)))
+        if (parsed !is JsonObject) throw IOException("DevEco Code MCP tools returned an invalid response")
+        val tools = (parsed["tools"] as? JsonArray)?.mapNotNull { item ->
+            val obj = item as? JsonObject ?: return@mapNotNull null
+            val toolName = obj.str("name") ?: return@mapNotNull null
+            val parameters = (obj["parameters"] as? JsonArray)?.mapNotNull { p ->
+                val po = p as? JsonObject ?: return@mapNotNull null
+                McpToolParameter(
+                    po.str("name") ?: "",
+                    po.str("description") ?: "",
+                    po["required"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false,
+                )
+            } ?: emptyList()
+            McpToolInfo(
+                id = obj.str("id") ?: toolName,
+                name = toolName,
+                description = obj.str("description") ?: "",
+                parameters = parameters,
+            )
+        } ?: emptyList()
+        return McpToolsResponse(
+            name = parsed.str("name") ?: name,
+            status = parsed.obj("status")?.str("status"),
+            statusError = parsed.obj("status")?.str("error"),
+            tools = tools,
+        )
+    }
+
+    /** Upsert a global MCP entry (PUT /mcp/:name): file write + immediate runtime connect. */
+    fun putMcp(name: String, config: JsonObject, directory: String, timeoutSeconds: Long = 35): McpStatusInfo {
+        require(name.isNotBlank()) { "MCP server name is required" }
+        val body = buildJsonObject {
+            put("config", config)
+            put("scope", "global")
+        }
+        return sendMcpStatus(
+            "mcp/${encode(name)}?directory=${encQuery(directory)}",
+            "PUT",
+            body,
+            "MCP server save",
+            timeoutSeconds,
+        )
+    }
+
+    /** Enable flip (PUT /mcp/:name/enabled): the backend rewrites the boolean
+     *  and re-connects enabled entries through mcp.add, so the HTTP timeout
+     *  must follow the entry's own connect budget like putMcp/connectMcp. */
+    fun setMcpEnabled(name: String, enabled: Boolean, directory: String, timeoutSeconds: Long = 35): McpStatusInfo {
+        val body = buildJsonObject { put("enabled", enabled) }
+        return sendMcpStatus(
+            "mcp/${encode(name)}/enabled?directory=${encQuery(directory)}",
+            "PUT",
+            body,
+            "MCP server enable toggle",
+            timeoutSeconds,
+        )
+    }
+
+    /** Delete a global MCP entry (DELETE /mcp/:name); idempotent, always true on success. */
+    fun deleteMcp(name: String, directory: String): Boolean {
+        val response = delete("mcp/${encode(name)}?scope=global&directory=${encQuery(directory)}")
+        requireSuccess(response, "MCP server deletion")
+        return response.body()?.trim()?.toBooleanStrictOrNull() == true
+    }
+
+    /** Manual reconnect (POST /mcp/:name/connect): forces enabled, waits for the result. */
+    fun connectMcp(name: String, directory: String, timeoutSeconds: Long = 35) {
+        postEmpty("mcp/${encode(name)}/connect?directory=${encQuery(directory)}", "MCP server connect", timeoutSeconds)
+    }
+
+    // ---- OAuth authentication (FR-8) ----
+
+    /** Manual flow step 1 (POST /mcp/:name/auth): the authorization URL to open in the browser. */
+    fun mcpAuthStart(name: String, directory: String, timeoutSeconds: Long = 30): McpAuthStartInfo {
+        val request = newRequest(
+            "mcp/${encode(name)}/auth?directory=${encQuery(directory)}",
+            Duration.ofSeconds(timeoutSeconds),
+        )
+            .POST(HttpRequest.BodyPublishers.noBody())
+        val response = client.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+        if (response.statusCode() !in 200..299) {
+            throw IOException(
+                "DevEco Code MCP auth start returned HTTP ${response.statusCode()}: ${issuesText(response.body())}",
+            )
+        }
+        val obj = runCatching { Json.parseToJsonElement(response.body() ?: "") }.getOrNull() as? JsonObject
+        // Absent or blank = the backend's direct-connect branch (existing
+        // shared credentials): no URL to open, reported as null for the
+        // coordinator's "no new authorization needed" path — not an error.
+        return McpAuthStartInfo(authorizationUrl = obj?.str("authorizationUrl"))
+    }
+
+    /** Manual flow step 2 (POST /mcp/:name/auth/callback): completes the flow with the user-pasted code;
+     *  finishAuth also creates and stores the connection, so the caller passes the connect-class budget. */
+    fun mcpAuthCallback(name: String, code: String, directory: String, timeoutSeconds: Long = 30): McpStatusInfo =
+        sendMcpStatus(
+            "mcp/${encode(name)}/auth/callback?directory=${encQuery(directory)}",
+            "POST",
+            buildJsonObject { put("code", code) },
+            "MCP auth callback",
+            timeoutSeconds,
+        )
+
+    /** Auto flow (POST /mcp/:name/auth/authenticate): the backend opens the system
+     *  browser and the call waits for the local callback. The HTTP timeout must
+     *  cover the FULL authorization window — the 30s default would abort while
+     *  the user is still signing in (FR-8: ≥5 minutes). */
+    fun mcpAuthenticate(
+        name: String,
+        directory: String,
+        timeoutSeconds: Long = OAUTH_AUTH_TIMEOUT_SECONDS,
+    ): McpStatusInfo {
+        val request = newRequest(
+            "mcp/${encode(name)}/auth/authenticate?directory=${encQuery(directory)}",
+            Duration.ofSeconds(timeoutSeconds),
+        ).POST(HttpRequest.BodyPublishers.noBody())
+        val response = client.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+        if (response.statusCode() !in 200..299) {
+            throw IOException(
+                "DevEco Code MCP authenticate returned HTTP ${response.statusCode()}: ${issuesText(response.body())}",
+            )
+        }
+        val obj = runCatching { Json.parseToJsonElement(response.body() ?: "") }.getOrNull() as? JsonObject
+        return McpStatusInfo(status = obj?.str("status") ?: "unknown", error = obj?.str("error"))
+    }
+
+    /** Cancel the pending authorization wait and clear saved credentials
+     *  (DELETE /mcp/:name/auth); safe no-op for unknown names (v1.14). */
+    fun mcpAuthRemove(name: String, directory: String) {
+        requireSuccess(
+            delete("mcp/${encode(name)}/auth?directory=${encQuery(directory)}"),
+            "MCP auth removal",
+        )
+    }
+
+    /** Like [sendJson] but surfaces the returned MCP status and 400 issue list. */
+    private fun sendMcpStatus(
+        path: String,
+        method: String,
+        body: JsonObject,
+        operation: String,
+        timeoutSeconds: Long = 30,
+    ): McpStatusInfo {
+        val request = newRequest(path, Duration.ofSeconds(timeoutSeconds))
+            .header("Content-Type", "application/json")
+            .method(method, HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+        val response = client.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+        if (response.statusCode() !in 200..299) {
+            throw IOException(
+                "DevEco Code $operation returned HTTP ${response.statusCode()}: ${issuesText(response.body())}",
+            )
+        }
+        val parsed = runCatching { Json.parseToJsonElement(response.body() ?: "") }.getOrNull()
+        val obj = parsed as? JsonObject
+        return McpStatusInfo(
+            status = obj?.str("status") ?: "unknown",
+            error = obj?.str("error"),
+        )
+    }
+
+    /** Best-effort readable failure text: joins `issues[]` when the backend sent them. */
+    private fun issuesText(body: String?): String {
+        val text = body?.trim().orEmpty()
+        val parsed = runCatching { Json.parseToJsonElement(text) }.getOrNull() as? JsonObject ?: return text.take(500)
+        val issues = (parsed["issues"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            ?.filter { it.isNotBlank() }
+            .orEmpty()
+        if (issues.isEmpty()) return text.take(500)
+        return issues.joinToString("\n")
     }
 
     fun skills(directory: String): List<SkillEntry> {
@@ -703,6 +1325,27 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         return emptyList()
     }
 
+    fun modelContextLimit(providerId: String, modelId: String, directory: String): Long? =
+        parseModelContextLimit(providerPayload(directory), providerId, modelId)
+
+    internal fun parseModelContextLimit(response: String, providerId: String, modelId: String): Long? {
+        val parsed = Json.parseToJsonElement(response) as? JsonObject ?: return null
+        return parseModelContextLimit(parsed, providerId, modelId)
+    }
+
+    private fun parseModelContextLimit(payload: JsonObject, providerId: String, modelId: String): Long? {
+        val provider = payload.array("all").orEmpty()
+            .mapNotNull { it as? JsonObject }
+            .firstOrNull { it.str("id") == providerId }
+            ?: return null
+        val models = provider.obj("models") ?: return null
+        val model = models[modelId] as? JsonObject
+            ?: models.values.mapNotNull { it as? JsonObject }
+                .firstOrNull { it.str("id") == modelId }
+            ?: return null
+        return model.obj("limit")?.get("context")?.jsonPrimitive?.longOrNull?.takeIf { it > 0L }
+    }
+
     fun connectProvider(
         providerId: String,
         apiKey: String?,
@@ -789,20 +1432,6 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val response =
             delete("provider/${encode(providerId)}/models/${encode(modelId)}?directory=${encQuery(directory)}")
         requireSuccess(response, "model deletion")
-    }
-
-    fun setOAuthToken(providerId: String, accessToken: String, expiresAt: Long, directory: String) {
-        require(providerId.isNotBlank() && accessToken.isNotBlank()) { "Provider and access token are required" }
-        val auth = buildJsonObject {
-            put("type", "oauth")
-            // DevEco Studio owns refresh. The plugin replaces the access token
-            // after the host refreshes it, so no refresh credential crosses the boundary.
-            put("refresh", "")
-            put("access", accessToken)
-            put("expires", expiresAt)
-        }
-        sendJson("auth/${encode(providerId)}", "PUT", auth, "DevEco Studio authentication sync")
-        disposeInstance(directory)
     }
 
     fun removeAuthentication(providerId: String, directory: String) {
@@ -954,11 +1583,14 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
      * Single choke point for outgoing requests: the auth header is injected
      * here and nowhere else. The JDK HttpClient has no default-headers or
      * interceptor hook, so client-construction-time injection is not possible.
+     * The language header is read per request so an IDE locale change is picked
+     * up without restarting the backend.
      */
     private fun newRequest(path: String, timeout: Duration): HttpRequest.Builder {
         val request = HttpRequest.newBuilder(baseUri.resolve(path))
             .timeout(timeout)
             .header("Accept", "application/json")
+            .header(CLIENT_LANGUAGE_HEADER, MyMessageBundle.cloudLanguage())
         authorization?.let { request.header("Authorization", it) }
         return request
     }
@@ -999,16 +1631,27 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         return stream
     }
 
-    private fun sendJson(path: String, method: String, body: JsonObject, operation: String) {
-        val request = newRequest(path, Duration.ofSeconds(30))
+    private fun sendJson(path: String, method: String, body: JsonObject, operation: String, timeoutSeconds: Long = 30) {
+        sendJsonForResult(path, method, body, operation, timeoutSeconds)
+    }
+
+    private fun sendJsonForResult(
+        path: String,
+        method: String,
+        body: JsonObject,
+        operation: String,
+        timeoutSeconds: Long = 30,
+    ): String {
+        val request = newRequest(path, Duration.ofSeconds(timeoutSeconds))
             .header("Content-Type", "application/json")
             .method(method, HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
         val response = client.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
         requireSuccess(response, operation)
+        return response.body()
     }
 
-    private fun postEmpty(path: String, operation: String) {
-        val request = newRequest(path, Duration.ofSeconds(30))
+    private fun postEmpty(path: String, operation: String, timeoutSeconds: Long = 30) {
+        val request = newRequest(path, Duration.ofSeconds(timeoutSeconds))
             .POST(HttpRequest.BodyPublishers.noBody())
         val response = client.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
         requireSuccess(response, operation)
@@ -1028,37 +1671,6 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             "DevEco Code $operation returned HTTP ${response.statusCode()}" +
                 (if (detail.isBlank()) "" else ": $detail"),
         )
-    }
-
-    private fun encQuery(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8)
-    private fun encode(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")
-
-    private fun patchTexts(patch: String?): Pair<String?, String?> {
-        if (patch.isNullOrBlank()) return null to null
-        val before = StringBuilder()
-        val after = StringBuilder()
-        var hunk = false
-        var previous = 0.toChar()
-        for (line in patch.lines()) {
-            if (line.startsWith("@@")) {
-                hunk = true
-                previous = 0.toChar()
-                continue
-            }
-            if (!hunk) continue
-            if (line == "\\ No newline at end of file") {
-                if ((previous == ' ' || previous == '-') && before.isNotEmpty()) before.setLength(before.length - 1)
-                if ((previous == ' ' || previous == '+') && after.isNotEmpty()) after.setLength(after.length - 1)
-                continue
-            }
-            if (line.isEmpty()) continue
-            previous = line[0]
-            val text = line.substring(1)
-            if (previous == ' ' || previous == '-') before.append(text).append('\n')
-            if (previous == ' ' || previous == '+') after.append(text).append('\n')
-        }
-        if (!hunk) return null to null
-        return before.toString() to after.toString()
     }
 
     private fun skillScope(location: String, paths: CodePaths): SkillScope {
@@ -1221,13 +1833,91 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
 
     companion object {
         private val log = Logger.getInstance(DevEcoHttpApi::class.java)
+        private const val CLIENT_LANGUAGE_HEADER = "x-opencode-language"
+
+        private fun encQuery(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8)
+
+        private fun encode(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")
+
+        /**
+         * Testable core of [lastAssistantCreditError]: the newest-first message page
+         * (limit=1) holds the turn's last word; return its error message only
+         * when that newest message is an assistant message carrying an error.
+         */
+        internal fun parseLastAssistantError(body: String): ParsedAssistantError? {
+            val parsed = runCatching { Json.parseToJsonElement(body) }.getOrNull() ?: return null
+            val newest = (parsed as? JsonArray)?.firstOrNull() as? JsonObject ?: return null
+            val info = newest["info"] as? JsonObject ?: return null
+            if ((info["role"] as? JsonPrimitive)?.contentOrNull != "assistant") return null
+            val data = (info["error"] as? JsonObject)?.get("data") as? JsonObject ?: return null
+            return ParsedAssistantError(
+                (data["message"] as? JsonPrimitive)?.contentOrNull ?: return null,
+                (data["responseBody"] as? JsonPrimitive)?.contentOrNull,
+                (info["parentID"] as? JsonPrimitive)?.contentOrNull,
+            )
+        }
+
+        internal data class ParsedAssistantError(
+            val message: String,
+            val responseBody: String?,
+            val parentID: String? = null,
+        )
+
+        internal fun gatewayErrorType(responseBody: String): String? = runCatching {
+            val body = Json.parseToJsonElement(responseBody) as? JsonObject
+            ((body?.get("error") as? JsonObject)?.get("type") as? JsonPrimitive)?.contentOrNull
+        }.getOrNull()
+
+        internal fun sessionPath(sessionId: String, directory: String): String =
+            "session/${encode(sessionId)}?directory=${encQuery(directory)}"
+
+        /** Reconstructs the two sides of a unified patch for session diff and tool fallback views. */
+        internal fun patchTexts(patch: String?): Pair<String?, String?> {
+            if (patch.isNullOrBlank()) return null to null
+            val before = StringBuilder()
+            val after = StringBuilder()
+            var hunk = false
+            var previous = 0.toChar()
+            for (line in patch.lines()) {
+                if (line.startsWith("@@")) {
+                    hunk = true
+                    previous = 0.toChar()
+                    continue
+                }
+                if (!hunk) continue
+                if (line == "\\ No newline at end of file") {
+                    if ((previous == ' ' || previous == '-') && before.isNotEmpty()) before.setLength(before.length - 1)
+                    if ((previous == ' ' || previous == '+') && after.isNotEmpty()) after.setLength(after.length - 1)
+                    continue
+                }
+                if (line.isEmpty()) continue
+                previous = line[0]
+                val text = line.substring(1)
+                if (previous == ' ' || previous == '-') before.append(text).append('\n')
+                if (previous == ' ' || previous == '+') after.append(text).append('\n')
+            }
+            if (!hunk) return null to null
+            return before.toString() to after.toString()
+        }
 
         // The server heartbeats every 10s; two missed beats mean the socket lies.
         private const val HEARTBEAT_GRACE_MS = 30_000L
         private const val RECONNECT_BASE_MS = 1_000L
         private const val RECONNECT_MAX_MS = 15_000L
+
+        /** FR-8: the authenticate call waits for the user to finish the browser
+         *  authorization. The backend's own callback window is 300s and only
+         *  starts after its startAuth round trip — which itself pays the
+         *  connect-class budget, and a custom entry timeout can push that
+         *  past 30s — so the client must stay the later clock with headroom
+         *  for all of it: 360s. */
+        private const val OAUTH_AUTH_TIMEOUT_SECONDS = 360L
+
         private const val EVENT_HEADERS_TIMEOUT_MS = 30_000L
         private const val SESSION_PAGE_LIMIT = 1000
+        private const val TRANSCRIPT_MESSAGE_LIMIT = 200
+        private const val TRANSCRIPT_FIELD_LIMIT = 4000
+        private val TRANSCRIPT_JSON = Json { prettyPrint = true }
 
         private val NO_PROXY_SELECTOR = object : ProxySelector() {
             override fun select(uri: URI): List<Proxy> = listOf(Proxy.NO_PROXY)

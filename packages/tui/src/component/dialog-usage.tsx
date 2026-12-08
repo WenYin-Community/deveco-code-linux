@@ -1,7 +1,9 @@
-import { RGBA, TextAttributes } from "@opentui/core"
+import { MouseButton, RGBA, TextAttributes } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import type { StatsQuota, StatsUsage } from "@opencode-ai/sdk/v2"
+import open from "open"
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on, onMount } from "solid-js"
+import { DEVECO_CREDIT_DETAILS_URL } from "../deveco-links"
 import { useTheme } from "../context/theme"
 import { useDialog } from "../ui/dialog"
 import { useI18n } from "../i18n"
@@ -21,6 +23,8 @@ const SUB_TABS = ["overview", "models"] as const
 // its active color, the other layer's selected tab dims to #CCCCCC.
 const TOP_TAB_BG = RGBA.fromHex("#AFD7FF")
 const SUB_TAB_BG = RGBA.fromHex("#FFAF60")
+// Hyperlink blue, matching the notification dialog's link colour per mode.
+const creditDetailsBlue = { dark: RGBA.fromHex("#60a5fa"), light: RGBA.fromHex("#1d4ed8") }
 const UNFOCUSED_TAB_BG = RGBA.fromHex("#CCCCCC")
 const TAB_BLOCK_FG = RGBA.fromHex("#000000")
 const TITLE_FG = RGBA.fromHex("#AFD7FF")
@@ -63,7 +67,7 @@ function wrapNext<T>(list: readonly T[], current: T) {
  * sub-tab bar). The existing /status command keeps its own DialogStatus.
  */
 export function DialogUsage(props: DialogUsageProps) {
-  const { theme } = useTheme()
+  const { theme, mode } = useTheme()
   const dialog = useDialog()
   const { t, lng } = useI18n()
   const tuiConfig = useTuiConfig()
@@ -94,14 +98,39 @@ export function DialogUsage(props: DialogUsageProps) {
 
   const sessionID = () => (route.data.type === "session" ? route.data.sessionID : undefined)
   const rangeDays = () => (range() === "7d" ? 7 : range() === "30d" ? 30 : undefined)
-  // /stats/quota answers an empty body when no deveco token is available, so that
-  // shape is the logged-out signal. Windows the cloud reports as disabled still
-  // carry their key, so they never trigger the login prompt.
+  // CreditDisabled (409, entitlement switch off) and not_deployed (the credit
+  // route is not built / not reachable): the account has no usable credit
+  // quota, so the whole quota area reverts to the pre-credit token page —
+  // hourly/weekly/monthly rows and the original "empty body means signed out"
+  // signal — with no credit row, no "Credit usage" label and no "View details"
+  // link.
+  const legacyPage = () => {
+    const status = quota()?.credits?.status
+    return status === "disabled" || status === "not_deployed"
+  }
+  // Pre-credit signal: the token quota endpoint answered an empty body, which
+  // only happened for a signed-out account. Windows the cloud reports as
+  // disabled still carry their key, so they never trigger the login prompt.
   const quotaUnavailable = () => {
     const current = quota()
     if (current === undefined) return false
     return current.hourly === undefined && current.weekly === undefined && current.monthly === undefined
   }
+  // Only the credit endpoint knows whether an account is signed in: it resolves
+  // the login state explicitly. A transport failure or an undeployed route is
+  // not a login signal — those users must not be told to log in.
+  const loginRequired = () => quota()?.credits?.status === "unauthenticated"
+  // The credit balance row replaces the former quota bar; it renders only for
+  // a real balance.
+  const creditsVisible = () => quota()?.credits?.status === "ok"
+  const creditBalance = () => quota()?.credits?.balance
+  const creditBalanceText = () => {
+    const balance = creditBalance()
+    return balance === undefined ? "" : String(balance)
+  }
+  // The cloud spells out why a query failed (out of balance, not provisioned,
+  // service down). Show it verbatim so the user knows what to do next.
+  const creditMessage = () => quota()?.credits?.message
 
   const fetchStats = () => {
     setStatsState("loading")
@@ -115,7 +144,10 @@ export function DialogUsage(props: DialogUsageProps) {
     sdk.client.stats
       .quota({ throwOnError: true })
       .then((result) => setQuota(result.data))
-      .catch(() => setQuota(undefined))
+      // Transport failure keeps the last body: the server already degrades
+      // credit problems to a status field, so clearing here would only flash
+      // the quota bars empty on a transient network blip.
+      .catch(() => {})
   }
 
   // The dialog container starts a quarter of the way down the terminal, so the
@@ -322,17 +354,45 @@ export function DialogUsage(props: DialogUsageProps) {
               <text fg={theme.text} attributes={TextAttributes.BOLD}>
                 {t("dialog.usage_user")}
               </text>
-              <Show when={quota()?.hourly?.enabled}>
-                <QuotaRow label={t("dialog.usage_quota_hourly")} window={quota()?.hourly} />
+              {/* CreditDisabled(409) renders the pre-credit token page unchanged:
+                  hourly/weekly/monthly rows plus the original "empty body means
+                  signed out" prompt, and nothing credit-related. */}
+              <Show when={legacyPage()}>
+                <Show when={quota()?.hourly?.enabled}>
+                  <QuotaRow label={t("dialog.usage_quota_hourly")} window={quota()?.hourly} />
+                </Show>
+                <Show when={quota()?.weekly?.enabled}>
+                  <QuotaRow label={t("dialog.usage_quota_weekly")} window={quota()?.weekly} />
+                </Show>
+                <Show when={quota()?.monthly?.enabled}>
+                  <QuotaRow label={t("dialog.usage_quota_monthly")} window={quota()?.monthly} />
+                </Show>
+                <Show when={quotaUnavailable()}>
+                  <text fg={theme.textMuted}>{t("dialog.usage_login_required")}</text>
+                </Show>
               </Show>
-              <Show when={quota()?.weekly?.enabled}>
-                <QuotaRow label={t("dialog.usage_quota_weekly")} window={quota()?.weekly} />
-              </Show>
-              <Show when={quota()?.monthly?.enabled}>
-                <QuotaRow label={t("dialog.usage_quota_monthly")} window={quota()?.monthly} />
-              </Show>
-              <Show when={quotaUnavailable()}>
-                <text fg={theme.textMuted}>{t("dialog.usage_login_required")}</text>
+              <Show when={!legacyPage()}>
+                <Show when={loginRequired()}>
+                  <text fg={theme.textMuted}>{t("dialog.usage_login_required")}</text>
+                </Show>
+                <box flexDirection="row" gap={4}>
+                  <text fg={theme.text}>{t("dialog.usage_credit_usage")}</text>
+                  <text
+                    fg={creditDetailsBlue[mode()]}
+                    attributes={TextAttributes.UNDERLINE}
+                    onMouseUp={(event) => {
+                      if (event.button === MouseButton.LEFT) open(DEVECO_CREDIT_DETAILS_URL).catch(() => {})
+                    }}
+                  >
+                    {t("dialog.usage_credit_details")}
+                  </text>
+                </box>
+                <Show when={creditsVisible() && creditBalance() !== undefined}>
+                  <UsageRow label={`${t("dialog.usage_credits")}:`} value={creditBalanceText()} />
+                </Show>
+                <Show when={creditMessage()}>
+                  <text fg={theme.warning}>{creditMessage()}</text>
+                </Show>
               </Show>
 
               <text fg={theme.text} attributes={TextAttributes.BOLD}>
@@ -598,7 +658,7 @@ function localTime(utcStr: string) {
 
 function QuotaRow(props: {
   label: string
-  window: { periodHours?: number; total?: number; used?: number; remaining?: number; nextResetTime?: string } | undefined
+  window: { total?: number; used?: number; nextResetTime?: string } | undefined
 }) {
   const { theme } = useTheme()
   const { t } = useI18n()
@@ -612,8 +672,8 @@ function QuotaRow(props: {
       </Show>
     </box>
   )
-  // A missing or zero total (the quota-reset moment) leaves the ratio undefined,
-  // so the row degrades to the label instead of dividing by zero.
+  // A missing total leaves the ratio undefined, so the row degrades to the
+  // label instead of dividing by zero.
   const total = w.total
   if (!total) return <box gap={1}>{labelRow}</box>
   const used = w.used ?? 0
@@ -622,7 +682,10 @@ function QuotaRow(props: {
   // "remaining first". The cloud's own `remaining` field stays ignored — the local
   // used/total pair is the only input.
   const remainingRatio = Math.min(1, Math.max(0, 1 - used / total))
-  const remainingCells = Math.round(remainingRatio * barWidth)
+  // Any non-zero balance must still show one solid cell: rounding 1.5% of 32
+  // down to 0 would render a fully hollow bar for an account that still has
+  // credits left. used=0 stays a full bar via the ratio itself.
+  const remainingCells = remainingRatio > 0 ? Math.max(1, Math.round(remainingRatio * barWidth)) : 0
   // used=0 is a full quota, not a 99.9% one; the 99.9 cap only keeps a nearly
   // drained quota from ever printing a misleading "100.0%".
   const remainingPercent = used === 0 ? "100.0" : Math.min(99.9, remainingRatio * 100).toFixed(1)

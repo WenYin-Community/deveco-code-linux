@@ -1,6 +1,28 @@
 import { describe, expect, test } from "bun:test"
-import { isContextOverflowFailure } from "../src/provider-error"
+import { isContextOverflow, isContextOverflowFailure } from "../src/provider-error"
 import { InvalidRequestReason, LLMError, LLMEvent } from "../src/schema"
+
+describe("isContextOverflow", () => {
+  test("matches the DevEco gateway's Chinese context-capacity message", () => {
+    expect(isContextOverflow("当前对话达到上下文容量上限，请稍后重试或创建新对话。")).toBe(true)
+  })
+
+  test("matches the DevEco gateway's English context limit message", () => {
+    expect(isContextOverflow("This conversation has reached its limit. Try again later or start a new chat.")).toBe(
+      true,
+    )
+  })
+
+  test("keeps unrelated Chinese messages out", () => {
+    expect(isContextOverflow("当前对话排队中，请稍后重试")).toBe(false)
+  })
+
+  test("keeps conversation-scoped limit and rate-limit messages out", () => {
+    expect(isContextOverflow("You have reached your conversation limit. Try again later.")).toBe(false)
+    expect(isContextOverflow("Rate limit reached for gpt-5.4: 500 requests per min.")).toBe(false)
+    expect(isContextOverflow("Usage limit reached. It will reset in 15 minutes.")).toBe(false)
+  })
+})
 
 describe("isContextOverflowFailure", () => {
   test("matches LLMError with an InvalidRequest context-overflow classification", () => {

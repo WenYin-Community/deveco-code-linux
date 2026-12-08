@@ -563,4 +563,41 @@ describe("DatabaseMigration", () => {
       }),
     )
   })
+
+  test("skipped and failed migrations never claim completion", async () => {
+    const previous = process.env.DEVECO_SKIP_MIGRATIONS
+    try {
+      await run(
+        Effect.gen(function* () {
+          const db = yield* makeDb
+          const migration: DatabaseMigration.Migration = {
+            id: "risk-fixture",
+            up: (tx) => tx.run(sql`CREATE TABLE risk_fixture (id text)`).pipe(Effect.asVoid),
+          }
+          process.env.DEVECO_SKIP_MIGRATIONS = "true"
+          expect((yield* DatabaseMigration.applyOnly(db, [migration]).pipe(Effect.exit))._tag).toBe("Failure")
+          expect(yield* db.all(sql`SELECT id FROM migration WHERE id='risk-fixture'`)).toEqual([])
+          process.env.DEVECO_SKIP_MIGRATIONS = "false"
+          yield* DatabaseMigration.applyOnly(db, [migration])
+          expect(yield* db.all(sql`SELECT id FROM migration WHERE id='risk-fixture'`)).toEqual([
+            { id: "risk-fixture" },
+          ])
+          const failed: DatabaseMigration.Migration = {
+            id: "risk-failure",
+            up: (tx) =>
+              Effect.gen(function* () {
+                yield* tx.run(sql`INSERT INTO risk_fixture VALUES ('rollback')`)
+                return yield* Effect.fail(new Error("fixture migration failure"))
+              }),
+          }
+          expect((yield* DatabaseMigration.applyOnly(db, [failed]).pipe(Effect.exit))._tag).toBe("Failure")
+          expect(yield* db.all(sql`SELECT * FROM risk_fixture`)).toEqual([])
+          expect(yield* db.all(sql`SELECT id FROM migration WHERE id='risk-failure'`)).toEqual([])
+        }),
+      )
+    } finally {
+      if (previous === undefined) delete process.env.DEVECO_SKIP_MIGRATIONS
+      else process.env.DEVECO_SKIP_MIGRATIONS = previous
+    }
+  })
 })

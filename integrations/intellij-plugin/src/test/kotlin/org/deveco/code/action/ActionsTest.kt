@@ -20,7 +20,6 @@ import org.deveco.code.acp.SharedAcpBackend
 import org.deveco.code.session.SessionControllerRegistry
 import org.deveco.code.session.SessionModelStore
 import org.deveco.code.session.SessionViewStateStore
-import org.deveco.code.session.TokenUsageStore
 import org.deveco.code.session.editor.SessionEditorRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -64,17 +63,12 @@ class ActionsTest : LightPlatformTestCase() {
         )
         (project as ComponentManagerImpl).replaceServiceInstance(
             SessionViewStateStore::class.java,
-            SessionViewStateStore(),
+            SessionViewStateStore(getProject()),
             testRootDisposable,
         )
         (project as ComponentManagerImpl).replaceServiceInstance(
             SessionModelStore::class.java,
             SessionModelStore(project),
-            testRootDisposable,
-        )
-        (project as ComponentManagerImpl).replaceServiceInstance(
-            TokenUsageStore::class.java,
-            TokenUsageStore(project),
             testRootDisposable,
         )
         (project as ComponentManagerImpl).replaceServiceInstance(
@@ -198,6 +192,7 @@ class ActionsTest : LightPlatformTestCase() {
         assertEquals(virtualFile.path, reference!!.path)
         assertEquals(2, reference.startLine)
         assertEquals(2, reference.endLine)
+        assertEquals("second", reference.selectedText)
     }
 
     fun testQuickChatActionRequiresASelection() {

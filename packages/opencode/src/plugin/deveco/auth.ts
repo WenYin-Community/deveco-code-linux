@@ -238,18 +238,7 @@ export class DevEcoAuth {
     const jwtToken = await tokenStorage.loadToken()
     if (!jwtToken) return null
     try {
-      const result = await loginService.checkRealNameWithToken(jwtToken)
-      if (await tokenStorage.loadToken() !== jwtToken) return null
-      if (result.verified) {
-        await saveAuthToDisk("deveco", {
-          type: "oauth",
-          access: result.accessToken,
-          refresh: result.refreshToken,
-          expires: Date.now() + ACCESS_TOKEN_EXPIRES_MS,
-          isRealName: true,
-        }, expectedAccess)
-      }
-      return result.verified
+      return await this.checkRealNameForToken(jwtToken, expectedAccess)
     } catch (err) {
       logWarn("checkRealName failed", {
         service: "deveco",
@@ -257,6 +246,21 @@ export class DevEcoAuth {
       })
       return null
     }
+  }
+
+  private async checkRealNameForToken(jwtToken: string, expectedAccess: string): Promise<boolean | null> {
+    const result = await loginService.checkRealNameWithToken(jwtToken)
+    if (await tokenStorage.loadToken() !== jwtToken) return null
+    if (result.verified) {
+      await saveAuthToDisk("deveco", {
+        type: "oauth",
+        access: result.accessToken,
+        refresh: result.refreshToken,
+        expires: Date.now() + ACCESS_TOKEN_EXPIRES_MS,
+        isRealName: true,
+      }, expectedAccess)
+    }
+    return result.verified
   }
 
   /**

@@ -16,7 +16,8 @@
     "error_output_limit": "模型输出达到长度上限。输入“继续”可从当前进度接着完成。",
     "error_output_limit_after_recovery": "模型输出达到长度上限，自动恢复后仍未完成。输入“继续”可从当前进度接着完成。",
     "error_response_interrupted": "模型响应意外中断。输入“继续”可从当前进度重试。",
-    "error_response_interrupted_after_recovery": "模型响应意外中断，自动恢复后仍未完成。输入“继续”可从当前进度重试。"
+    "error_response_interrupted_after_recovery": "模型响应意外中断，自动恢复后仍未完成。输入“继续”可从当前进度重试。",
+    "error_credit_exhausted": "积分已耗尽，充值后可继续使用"
   },
   "btw": {
     "title": "顺带一问",
@@ -74,6 +75,7 @@
     "collect_no_files": "未找到日志文件",
     "collect_success": "日志上传成功",
     "collect_failed": "日志上传失败",
+    "collect_login_required": "上传日志需要登录华为账号",
     "memory_deleted": "记忆已删除"
   },
   "command": {
@@ -282,8 +284,7 @@
     "show_tips": "显示提示",
     "hide_tips": "隐藏提示",
     "commands": "命令",
-    "release_notes": "查看版本说明",
-    "announcements": "查看 DevEco Code 公告"
+    "release_notes": "查看版本说明"
   },
   "dialog": {
     "search": "搜索",
@@ -472,12 +473,12 @@
     "usage_in": "输入",
     "usage_out": "输出",
     "usage_cache_read": "缓存读",
+    "usage_credits": "积分余额",
+    "usage_credit_usage": "积分用量",
+    "usage_credit_details": "查看详情",
     "usage_quota_hourly": "额度重置时间",
     "usage_quota_weekly": "周额度",
     "usage_quota_monthly": "月额度",
-    "usage_quota_used": "已用",
-    "usage_quota_remaining": "剩余",
-    "usage_quota_reset": "重置于",
     "usage_quota_left": "剩余",
     "usage_quota_exceeded": "超额",
     "usage_more": "高",
@@ -702,11 +703,11 @@
     "action_back": "返回",
     "release_notes_prev": "上一个版本",
     "release_notes_next": "下一个版本",
-    "announcements_title": "公告",
-    "announcements_unread": "{{count}} 条未读",
-    "announcements_empty": "暂无公告",
-    "announcements_read_failed": "标记已读失败",
-    "announcements_link_failed": "无法在系统默认浏览器中打开链接",
+    "notifications_title": "通知",
+    "notifications_unread": "{{count}} 条未读",
+    "notifications_empty": "暂无通知",
+    "notifications_read_failed": "标记已读失败",
+    "notifications_link_failed": "无法在系统默认浏览器中打开链接",
     "dialog_title_volume": "提示音音量",
     "dialog_title_sound_settings": "通知设置",
     "dialog_title_customize_sounds": "自定义音效",
@@ -871,7 +872,7 @@
     "no_models": "运行 {highlight}/connect{/highlight} 添加 AI 提供商并开始编码",
     "0": "输入 {highlight}@{/highlight} 加文件名可模糊搜索并添加文件",
     "1": "以 {highlight}!{/highlight} 开头的消息可直接运行 shell 命令（例如 {highlight}!ls -la{/highlight}）",
-    "2": "循环切换 Build → Goal → Plan 智能体",
+    "2": "循环切换 Build → Plan 智能体",
     "3": "使用 {highlight}/undo{/highlight} 撤销上一条消息和文件变更",
     "4": "使用 {highlight}/redo{/highlight} 恢复已撤销的消息和文件变更",
     "5": "拖拽图片或 PDF 到终端作为上下文",

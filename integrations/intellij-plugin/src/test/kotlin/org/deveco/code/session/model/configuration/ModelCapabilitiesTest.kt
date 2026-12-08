@@ -26,4 +26,14 @@ internal class ModelCapabilitiesTest {
         assertTrue(ModelCapabilities.supportsImages("", ""))
         assertTrue(ModelCapabilities.supportsImages("alibaba", "glm-5.3"))
     }
+
+    @Test
+    fun `model overload shares the same image capability gate`() {
+        assertFalse(
+            ModelCapabilities.supportsImages(
+                ModelChoice(id = "text", name = "Text", providerId = "deveco", modelId = "glm-5.1"),
+            ),
+        )
+        assertTrue(ModelCapabilities.supportsImages(model = null))
+    }
 }

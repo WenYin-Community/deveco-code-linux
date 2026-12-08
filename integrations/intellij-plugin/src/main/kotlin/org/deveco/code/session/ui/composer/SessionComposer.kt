@@ -8,9 +8,19 @@ import androidx.compose.ui.text.ExperimentalTextApi
 import com.intellij.openapi.vfs.LocalFileSystem
 import org.deveco.code.action.DevEcoSessionActions
 import org.deveco.code.platform.LocalDevEcoComposeFocusLost
+import org.deveco.code.settings.ComposerSettingsStore
+import org.deveco.code.settings.RunningPromptMode
 import org.deveco.code.session.SessionController
 import com.intellij.openapi.project.Project
 import androidx.compose.ui.graphics.Color
+
+internal fun buildComposerPrompt(
+    slashCommand: ComposerSlashCommand?,
+    input: String,
+): String = listOfNotNull(
+    slashCommand?.let { "/${it.name}" },
+    input.trim().takeIf { it.isNotEmpty() },
+).joinToString(" ")
 
 @OptIn(ExperimentalTextApi::class)
 @Composable
@@ -22,6 +32,9 @@ internal fun SessionComposer(
     accent: Color,
     initialDraft: String,
     onDraftChanged: (String) -> Unit,
+    onOpenUrl: (String) -> Unit,
+    focusRequestTick: Int = 0,
+    dragOverHighlight: Boolean = false,
 ) {
     // This String state mirrors the composer field for logic and drafts; the field
     // itself is a state-based BasicTextField (see ComposerContent), whose internal
@@ -29,11 +42,14 @@ internal fun SessionComposer(
     // programmatic writes (CMP-9380 / JBR-9928 only corrupt the TextFieldValue
     // overload, not this path).
     var input by remember(controller.sessionId) { mutableStateOf(initialDraft) }
+    var slashCommand by remember(controller.sessionId) { mutableStateOf<ComposerSlashCommand?>(null) }
+    var viewerBytes by remember(controller.sessionId) { mutableStateOf<ByteArray?>(null) }
+    val draft = controller.chatSession.draft
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val composeFocusLost = LocalDevEcoComposeFocusLost.current
 
-    LaunchedEffect(focusRequester) {
+    LaunchedEffect(focusRequester, focusRequestTick) {
         focusRequester.requestFocus()
     }
 
@@ -45,56 +61,97 @@ internal fun SessionComposer(
     // back: restore its text only into an empty input, mirroring the TUI's
     // interrupt-before-output recall — never clobber content typed meanwhile.
     // Attachment/file chips reappear via controller state on their own.
-    LaunchedEffect(controller.restoreDraft) {
-        val draft = controller.restoreDraft ?: return@LaunchedEffect
-        controller.restoreDraft = null
+    LaunchedEffect(controller.chatSession.restoreDraft) {
+        val restoredText = controller.chatSession.restoreDraft ?: return@LaunchedEffect
+        controller.chatSession.restoreDraft = null
         // TUI parity (prompt/index.tsx: `if (savedPrompt && !store.prompt.input)`):
         // never clobber text typed meanwhile — the retracted prompt stays
         // recoverable from the Up/Down prompt history. Attachment/file-ref chips
         // are re-added regardless (recallDroppedPrompt): re-picking images costs
         // more than a chip mixed into a fresh draft, and history holds them too.
         if (input.isEmpty()) {
-            input = draft
-            onDraftChanged(draft)
+            input = restoredText
+            onDraftChanged(restoredText)
             focusRequester.requestFocus()
         }
     }
 
-    fun resolveMentions(text: String): String {
-        val pattern = Regex("@(\\S+)")
-        val baseDir = project.basePath ?: return text
-        return pattern.replace(text) { match ->
-            val relPath = match.groupValues[1]
-            val fullPath = if (java.io.File(relPath).isAbsolute) relPath else "$baseDir/$relPath"
-            val file = LocalFileSystem.getInstance().findFileByPath(fullPath)
-            if (file != null) {
-                "@$fullPath"
-            } else {
-                match.value
-            }
+    LaunchedEffect(controller.queuedPromptToEdit) {
+        val queued = controller.queuedPromptToEdit ?: return@LaunchedEffect
+        controller.queuedPromptToEdit = null
+        val currentPrompt = buildComposerPrompt(slashCommand, input)
+        if (currentPrompt.isNotBlank() || draft.parts.isNotEmpty()) {
+            controller.enqueuePrompt(
+                resolveMentions(project, currentPrompt),
+                draft.parts.toList(),
+            )
         }
+        draft.clear()
+        draft.text = queued.text
+        queued.parts.forEach(draft::addContextPart)
+        input = queued.text
+        slashCommand = null
+        onDraftChanged(queued.text)
+        focusRequester.requestFocus()
     }
 
-    fun send() {
-        val trimmed = input.trim()
-        if (trimmed.isEmpty() && controller.attachments.isEmpty() && controller.fileReferences.isEmpty() && controller.pendingPrompt == null) return
-        // "/new" is client-side navigation, not a prompt: the slash popup only inserts
-        // it, so creating the session here keeps selection and send consistent.
-        if (trimmed == "/new") {
-            input = ""
-            onDraftChanged("")
-            DevEcoSessionActions.forProject(project).newSession()
-            return
-        }
-        if (!controller.ready || controller.memoryLimitReached) return
-        controller.sendPrompt(resolveMentions(trimmed))
+    fun clearComposer() {
         input = ""
+        slashCommand = null
+        draft.clear()
         onDraftChanged("")
         focusRequester.requestFocus()
     }
 
+    fun send() {
+        val promptText = buildComposerPrompt(slashCommand, input)
+        if (promptText.isEmpty() && draft.parts.isEmpty() &&
+            controller.chatSession.pendingPromptDraft == null
+        ) return
+        if (isBareAgentCommand(promptText)) {
+            focusRequester.requestFocus()
+            return
+        }
+        if (promptText.startsWith("/")) recordRecentSlashCommand(project, promptText)
+        // "/new" is client-side navigation, not a prompt: the slash popup only inserts
+        // it, so creating the session here keeps selection and send consistent.
+        if (promptText == "/new") {
+            clearComposer()
+            DevEcoSessionActions.forProject(project).newSession()
+            return
+        }
+        if (controller.responding || controller.serverTurn) {
+            val pending = controller.chatSession.pendingPromptDraft
+            val queuedText = listOfNotNull(
+                pending?.text?.trim()?.takeIf { it.isNotEmpty() },
+                promptText.takeIf { it.isNotEmpty() },
+            ).joinToString("\n\n")
+            val queuedParts = buildList {
+                if (pending != null) addAll(pending.parts)
+                addAll(draft.parts)
+            }
+            val queued = controller.enqueuePrompt(
+                resolveMentions(project, queuedText),
+                queuedParts,
+            )
+            controller.chatSession.clearPendingPromptDraft()
+            clearComposer()
+            if (ComposerSettingsStore.readRunningPromptMode() == RunningPromptMode.INTERJECT) {
+                controller.sendQueuedPromptNow(queued.id)
+            }
+            return
+        }
+        if (!controller.ready || controller.memoryLimitReached) return
+        controller.sendPrompt(resolveMentions(project, promptText))
+        clearComposer()
+    }
+
     val sendEnabled = controller.ready && !controller.memoryLimitReached &&
-        (input.isNotBlank() || controller.attachments.isNotEmpty() || controller.fileReferences.isNotEmpty() || controller.pendingPrompt != null)
+        !isBareAgentCommand(buildComposerPrompt(slashCommand, input)) &&
+        (
+            input.isNotBlank() || slashCommand != null || draft.parts.isNotEmpty() ||
+                controller.chatSession.pendingPromptDraft != null
+            )
 
     ComposerContent(
         controller = controller,
@@ -110,16 +167,37 @@ internal fun SessionComposer(
         onStop = { controller.stopSession() },
         sendEnabled = sendEnabled,
         isResponding = controller.responding || controller.serverTurn,
+        onPreviewImage = { viewerBytes = it },
         onDraftChanged = onDraftChanged,
+        onOpenUrl = onOpenUrl,
+        dragOverHighlight = dragOverHighlight,
         focusRequester = focusRequester,
+        selectedSlashCommand = slashCommand,
+        onSlashCommandSelected = { slashCommand = it },
+        onClearSlashCommand = { slashCommand = null },
     )
 
     // Image viewer popup —shown when user clicks a thumbnail (in composer or chat messages).
-    val currentViewerBytes = controller.viewerBytes
+    val currentViewerBytes = viewerBytes
     if (currentViewerBytes != null) {
         ImageViewerPopup(
             imageBytes = currentViewerBytes,
-            onDismiss = { controller.dismissImageViewer() },
+            onDismiss = { viewerBytes = null },
         )
+    }
+}
+
+internal fun resolveMentions(project: Project, text: String): String {
+    val pattern = Regex("@(\\S+)")
+    val baseDir = project.basePath ?: return text
+    return pattern.replace(text) { match ->
+        val relPath = match.groupValues[1]
+        val fullPath = if (java.io.File(relPath).isAbsolute) relPath else "$baseDir/$relPath"
+        val file = LocalFileSystem.getInstance().findFileByPath(fullPath)
+        if (file != null) {
+            "@$fullPath"
+        } else {
+            match.value
+        }
     }
 }

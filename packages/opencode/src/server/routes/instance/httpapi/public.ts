@@ -143,6 +143,12 @@ function matchLegacyOpenApi(input: Record<string, unknown>) {
           if (content.schema) content.schema = stripOptionalNull(structuredClone(content.schema))
         }
       }
+      if (path === "/auth/{providerID}/host/refresh" && method === "post") {
+        const schema = operation.responses?.["200"]?.content?.["application/json"]?.schema
+        if (schema) operation.responses!["200"]!.content!["application/json"]!.schema = {
+          anyOf: [schema, { type: "null" }],
+        }
+      }
       if (!isV2Api) {
         // Auth is still runtime middleware outside the legacy public OpenAPI
         // metadata, so the legacy SDK should not expose auth schemes or
@@ -176,11 +182,11 @@ function matchLegacyOpenApi(input: Record<string, unknown>) {
   return input
 }
 
-// Goal uses explicit null for unlimited budgets, cleared state and inactive
-// timestamps. These are not the optional-field nulls removed for legacy SDKs.
+// Goal uses explicit null for cleared state and unset fields. These are not the
+// optional-field nulls removed for legacy SDKs.
 function restoreGoalNullability(spec: OpenApiSpec) {
   const properties = spec.components?.schemas?.SessionGoal?.properties
-  for (const key of ["activeSince", "sourceMessageID", "reason", "tokenBudget", "budgetExhaustedAt"]) {
+  for (const key of ["sourceMessageID", "reason"]) {
     if (properties?.[key]) properties[key] = nullable(properties[key])
   }
   const operation = spec.paths?.["/session/{sessionID}/goal"]?.post
@@ -190,7 +196,7 @@ function restoreGoalNullability(spec: OpenApiSpec) {
       restore(spec.components?.schemas?.[schema.$ref.replace("#/components/schemas/", "")])
       return
     }
-    for (const key of ["tokenBudget", "goal"]) {
+    for (const key of ["goal"]) {
       if (schema.properties?.[key]) schema.properties[key] = nullable(schema.properties[key])
     }
     for (const member of schema.anyOf ?? schema.oneOf ?? []) restore(member)

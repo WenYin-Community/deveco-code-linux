@@ -58,6 +58,7 @@ import { SessionDebugState } from "@/session/debug-state"
 import { UpdateGoalTool } from "./goal"
 import { SessionGoal } from "@/session/goal"
 import { fileWriteNotifier } from "./file-write"
+import { ListChatSessionsTool, ReadChatSessionTool } from "./chat-session"
 
 export function webSearchEnabled(providerID: ProviderV2.ID, flags = { exa: false, parallel: false }) {
   return providerID === ProviderV2.ID.opencode || flags.exa || flags.parallel
@@ -81,6 +82,7 @@ export interface Interface {
     providerID: ProviderV2.ID
     modelID: ModelV2.ID
     agent: Agent.Info
+    goal?: SessionGoal.Info | null
   }) => Effect.Effect<Tool.Def[]>
 }
 
@@ -114,6 +116,8 @@ export const layer = Layer.effect(
     const compareimages = yield* CompareImagesTool
     const recognizeuicomponents = yield* RecognizeUIComponentsTool
     const updategoal = yield* UpdateGoalTool
+    const listchatsessions = yield* ListChatSessionsTool
+    const readchatsession = yield* ReadChatSessionTool
     const agent = yield* Agent.Service
     const notifyFileChange = yield* fileWriteNotifier
 
@@ -228,6 +232,8 @@ export const layer = Layer.effect(
           recognize_ui_components: Tool.init(recognizeuicomponents),
           debugexit: Tool.init(debugexit),
           updategoal: Tool.init(updategoal),
+          list_chat_sessions: Tool.init(listchatsessions),
+          read_chat_session: Tool.init(readchatsession),
         })
 
         return {
@@ -252,6 +258,8 @@ export const layer = Layer.effect(
             tool.recognize_ui_components,
             tool.debugexit,
             tool.updategoal,
+            tool.list_chat_sessions,
+            tool.read_chat_session,
           ],
           task: tool.task,
           read: tool.read,
@@ -286,7 +294,8 @@ export const layer = Layer.effect(
     const tools: Interface["tools"] = Effect.fn("ToolRegistry.tools")(function* (input) {
       const filtered = (yield* all()).filter((tool) => {
         if (tool.id === DebugExitTool.id) return input.agent.name === "debug"
-        if (tool.id === UpdateGoalTool.id) return input.agent.name === SessionGoal.AGENT
+        // Only the agent running the session's goal loop may report its outcome.
+        if (tool.id === UpdateGoalTool.id) return input.goal?.agent === input.agent.name
 
         if (tool.id === WebSearchTool.id) {
           return webSearchEnabled(input.providerID, { exa: flags.enableExa, parallel: flags.enableParallel })

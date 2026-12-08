@@ -22,12 +22,19 @@
        Read more: https://plugins.jetbrains.com/docs/intellij/plugin-compatibility.html -->
   <depends>com.intellij.modules.platform</depends>
   <depends>com.intellij.modules.compose</depends>
+  <depends>com.intellij.modules.json</depends>
   <depends>com.intellij.mcpServer</depends>
   <!-- Hard dependency: DevEco Code is disabled together with CodeGenie. -->
   <depends>com.huawei.deveco.intelligent-assistant</depends>
+  <!-- Optional: the extension panel's terminal tab mounts this plugin's shell widget. -->
+  <depends optional="true" config-file="deveco-terminal.xml">org.jetbrains.plugins.terminal</depends>
   <dependencies>
     <module name="intellij.platform.jewel.markdown.core" />
+    <module name="intellij.platform.jewel.markdown.extensions.autolink" />
+    <module name="intellij.platform.jewel.markdown.extensions.gfmAlerts" />
+    <module name="intellij.platform.jewel.markdown.extensions.gfmStrikethrough" />
     <module name="intellij.platform.jewel.markdown.extensions.gfmTables" />
+    <module name="intellij.platform.jewel.markdown.extensions.images" />
     <module name="intellij.platform.jewel.markdown.ideLafBridgeStyling" />
   </dependencies>
 
@@ -42,23 +49,40 @@
          instances can survive and surface as ClassCastException on the next
          lookup (cross-classloader cast). -->
     <applicationService serviceImplementation="org.deveco.code.acp.SharedAcpBackend" />
-    <applicationService serviceImplementation="org.deveco.code.announcement.AnnouncementService" />
-    <postStartupActivity implementation="org.deveco.code.announcement.AnnouncementStartup" />
-    <notificationGroup id="DevEco Code Announcements" displayType="STICKY_BALLOON" />
+    <applicationService serviceImplementation="org.deveco.code.notification.NotificationService" />
+    <applicationService serviceImplementation="org.deveco.code.attention.AttentionSettings" />
+    <applicationService serviceImplementation="org.deveco.code.attention.DesktopNotifierService" />
+    <postStartupActivity implementation="org.deveco.code.notification.NotificationStartup" />
+    <postStartupActivity implementation="org.deveco.code.attention.SessionAttentionStartup" />
+    <notificationGroup id="DevEco Code Notifications" displayType="STICKY_BALLOON"
+      bundle="messages.MyMessageBundle" key="notification.group.title" />
+    <notificationGroup id="DevEco Code Sessions" displayType="BALLOON" />
+    <notificationGroup id="DevEco Code Images" displayType="BALLOON" />
     <applicationService serviceImplementation="org.deveco.code.skill.GlobalSkillStateService" />
+    <applicationService serviceImplementation="org.deveco.code.acp.ConversationExitGuard" />
     <projectService serviceImplementation="org.deveco.code.acp.AcpClientService" />
+    <projectService serviceImplementation="org.deveco.code.attention.SessionAttentionService" />
     <projectService serviceImplementation="org.deveco.code.session.SessionControllerRegistry" />
     <projectService serviceImplementation="org.deveco.code.session.editor.SessionEditorRegistry" />
     <projectService serviceImplementation="org.deveco.code.action.DevEcoSessionActions" />
     <projectService serviceImplementation="org.deveco.code.session.SessionModelStore" />
+    <projectService serviceImplementation="org.deveco.code.session.SessionCompletionNotifier" />
     <projectService serviceImplementation="org.deveco.code.session.SessionViewStateStore" />
-    <projectService serviceImplementation="org.deveco.code.session.TokenUsageStore" />
+    <applicationService serviceImplementation="org.deveco.code.session.panel.JcefBrowserService" />
     <fileEditorProvider implementation="org.deveco.code.session.editor.SessionFileEditorProvider" />
     <fileIconProvider implementation="org.deveco.code.session.editor.SessionFileIconProvider" />
+    <!-- Standalone builds do not receive the DevEco Studio product overlay, which
+         registers the other ai.coding.* settings pages. Keep the MCP page here so
+         it stays reachable when this plugin is installed on its own. -->
+    <projectConfigurable id="ai.coding.mcp" parentId="ai.coding" bundle="messages.MyMessageBundle"
+      key="settings.mcp.displayName" instance="org.deveco.code.settings.McpSettingsConfigurable" />
     <notificationGroup id="DevEco Code Migration" displayType="BALLOON" />
     <postStartupActivity implementation="org.deveco.code.action.NewSessionToolbarRegistrar" />
     <!-- Backstop only; the preload itself normally starts at app creation. -->
     <postStartupActivity implementation="org.deveco.code.toolwindow.ToolWindowPreloadRegistrar" />
+    <!-- Instantiates the exit guard and registers it for each opening project;
+         its veto listeners are joined programmatically, not via bus topics. -->
+    <postStartupActivity implementation="org.deveco.code.acp.ConversationExitGuardRegistrar" />
   </extensions>
 
   <applicationListeners>

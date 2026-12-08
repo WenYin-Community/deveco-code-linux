@@ -135,6 +135,7 @@ export type OAuth = {
   accountId?: string
   enterpriseUrl?: string
   isRealName?: boolean
+  jwt?: string
 }
 
 export type ApiAuth = {
@@ -1922,6 +1923,7 @@ export type AgentConfig = {
   steps?: number
   maxSteps?: number
   permission?: PermissionConfig
+  loop?: boolean
   [key: string]:
     | unknown
     | string
@@ -2108,6 +2110,7 @@ export type Config = {
       model?: string
       variant?: string
       subtask?: boolean
+      loop?: boolean
     }
   }
   skills?: {
@@ -2588,6 +2591,7 @@ export type Command = {
   source?: "command" | "mcp" | "skill"
   template: string
   subtask?: boolean
+  loop?: boolean
   hints: Array<string>
 }
 
@@ -2611,6 +2615,7 @@ export type Agent = {
     [key: string]: unknown
   }
   steps?: number
+  loop?: boolean
   sandbox?: ConfigV2SandboxSandboxConfig
 }
 
@@ -2670,6 +2675,54 @@ export type McpServerNotFoundError = {
   _tag: "McpServerNotFoundError"
   name: string
   message: string
+}
+
+export type McpServerDetail = {
+  name: string
+  config: {
+    [key: string]: unknown
+  }
+  scope: "global" | "project"
+  overridden: boolean
+  status?: McpStatus
+}
+
+export type McpDetailResponse = {
+  servers: {
+    [key: string]: McpServerDetail
+  }
+}
+
+export type McpConfigFileError = {
+  _tag: "McpConfigFileError"
+  message: string
+  file: string
+}
+
+export type McpValidationError = {
+  _tag: "McpValidationError"
+  message: string
+  issues: Array<string>
+}
+
+export type McpToolParameter = {
+  name: string
+  description: string
+  required: boolean
+}
+
+export type McpToolDetail = {
+  id: string
+  name: string
+  description: string
+  parameters: Array<McpToolParameter>
+}
+
+export type McpToolsResponse = {
+  name: string
+  status: McpStatus
+  tools: Array<McpToolDetail>
+  total: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
 }
 
 export type Project = {
@@ -2864,13 +2917,14 @@ export type SessionGoal = {
   status: "active" | "paused" | "complete"
   createdAt: number
   updatedAt: number
-  activeSince: number | null
-  elapsedMilliseconds: number
   sourceMessageID: string | null
   reason: string | null
-  tokenBudget: number | null
-  budgetExhaustedAt: number | null
-  usedTokens: number
+  agent: string
+  command?: string
+  owner?: {
+    sessionID: string
+    createdAt: number
+  }
 }
 
 export type SessionBusyError = {
@@ -2949,10 +3003,22 @@ export type StatsQuotaWindow = {
   remaining?: number
 }
 
+export type StatsCredits = {
+  status: "ok" | "disabled" | "unauthenticated" | "unavailable" | "not_deployed"
+  message?: string
+  balance?: number
+  used?: number
+  total?: number
+  precision?: number
+  updatedAt?: string
+  expireTime?: string
+}
+
 export type StatsQuota = {
   hourly?: StatsQuotaWindow
   weekly?: StatsQuotaWindow
   monthly?: StatsQuotaWindow
+  credits?: StatsCredits
 }
 
 export type EffectHttpApiErrorForbidden = {
@@ -5763,6 +5829,96 @@ export type AuthSetResponses = {
 
 export type AuthSetResponse = AuthSetResponses[keyof AuthSetResponses]
 
+export type AuthLoginData = {
+  body?: {
+    jwt: string
+    accessToken: string
+  }
+  path: {
+    providerID: string
+  }
+  query?: never
+  url: "/auth/{providerID}/login"
+}
+
+export type AuthLoginErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+}
+
+export type AuthLoginError = AuthLoginErrors[keyof AuthLoginErrors]
+
+export type AuthLoginResponses = {
+  /**
+   * Login status report accepted
+   */
+  200: boolean
+}
+
+export type AuthLoginResponse = AuthLoginResponses[keyof AuthLoginResponses]
+
+export type AuthHostData = {
+  body?: {
+    jwt: string
+    accessToken: string
+  }
+  path: {
+    providerID: string
+  }
+  query?: never
+  url: "/auth/{providerID}/host"
+}
+
+export type AuthHostErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+}
+
+export type AuthHostError = AuthHostErrors[keyof AuthHostErrors]
+
+export type AuthHostResponses = {
+  /**
+   * Host credentials validated and saved
+   */
+  200: boolean
+}
+
+export type AuthHostResponse = AuthHostResponses[keyof AuthHostResponses]
+
+export type AuthHostRefreshData = {
+  body?: {
+    jwt: string
+    expectedAccess: string
+  }
+  path: {
+    providerID: string
+  }
+  query?: never
+  url: "/auth/{providerID}/host/refresh"
+}
+
+export type AuthHostRefreshErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+}
+
+export type AuthHostRefreshError = AuthHostRefreshErrors[keyof AuthHostRefreshErrors]
+
+export type AuthHostRefreshResponses = {
+  /**
+   * Renewed host access token, or null when renewal fails
+   */
+  200: string | null
+}
+
+export type AuthHostRefreshResponse = AuthHostRefreshResponses[keyof AuthHostRefreshResponses]
+
 export type AppLogData = {
   body?: {
     /**
@@ -7689,10 +7845,6 @@ export type McpAuthRemoveErrors = {
    */
   400: BadRequestError
   /**
-   * McpServerNotFoundError
-   */
-  404: McpServerNotFoundError
-  /**
    * DirectoryMissingError
    */
   409: DirectoryMissingError
@@ -7929,6 +8081,209 @@ export type McpDisconnectResponses = {
 }
 
 export type McpDisconnectResponse = McpDisconnectResponses[keyof McpDisconnectResponses]
+
+export type McpDetailData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+    reveal?: "true" | "false"
+  }
+  url: "/mcp/detail"
+}
+
+export type McpDetailErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * McpConfigFileError | DirectoryMissingError
+   */
+  409: McpConfigFileError | DirectoryMissingError
+  /**
+   * DirectoryUnreadableError
+   */
+  500: DirectoryUnreadableError
+}
+
+export type McpDetailError = McpDetailErrors[keyof McpDetailErrors]
+
+export type McpDetailResponses = {
+  /**
+   * MCP server detail (config + runtime status)
+   */
+  200: McpDetailResponse
+}
+
+export type McpDetailResponse2 = McpDetailResponses[keyof McpDetailResponses]
+
+export type McpRemoveData = {
+  body?: never
+  path: {
+    name: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+    scope?: "global" | "project"
+  }
+  url: "/mcp/{name}"
+}
+
+export type McpRemoveErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * McpConfigFileError | DirectoryMissingError
+   */
+  409: McpConfigFileError | DirectoryMissingError
+  /**
+   * DirectoryUnreadableError
+   */
+  500: DirectoryUnreadableError
+}
+
+export type McpRemoveError = McpRemoveErrors[keyof McpRemoveErrors]
+
+export type McpRemoveResponses = {
+  /**
+   * MCP server removed
+   */
+  200: boolean
+}
+
+export type McpRemoveResponse = McpRemoveResponses[keyof McpRemoveResponses]
+
+export type McpPutData = {
+  body?: {
+    config: McpLocalConfig | McpRemoteConfig
+    scope?: "global" | "project"
+  }
+  path: {
+    name: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/mcp/{name}"
+}
+
+export type McpPutErrors = {
+  /**
+   * McpValidationError | InvalidRequestError
+   */
+  400: McpValidationError | InvalidRequestError
+  /**
+   * McpConfigFileError | DirectoryMissingError
+   */
+  409: McpConfigFileError | DirectoryMissingError
+  /**
+   * DirectoryUnreadableError
+   */
+  500: DirectoryUnreadableError
+}
+
+export type McpPutError = McpPutErrors[keyof McpPutErrors]
+
+export type McpPutResponses = {
+  /**
+   * Updated MCP server status
+   */
+  200: McpStatus
+}
+
+export type McpPutResponse = McpPutResponses[keyof McpPutResponses]
+
+export type McpSetEnabledData = {
+  body?: {
+    enabled: boolean
+  }
+  path: {
+    name: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/mcp/{name}/enabled"
+}
+
+export type McpSetEnabledErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * McpServerNotFoundError
+   */
+  404: McpServerNotFoundError
+  /**
+   * McpConfigFileError | DirectoryMissingError
+   */
+  409: McpConfigFileError | DirectoryMissingError
+  /**
+   * DirectoryUnreadableError
+   */
+  500: DirectoryUnreadableError
+}
+
+export type McpSetEnabledError = McpSetEnabledErrors[keyof McpSetEnabledErrors]
+
+export type McpSetEnabledResponses = {
+  /**
+   * Updated MCP server status
+   */
+  200: McpStatus
+}
+
+export type McpSetEnabledResponse = McpSetEnabledResponses[keyof McpSetEnabledResponses]
+
+export type McpToolsData = {
+  body?: never
+  path: {
+    name: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/mcp/{name}/tools"
+}
+
+export type McpToolsErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * McpServerNotFoundError
+   */
+  404: McpServerNotFoundError
+  /**
+   * DirectoryMissingError
+   */
+  409: DirectoryMissingError
+  /**
+   * DirectoryUnreadableError
+   */
+  500: DirectoryUnreadableError
+}
+
+export type McpToolsError = McpToolsErrors[keyof McpToolsErrors]
+
+export type McpToolsResponses = {
+  /**
+   * MCP server tool list
+   */
+  200: McpToolsResponse
+}
+
+export type McpToolsResponse2 = McpToolsResponses[keyof McpToolsResponses]
 
 export type ProjectListData = {
   body?: never
@@ -10026,18 +10381,6 @@ export type SessionCommandResponse = SessionCommandResponses[keyof SessionComman
 export type SessionGoalData = {
   body?:
     | {
-        action: "start"
-        objective: string
-        tokenBudget?: number | null
-        agent?: string
-        model?: {
-          providerID: string
-          modelID: string
-        }
-        variant?: string
-        parts?: Array<TextPartInput | FilePartInput | AgentPartInput | SubtaskPartInput>
-      }
-    | {
         action: "stop"
       }
     | {
@@ -10045,7 +10388,6 @@ export type SessionGoalData = {
       }
     | {
         action: "resume"
-        tokenBudget?: number | null
       }
   path: {
     sessionID: string

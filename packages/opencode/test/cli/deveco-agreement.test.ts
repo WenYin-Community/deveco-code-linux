@@ -2,23 +2,17 @@ import { describe, expect, test, beforeAll, afterAll, spyOn } from "bun:test"
 import http from "http"
 
 let refreshTokenCalls = 0
-let saveAuthCalls: Array<{ key: string; info: Record<string, unknown> }> = []
 
-const deveco = await import("@/plugin/deveco")
-const refreshTokenSpy = spyOn(deveco.devecoAuth, "refreshToken").mockImplementation(async () => {
+const tokenRefresh = await import("@/plugin/deveco/token-refresh")
+const ensureValidTokenSpy = spyOn(tokenRefresh, "ensureValidToken").mockImplementation(async () => {
   refreshTokenCalls++
-  return { accessToken: "new-refreshed-token", refreshToken: "new-refresh-token", isRealName: true }
-})
-const saveAuthToDiskSpy = spyOn(deveco, "saveAuthToDisk").mockImplementation(async (key, info) => {
-  if (info === null) throw new Error("expected refreshed auth info")
-  saveAuthCalls.push({ key, info })
+  return "new-refreshed-token"
 })
 
 const { agreementService, AgreementStatus } = await import("../../src/cli/deveco-agreement")
 
 afterAll(() => {
-  saveAuthToDiskSpy.mockRestore()
-  refreshTokenSpy.mockRestore()
+  ensureValidTokenSpy.mockRestore()
 })
 
 describe("agreement session timeout retry", () => {
@@ -29,7 +23,6 @@ describe("agreement session timeout retry", () => {
   beforeAll(async () => {
     requestLog = []
     refreshTokenCalls = 0
-    saveAuthCalls = []
 
     server = http.createServer((req, res) => {
       let data = ""
@@ -92,7 +85,7 @@ describe("agreement session timeout retry", () => {
     server.close()
   })
 
-  test("persists refreshed token to disk after session timeout", async () => {
+  test("delegates refreshed token persistence after session timeout", async () => {
     agreementService.configure({ tms_url: serverUrl })
 
     const kvStore = { get: () => false }
@@ -102,14 +95,7 @@ describe("agreement session timeout retry", () => {
 
     expect(refreshTokenCalls).toBe(1)
 
-    expect(saveAuthCalls.length).toBeGreaterThanOrEqual(1)
-    const devecoSave = saveAuthCalls.find((c) => c.key === "deveco")
-    expect(devecoSave).toBeDefined()
-    expect(devecoSave!.info.type).toBe("oauth")
-    expect(devecoSave!.info.access).toBe("new-refreshed-token")
-    expect(devecoSave!.info.refresh).toBe("new-refresh-token")
-    expect(typeof devecoSave!.info.expires).toBe("number")
-    expect(devecoSave!.info.expires as number).toBeGreaterThan(Date.now())
+    expect(ensureValidTokenSpy).toHaveBeenCalledWith({ expectedAccess: "old-expired-token" })
 
     expect(result.overallStatus).toBe(AgreementStatus.COMPLIANT)
     expect(result.canEnter).toBe(true)
@@ -118,13 +104,11 @@ describe("agreement session timeout retry", () => {
   test("returns SESSION_EXPIRED when token refresh fails", async () => {
     requestLog = []
     refreshTokenCalls = 0
-    saveAuthCalls = []
 
-    refreshTokenSpy.mockResolvedValueOnce(null)
+    ensureValidTokenSpy.mockResolvedValueOnce(null)
 
     const result = await agreementService.checkAllAgreements("expired-token", "test-user", { get: () => false })
 
-    expect(saveAuthCalls.length).toBe(0)
     expect(result.canEnter).toBe(false)
     expect(result.overallStatus).toBe(AgreementStatus.SESSION_EXPIRED)
   })

@@ -375,31 +375,49 @@ internal class AcpClientConnection(
     /**
      * Sends a prompt; returns immediately — the turn runs as a coroutine in
      * [scope] and waiting suspends, so no thread is pinned. [onDone] receives
-     * null on success, or the failure (idle-timeout IOException, backend
-     * error, CancellationException for user cancel or teardown).
+     * the terminal ACP stop reason on success, or the local failure
+     * (idle-timeout IOException, backend error, CancellationException for user
+     * cancel or teardown). [onUserId] receives the backend-acknowledged
+     * durable user message ID before [onDone] when available.
      */
-    fun prompt(sessionId: String, text: String, onDone: (Throwable?) -> Unit) {
-        startPrompt(sessionId, listOf(ContentBlock.Text(text)), onDone)
+    fun prompt(
+        sessionId: String,
+        text: String,
+        onUserId: (String?) -> Unit = {},
+        onDone: (Throwable?, StopReason?) -> Unit,
+    ) {
+        startPrompt(sessionId, listOf(ContentBlock.Text(text)), onUserId, onDone)
     }
 
     /** Overload of [prompt] for prompts with prebuilt content blocks (attachments). */
-    fun prompt(sessionId: String, blocks: List<ContentBlock>, onDone: (Throwable?) -> Unit) {
-        startPrompt(sessionId, blocks, onDone)
+    fun prompt(
+        sessionId: String,
+        blocks: List<ContentBlock>,
+        onUserId: (String?) -> Unit = {},
+        onDone: (Throwable?, StopReason?) -> Unit,
+    ) {
+        startPrompt(sessionId, blocks, onUserId, onDone)
     }
 
-    private fun startPrompt(sessionId: String, blocks: List<ContentBlock>, onDone: (Throwable?) -> Unit) {
+    private fun startPrompt(
+        sessionId: String,
+        blocks: List<ContentBlock>,
+        onUserId: (String?) -> Unit,
+        onDone: (Throwable?, StopReason?) -> Unit,
+    ) {
         val session = sessions[sessionId]
         if (session == null) {
-            onDone(IllegalStateException("ACP session is not loaded: $sessionId"))
+            onDone(IllegalStateException("ACP session is not loaded: $sessionId"), null)
             return
         }
         scope.launch {
+            var stopReason: StopReason? = null
             val error = try {
-                runPromptTurn(session, sessionId, blocks)
+                runPromptTurn(session, sessionId, blocks, onUserId) { stopReason = it }
             } catch (e: Throwable) {
                 e // includes CancellationException (user cancel, teardown)
             }
-            onDone(error)
+            onDone(error, stopReason)
         }
     }
 
@@ -411,6 +429,8 @@ internal class AcpClientConnection(
         session: ClientSession,
         sessionId: String,
         blocks: List<ContentBlock>,
+        onUserId: (String?) -> Unit,
+        onStopReason: (StopReason) -> Unit,
     ): Throwable? {
         var promptResponse: com.agentclientprotocol.model.PromptResponse? = null
         var eventCount = 0
@@ -469,6 +489,8 @@ internal class AcpClientConnection(
                             }
                             is Event.PromptResponseEvent -> {
                                 promptResponse = event.response
+                                event.response.userMessageId?.let { onUserId(it.value) }
+                                onStopReason(event.response.stopReason)
                             }
                         }
                     }
@@ -749,7 +771,9 @@ internal class AcpClientConnection(
         val key = "$sid:${update.toolCallId.value}"
         when (update.status) {
             ToolCallStatus.PENDING, ToolCallStatus.IN_PROGRESS ->
-                if (update.kind == ToolKind.THINK) pendingSubagentCalls.add(key)
+                if (AcpToolInputParser.toolNameFromMeta(update._meta).equals("task", ignoreCase = true)) {
+                    pendingSubagentCalls.add(key)
+                }
             else -> pendingSubagentCalls.remove(key)
         }
     }

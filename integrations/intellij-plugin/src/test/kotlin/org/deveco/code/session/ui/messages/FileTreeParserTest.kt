@@ -64,7 +64,11 @@ class FileTreeParserTest {
             sections.sections.map { it.path },
         )
         assertEquals(
-            listOf(SearchMatch(4, "> **index**"), SearchMatch(37, "Column() {"), SearchMatch(12, "struct XhsHomePage {")),
+            listOf(
+                SearchMatch(4, "> **index**"),
+                SearchMatch(37, "Column() {"),
+                SearchMatch(12, "struct XhsHomePage {"),
+            ),
             sections.sections.flatMap { it.matches },
         )
     }

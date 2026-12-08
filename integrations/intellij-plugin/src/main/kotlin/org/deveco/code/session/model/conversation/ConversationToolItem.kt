@@ -4,7 +4,6 @@ import com.agentclientprotocol.model.ContentBlock
 import com.agentclientprotocol.model.SessionUpdate
 import com.agentclientprotocol.model.ToolCallContent
 import com.agentclientprotocol.model.ToolCallStatus
-import com.agentclientprotocol.model.ToolKind
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -16,21 +15,12 @@ import org.deveco.code.acp.AcpToolInputParser
 
 internal typealias ToolItem = ConversationItem.Assistant.ToolItem
 
-private enum class ConversationToolItemType {
-    GENERIC,
-    READ,
-    FILE_MUTATION,
-    SUBAGENT,
-}
-
 internal val ToolItem.outputText: String
     get() = native.renderConversationToolOutput()
 
 internal fun ToolItem.callId(): String = native.toolCallId.value
 
 internal fun ToolItem.name(): String? = AcpToolInputParser.toolNameFromMeta(native._meta)
-
-internal fun ToolItem.kind(): ToolKind? = native.kind
 
 internal fun ToolItem.status(): ToolCallStatus? = native.status
 
@@ -45,23 +35,39 @@ internal fun ToolItem.locations() = native.locations
 internal fun ToolItem.isRunning(): Boolean =
     status() == ToolCallStatus.PENDING || status() == ToolCallStatus.IN_PROGRESS
 
+internal fun ToolItem.failureSummary(): String? {
+    if (status() != ToolCallStatus.FAILED) return null
+    val rawError = (rawOutput() as? JsonObject)?.get("error")?.errorText()
+    return (rawError ?: outputText)
+        .lineSequence()
+        .map { it.trim() }
+        .firstOrNull { it.isNotEmpty() }
+        ?.replace(Regex("\\s+"), " ")
+        ?.takeIf { it.isNotBlank() }
+}
+
+internal fun isTodoTool(item: ConversationItem): Boolean = item.toolCall()?.let(::isTodoTool) == true
+
+internal fun isTodoTool(tool: ToolItem): Boolean =
+    tool.name()?.equals("todowrite", ignoreCase = true)
+        ?: tool.native.title.contains("todo", ignoreCase = true)
+
+private fun JsonElement.errorText(): String? = when (this) {
+    is JsonPrimitive -> contentOrNull
+    is JsonObject -> this["message"]?.errorText() ?: this["data"]?.errorText()
+    else -> null
+}
+
 internal fun reduceConversationToolItem(current: ToolItem, update: SessionUpdate.ToolCallUpdate): ToolItem {
     val mergedNative = current.mergeConversationToolNative(update)
-    val type = conversationToolItemType(mergedNative)
-    if (conversationToolItemType(current) == type) {
-        current.updateNative(
-            if (type == ConversationToolItemType.SUBAGENT) normalizeRunningReceipt(mergedNative) else mergedNative,
-        )
-        return current
-    }
-    return toolItemFrom(
-        native = mergedNative,
-        createdAt = current.createdAt,
-        completedAt = current.completedAt,
-        backgroundMerged = current.backgroundMerged,
-    ).apply {
-        setExpanded(current.expanded)
-    }
+    current.updateNative(
+        if (current is ConversationItem.Assistant.ToolItem.Subagent) {
+            normalizeRunningReceipt(mergedNative)
+        } else {
+            mergedNative
+        },
+    )
+    return current
 }
 
 internal fun mergeConversationToolItem(
@@ -91,7 +97,6 @@ internal fun mergeConversationToolItem(
 
 internal fun ConversationItem.Assistant.ToolItem.Subagent.setBackgroundResult(status: ToolCallStatus, body: String) {
     native = native.copy(status = status).withConversationToolOutputText(body)
-    description = conversationTaskDescription(native)
 }
 
 internal fun toolItemFrom(
@@ -99,18 +104,24 @@ internal fun toolItemFrom(
     createdAt: Long = System.currentTimeMillis(),
     completedAt: Long = 0,
     backgroundMerged: Boolean = false,
-): ToolItem = when (conversationToolItemType(native)) {
-    ConversationToolItemType.SUBAGENT ->
-        newConversationSubagent(native, createdAt, completedAt, backgroundMerged)
+): ToolItem {
+    return when (AcpToolInputParser.toolNameFromMeta(native._meta)?.lowercase()) {
+        "task" ->
+            newConversationSubagent(native, createdAt, completedAt, backgroundMerged)
 
-    ConversationToolItemType.READ ->
-        ConversationItem.Assistant.ToolItem.Read(native, createdAt, completedAt, backgroundMerged)
+        "read" ->
+            ConversationItem.Assistant.ToolItem.Read(native, createdAt, completedAt, backgroundMerged)
 
-    ConversationToolItemType.FILE_MUTATION ->
-        ConversationItem.Assistant.ToolItem.FileMutation(native, createdAt, completedAt, backgroundMerged)
+        "bash", "shell", "pwsh", "powershell", "cmd" ->
+            ConversationItem.Assistant.ToolItem.Shell(native, createdAt, completedAt, backgroundMerged)
 
-    ConversationToolItemType.GENERIC ->
-        ConversationItem.Assistant.ToolItem.Generic(native, createdAt, completedAt, backgroundMerged)
+        "edit", "write", "apply_patch", "patch", "delete", "delete_file", "remove", "move", "rename",
+        ->
+            ConversationItem.Assistant.ToolItem.FileMutation(native, createdAt, completedAt, backgroundMerged)
+
+        else ->
+            ConversationItem.Assistant.ToolItem.Generic(native, createdAt, completedAt, backgroundMerged)
+    }
 }
 
 internal fun toolItemFrom(update: SessionUpdate.ToolCallUpdate): ToolItem = toolItemFrom(
@@ -127,20 +138,11 @@ internal fun toolItemFrom(update: SessionUpdate.ToolCallUpdate): ToolItem = tool
     ),
 )
 
-internal fun conversationToolDisplayTitle(native: SessionUpdate.ToolCall): String? = resolveConversationToolTitle(
-    nativeTitle = native.title,
-    toolName = AcpToolInputParser.toolNameFromMeta(native._meta),
-    kind = native.kind,
-    rawInput = native.rawInput,
-)
-
 private fun ToolItem.mergeConversationToolNative(update: SessionUpdate.ToolCallUpdate): SessionUpdate.ToolCall {
     val mergedKind = update.kind ?: native.kind
     val mergedMeta = update._meta ?: native._meta
-    val incomingTitle = update.title
-        ?.takeIf { !isSyntheticConversationToolTitle(it, AcpToolInputParser.toolNameFromMeta(mergedMeta), mergedKind) }
     return native.copy(
-        title = incomingTitle ?: native.title,
+        title = update.title ?: native.title,
         kind = mergedKind,
         status = update.status ?: native.status,
         content = update.content ?: native.content,
@@ -153,26 +155,12 @@ private fun ToolItem.mergeConversationToolNative(update: SessionUpdate.ToolCallU
 
 internal fun ToolItem.updateNative(value: SessionUpdate.ToolCall) {
     native = value
-    if (this is ConversationItem.Assistant.ToolItem.Subagent) {
-        description = conversationTaskDescription(value)
-    }
 }
 
-private fun conversationToolItemType(native: SessionUpdate.ToolCall): ConversationToolItemType {
-    val toolName = AcpToolInputParser.toolNameFromMeta(native._meta)
-    if (toolName.equals("task", ignoreCase = true)) return ConversationToolItemType.SUBAGENT
-    if (toolName.equals("read", ignoreCase = true)) return ConversationToolItemType.READ
-    if (native.kind == ToolKind.EDIT || native.kind == ToolKind.DELETE) {
-        return ConversationToolItemType.FILE_MUTATION
-    }
-    return ConversationToolItemType.GENERIC
-}
-
-private fun conversationToolItemType(item: ToolItem): ConversationToolItemType = when (item) {
-    is ConversationItem.Assistant.ToolItem.Subagent -> ConversationToolItemType.SUBAGENT
-    is ConversationItem.Assistant.ToolItem.Read -> ConversationToolItemType.READ
-    is ConversationItem.Assistant.ToolItem.FileMutation -> ConversationToolItemType.FILE_MUTATION
-    is ConversationItem.Assistant.ToolItem.Generic -> ConversationToolItemType.GENERIC
+internal fun ToolItem.isFileEdit(): Boolean = when (name()?.lowercase()) {
+    "edit", "write", "apply_patch", "patch", "delete", "delete_file", "remove", "move", "rename",
+    -> true
+    else -> false
 }
 
 private fun newConversationSubagent(
@@ -184,7 +172,6 @@ private fun newConversationSubagent(
     val normalized = normalizeRunningReceipt(native)
     return ConversationItem.Assistant.ToolItem.Subagent(
         native = normalized,
-        description = conversationTaskDescription(normalized),
         createdAt = createdAt,
         completedAt = completedAt,
         backgroundMerged = backgroundMerged,
@@ -197,54 +184,27 @@ private fun ConversationItem.Assistant.ToolItem.Subagent.normalizeConversationSu
 
 private fun normalizeRunningReceipt(native: SessionUpdate.ToolCall): SessionUpdate.ToolCall {
     val runningReceipt = native.status == ToolCallStatus.COMPLETED &&
-        native.kind == ToolKind.THINK &&
+        AcpToolInputParser.toolNameFromMeta(native._meta).equals("task", ignoreCase = true) &&
         AcpToolInputParser.backgroundJobId(native.rawOutput) != null &&
         AcpToolInputParser.parseTaskWrapper(native.renderConversationToolOutput())?.state == "running"
     return if (runningReceipt) native.copy(status = ToolCallStatus.IN_PROGRESS) else native
 }
-
-private fun conversationTaskDescription(native: SessionUpdate.ToolCall): String? = (native.rawInput as? JsonObject)
-    ?.get("description")
-    ?.jsonPrimitive
-    ?.contentOrNull
-    ?.takeIf { it.isNotBlank() }
 
 internal interface PrimaryFileLocation {
     val primaryPath: String?
     val primaryLine: Int?
 }
 
-private fun resolveConversationToolTitle(
-    nativeTitle: String?,
-    toolName: String?,
-    kind: ToolKind?,
-    rawInput: JsonElement?,
-): String? {
-    val description = (rawInput as? JsonObject)
-        ?.get("description")
-        ?.jsonPrimitive
-        ?.contentOrNull
-        ?.takeIf { it.isNotBlank() }
-
-    if (toolName.equals("task", ignoreCase = true) && description != null) return description
-    return nativeTitle
-        ?.takeIf { it.isNotBlank() }
-        ?.takeUnless { isSyntheticConversationToolTitle(it, toolName, kind) }
-        ?: description
-        ?: toolName?.takeIf { it.isNotBlank() }
-}
-
-private fun isSyntheticConversationToolTitle(title: String, toolName: String?, kind: ToolKind?): Boolean {
-    val normalized = title.lowercase()
-    return normalized == toolName?.lowercase() ||
-        normalized == kind?.name?.lowercase()?.replace('_', ' ')
-}
-
 private val PATH_LISTING_TOOL_TITLES = listOf("list_directory_tree")
 
 /** Flattens ACP tool content into the plain text consumed by generic cards. */
 private fun SessionUpdate.ToolCall.renderConversationToolOutput(): String =
-    renderConversationToolOutput(content, rawOutput, kind, title).orEmpty()
+    renderConversationToolOutput(
+        content = content,
+        rawOutput = rawOutput,
+        toolName = AcpToolInputParser.toolNameFromMeta(_meta),
+        title = title,
+    ).orEmpty()
 
 private fun SessionUpdate.ToolCall.withConversationToolOutputText(value: String): SessionUpdate.ToolCall = copy(
     content = listOf(
@@ -255,7 +215,7 @@ private fun SessionUpdate.ToolCall.withConversationToolOutputText(value: String)
 private fun renderConversationToolOutput(
     content: List<ToolCallContent>?,
     rawOutput: Any?,
-    kind: ToolKind?,
+    toolName: String?,
     title: String?,
 ): String? {
     val rendered = content.orEmpty().mapNotNull { block ->
@@ -274,7 +234,9 @@ private fun renderConversationToolOutput(
         }
     }.filter { it.isNotBlank() }.joinToString("\n\n").takeIf { it.isNotBlank() }
 
-    if (kind == ToolKind.EXECUTE || PATH_LISTING_TOOL_TITLES.none { title?.endsWith(it) == true }) {
+    if (toolName?.lowercase() in setOf("bash", "shell", "pwsh", "powershell", "cmd") ||
+        PATH_LISTING_TOOL_TITLES.none { title?.endsWith(it) == true }
+    ) {
         return rendered
     }
     if (rendered != null) {

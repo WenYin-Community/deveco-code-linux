@@ -6,6 +6,7 @@ import androidx.compose.ui.text.TextStyle
 import org.jetbrains.jewel.markdown.InlineMarkdown
 import org.jetbrains.jewel.markdown.rendering.InlinesStyling
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MarkdownChipRendererTest {
@@ -197,5 +198,52 @@ class MarkdownChipRendererTest {
         ) { }
         assertEquals("a x", rendered.text)
         assertEquals(0, rendered.getStringAnnotations(CHIP_ANNOTATION_TAG, 0, rendered.text.length).size)
+    }
+
+    @Test
+    fun `previewable file links render as file chips with only the file name`() {
+        val target = "/Users/dev/reports/dfx-report-js_crash.html"
+        val rendered = renderer.renderAsAnnotatedString(
+            listOf(InlineMarkdown.Link(target, null, listOf(InlineMarkdown.Code(target)))),
+            styling,
+            true,
+        ) { }
+
+        assertTrue(rendered.text.trim().endsWith("dfx-report-js_crash.html"))
+        assertTrue(!rendered.text.contains("/Users/dev/reports"))
+        val chip = rendered.getStringAnnotations(CHIP_ANNOTATION_TAG, 0, rendered.text.length).single()
+        assertEquals(CHIP_KIND_FILE, chip.item)
+        val resolved = rendered.getStringAnnotations(CHIP_TARGET_TAG, chip.start, chip.end).single()
+        assertEquals(target, resolved.item)
+    }
+
+    @Test
+    fun `non previewable file links still render as file chips with the file name`() {
+        val rendered = renderer.renderAsAnnotatedString(
+            listOf(InlineMarkdown.Link("src/Main.kt", null, listOf(InlineMarkdown.Code("src/Main.kt")))),
+            styling,
+            true,
+        ) { }
+
+        assertTrue(rendered.text.trim().endsWith("Main.kt"))
+        assertTrue(!rendered.text.contains("src/Main.kt"))
+        val chip = rendered.getStringAnnotations(CHIP_ANNOTATION_TAG, 0, rendered.text.length).single()
+        assertEquals(CHIP_KIND_FILE, chip.item)
+        val resolved = rendered.getStringAnnotations(CHIP_TARGET_TAG, chip.start, chip.end).single()
+        assertEquals("src/Main.kt", resolved.item)
+        assertEquals(null, previewFileTarget(resolved.item))
+    }
+
+    @Test
+    fun `web links keep the original chip and text`() {
+        val rendered = renderer.renderAsAnnotatedString(
+            listOf(InlineMarkdown.Link("https://example.com/a.html", null, listOf(InlineMarkdown.Text("docs")))),
+            styling,
+            true,
+        ) { }
+
+        assertEquals("docs", rendered.text)
+        val chip = rendered.getStringAnnotations(CHIP_ANNOTATION_TAG, 0, rendered.text.length).single()
+        assertEquals(CHIP_KIND_LINK, chip.item)
     }
 }

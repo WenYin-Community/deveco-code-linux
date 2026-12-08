@@ -15,8 +15,14 @@ import com.agentclientprotocol.model.SessionUpdate
 import com.agentclientprotocol.model.ToolCallId
 import com.agentclientprotocol.model.ToolCallStatus
 import com.agentclientprotocol.model.ToolKind
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.put
+import org.deveco.code.acp.DevEcoHttpApi
+import org.deveco.code.session.model.isCreditExhaustedItem
+import org.deveco.code.session.model.planSessionSnapshot
+import org.deveco.code.session.model.PROVISIONAL_ERROR_ID_PREFIX
 import org.deveco.code.session.model.interaction.InteractionState
 import org.deveco.code.session.model.interaction.PermissionInteraction
 import org.deveco.code.session.model.interaction.QuestionInteraction
@@ -36,6 +42,269 @@ import kotlinx.coroutines.withTimeout
 
 @OptIn(ExperimentalComposeApi::class)
 internal class ConversationThreadTest {
+    @Test
+    fun `keeps authored slash invocation when the echo carries only arguments`() {
+        val thread = ConversationThread("session-slash")
+
+        thread.upsertUser(ConversationInput.text("u1", "/explore 分析工程"), sourceMessageId = "server-u1")
+        val echoed = thread.upsertUser(
+            ConversationInput.text("u1", "分析工程"),
+            sourceMessageId = "server-u1",
+        )
+
+        assertEquals("/explore 分析工程", echoed.displayText)
+        assertEquals("分析工程", echoed.text)
+    }
+
+    @Test
+    fun `does not keep slash text when the echo differs from the arguments`() {
+        val thread = ConversationThread("session-plain")
+
+        thread.upsertUser(ConversationInput.text("u1", "/review diff"), sourceMessageId = "server-u1")
+        val echoed = thread.upsertUser(
+            ConversationInput.text("u1", "Review the changes in this workspace."),
+            sourceMessageId = "server-u1",
+        )
+
+        assertEquals("Review the changes in this workspace.", echoed.displayText)
+    }
+
+    @Test
+    fun `credit system notices carry the dedicated card flag`() {
+        val thread = ConversationThread("session-1")
+
+        val notice = thread.appendSystemMessage(
+            title = "System",
+            text = "积分不足，请领取后重试",
+            creditExhausted = true,
+        )
+
+        assertTrue(notice.creditExhausted)
+        assertTrue(isCreditExhaustedItem(notice))
+    }
+
+    @Test
+    fun `source message origins survive restore and snapshot apply`() {
+        val thread = ConversationThread("session-1")
+        val input = ConversationInput.text("u1", "hello")
+
+        thread.upsertUser(input, sourceMessageId = "server-user")
+        thread.append(agent("a1", "answer"), sourceMessageId = "server-agent")
+
+        assertEquals("server-user", thread.sourceMessageId("u1"))
+        assertEquals("server-agent", thread.sourceMessageId("a1"))
+
+        thread.restore(thread.items())
+        assertEquals("server-user", thread.sourceMessageId("u1"))
+        assertEquals("server-agent", thread.sourceMessageId("a1"))
+
+        val snapshotAgent = agent("a2", "snapshot")
+        thread.applySnapshot(
+            messages = listOf(ConversationItem.user(input), snapshotAgent),
+            origins = mapOf("u1" to "server-user-2", "a2" to "server-agent-2"),
+        )
+
+        assertEquals("server-user-2", thread.sourceMessageId("u1"))
+        assertEquals("server-agent-2", thread.sourceMessageId("a2"))
+        assertNull(thread.sourceMessageId("a1"))
+    }
+
+    @Test
+    fun `system role makes compaction divider a turn boundary`() {
+        val divider = ConversationItem.system(
+            id = "divider",
+            title = "",
+            text = "",
+            role = SystemRole.COMPACTION_DIVIDER,
+        )
+        val boundary = newTurnBoundary("turn")
+        val notice = ConversationItem.system(id = "notice", title = "System", text = "text")
+
+        assertTrue(divider.turnBoundary)
+        assertTrue(divider.compactionDivider)
+        assertTrue(boundary.turnBoundary)
+        assertFalse(boundary.compactionDivider)
+        assertFalse(notice.turnBoundary)
+        assertFalse(notice.compactionDivider)
+    }
+
+    @Test
+    fun `apply replay metadata fills missing origins without overwriting`() {
+        val thread = ConversationThread("session-1")
+        thread.upsertUser(ConversationInput.text("u1", "hello"))
+        thread.append(agent("a1", "answer"), sourceMessageId = "existing-origin")
+        thread.append(agent("a2", "second answer"))
+
+        val messages = listOf(
+            serverUser("u1", created = 10),
+            serverAssistant("a1", parent = "u1", created = 11, completed = 12),
+            serverAssistant("a2", parent = "u1", created = 13, completed = 14),
+        )
+
+        thread.applyReplayMetadata(messages)
+
+        assertEquals("u1", thread.sourceMessageId("u1"))
+        assertEquals("existing-origin", thread.sourceMessageId("a1"))
+        assertEquals("a2", thread.sourceMessageId("a2"))
+    }
+
+    @Test
+    fun `apply replay metadata rebuilds subtask boundaries`() {
+        val thread = ConversationThread("session-1")
+        thread.upsertUser(ConversationInput.text("u1", "hello"))
+        thread.append(agent("a1", "normal answer"))
+        thread.append(agent("a2", "subtask answer"), sourceMessageId = "existing-a2")
+
+        val messages = listOf(
+            serverUser("u1", created = 10),
+            serverAssistant("a1", parent = "u1", created = 11, completed = 12),
+            serverUser("u2", created = 20, subtask = true),
+            serverAssistant("a2", parent = "u2", created = 21, completed = 22),
+        )
+
+        thread.applyReplayMetadata(messages)
+
+        val items = thread.items()
+        val boundary = items.indexOfFirst { it is ConversationItem.System && it.id == "TURN-u2" }
+        val subtaskAnswer = items.indexOfFirst { it.id == "a2" }
+        assertTrue(boundary >= 0)
+        assertTrue(boundary < subtaskAnswer)
+        assertTrue((items[boundary] as ConversationItem.System).turnBoundary)
+        assertEquals("existing-a2", thread.sourceMessageId("a2"))
+    }
+
+    @Test
+    fun `subtask replay keeps live subagent bookkeeping for surviving items`() {
+        val thread = ConversationThread("session-1")
+        thread.upsertUser(ConversationInput.text("u1", "hello"))
+        thread.append(
+            ConversationItem.tool(
+                ConversationItem.Assistant.ToolItem.Subagent(
+                    native = SessionUpdate.ToolCall(
+                        toolCallId = ToolCallId("1"),
+                        title = "task",
+                        kind = ToolKind.THINK,
+                        status = ToolCallStatus.IN_PROGRESS,
+                    ),
+                ),
+            ),
+        )
+        thread.subagentChildren["tool-1"] = "ses-child"
+        thread.subagentStartedAtById["tool-1"] = 5_000
+        thread.subagentModels["tool-1"] = "provider" to "model"
+        thread.subagentChildren["tool-gone"] = "ses-gone"
+
+        thread.applyReplayMetadata(
+            listOf(
+                serverUser("u1", created = 10),
+                serverUser("u2", created = 20, subtask = true),
+            ),
+        )
+
+        assertEquals("ses-child", thread.subagentChildren["tool-1"])
+        assertEquals(5_000L, thread.subagentStartedAtById["tool-1"])
+        assertEquals("provider" to "model", thread.subagentModels["tool-1"])
+        assertNull(thread.subagentChildren["tool-gone"])
+    }
+
+    @Test
+    fun `finish replay attributes aborted and parented errors to the right activity`() {
+        val thread = ConversationThread("session-1")
+        thread.append(user("u1", "hello"))
+        val aborted = agent("a1", "partial", state = AssistantContentState.Streaming)
+        thread.append(aborted)
+        val parented = agent("a2", "", state = AssistantContentState.Streaming)
+        thread.append(parented)
+
+        val messages = listOf(
+            serverUser("u1", created = 10),
+            serverAssistant(
+                "a1",
+                parent = "u1",
+                created = 11,
+                completed = 12,
+                errorName = "MessageAbortedError",
+            ),
+            serverUser("u2", created = 20, subtask = true),
+            serverAssistant(
+                "a2",
+                parent = "u2",
+                created = 21,
+                completed = 22,
+                errorName = "APIError",
+                errorMessage = "failed",
+            ),
+        )
+
+        thread.applyReplayMetadata(messages)
+        thread.finishReplay(messages)
+
+        assertTrue(aborted.interrupted)
+        assertEquals("failed", parented.errorText)
+    }
+
+    @Test
+    fun `finish replay attributes errors after compaction divider`() {
+        val thread = ConversationThread("session-1")
+        thread.append(newTurnBoundary("TURN-u1"))
+        val aborted = agent("a1", "partial", state = AssistantContentState.Streaming)
+        thread.append(aborted)
+
+        val messages = listOf(
+            serverUser("u1", created = 10, compaction = true),
+            serverAssistant(
+                "a1",
+                parent = "u1",
+                created = 11,
+                completed = 12,
+                errorName = "MessageAbortedError",
+            ),
+        )
+
+        thread.applyReplayMetadata(messages)
+        thread.finishReplay(messages)
+
+        assertTrue(aborted.interrupted)
+    }
+
+    @Test
+    fun `snapshot apply does not finalize while prompting`() {
+        val thread = ConversationThread("session-1")
+        thread.beginTurn("turn")
+        val streaming = agent("a1", "partial", state = AssistantContentState.Streaming)
+        thread.append(streaming)
+
+        thread.applySnapshot(
+            messages = listOf(streaming),
+            replayMessages = listOf(
+                serverUser("u1", created = 10),
+                serverAssistant("a1", parent = "u1", created = 11, completed = 12),
+            ),
+        )
+
+        assertTrue(streaming.state is AssistantContentState.Streaming)
+    }
+
+    @Test
+    fun `snapshot apply finalizes replay metadata and origins in one commit`() {
+        val thread = ConversationThread("session-1")
+        val user = user("u1", "hello")
+        val streaming = agent("a1", "partial", state = AssistantContentState.Streaming)
+
+        thread.applySnapshot(
+            messages = listOf(user, streaming),
+            replayMessages = listOf(
+                serverUser("u1", created = 10),
+                serverAssistant("a1", parent = "u1", created = 11, completed = 12),
+            ),
+        )
+
+        assertTrue(streaming.isComplete)
+        assertEquals(12L, streaming.completedAt)
+        assertEquals("u1", thread.sourceMessageId("u1"))
+        assertEquals("a1", thread.sourceMessageId("a1"))
+    }
+
     @Test
     fun `visible user prompts start separate activities`() {
         val thread = ConversationThread("session-1")
@@ -141,7 +410,7 @@ internal class ConversationThreadTest {
     }
 
     @Test
-    fun `read tool conversion replaces only the target item position`() {
+    fun `tool updates keep the initial item subtype`() {
         val thread = ConversationThread("session-1")
         val generic = ConversationItem.tool(
             ToolItemTestFactory.create(
@@ -163,13 +432,13 @@ internal class ConversationThreadTest {
                 locations = listOf(
                     com.agentclientprotocol.model.ToolCallLocation(path = "/project/Main.kt"),
                 ),
-                _meta = JsonObject(mapOf("tool_name" to JsonPrimitive("read"))),
+                _meta = JsonObject(mapOf("toolName" to JsonPrimitive("read"))),
             ),
         )
 
         assertSame(activityBefore, thread.activities.single())
         assertEquals(1, activityBefore.items.size)
-        assertTrue(activityBefore.items.single() is ConversationItem.Assistant.ToolItem.Read)
+        assertTrue(activityBefore.items.single() is ConversationItem.Assistant.ToolItem.Generic)
         assertEquals(generic.id, activityBefore.items.single().id)
     }
 
@@ -281,6 +550,7 @@ internal class ConversationThreadTest {
             ConversationItem.tool(
                 ToolItemTestFactory.create(
                     id = "call-1",
+                    name = "edit",
                     title = "Edit",
                     kind = ToolKind.EDIT,
                     status = ToolCallStatus.IN_PROGRESS,
@@ -796,6 +1066,433 @@ internal class ConversationThreadTest {
         assertTrue(thread.isCurrentTurn(second.activityId))
     }
 
+    @Test
+    fun `a late canonical completion cannot revive a cancelled turn`() {
+        val thread = ConversationThread("session-1")
+        val admitted = thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "stop me", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        ) as TurnAdmissionResult.Accepted
+        thread.append(agent("AGENT-1", "partial", AssistantContentState.Interrupted()))
+        assertTrue(
+            thread.settleTurn(admitted.activityId, ActivityResult.Cancelled(), stopped = true),
+        )
+
+        val applied = thread.applyCanonicalTurnResult(
+            activityId = admitted.activityId,
+            result = ActivityResult.Completed,
+            completedAt = 9,
+        )
+
+        assertFalse("canonical must not revive a cancelled turn", applied)
+        val activity = requireNotNull(thread.activity(admitted.activityId))
+        assertEquals(ActivityState.Finished(ActivityResult.Cancelled()), activity.state)
+        val item = thread.items().single { it.id == "AGENT-1" } as ConversationItem.Assistant.Text
+        assertTrue(item.interrupted)
+    }
+
+    @Test
+    fun `a late canonical failure cannot overwrite a completed turn`() {
+        val thread = ConversationThread("session-1")
+        val admitted = thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        ) as TurnAdmissionResult.Accepted
+        thread.append(agent("AGENT-1", "answer"))
+        assertTrue(
+            thread.settleTurn(admitted.activityId, ActivityResult.Completed, stopped = false),
+        )
+
+        val applied = thread.applyCanonicalTurnResult(
+            activityId = admitted.activityId,
+            result = ActivityResult.Failed(ActivityError(name = "APIError")),
+            completedAt = 9,
+        )
+
+        assertFalse("a delivered reply must not become a late error", applied)
+        val activity = requireNotNull(thread.activity(admitted.activityId))
+        assertEquals(ActivityState.Finished(ActivityResult.Completed), activity.state)
+        val item = thread.items().single { it.id == "AGENT-1" } as ConversationItem.Assistant.Text
+        assertEquals(AssistantContentState.Completed, item.state)
+    }
+
+    @Test
+    fun `a durable rebuild may replace the terminal the transcript showed`() {
+        val thread = ConversationThread("session-1")
+        val admitted = thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        ) as TurnAdmissionResult.Accepted
+        thread.append(agent("AGENT-1", "answer"))
+        thread.settleTurn(admitted.activityId, ActivityResult.Cancelled(), stopped = true)
+
+        val applied = thread.applyCanonicalTurnResult(
+            activityId = admitted.activityId,
+            result = ActivityResult.Completed,
+            completedAt = 9,
+            allowTerminalChange = true,
+        )
+
+        assertTrue(applied)
+        val activity = requireNotNull(thread.activity(admitted.activityId))
+        assertEquals(ActivityState.Finished(ActivityResult.Completed), activity.state)
+    }
+
+    @Test
+    fun `a snapshot fetched before a prompt cannot replace the live turn`() {
+        val thread = ConversationThread("session-1")
+        val previous = listOf<ConversationItem>()
+        val plan = planSessionSnapshot(
+            snapshot = listOf(serverUser("server-old", created = 1)),
+            previousItems = previous,
+        )
+        val admitted = thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        ) as TurnAdmissionResult.Accepted
+        thread.append(agent("AGENT-1", "partial", AssistantContentState.Streaming))
+
+        // The load snapshot lands after the prompt started; it predates the turn.
+        val applied = thread.applySnapshot(
+            messages = plan.merged,
+            origins = plan.origins,
+            finalize = false,
+        )
+
+        assertFalse("a pre-prompt snapshot must not replace the live turn", applied)
+        assertTrue("a snapshot must not orphan the active turn", thread.isCurrentTurn(admitted.activityId))
+        assertEquals(admitted.activityId, thread.activeActivityId)
+        val streaming = thread.items().single { it.id == "AGENT-1" } as ConversationItem.Assistant.Text
+        assertTrue(streaming.state is AssistantContentState.Streaming)
+        assertTrue(
+            thread.settleTurn(admitted.activityId, ActivityResult.Completed, stopped = false),
+        )
+        assertFalse(thread.isPrompting)
+
+        // Once the turn settles the same reconciliation is allowed through.
+        assertTrue(thread.applySnapshot(messages = plan.merged, origins = plan.origins, finalize = false))
+    }
+
+    @Test
+    fun `a direct restore keeps the active turn when its activity survives`() {
+        val thread = ConversationThread("session-1")
+        val admitted = thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        ) as TurnAdmissionResult.Accepted
+        thread.append(agent("AGENT-1", "partial", AssistantContentState.Streaming))
+
+        thread.restore(thread.items())
+
+        assertTrue(thread.isCurrentTurn(admitted.activityId))
+        assertEquals(admitted.activityId, thread.activeActivityId)
+        assertTrue(thread.settleTurn(admitted.activityId, ActivityResult.Completed, stopped = false))
+    }
+
+    @Test
+    fun `a direct restore clears a turn the rebuild dropped`() {
+        val thread = ConversationThread("session-1")
+        thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        )
+
+        thread.restore(emptyList())
+
+        assertFalse(thread.isPrompting)
+    }
+
+    @Test
+    fun `complete last agent appends a completed placeholder after thought-only turn`() {
+        val thread = ConversationThread("session-1")
+        thread.append(ConversationItem.thought("t1", "thinking", AssistantContentState.Streaming))
+
+        assertTrue(thread.completeLastAgentMessage(durationMs = 50))
+
+        val agent = thread.items().last() as ConversationItem.Assistant.Text
+        assertTrue(agent.state is AssistantContentState.Completed)
+    }
+
+    @Test
+    fun `mark last agent interrupted appends placeholder when no agent exists`() {
+        val thread = ConversationThread("session-1")
+
+        val item = thread.markLastAgentInterrupted() ?: error("expected interrupted placeholder")
+
+        assertTrue(item.state is AssistantContentState.Interrupted)
+    }
+
+    @Test
+    fun `mark last agent with error appends failed placeholder when requested`() {
+        val thread = ConversationThread("session-1")
+
+        val item = thread.markLastAgentWithError("boom", appendPlaceholder = true)
+            ?: error("expected failed placeholder")
+
+        assertTrue(item.state is AssistantContentState.Failed)
+        assertTrue(item.text.isEmpty())
+    }
+
+    @Test
+    fun `credit exhaustion without output appends only the card and reports its type`() {
+        val thread = ConversationThread("session-1")
+        val admitted = thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        ) as TurnAdmissionResult.Accepted
+
+        thread.showCreditExhaustedForTurn(
+            null,
+            errorText = "积分已耗尽，充值后可继续使用",
+            cloudMessage = "您的AI积分不足，请领取权益后重试",
+        )
+
+        val card = thread.items().single(::isCreditExhaustedItem)
+        assertTrue(card is ConversationItem.System)
+        assertTrue(card.id.startsWith(PROVISIONAL_ERROR_ID_PREFIX))
+        assertEquals("您的AI积分不足，请领取权益后重试", card.text)
+        assertTrue(thread.items().none { it is ConversationItem.Assistant.Text })
+        assertEquals(
+            ActivityState.Finished(
+                ActivityResult.Failed(
+                    ActivityError(
+                        message = "您的AI积分不足，请领取权益后重试",
+                        type = CREDIT_INSUFFICIENT_ERROR_TYPE,
+                    ),
+                ),
+            ),
+            thread.activity(admitted.activityId)?.state,
+        )
+    }
+
+    @Test
+    fun `credit exhaustion with generated text uses the assistant footer only`() {
+        val thread = ConversationThread("session-1")
+        val admitted = thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        ) as TurnAdmissionResult.Accepted
+        thread.append(agent("AGENT-1", "partial answer", AssistantContentState.Streaming))
+
+        thread.showCreditExhaustedForTurn(null, "积分已耗尽，充值后可继续使用")
+
+        val assistant = thread.items().filterIsInstance<ConversationItem.Assistant.Text>().single()
+        assertEquals("partial answer", assistant.text)
+        assertTrue(assistant.state is AssistantContentState.Failed)
+        assertTrue(assistant.creditExhausted)
+        assertTrue(thread.items().none(::isCreditExhaustedItem))
+        assertEquals(
+            ActivityState.Finished(
+                ActivityResult.Failed(
+                    ActivityError(
+                        message = "积分已耗尽，充值后可继续使用",
+                        type = CREDIT_INSUFFICIENT_ERROR_TYPE,
+                    ),
+                ),
+            ),
+            thread.activity(admitted.activityId)?.state,
+        )
+    }
+
+    @Test
+    fun `credit exhaustion reuses a completed answer footer instead of adding a card`() {
+        val thread = ConversationThread("session-1")
+        thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        )
+        thread.append(agent("AGENT-1", "finished answer"))
+
+        thread.showCreditExhaustedForTurn(null, "积分已耗尽，充值后可继续使用")
+
+        val assistant = thread.items().filterIsInstance<ConversationItem.Assistant.Text>().single()
+        assertTrue(assistant.state is AssistantContentState.Failed)
+        assertTrue(assistant.creditExhausted)
+        assertTrue(thread.items().none(::isCreditExhaustedItem))
+    }
+
+    @Test
+    fun `credit exhaustion removes an empty generic failure placeholder`() {
+        val thread = ConversationThread("session-1")
+        thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        )
+        thread.append(
+            agent(
+                "AGENT-1",
+                "",
+                AssistantContentState.Failed("generation failed"),
+            ),
+        )
+
+        thread.showCreditExhaustedForTurn(null, "积分已耗尽，充值后可继续使用")
+
+        assertTrue(thread.items().none { it is ConversationItem.Assistant.Text })
+        assertEquals(1, thread.items().count(::isCreditExhaustedItem))
+    }
+
+    @Test
+    fun `credit exhaustion replaces an empty credit failure placeholder with the card`() {
+        val thread = ConversationThread("session-1")
+        thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        )
+        thread.markLastAgentWithError(
+            errorText = "积分不足，请领取后重试",
+            appendPlaceholder = true,
+            errorType = CREDIT_INSUFFICIENT_ERROR_TYPE,
+        )
+
+        thread.showCreditExhaustedForTurn(null, "积分不足，请领取后重试")
+
+        assertTrue(thread.items().none { it is ConversationItem.Assistant.Text })
+        assertEquals(1, thread.items().count(::isCreditExhaustedItem))
+    }
+
+    @Test
+    fun `credit exhaustion with a prior system card and empty placeholder keeps only the card`() {
+        val thread = ConversationThread("session-1")
+        thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        )
+        thread.append(
+            ConversationItem.system(
+                id = "${PROVISIONAL_ERROR_ID_PREFIX}card",
+                title = "System",
+                text = "您的AI积分不足，请领取权益后重试",
+                creditExhausted = true,
+            ),
+        )
+        thread.markLastAgentWithError(
+            errorText = "积分不足，请领取后重试",
+            appendPlaceholder = true,
+            errorType = CREDIT_INSUFFICIENT_ERROR_TYPE,
+        )
+
+        thread.showCreditExhaustedForTurn(null, "积分不足，请领取后重试")
+
+        assertTrue(thread.items().none { it is ConversationItem.Assistant.Text })
+        assertEquals(1, thread.items().count(::isCreditExhaustedItem))
+    }
+
+    @Test
+    fun `credit exhaustion with output removes a card rendered before the footer`() {
+        val thread = ConversationThread("session-1")
+        thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        )
+        thread.append(agent("AGENT-1", "partial answer", AssistantContentState.Streaming))
+        thread.append(
+            ConversationItem.system(
+                id = "${PROVISIONAL_ERROR_ID_PREFIX}card",
+                title = "System",
+                text = "您的AI积分不足，请领取权益后重试",
+                creditExhausted = true,
+            ),
+        )
+
+        thread.showCreditExhaustedForTurn(null, "积分不足，请领取后重试")
+
+        val assistant = thread.items().filterIsInstance<ConversationItem.Assistant.Text>().single()
+        assertTrue(assistant.creditExhausted)
+        assertTrue(thread.items().none(::isCreditExhaustedItem))
+    }
+
+    @Test
+    fun `credit exhaustion removes a generic no-response row from the same turn`() {
+        val thread = ConversationThread("session-1")
+        thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        )
+        thread.append(
+            ConversationItem.system(
+                id = "${PROVISIONAL_ERROR_ID_PREFIX}no-response",
+                title = "System",
+                text = "No response received",
+            ),
+        )
+
+        thread.showCreditExhaustedForTurn(null, "积分不足，请领取后重试")
+
+        val card = thread.items().single(::isCreditExhaustedItem)
+        assertEquals("积分不足，请领取后重试", card.text)
+    }
+
+    @Test
+    fun `credit exhaustion keeps a card from an earlier turn`() {
+        val thread = ConversationThread("session-1")
+        val first = thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "first", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        ) as TurnAdmissionResult.Accepted
+        thread.showCreditExhaustedForTurn(null, "first credit error")
+        thread.settleTurn(first.activityId, ActivityResult.Failed(ActivityError(message = "first credit error")), false)
+
+        thread.admitTurn(
+            ConversationInput.text(id = "USER-2", text = "second", createdAt = 2),
+            ready = true,
+            memoryLimitReached = false,
+        )
+        thread.showCreditExhaustedForTurn(null, "second credit error")
+
+        val cards = thread.items().filter(::isCreditExhaustedItem)
+        assertEquals(2, cards.size)
+        assertEquals(listOf("first credit error", "second credit error"), cards.map { it.text })
+    }
+
+    @Test
+    fun `late credit read-back does not leak into the next turn`() {
+        val thread = ConversationThread("session-1")
+        val first = thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "first", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        ) as TurnAdmissionResult.Accepted
+        thread.settleTurn(first.activityId, ActivityResult.Completed, false)
+        thread.admitTurn(
+            ConversationInput.text(id = "USER-2", text = "second", createdAt = 2),
+            ready = true,
+            memoryLimitReached = false,
+        )
+
+        assertNull(thread.showCreditExhaustedForTurn(first.activityId, "late credit error"))
+        assertTrue(thread.items().none(::isCreditExhaustedItem))
+    }
+
+    @Test
+    fun `failed thought-only turn appends failed placeholder instead of completed`() {
+        val thread = ConversationThread("session-1")
+        thread.append(ConversationItem.thought("t1", "thinking", AssistantContentState.Streaming))
+
+        assertFalse(thread.completeLastAgentMessage(durationMs = 50, appendPlaceholder = false))
+        val item = thread.markLastAgentWithError("boom", appendPlaceholder = true)
+            ?: error("expected failed placeholder")
+
+        val agent = thread.items().last() as ConversationItem.Assistant.Text
+        assertTrue(agent.state is AssistantContentState.Failed)
+        assertSame(item, agent)
+    }
+
     private fun user(id: String, text: String, internalOnly: Boolean = false) = ConversationItem.user(
         id = id,
         text = text,
@@ -813,6 +1510,48 @@ internal class ConversationThreadTest {
 
     private fun agent(id: String, text: String, state: AssistantContentState = AssistantContentState.Completed) =
         ConversationItem.agent(id = id, text = text, state = state)
+
+    private fun serverUser(
+        id: String,
+        created: Long,
+        subtask: Boolean = false,
+        compaction: Boolean = false,
+    ) = DevEcoHttpApi.SessionMessageTime(
+        id = id,
+        role = "user",
+        createdAt = created,
+        completedAt = created,
+        hasSubtaskPart = subtask,
+        hasCompactionPart = compaction,
+        parts = if (subtask || compaction) emptyList() else listOf(serverTextPart(id)),
+    )
+
+    private fun serverAssistant(
+        id: String,
+        parent: String?,
+        created: Long,
+        completed: Long,
+        errorName: String? = null,
+        errorMessage: String? = null,
+    ) = DevEcoHttpApi.SessionMessageTime(
+        id = id,
+        role = "assistant",
+        createdAt = created,
+        completedAt = completed,
+        errorName = errorName,
+        errorMessage = errorMessage,
+        parentID = parent,
+    )
+
+    private fun serverTextPart(messageId: String) = DevEcoHttpApi.SessionPart(
+        id = "$messageId-text",
+        messageID = messageId,
+        type = "text",
+        data = buildJsonObject {
+            put("type", "text")
+            put("text", "hello")
+        },
+    )
 }
 
 private class RecompositionCounts {

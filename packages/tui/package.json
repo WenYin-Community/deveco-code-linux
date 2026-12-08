@@ -7,14 +7,14 @@
   "license": "Apache-2.0",
   "scripts": {
     "test": "bun test --timeout 30000 --only-failures",
-    "typecheck": "tsgo --noEmit"
+    "typecheck": "tsgo --noEmit --incremental --tsBuildInfoFile node_modules/.cache/typecheck.tsbuildinfo"
   },
   "exports": {
     ".": "./src/index.tsx",
     "./builtins": "./src/feature-plugins/builtins.ts",
     "./config": "./src/config/index.tsx",
     "./context/args": "./src/context/args.tsx",
-    "./context/announcements": "./src/context/announcements.tsx",
+    "./context/notifications": "./src/context/notifications.tsx",
     "./context/epilogue": "./src/context/epilogue.tsx",
     "./context/event": "./src/context/event.ts",
     "./context/exit": "./src/context/exit.tsx",

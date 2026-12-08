@@ -1,0 +1,10 @@
+<svg viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="16.000000" height="16.000000" fill="none">
+	<rect id="general/copy" width="16.000000" height="16.000000" x="0.000000" y="0.000000" fill="rgb(255,255,255)" fill-opacity="0" />
+	<g id="general/copy_dark">
+		<rect id="Rectangle 1445" width="9.000000" height="10.000000" x="2.500000" y="3.500000" rx="1.500000" stroke="rgb(206,208,214)" stroke-width="1.000000" />
+		<rect id="Rectangle 1448" width="4.000000" height="1.000000" x="5.000000" y="6.000000" rx="0.500000" fill="rgb(206,208,214)" />
+		<rect id="Rectangle 1449" width="4.000000" height="1.000000" x="5.000000" y="8.000000" rx="0.500000" fill="rgb(206,208,214)" />
+		<rect id="Rectangle 1450" width="4.000000" height="1.000000" x="5.000000" y="10.000000" rx="0.500000" fill="rgb(206,208,214)" />
+		<path id="Union" d="M6.39929 1L11.5993 1C12.9248 1 13.9993 2.07452 13.9993 3.4L13.9993 9.6C13.9993 10.4021 13.6058 11.1124 13.0012 11.5482L13.0012 4C13.0012 3.97011 13.0006 3.94036 12.9993 3.4C12.9993 2.6268 12.3725 2 11.5993 2L4.44971 2C4.88538 1.39437 5.59628 1 6.39929 1Z" fill="rgb(206,208,214)" fill-rule="evenodd" />
+	</g>
+</svg>

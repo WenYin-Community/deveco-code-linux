@@ -1,20 +1,34 @@
 package org.deveco.code.session
 
+import com.intellij.openapi.project.Project
 import org.deveco.code.session.model.SessionViewState
+import org.deveco.code.session.model.prompt.PromptPart
+import org.deveco.code.session.model.prompt.pathToPromptUri
+import org.deveco.code.util.PluginStateFiles
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.lang.reflect.Proxy
+import java.nio.file.Files
 
-/**
- * Unit tests for [SessionViewStateStore]: per-session view-state storage with
- * atomic read-modify-write updates and independent prompt-history storage.
- */
 class SessionViewStateStoreTest {
+    private var projectSequence = 0
 
-    private fun state(draft: String = ""): SessionViewState = SessionViewState(
-        anchorMessageId = null,
+    private fun project(locationHash: String = "view-state-test-${projectSequence++}"): Project =
+        Proxy.newProxyInstance(
+            Project::class.java.classLoader,
+            arrayOf(Project::class.java),
+        ) { _, method, _ ->
+            if (method.name == "locationHash" || method.name == "getLocationHash") locationHash else null
+        } as Project
+
+    private fun store(locationHash: String = "view-state-test-${projectSequence++}") =
+        SessionViewStateStore(project(locationHash))
+
+    private fun state(anchor: String? = null): SessionViewState = SessionViewState(
+        anchorMessageId = anchor,
         firstVisibleItemIndex = 0,
         firstVisibleItemOffset = 0,
         followTail = true,
@@ -25,21 +39,18 @@ class SessionViewStateStoreTest {
         previewOffset = null,
         previewLimit = null,
         previewProportion = 0f,
-        draft = draft,
     )
-
-    private fun history(text: String): PromptHistoryEntry = PromptHistoryEntry(text, emptyList(), emptyList())
 
     @Test
     fun getReturnsNullForUnknownSession() {
-        assertNull(SessionViewStateStore().get("missing"))
+        assertNull(store().get("missing"))
     }
 
     @Test
     fun saveStoresStatePerSession() {
-        val store = SessionViewStateStore()
-        val a = state("draft a")
-        val b = state("draft b")
+        val store = store()
+        val a = state("a")
+        val b = state("b")
         store.save("s1", a)
         store.save("s2", b)
         assertSame(a, store.get("s1"))
@@ -48,58 +59,110 @@ class SessionViewStateStoreTest {
 
     @Test
     fun updateTransformsExistingStateAtomically() {
-        val store = SessionViewStateStore()
+        val store = store()
         store.save("s1", state("old"))
-        store.update("s1") { existing -> existing!!.copy(draft = "new") }
-        assertEquals("new", store.get("s1")?.draft)
+        store.update("s1") { existing -> existing!!.copy(anchorMessageId = "new") }
+        assertEquals("new", store.get("s1")?.anchorMessageId)
     }
 
     @Test
     fun updateCreatesStateWhenAbsent() {
-        val store = SessionViewStateStore()
+        val store = store()
         store.update("s1") { existing ->
             assertNull(existing)
             state("from null")
         }
-        assertEquals("from null", store.get("s1")?.draft)
+        assertEquals("from null", store.get("s1")?.anchorMessageId)
     }
 
     @Test
     fun updateReturningNullRemovesEntry() {
-        val store = SessionViewStateStore()
+        val store = store()
         store.save("s1", state("doomed"))
         store.update("s1") { null }
         assertNull(store.get("s1"))
     }
 
     @Test
-    fun removeClearsStateAndPromptHistory() {
-        val store = SessionViewStateStore()
-        store.save("s1", state("draft"))
-        store.savePromptHistory("s1", listOf(history("hi")))
+    fun removeClearsState() {
+        val store = store()
+        store.save("s1", state("anchor"))
         store.remove("s1")
         assertNull(store.get("s1"))
-        assertNull(store.getPromptHistory("s1"))
     }
 
     @Test
-    fun promptHistoryRoundTripsPerSession() {
-        val store = SessionViewStateStore()
-        val s1History = listOf(history("first"), history("second"))
-        val s2History = listOf(history("other"))
-        store.savePromptHistory("s1", s1History)
-        store.savePromptHistory("s2", s2History)
-        assertEquals(s1History, store.getPromptHistory("s1"))
-        assertEquals(s2History, store.getPromptHistory("s2"))
-        assertNull(store.getPromptHistory("s3"))
-        assertTrue(store.getPromptHistory("s3") == null)
+    fun persistedViewStateRestoresAcrossStoreInstances() {
+        val locationHash = "view-state-persist-${projectSequence++}"
+        val reference = PromptPart.ResourceLink(
+            uri = pathToPromptUri("src/Main.ets", 10..20),
+            name = "Main.ets",
+        )
+        val image = PromptPart.Image(
+            path = "C:\\tmp\\shot.png",
+            name = "shot.png",
+            mimeType = "image/png",
+        )
+        val saved = state("draft").copy(
+            anchorMessageId = "m42",
+            firstVisibleItemIndex = 3,
+            firstVisibleItemOffset = 17,
+            followTail = false,
+            expandedThoughts = mapOf("thought-1" to true),
+            expandedTools = mapOf("tool-1" to true),
+            previewFilePath = "src/Preview.ets",
+            previewLine = 7,
+            previewOffset = 2,
+            previewLimit = 120,
+            previewProportion = 0.45f,
+            draft = "draft",
+            promptParts = listOf(reference, image),
+            textFollowsContext = true,
+            promptBookmarks = setOf("prompt-1"),
+            viewedTurnIds = setOf("prompt-2"),
+            findQuery = "needle",
+        )
+        val first = store(locationHash)
+        first.save("s1", saved)
+        first.dispose()
+
+        val restored = store(locationHash).get("s1")!!
+        assertEquals("draft", restored.draft)
+        assertEquals("m42", restored.anchorMessageId)
+        assertEquals(3, restored.firstVisibleItemIndex)
+        assertEquals(17, restored.firstVisibleItemOffset)
+        assertEquals(false, restored.followTail)
+        assertEquals(mapOf("thought-1" to true), restored.expandedThoughts)
+        assertEquals(mapOf("tool-1" to true), restored.expandedTools)
+        assertEquals("src/Preview.ets", restored.previewFilePath)
+        assertEquals(7, restored.previewLine)
+        assertEquals(2, restored.previewOffset)
+        assertEquals(120, restored.previewLimit)
+        assertEquals(0.45f, restored.previewProportion)
+        assertEquals(listOf(reference, image), restored.promptParts)
+        assertTrue(restored.textFollowsContext)
+        assertEquals(setOf("prompt-1"), restored.promptBookmarks)
+        assertEquals(setOf("prompt-2"), restored.viewedTurnIds)
+        assertEquals("needle", restored.findQuery)
     }
 
     @Test
-    fun savePromptHistoryOverwritesPreviousEntries() {
-        val store = SessionViewStateStore()
-        store.savePromptHistory("s1", listOf(history("old")))
-        store.savePromptHistory("s1", listOf(history("new")))
-        assertEquals(listOf(history("new")), store.getPromptHistory("s1"))
+    fun legacyFileWithoutNewFieldsLoadsAsInitialState() {
+        val project = project("view-state-legacy-${projectSequence++}")
+        val file = PluginStateFiles.path(project, "session-view-state.json")
+        Files.createDirectories(file.parent)
+        Files.writeString(
+            file,
+            """{"sessions":{"old":{"promptBookmarks":["bookmark"],"viewedTurnIds":[],"findQuery":""}}}""",
+        )
+
+        val restored = SessionViewStateStore(project).get("old")!!
+        assertEquals("", restored.draft)
+        assertNull(restored.anchorMessageId)
+        assertEquals(0, restored.firstVisibleItemIndex)
+        assertEquals(true, restored.followTail)
+        assertTrue(restored.expandedThoughts.isEmpty())
+        assertTrue(restored.promptParts.isEmpty())
+        assertEquals(setOf("bookmark"), restored.promptBookmarks)
     }
 }

@@ -14,6 +14,7 @@ internal class ModelTypesTest {
     fun `file reference keeps the last path segment as its name`() {
         assertEquals("Index.ets", FileReference("entry/src/main/ets/pages/Index.ets", 1, 2).fileName)
         assertEquals("notes.txt", FileReference("notes.txt", 1, 2).fileName)
+        assertEquals("讲.txt", FileReference("""C:\Users\zhouhuan\AppData\讲.txt""", 0, 0).fileName)
     }
 
     @Test
@@ -46,10 +47,6 @@ internal class ModelTypesTest {
         assertNull(state.previewOffset)
         assertNull(state.previewLimit)
         assertEquals(0f, state.previewProportion, 0f)
-        assertEquals("", state.draft)
-        assertTrue(state.fileReferences.isEmpty())
-        assertTrue(state.attachments.isEmpty())
-        assertNull(state.selectedModelId)
     }
 
     @Test

@@ -1,0 +1,157 @@
+package org.deveco.code.session.ui.messages.tool
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import org.deveco.code.util.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import org.deveco.code.DevEcoTheme
+import org.deveco.code.MyMessageBundle
+import org.deveco.code.session.model.ToolFileLocation
+import org.deveco.code.session.ui.messages.FileTreeParser
+import org.deveco.code.util.hoverable
+import org.jetbrains.jewel.ui.component.Text
+import org.jetbrains.jewel.ui.component.Tooltip
+
+@Composable
+internal fun SingleFileMutationCard(
+    model: EditToolModel,
+    onOpenFile: (ToolFileLocation) -> Unit,
+) {
+    val (runningKey, ranKey) = model.verbKeys
+    SingleFileToolCard(
+        callId = model.callId,
+        state = model.state,
+        runningLabel = { MyMessageBundle.message(runningKey, it) },
+        completedLabel = MyMessageBundle.message(ranKey),
+        failedLabel = MyMessageBundle.message(if (model.write) "write.failed" else "edit.failed"),
+        failureSummary = model.failureSummary,
+        location = model.location,
+        onOpenFile = onOpenFile,
+    )
+}
+
+@Composable
+internal fun SingleFileToolCard(
+    callId: String,
+    state: ToolCallState,
+    runningLabel: (String) -> String,
+    completedLabel: String,
+    failedLabel: String,
+    failureSummary: String?,
+    location: ToolFileLocation?,
+    onOpenFile: (ToolFileLocation) -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ToolCallStatusText(
+            itemId = callId,
+            state = state,
+            runningLabel = runningLabel,
+            completedLabel = completedLabel,
+            failedLabel = failedLabel,
+        )
+        if (location != null) {
+            Spacer(Modifier.width(4.dp))
+            ClickableFileName(
+                fileName = FileTreeParser.getFileName(location.path),
+                filePath = location.path,
+                onClick = { onOpenFile(location) },
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+        if (failureSummary != null) {
+            FailureSummary(
+                summary = failureSummary,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalFoundationApi::class)
+private fun FailureSummary(
+    summary: String,
+    modifier: Modifier = Modifier,
+) {
+    Tooltip(
+        tooltip = {
+            Text(
+                text = summary,
+                color = DevEcoTheme.muted,
+                fontSize = 11.sp,
+            )
+        },
+        modifier = modifier,
+    ) {
+        Text(
+            text = " · $summary",
+            color = DevEcoTheme.muted,
+            fontSize = DevEcoTheme.toolLabelSize.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+@OptIn(ExperimentalFoundationApi::class)
+private fun ClickableFileName(
+    fileName: String,
+    filePath: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var hovered by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    DisableSelection {
+        Tooltip(
+            tooltip = {
+                Text(
+                    text = filePath,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            },
+            modifier = modifier,
+        ) {
+            Text(
+                text = fileName,
+                color = DevEcoTheme.linkAccent,
+                fontSize = DevEcoTheme.toolLabelSize.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textDecoration = if (hovered) TextDecoration.Underline else null,
+                modifier = Modifier
+                    .clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = onClick,
+                    )
+                    .hoverable { hovered = it },
+            )
+        }
+    }
+}

@@ -91,6 +91,12 @@ internal class SessionControllerRegistry(private val project: Project) : Disposa
     }
 
     /**
+     * Live controller for [sessionId], or null when neither a tab nor the cache
+     * holds it. EDT-only.
+     */
+    fun find(sessionId: String): SessionController? = controllers[sessionId]
+
+    /**
      * Returns the live controller for [sessionId], re-attaching a headless one,
      * creating it via [factory] when absent. The caller must call
      * [start][SessionController.start] (idempotent).
@@ -151,6 +157,7 @@ internal class SessionControllerRegistry(private val project: Project) : Disposa
     fun evict(sessionId: String) {
         retention.remove(sessionId)
         attachCounts.remove(sessionId)
+        project.getService(SessionCompletionNotifier::class.java)?.clear(sessionId)
         controllers.remove(sessionId)?.dispose()
     }
 
@@ -189,6 +196,7 @@ internal class SessionControllerRegistry(private val project: Project) : Disposa
     private fun disposeDetached(sessionId: String) {
         if (disposed) return
         val controller = controllers[sessionId] ?: return
+        if (attachCounts.containsKey(sessionId)) return
         if (!controller.detached || controller.isTurnActive || service().isSessionRunning(sessionId)) return
         retention.remove(sessionId)
         if (controllers.remove(sessionId, controller)) controller.dispose()

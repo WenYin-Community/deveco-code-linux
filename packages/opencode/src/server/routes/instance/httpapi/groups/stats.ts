@@ -76,10 +76,22 @@ const QuotaWindow = Schema.Struct({
   remaining: Schema.optional(Schema.Finite),
 }).annotate({ identifier: "StatsQuotaWindow" })
 
+const Credits = Schema.Struct({
+  status: Schema.Literals(["ok", "disabled", "unauthenticated", "unavailable", "not_deployed"]),
+  message: Schema.optional(Schema.String),
+  balance: Schema.optional(Schema.Finite),
+  used: Schema.optional(Schema.Finite),
+  total: Schema.optional(Schema.Finite),
+  precision: Schema.optional(Schema.Finite),
+  updatedAt: Schema.optional(Schema.String),
+  expireTime: Schema.optional(Schema.String),
+}).annotate({ identifier: "StatsCredits" })
+
 export const StatsQuota = Schema.Struct({
   hourly: Schema.optional(QuotaWindow),
   weekly: Schema.optional(QuotaWindow),
   monthly: Schema.optional(QuotaWindow),
+  credits: Schema.optional(Credits),
 }).annotate({ identifier: "StatsQuota" })
 
 export const StatsPaths = {
@@ -105,12 +117,12 @@ export const StatsApi = HttpApi.make("stats")
       )
       .add(
         HttpApiEndpoint.get("quota", StatsPaths.quota, {
-          success: described(StatsQuota, "Usage quota windows and allowances"),
+          success: described(StatsQuota, "Credit balance and usage"),
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "stats.quota",
             summary: "Usage quota",
-            description: "Token quota windows (hourly/weekly/monthly) with remaining amounts and reset times from the deveco gateway.",
+            description: "The user's cumulative credit balance and usage from the deveco gateway. When the entitlement switch is off (code 409), the legacy hourly/weekly/monthly token quota windows are returned instead.",
           }),
         ),
       ),

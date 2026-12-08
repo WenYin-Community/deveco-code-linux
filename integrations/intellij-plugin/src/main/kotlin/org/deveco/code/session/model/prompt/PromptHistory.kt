@@ -5,15 +5,19 @@ import org.deveco.code.session.model.conversation.ConversationThread
 
 private const val MAX_SUBMITTED_PROMPTS = 50
 
-/** Composer history derived from the visible user messages in this conversation. */
+/**
+ * Composer history derived from committed user prompts. Unlike tool-card-latest we keep
+ * internalOnly slash commands here: `/subtask`, `/compact`, and `/debug` hide their bubble
+ * live, but their typed prompt must remain recallable. Assistant-only injections are still
+ * excluded by [Prompt.hasUserVisibleContent].
+ */
 internal class PromptHistory(private val conversation: ConversationThread) {
     private var navigationIndex = -1
 
-    val submittedPrompts: List<Prompt>
+    val prompts: List<Prompt>
         get() = conversation.items()
             .asSequence()
             .filterIsInstance<ConversationItem.User>()
-            .filterNot { it.internalOnly }
             .map { it.input.prompt.userVisible }
             .filter { it.hasUserVisibleContent }
             .toList()
@@ -23,15 +27,19 @@ internal class PromptHistory(private val conversation: ConversationThread) {
 
     /** `direction < 0` walks older; `direction > 0` walks newer. */
     fun navigate(direction: Int): Prompt? {
-        val prompts = submittedPrompts
-        navigationIndex = nextPromptHistoryIndex(prompts.size, navigationIndex, direction)
-        return prompts.getOrNull(navigationIndex)
+        val history = prompts
+        navigationIndex = nextPromptHistoryIndex(history.size, navigationIndex, direction)
+        return history.getOrNull(navigationIndex)
+    }
+
+    fun resetNavigation() {
+        navigationIndex = -1
     }
 }
 
-private fun List<Prompt>.distinctAdjacent(): List<Prompt> = buildList {
-    for (prompt in this@distinctAdjacent) {
-        if (lastOrNull() != prompt) add(prompt)
+private fun <T> List<T>.distinctAdjacent(): List<T> = buildList {
+    for (item in this@distinctAdjacent) {
+        if (lastOrNull() != item) add(item)
     }
 }
 

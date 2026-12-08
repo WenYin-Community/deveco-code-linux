@@ -7,6 +7,7 @@ import com.agentclientprotocol.model.RequestPermissionRequest
 import com.agentclientprotocol.model.RequestPermissionResponse
 import com.agentclientprotocol.model.SessionConfigOption
 import com.agentclientprotocol.model.SessionInfo
+import com.agentclientprotocol.model.StopReason
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
@@ -14,6 +15,8 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import kotlinx.coroutines.CancellationException
 import org.deveco.code.session.SessionStorage
+import org.deveco.code.session.model.conversation.ActivityResult
+import org.deveco.code.settings.ImprovementConsentSync
 import org.deveco.code.sidebar.SessionStatusTracker
 import java.io.IOException
 import java.nio.file.Path
@@ -38,10 +41,13 @@ import java.util.concurrent.atomic.AtomicBoolean
  * service declarations there for the dynamic-reload rationale.
  */
 @OptIn(UnstableApi::class)
-class AcpClientService(private val project: Project) : Disposable {
+class AcpClientService(val project: Project) : Disposable {
 
     companion object {
         private val log = Logger.getInstance(AcpClientService::class.java)
+
+        /** Upper bound for connect-class HTTP timeouts (see mcpTimeoutSeconds). */
+        private const val MCP_HTTP_TIMEOUT_CAP_SECONDS = 300L
     }
 
     private val shared = ApplicationManager.getApplication().getService(SharedAcpBackend::class.java)
@@ -104,12 +110,17 @@ class AcpClientService(private val project: Project) : Disposable {
 
     fun runningSnapshot(): Map<String, Long> = sessionStatusTracker.snapshot()
 
+    /** Distinct conversations with work in flight in this project. */
+    fun runningConversationCount(): Int = runningSessionsCount(runningSnapshot().keys, extraRunningIds())
+
     fun lastDurationSnapshot(): Map<String, Long> = sessionStatusTracker.lastDurationSnapshot()
 
     // Multi-subscriber: every window's session list registers; a single-slot
     // setter let the last-composed window steal updates and freeze the others.
     private val runningChangedListeners = CopyOnWriteArrayList<() -> Unit>()
     private val sessionDoneListeners = CopyOnWriteArrayList<(String) -> Unit>()
+    private val promptOutcomeListeners = CopyOnWriteArrayList<(String, ActivityResult) -> Unit>()
+    private val serverTurnDoneListeners = CopyOnWriteArrayList<(String) -> Unit>()
     private val abnormalChangedListeners = CopyOnWriteArrayList<(String) -> Unit>()
 
     init {
@@ -131,6 +142,33 @@ class AcpClientService(private val project: Project) : Disposable {
 
     fun removeOnSessionDone(callback: (String) -> Unit) {
         sessionDoneListeners.remove(callback)
+    }
+
+    /**
+     * Reports the terminal domain result of a client-initiated prompt as the
+     * same [ActivityResult] the session UI consumes. Turns whose session was
+     * closed mid-prompt are not reported: upstream classifies them as
+     * [ActivityResult.Completed], and a desktop toast for a gone session is
+     * noise.
+     */
+    internal fun addPromptOutcomeListener(listener: (String, ActivityResult) -> Unit) {
+        promptOutcomeListeners.add(listener)
+    }
+
+    internal fun removePromptOutcomeListener(listener: (String, ActivityResult) -> Unit) {
+        promptOutcomeListeners.remove(listener)
+    }
+
+    /**
+     * A server-driven root turn (no client prompt RPC) settled. Such turns have
+     * no prompt outcome, so the notifier needs this separate signal.
+     */
+    fun addServerTurnDoneListener(listener: (String) -> Unit) {
+        serverTurnDoneListeners.add(listener)
+    }
+
+    fun removeServerTurnDoneListener(listener: (String) -> Unit) {
+        serverTurnDoneListeners.remove(listener)
     }
 
     fun addOnAbnormalChanged(callback: (String) -> Unit) {
@@ -176,7 +214,12 @@ class AcpClientService(private val project: Project) : Disposable {
         // The stream resyncs when it opens, which happens on the first project
         // only; a project attaching later needs its own pass. resyncSubagents
         // is async and self-serializing onto the status worker.
-        if (connected) resyncSubagents()
+        if (connected) {
+            resyncSubagents()
+            // A privacy choice made while signed out is retried here once an account
+            // is readable; off the caller thread so connect() never blocks the EDT.
+            ApplicationManager.getApplication().executeOnPooledThread { ImprovementConsentSync.flush() }
+        }
         return connected
     }
 
@@ -220,6 +263,10 @@ class AcpClientService(private val project: Project) : Disposable {
             .onFailure { log.warn("Archived session but failed to close its ACP runtime $sessionId", it) }
     }
 
+    internal fun renameSession(sessionId: String, title: String) {
+        requireHttpApi().renameSession(sessionId, workingDirectory(), title)
+    }
+
     internal fun unarchiveSession(sessionId: String) {
         requireHttpApi().unarchiveSession(sessionId, workingDirectory())
     }
@@ -233,6 +280,89 @@ class AcpClientService(private val project: Project) : Disposable {
 
     internal fun addMcpServer(name: String, config: kotlinx.serialization.json.JsonObject) {
         requireHttpApi().addMcpServer(name, config, workingDirectory())
+    }
+
+    // ---- MCP settings management (dedicated endpoints; no instance disposal) ----
+
+    internal fun mcpDetail(reveal: Boolean = false): List<DevEcoHttpApi.McpServerDetail> =
+        shared.httpApi()?.mcpDetail(workingDirectory(), reveal).orEmpty()
+
+    internal fun mcpTools(name: String): DevEcoHttpApi.McpToolsResponse? =
+        shared.httpApi()?.mcpTools(name, workingDirectory())
+
+    internal fun putMcp(name: String, config: kotlinx.serialization.json.JsonObject): DevEcoHttpApi.McpStatusInfo {
+        val timeout = mcpTimeoutSeconds(config)
+        return requireHttpApi().putMcp(name, config, workingDirectory(), timeout)
+    }
+
+    internal fun setMcpEnabled(
+        name: String,
+        enabled: Boolean,
+        config: kotlinx.serialization.json.JsonObject? = null,
+    ): DevEcoHttpApi.McpStatusInfo {
+        // The backend's setEnabled re-connects enabled entries through
+        // mcp.add — the same connect-class budget as putMcp/reconnectMcp, not
+        // the 30s default (a slower entry timeout would be misreported as a
+        // failed toggle while the backend is still connecting). The batch
+        // apply passes the already-loaded entry config so N toggles need no
+        // extra detail round-trip per server; the fallback fetch is masked
+        // too — only the numeric timeout is read (same as reconnectMcp), so
+        // no reveal pull ever happens here.
+        val timeout = mcpTimeoutSeconds(config ?: mcpDetail(reveal = false).firstOrNull { it.name == name }?.config)
+        return requireHttpApi().setMcpEnabled(name, enabled, workingDirectory(), timeout)
+    }
+
+    internal fun deleteMcp(name: String): Boolean = requireHttpApi().deleteMcp(name, workingDirectory())
+
+    internal fun reconnectMcp(name: String) {
+        // Masked detail suffices — only the numeric timeout field is read (the
+        // mask replaces sensitive string values only); reveal would pull every
+        // server's secrets into memory for no reason. Edit prefill (FR-4)
+        // remains the only reveal consumer.
+        val timeout = mcpTimeoutSeconds(mcpDetail(reveal = false).firstOrNull { it.name == name }?.config)
+        requireHttpApi().connectMcp(name, workingDirectory(), timeout)
+    }
+
+    // ---- MCP OAuth authentication (FR-8): authenticate waits out the whole
+    // browser window on DevEcoHttpApi's OAUTH_AUTH_TIMEOUT default — never the
+    // 30s the other MCP calls use; the manual start/callback steps take the
+    // connect-class budget below because the callback also creates and stores
+    // the connection ----
+
+    internal fun mcpAuthStart(name: String): DevEcoHttpApi.McpAuthStartInfo =
+        requireHttpApi().mcpAuthStart(name, workingDirectory(), authFlowTimeout(name))
+
+    internal fun mcpAuthCallback(name: String, code: String): DevEcoHttpApi.McpStatusInfo =
+        requireHttpApi().mcpAuthCallback(name, code, workingDirectory(), authFlowTimeout(name))
+
+    internal fun mcpAuthenticate(name: String): DevEcoHttpApi.McpStatusInfo =
+        requireHttpApi().mcpAuthenticate(name, workingDirectory())
+
+    internal fun mcpAuthRemove(name: String) {
+        requireHttpApi().mcpAuthRemove(name, workingDirectory())
+    }
+
+    /** Connect-class HTTP budget for the manual OAuth steps (§13.2 formula on
+     *  the masked config — only the numeric timeout is read): finishAuth
+     *  exchanges the code and then createAndStores the connection, so a slow
+     *  server's connect must not be misreported as failure by the 30s default
+     *  while the backend still finishes it. */
+    private fun authFlowTimeout(name: String): Long =
+        mcpTimeoutSeconds(mcpDetail(reveal = false).firstOrNull { it.name == name }?.config)
+
+    /** HTTP timeout for connect-class calls: max(35s, entry timeout + 5s),
+     *  design doc §13.2. The config `timeout` is in MILLISECONDS (schema:
+     *  "Timeout in ms for MCP server requests", default 5000) — convert to
+     *  seconds before the formula, or a 30000ms entry would yield a
+     *  30005-second HTTP timeout. Capped so a huge entry timeout cannot pin
+     *  the request (and the busy settings page) forever; past the cap the
+     *  operation is reported as failed even though the backend may still
+     *  finish it. */
+    private fun mcpTimeoutSeconds(config: kotlinx.serialization.json.JsonObject?): Long {
+        val entryTimeoutMs = config?.get("timeout")
+            ?.let { it as? kotlinx.serialization.json.JsonPrimitive }
+            ?.content?.toLongOrNull() ?: return 35
+        return minOf(maxOf(35, entryTimeoutMs / 1000 + 5), MCP_HTTP_TIMEOUT_CAP_SECONDS)
     }
 
     internal fun modelCatalog(): List<DevEcoHttpApi.ModelInfo> = shared.httpApi()?.models(workingDirectory()).orEmpty()
@@ -339,11 +469,72 @@ class AcpClientService(private val project: Project) : Disposable {
     internal fun sessionDiff(sessionId: String): List<DevEcoHttpApi.FileEditDiff> =
         shared.httpApi()?.sessionDiff(sessionId, workingDirectory()).orEmpty()
 
+    /** One prompt's diff, used to repair historic turn-card counts. */
+    internal fun sessionTurnDiff(sessionId: String, messageId: String): List<DevEcoHttpApi.FileEditDiff> =
+        shared.httpApi()?.sessionDiff(
+            sessionId,
+            workingDirectory(),
+            messageId = messageId,
+        ).orEmpty()
+
+    /** Whole-conversation diff (first step-start → newest step-finish) for the extension panel. */
+    internal fun sessionScopeDiff(sessionId: String): List<DevEcoHttpApi.FileEditDiff> =
+        shared.httpApi()?.sessionDiff(sessionId, workingDirectory(), sessionScope = true).orEmpty()
+
+    /** Git worktree range; null when this project has no git worktree to read. */
+    internal fun vcsDiff(mode: String): List<DevEcoHttpApi.FileEditDiff>? =
+        shared.httpApi()?.vcsDiff(workingDirectory(), mode)
+
+    /** Whether the project resolves to a git worktree; null while unknown. */
+    internal fun vcsHasWorktree(): Boolean? = shared.httpApi()?.vcsHasWorktree(workingDirectory())
     internal fun sessionMessages(sessionId: String): List<DevEcoHttpApi.SessionMessageTime> =
         shared.httpApi()?.sessionMessages(sessionId, workingDirectory()).orEmpty()
 
+    internal fun sessionUsage(messages: List<DevEcoHttpApi.SessionMessageTime>): Pair<Long, Long>? {
+        val (used, providerId, modelId) = latestHttpUsage(messages) ?: return null
+        val contextLimit = shared.httpApi()?.modelContextLimit(providerId, modelId, workingDirectory()) ?: return null
+        return used to contextLimit
+    }
+
+    internal fun latestHttpUsage(messages: List<DevEcoHttpApi.SessionMessageTime>): Triple<Long, String, String>? {
+        val latestAssistant = messages
+            .filter {
+                it.role == "assistant" &&
+                    it.providerId != null &&
+                    it.modelId != null &&
+                    it.contextTokens > 0L
+            }
+            .maxByOrNull { it.completedAt ?: it.createdAt }
+            ?: return null
+        val providerId = latestAssistant.providerId ?: return null
+        val modelId = latestAssistant.modelId ?: return null
+        return Triple(latestAssistant.contextTokens, providerId, modelId)
+    }
+
+    internal fun lastAssistantCreditError(sessionId: String, expectedParentId: String? = null): Pair<String, String>? =
+        shared.httpApi()?.lastAssistantCreditError(sessionId, workingDirectory(), expectedParentId)
+
     internal fun deleteMessage(sessionId: String, messageId: String): Boolean =
         shared.httpApi()?.deleteMessage(sessionId, messageId, workingDirectory()) ?: false
+
+    internal fun sessionTranscript(sessionId: String): DevEcoHttpApi.TranscriptResult =
+        requireHttpApi().sessionTranscript(sessionId, workingDirectory())
+
+    /** Stops a (sub)session; see [DevEcoHttpApi.abortSession] for why not ACP cancel. */
+    internal fun abortSession(sessionId: String) {
+        requireHttpApi().abortSession(sessionId, workingDirectory())
+    }
+
+    internal fun sessionChildren(parentId: String): List<DevEcoHttpApi.ChildSessionInfo> =
+        requireHttpApi().sessionChildren(parentId, workingDirectory())
+
+    internal fun revertMessage(sessionId: String, messageId: String) {
+        requireHttpApi().revertMessage(sessionId, messageId, workingDirectory())
+    }
+
+    internal fun unrevertSession(sessionId: String) {
+        requireHttpApi().unrevertSession(sessionId, workingDirectory())
+    }
 
     fun isConnected(): Boolean = shared.isConnected()
 
@@ -421,13 +612,14 @@ class AcpClientService(private val project: Project) : Disposable {
     fun loadSession(sessionId: String, replay: Boolean = false): List<SessionConfigOption> =
         shared.loadSessionFor(this, sessionId, workingDirectory(), { ideMcpSession.acquire() }, replay)
 
-    internal fun getAvailableCommands(sessionId: String): List<org.deveco.code.session.model.CommandChoice> =
+    internal fun getAvailableCommands(sessionId: String): List<org.deveco.code.session.model.command.CommandChoice> =
         requireClient().getAvailableCommands(sessionId)
             .map {
-                org.deveco.code.session.model.CommandChoice(
+                org.deveco.code.session.model.command.CommandChoice(
                     it.first,
                     it.second,
-                    org.deveco.code.session.model.CommandKindInference.infer(it.first, it.third),
+                    org.deveco.code.session.model.command.CommandKindInference.infer(it.first, it.third),
+                    it.third,
                 )
             }
 
@@ -447,6 +639,22 @@ class AcpClientService(private val project: Project) : Disposable {
         return id
     }
 
+    /** HTTP fork never starts an ACP load, so no historical replay is left without a receiver. */
+    fun forkSession(
+        sourceSessionId: String,
+        messageID: String? = null,
+        sideChat: Boolean = true,
+    ): Pair<String, Int?> {
+        val api = requireHttpApi()
+        val forked = api.forkSession(sourceSessionId, workingDirectory(), messageID, sideChat)
+        return forked.id to forked.inheritedMessages
+    }
+
+    internal fun sessionHasRevert(sessionId: String): Boolean =
+        shared.httpApi()?.sessionHasRevert(sessionId, workingDirectory()) == true
+
+    internal fun sideChatInheritedMessages(sessionId: String): Int? =
+        shared.httpApi()?.sideChatInheritedMessages(sessionId, workingDirectory())
     fun isNewSession(sessionId: String): Boolean = newSessionIds.remove(sessionId)
 
     fun deleteSession(sessionId: String) {
@@ -465,55 +673,78 @@ class AcpClientService(private val project: Project) : Disposable {
         }
     }
 
-    /** Sends a prompt and reports the outcome via [onDone] (null = success); never blocks. */
-    fun prompt(sessionId: String, text: String, onDone: (Throwable?) -> Unit) {
-        promptTracked(sessionId, onDone) { connection, done -> connection.prompt(sessionId, text, done) }
+    /** Sends a prompt and reports the terminal ACP outcome as a domain result; never blocks. */
+    internal fun prompt(
+        sessionId: String,
+        text: String,
+        notifyOutcome: Boolean = true,
+        onUserId: (String?) -> Unit = {},
+        onDone: (ActivityResult) -> Unit,
+    ) {
+        promptTracked(sessionId, onDone, notifyOutcome) { connection, done ->
+            connection.prompt(sessionId, text, onUserId, done)
+        }
     }
 
     /** Overload of [prompt] for prompts with prebuilt content blocks (attachments). */
-    fun prompt(sessionId: String, blocks: List<ContentBlock>, onDone: (Throwable?) -> Unit) {
-        promptTracked(sessionId, onDone) { connection, done -> connection.prompt(sessionId, blocks, done) }
+    internal fun prompt(
+        sessionId: String,
+        blocks: List<ContentBlock>,
+        notifyOutcome: Boolean = true,
+        onUserId: (String?) -> Unit = {},
+        onDone: (ActivityResult) -> Unit,
+    ) {
+        promptTracked(sessionId, onDone, notifyOutcome) { connection, done ->
+            connection.prompt(sessionId, blocks, onUserId, done)
+        }
     }
 
     private fun promptTracked(
         sessionId: String,
-        onDone: (Throwable?) -> Unit,
-        invoke: (AcpClientConnection, (Throwable?) -> Unit) -> Unit,
+        onDone: (ActivityResult) -> Unit,
+        notifyOutcome: Boolean,
+        invoke: (AcpClientConnection, (Throwable?, StopReason?) -> Unit) -> Unit,
     ) {
         // Backend-down failures are reported through onDone (callers are on
         // the EDT) and still tracked, so the session is marked abnormal.
         val connection = try {
             requireClient()
         } catch (e: Throwable) {
-            trackPrompt(sessionId, onDone) { done -> done(e) }
+            trackPrompt(sessionId, onDone, notifyOutcome) { done -> done(e, null) }
             return
         }
-        trackPrompt(sessionId, onDone) { done -> invoke(connection, done) }
+        trackPrompt(sessionId, onDone, notifyOutcome) { done -> invoke(connection, done) }
     }
 
-    private fun trackPrompt(sessionId: String, onDone: (Throwable?) -> Unit, invoke: ((Throwable?) -> Unit) -> Unit) {
+    private fun trackPrompt(
+        sessionId: String,
+        onDone: (ActivityResult) -> Unit,
+        notifyOutcome: Boolean,
+        invoke: ((Throwable?, StopReason?) -> Unit) -> Unit,
+    ) {
         sessionStatusTracker.markRunning(sessionId)
-        invoke { error ->
-            var succeeded = false
-            var failed = false
-            when (error) {
-                null -> succeeded = true
-
-                is CancellationException -> {}
-
-                // user stop — neither success nor failure
-                else -> failed = true
-            }
+        invoke { error, stopReason ->
             sessionStatusTracker.markDone(sessionId)
             val duration = sessionStatusTracker.lastDuration(sessionId)
-            log.info("prompt: done for $sessionId, duration=${duration}ms, succeeded=$succeeded failed=$failed")
             duration?.let { SessionStorage.saveLastDuration(project, sessionId, it) }
-            // A successful round recovers a previously-abnormal session so it
-            // no longer shows the abnormal state/icon. A failed round marks it
-            // abnormal. A cancelled round (user stop) is neither — leave the
-            // prior state unchanged.
+            val sessionClosed =
+                error != null &&
+                    error !is CancellationException &&
+                    isSessionClosed(sessionId)
+            val result = promptActivityResult(
+                error = error,
+                stopReason = stopReason,
+                sessionClosed = sessionClosed,
+            )
+            val healthy = result is ActivityResult.Completed || result is ActivityResult.Incomplete
+            val failed = result is ActivityResult.Failed
+            log.info("prompt: done for $sessionId, duration=${duration}ms, result=$result")
+            // A healthy round (Completed/Incomplete) recovers a previously-abnormal session so it
+            // no longer shows the abnormal state/icon. A failed round marks it abnormal. A
+            // cancelled round (user stop or StopReason.CANCELLED) is neither — leave the prior
+            // state unchanged.
             when {
-                succeeded -> {
+                healthy -> {
                     SessionStorage.clearAbnormal(project, sessionId)
                     publishAbnormalChanged(sessionId)
                 }
@@ -523,7 +754,28 @@ class AcpClientService(private val project: Project) : Disposable {
                     publishAbnormalChanged(sessionId)
                 }
             }
-            onDone(error)
+            when {
+                error == null || error is CancellationException -> Unit
+                sessionClosed -> log.warn(
+                    "Prompt failed after session was closed by the user, sessionId=$sessionId",
+                    error,
+                )
+
+                else -> log.warn("Failed to send prompt, sessionId=$sessionId", error)
+            }
+            // Maintenance prompts (/compact) must not raise a desktop notification.
+            // sessionClosed rounds are skipped: upstream reports them as Completed,
+            // but the session they would open no longer exists.
+            if (notifyOutcome && !sessionClosed) {
+                for (listener in promptOutcomeListeners) {
+                    try {
+                        listener(sessionId, result)
+                    } catch (e: RuntimeException) {
+                        log.warn("Prompt outcome listener failed", e)
+                    }
+                }
+            }
+            onDone(result)
         }
     }
 
@@ -563,7 +815,19 @@ class AcpClientService(private val project: Project) : Disposable {
             // A root executing a server-side turn no client RPC tracks, i.e. the
             // re-prompt a background completion notice triggers; our own turns
             // are already covered by the prompt tracker.
-            if (!sessionStatusTracker.isPromptInFlight(sessionId)) sessionStatusTracker.setServerTurn(sessionId, active)
+            if (!sessionStatusTracker.isPromptInFlight(sessionId)) {
+                val wasServerTurn = sessionStatusTracker.hasServerTurn(sessionId)
+                sessionStatusTracker.setServerTurn(sessionId, active)
+                if (!active && wasServerTurn) {
+                    for (listener in serverTurnDoneListeners) {
+                        try {
+                            listener(sessionId)
+                        } catch (e: RuntimeException) {
+                            log.warn("Server turn listener failed", e)
+                        }
+                    }
+                }
+            }
             return
         }
         if (active) {
@@ -733,6 +997,10 @@ class AcpClientService(private val project: Project) : Disposable {
     /** True while a server-side turn (a background notice re-prompt) runs for the session. */
     fun hasServerTurn(sessionId: String): Boolean = sessionStatusTracker.hasServerTurn(sessionId)
 
+    /** The project this facade belongs to; the shared backend uses it for routing. */
+    internal val owningProject: Project
+        get() = project
+
     /**
      * Null-safe [workingDirectory] for routing stream events. Canonicalized once:
      * the backend reports realpath'd directories (/tmp as /private/tmp on macOS),
@@ -790,3 +1058,11 @@ class AcpClientService(private val project: Project) : Disposable {
         // Children (attachment, IDE MCP session) are disposed by the tree first.
     }
 }
+
+/**
+ * Headless-testable core of [AcpClientService.runningConversationCount]: a
+ * session in both sets (e.g. a root with a prompt in flight and a background
+ * subagent) counts once.
+ */
+internal fun runningSessionsCount(runningKeys: Collection<String>, extraRunning: Set<String>): Int =
+    (runningKeys + extraRunning).toSet().size

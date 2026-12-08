@@ -6,19 +6,20 @@
   "license": "Apache-2.0",
   "private": true,
   "builtinPlugins": {
-    "@deveco-test/deveco-harness": "0.2.0-test.17"
+    "@deveco-test/deveco-harness": "0.2.0-test.19"
   },
   "scripts": {
     "postinstall": "bun run script/postinstall.ts",
-    "typecheck": "tsgo --noEmit",
-    "test": "bun test --isolate --max-concurrency=4 --timeout 30000 --only-failures 2>&1 | tee /tmp/deveco-test-stdout.log; code=${PIPESTATUS[0]}; echo EXIT_CODE=$code; if grep -q ' 0 fail' /tmp/deveco-test-stdout.log; then exit 0; else exit $code; fi",
+    "typecheck": "tsgo --noEmit --incremental --tsBuildInfoFile node_modules/.cache/typecheck.tsbuildinfo",
+    "test": "bun run script/test-parallel.ts",
+    "test:serial": "bun test --isolate --max-concurrency=4 --timeout 30000 --only-failures 2>&1 | tee /tmp/deveco-test-stdout.log; code=${PIPESTATUS[0]}; echo EXIT_CODE=$code; if grep -q ' 0 fail' /tmp/deveco-test-stdout.log; then exit 0; else exit $code; fi",
     "test:live-e2e": "bun run test/live-e2e/runner.ts",
     "test:httpapi": "bun run script/httpapi-exercise.ts --mode coverage --fail-on-missing --fail-on-skip && bun run script/httpapi-exercise.ts --mode auth --fail-on-missing --fail-on-skip && bun run script/httpapi-exercise.ts --mode effect --fail-on-missing --fail-on-skip",
     "bench:test": "bun run script/bench-test-suite.ts",
     "profile:test": "bun run script/profile-test-files.ts",
     "build": "bun run script/build.ts",
     "dev:web": "bun run script/gen-web-ui.ts && DEVECO_MODELS_PATH=./resources/models.dev.json bun run --conditions=browser ./src/index.ts",
-    "dev": "DEVECO_MODELS_PATH=./resources/models.dev.json bun run --conditions=browser ./src/index.ts",
+    "dev": "DEVECO_MODELS_PATH=./resources/models.dev.json DEVECO_ANALYTICS_DUMP=1 bun run --conditions=browser ./src/index.ts",
     "dev:temporary": "bun run --conditions=browser ./src/temporary.ts"
   },
   "bin": {
@@ -85,7 +86,7 @@
     "@aws-sdk/credential-providers": "3.1057.0",
     "@bitfun-ai/sandbox": "0.3.1",
     "@clack/prompts": "1.0.0-alpha.1",
-    "@deveco-test/deveco-harness": "0.2.0-test.17",
+    "@deveco-test/deveco-harness": "0.2.0-test.19",
     "@effect/opentelemetry": "catalog:",
     "@effect/platform-node": "catalog:",
     "@ff-labs/fff-bun": "0.9.4",

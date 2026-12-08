@@ -3,8 +3,13 @@ import { describe, expect, test } from "bun:test"
 import {
   completedToolContent,
   completedToolRawOutput,
+  completedToolUpdate,
+  duplicateRunningToolUpdate,
+  errorToolUpdate,
   extractImageAttachments,
   imageContents,
+  pendingToolCall,
+  runningToolUpdate,
   shellOutputSnapshot,
   toLocations,
   toToolKind,
@@ -26,6 +31,44 @@ describe("acp tool conversion", () => {
     expect(toToolKind("read")).toBe("read")
     expect(toToolKind("task")).toBe("think")
     expect(toToolKind("custom_tool")).toBe("other")
+  })
+
+  test("includes the tool name in ACP tool call metadata", () => {
+    expect(
+      pendingToolCall({
+        toolCallId: "call_pending",
+        toolName: "read",
+        state: { input: { filePath: "/tmp/a.ts" } },
+      }),
+    ).toMatchObject({ _meta: { toolName: "read" } })
+    expect(
+      runningToolUpdate({
+        toolCallId: "call_running",
+        toolName: "grep",
+        state: { status: "running", input: { pattern: "needle" } },
+      }),
+    ).toMatchObject({ _meta: { toolName: "grep" } })
+    expect(
+      duplicateRunningToolUpdate({
+        toolCallId: "call_duplicate",
+        toolName: "write",
+        state: { status: "running", input: { filePath: "/tmp/a.ts" } },
+      }),
+    ).toMatchObject({ _meta: { toolName: "write" } })
+    expect(
+      completedToolUpdate({
+        toolCallId: "call_completed",
+        toolName: "ide_open_file_in_editor",
+        state: { status: "completed", input: {}, output: "[success]" },
+      }),
+    ).toMatchObject({ _meta: { toolName: "ide_open_file_in_editor" } })
+    expect(
+      errorToolUpdate({
+        toolCallId: "call_error",
+        toolName: "task",
+        state: { status: "error", input: {}, error: "failed" },
+      }),
+    ).toMatchObject({ _meta: { toolName: "task" } })
   })
 
   test("extracts file locations from tool input", () => {
@@ -213,5 +256,38 @@ describe("acp tool conversion", () => {
     expect(shellOutputSnapshot({ metadata: { output: "line 1\nline 2" } })).toBe("line 1\nline 2")
     expect(shellOutputSnapshot({ metadata: { output: 42 } })).toBeUndefined()
     expect(shellOutputSnapshot({ metadata: undefined })).toBeUndefined()
+  })
+
+  test("surfaces the child session id on running task updates", () => {
+    const metadata = {
+      parentSessionId: "ses_parent",
+      sessionId: "ses_child",
+      model: { providerID: "p", modelID: "m" },
+    }
+    const update = runningToolUpdate({
+      toolCallId: "call_1",
+      toolName: "task",
+      state: { status: "running", input: { description: "search things" }, title: "search things", metadata },
+    })
+
+    expect(update.status).toBe("in_progress")
+    expect(update.rawOutput).toEqual({ metadata })
+  })
+
+  test("running updates for non-task tools carry no rawOutput", () => {
+    const update = runningToolUpdate({
+      toolCallId: "call_2",
+      toolName: "read",
+      state: { status: "running", input: { filePath: "/tmp/a.ts" }, metadata: { display: { type: "file" } } },
+    })
+
+    expect(update.rawOutput).toBeUndefined()
+
+    const bare = runningToolUpdate({
+      toolCallId: "call_3",
+      toolName: "task",
+      state: { status: "running", input: {} },
+    })
+    expect(bare.rawOutput).toBeUndefined()
   })
 })

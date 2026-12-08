@@ -161,6 +161,24 @@ export class McpServerNotFoundError extends Schema.TaggedErrorClass<McpServerNot
   { httpApiStatus: 404 },
 ) {}
 
+export class McpValidationError extends Schema.TaggedErrorClass<McpValidationError>()(
+  "McpValidationError",
+  {
+    message: Schema.String,
+    issues: Schema.Array(Schema.String),
+  },
+  { httpApiStatus: 400 },
+) {}
+
+export class McpConfigFileError extends Schema.TaggedErrorClass<McpConfigFileError>()(
+  "McpConfigFileError",
+  {
+    message: Schema.String,
+    file: Schema.String,
+  },
+  { httpApiStatus: 409 },
+) {}
+
 export class SkillNotFoundError extends Schema.TaggedErrorClass<SkillNotFoundError>()(
   "SkillNotFoundError",
   {

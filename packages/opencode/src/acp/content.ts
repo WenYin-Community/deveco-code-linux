@@ -9,6 +9,7 @@ export type ReplayPart =
   | {
       type: "text"
       text: string
+      metadata?: Record<string, unknown>
       synthetic?: boolean
       ignored?: boolean
     }
@@ -76,7 +77,17 @@ export function contentBlockToParts(block: ContentBlock): PromptPart[] {
 
     case "resource":
       if ("text" in block.resource) {
-        return [{ type: "text", text: block.resource.text }]
+        return [
+          {
+            type: "text",
+            text: block.resource.text,
+            metadata: {
+              deveco: {
+                uri: block.resource.uri,
+              },
+            },
+          },
+        ]
       }
       if (block.resource.mimeType) {
         return [
@@ -105,6 +116,21 @@ export function partToContentChunks(part: ReplayPart): ContentChunk[] {
   switch (part.type) {
     case "text":
       if (!part.text) return []
+      const resourceUri = devecoResourceUri(part.metadata)
+      if (resourceUri) {
+        return [
+          {
+            content: {
+              type: "resource",
+              resource: {
+                uri: resourceUri,
+                mimeType: "text/plain",
+                text: part.text,
+              },
+            },
+          },
+        ]
+      }
       return [
         {
           content: {
@@ -129,6 +155,12 @@ export function partToContentChunks(part: ReplayPart): ContentChunk[] {
         },
       ]
   }
+}
+
+function devecoResourceUri(metadata: Record<string, unknown> | undefined): string | undefined {
+  const deveco = metadata?.deveco
+  if (!deveco || typeof deveco !== "object" || !("uri" in deveco)) return undefined
+  return typeof deveco.uri === "string" && deveco.uri.length > 0 ? deveco.uri : undefined
 }
 
 function resourceLinkToPart(link: ResourceLink): PromptPart {

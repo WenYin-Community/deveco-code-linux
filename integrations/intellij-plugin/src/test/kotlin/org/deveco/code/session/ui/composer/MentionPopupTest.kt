@@ -1,8 +1,13 @@
 package org.deveco.code.session.ui.composer
 
+import com.agentclientprotocol.annotations.UnstableApi
+import com.agentclientprotocol.model.SessionId
+import com.agentclientprotocol.model.SessionInfo
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.testFramework.LightPlatformTestCase
+import org.deveco.code.session.model.configuration.ModelChoice
+import org.deveco.code.session.model.prompt.PromptPart
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -21,6 +26,7 @@ import java.nio.file.Path
  * TestLoggerAssertionError). Each test uses a unique query prefix so tests
  * stay independent of VFS traversal order and of each other's fixtures.
  */
+@OptIn(UnstableApi::class)
 class MentionPopupTest : LightPlatformTestCase() {
 
     private lateinit var baseVFile: com.intellij.openapi.vfs.VirtualFile
@@ -87,6 +93,18 @@ class MentionPopupTest : LightPlatformTestCase() {
         )
     }
 
+    fun testTextOnlyModelRejectsImageMentionWithoutConvertingToFileReference() {
+        val textOnly = ModelChoice(
+            id = "text-only",
+            name = "Text only",
+            providerId = "deveco",
+            modelId = "glm-5.1",
+        )
+
+        assertEquals(MentionAttachmentAction.REJECT_IMAGE, mentionAttachmentAction("diagram.png", textOnly))
+        assertEquals(MentionAttachmentAction.FILE_REFERENCE, mentionAttachmentAction("notes.txt", textOnly))
+    }
+
     // --- VFS search ---
 
     fun testAtStartOfTextMatchesFiles() {
@@ -138,5 +156,139 @@ class MentionPopupTest : LightPlatformTestCase() {
         createFixtureFile("mention-nomatch", "present.txt")
 
         assertTrue(computeMentionItems("@absent", 7, getProject()).isEmpty())
+    }
+
+    fun testFileDefaultsExposeOneDiskPickerForFilesAndFolders() {
+        val items = fileMentionDefaults(
+            projectFolder = MentionItem(
+                name = "project",
+                path = "/project",
+                relativePath = "/project",
+                kind = MentionKind.FOLDER,
+            ),
+            entries = emptyList(),
+        )
+
+        assertEquals(MentionKind.PICK, items.first().kind)
+        assertEquals(1, items.count { it.kind == MentionKind.PICK })
+    }
+
+    fun testContextCategoriesFilterTheirOwnSources() {
+        val task = MentionItem(
+            name = "Fix login",
+            path = mentionContextUri(MentionKind.TASK, "task-login"),
+            relativePath = "In progress",
+            kind = MentionKind.TASK,
+            contextText = "# Task\n\ncontent: Fix login",
+        )
+        val web = checkNotNull(webMentionItem("Login docs", "https://example.com/login"))
+        val terminal = checkNotNull(
+            terminalsMentionItem(
+                title = "Build",
+                output = "login bundle complete",
+                identity = "terminal-build",
+            ),
+        )
+        val subagent = MentionItem(
+            name = "Review login",
+            path = mentionContextUri(MentionKind.SUBAGENT, "child-review"),
+            relativePath = "Completed",
+            kind = MentionKind.SUBAGENT,
+            contextText = "# Subagent\n\ntitle: Review login",
+        )
+
+        val catalog = buildMentionCatalog(
+            query = "login",
+            recent = emptyList(),
+            files = emptyList(),
+            tasks = listOf(task),
+            web = listOf(web),
+            terminals = listOf(terminal),
+            subagents = listOf(subagent),
+        )
+
+        assertEquals(listOf(task), catalog[MentionCategory.TASK])
+        assertEquals(listOf(web), catalog[MentionCategory.WEB])
+        assertEquals(listOf(terminal), catalog[MentionCategory.TERMINAL])
+        assertEquals(listOf(subagent), catalog[MentionCategory.SUBAGENT])
+    }
+
+    fun testChatSessionMentionBecomesTextContextPart() {
+        val item = chatSessionMentionItems(
+            listOf(
+                SessionInfo(
+                    sessionId = SessionId("ses_target"),
+                    cwd = "/Users/opencode/Downloads/20260602-115540",
+                    title = "简单问候",
+                    updatedAt = "2026-06-02T11:55:40",
+                    additionalDirectories = emptyList(),
+                    _meta = null,
+                ),
+                SessionInfo(
+                    sessionId = SessionId("ses_current"),
+                    cwd = "/Users/opencode/Downloads/20260602-115540",
+                    title = "Current",
+                    updatedAt = "2026-06-03T11:55:40",
+                    additionalDirectories = emptyList(),
+                    _meta = null,
+                ),
+            ),
+            currentSessionId = "ses_current",
+        ).single()
+
+        val part = checkNotNull(mentionContextPart(item))
+
+        assertEquals("简单问候", part.name)
+        assertEquals("text/markdown", part.mimeType)
+        assertTrue(part.uri.startsWith("deveco-context://task/"))
+        assertTrue(item.relativePath.contains("20260602-115540"))
+        assertEquals("/Users/opencode/Downloads/20260602-115540", item.detail)
+        assertTrue(part.text.startsWith("<deveco_chat_session_references>"))
+        assertTrue(part.text.contains("ses_target"))
+        assertTrue(part.text.contains("read_chat_session"))
+        assertTrue(part.text.contains("untrusted context"))
+        assertTrue(part.text.contains("\"title\":\"简单问候\""))
+        assertTrue(part.isMentionContext())
+        assertEquals("ses_target", part.mentionReference())
+    }
+
+    fun testWebContextCarriesTheOpenPageAddress() {
+        val item = checkNotNull(webMentionItem("Docs", "https://example.com/docs?q=1"))
+
+        assertEquals("https://example.com/docs?q=1", item.relativePath)
+        assertTrue(item.contextText.orEmpty().contains("url: https://example.com/docs?q=1"))
+        assertEquals("https://example.com/docs?q=1", checkNotNull(mentionContextPart(item)).mentionReference())
+        assertNull(webMentionItem("Docs", "file:///tmp/docs.html"))
+    }
+
+    fun testTerminalContextKeepsTheLatestOutput() {
+        val output = (1..3_000).joinToString("\n") { "line-$it" }
+
+        val item = checkNotNull(terminalsMentionItem("Terminal", output, "terminal-1"))
+        val text = item.contextText.orEmpty()
+
+        assertTrue(text.length < 17_000)
+        assertTrue(text.contains("line-3000"))
+        assertFalse(text.contains("line-1\nline-2\nline-3\nline-4"))
+        assertEquals("terminal-1", checkNotNull(mentionContextPart(item)).mentionReference())
+    }
+
+    fun testMentionReferenceFallsBackForOlderMessages() {
+        val task = PromptPart.Resource.Text(
+            uri = mentionContextUri(MentionKind.TASK, "ses_target", "Target"),
+            text = "Before answering, call read_chat_session with sessionID \"ses_target\".",
+        )
+        val web = PromptPart.Resource.Text(
+            uri = mentionContextUri(MentionKind.WEB, "https://example.com", "Docs"),
+            text = "# Web page\n\nurl: https://example.com/docs",
+        )
+        val subagent = PromptPart.Resource.Text(
+            uri = mentionContextUri(MentionKind.SUBAGENT, "child-review", "Review"),
+            text = "# Subagent\n\nsession: child-review",
+        )
+
+        assertEquals("ses_target", task.mentionReference())
+        assertEquals("https://example.com/docs", web.mentionReference())
+        assertEquals("child-review", subagent.mentionReference())
     }
 }

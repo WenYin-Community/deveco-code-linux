@@ -21,7 +21,7 @@ internal object CliBinaryExtractor {
     private val binaryName = if (isWindows) "deveco.exe" else "deveco"
 
     @Synchronized
-    fun extract(): String {
+    fun extract(resourcePrefix: String = RESOURCE_PREFIX): String {
         val targetDir = Path.of(PathManager.getSystemPath(), "@deveco")
         val binary = targetDir.resolve("bin").resolve(binaryName).toFile()
         val marker = targetDir.resolve(MARKER).toFile()
@@ -32,7 +32,7 @@ internal object CliBinaryExtractor {
         }
 
         val classLoader = CliBinaryExtractor::class.java.classLoader
-        val manifestUrl = classLoader.getResource("$RESOURCE_PREFIX/$MANIFEST")
+        val manifestUrl = classLoader.getResource("$resourcePrefix/$MANIFEST")
             ?: throw IllegalStateException("CLI manifest not found in plugin resources")
 
         val entries = manifestUrl.openStream().use { stream ->
@@ -42,7 +42,7 @@ internal object CliBinaryExtractor {
         targetDir.toFile().mkdirs()
 
         for (entry in entries) {
-            val resourceUrl = classLoader.getResource("$RESOURCE_PREFIX/$entry") ?: continue
+            val resourceUrl = classLoader.getResource("$resourcePrefix/$entry") ?: continue
             val destFile = targetDir.resolve(entry.replace('/', File.separatorChar)).toFile()
             destFile.parentFile?.mkdirs()
             resourceUrl.openStream().use { input ->

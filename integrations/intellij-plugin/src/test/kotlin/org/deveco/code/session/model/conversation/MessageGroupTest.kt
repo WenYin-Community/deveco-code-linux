@@ -10,9 +10,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 internal class MessageGroupTest {
+    private val origins = mutableMapOf<String, String>()
 
     private fun thought(id: String, sourceMessageId: String? = null) =
-        ConversationItem.thought(id, "thinking $id", sourceMessageId = sourceMessageId)
+        ConversationItem.thought(id, "thinking $id").also { recordOrigin(it, sourceMessageId) }
 
     private fun tool(
         id: String,
@@ -27,7 +28,7 @@ internal class MessageGroupTest {
             kind = kind,
             name = name,
         ),
-    ).also { it.sourceMessageId = sourceMessageId }
+    ).also { recordOrigin(it, sourceMessageId) }
 
     private fun fileTool(
         id: String,
@@ -44,13 +45,14 @@ internal class MessageGroupTest {
             locations = listOf(ToolCallLocation(path = path)),
             name = name,
         ),
-    ).also { it.sourceMessageId = sourceMessageId }
+    ).also { recordOrigin(it, sourceMessageId) }
 
     private fun agent(
         id: String,
         text: String = "text",
         interrupted: Boolean = false,
         errorText: String? = null,
+        creditExhausted: Boolean = false,
         completedAt: Long = 0,
         sourceMessageId: String? = null,
     ) = ConversationItem.agent(
@@ -61,11 +63,37 @@ internal class MessageGroupTest {
             errorText != null -> AssistantContentState.Failed(errorText)
             else -> AssistantContentState.Completed
         },
+        creditExhausted = creditExhausted,
         completedAt = completedAt,
-        sourceMessageId = sourceMessageId,
-    )
+    ).also { recordOrigin(it, sourceMessageId) }
 
     private fun turnBoundary(id: String) = newTurnBoundary(id)
+
+    @Test
+    fun `credit card uses the cloud error rather than partial assistant output`() {
+        val groups = groupMessages(
+            listOf(
+                agent(
+                    "a1",
+                    "partial answer",
+                    errorText = "积分不足，请领取后重试",
+                    creditExhausted = true,
+                    completedAt = 30,
+                    sourceMessageId = "m1",
+                ),
+            ),
+        )
+
+        val status = footerAnchors(groups).terminalStatusByAnchorId.getValue("a1")
+        assertEquals("partial answer", groups.single().parent.text)
+        assertEquals("积分不足，请领取后重试", status.creditMessage)
+    }
+
+    private fun footerAnchors(groups: List<MessageGroup>) = turnFooterAnchors(groups) { origins[it.id] }
+
+    private fun recordOrigin(item: ConversationItem, sourceMessageId: String?) {
+        sourceMessageId?.let { origins[item.id] = it }
+    }
 
     private fun displayId(item: ConversationItem): String = item.id.removePrefix("tool-")
 
@@ -152,26 +180,26 @@ internal class MessageGroupTest {
     }
 
     @Test
-    fun `parallel subagent calls are separate groups and keep stream order`() {
+    fun `parallel subagent calls merge into one group and keep stream order`() {
         val groups = groupMessages(
             listOf(
                 thought("t1"),
                 tool("read-1"),
-                tool("task-1", ToolKind.THINK),
-                tool("task-2", ToolKind.THINK),
+                tool("task-1", ToolKind.THINK, name = "task"),
+                tool("task-2", ToolKind.THINK, name = "task"),
             ),
         )
 
-        assertEquals("THOUGHT:t1[], TOOL:read-1[], TOOL:task-1[], TOOL:task-2[]", roles(groups))
+        assertEquals("THOUGHT:t1[], TOOL:read-1[], TOOL:task-1[TOOL:task-2]", roles(groups))
     }
 
     @Test
     fun `interleaved subagent and read calls keep stream order`() {
         val groups = groupMessages(
             listOf(
-                tool("task-1", ToolKind.THINK),
+                tool("task-1", ToolKind.THINK, name = "task"),
                 tool("read-1"),
-                tool("task-2", ToolKind.THINK),
+                tool("task-2", ToolKind.THINK, name = "task"),
             ),
         )
 
@@ -206,7 +234,7 @@ internal class MessageGroupTest {
     }
 
     @Test
-    fun `file-list runs with paths still merge into one group`() {
+    fun `file-list runs with paths still keep their own groups`() {
         val groups = groupMessages(
             listOf(
                 fileTool("read-1", "entry/src/main/ets/pages/Index.ets", name = "read"),
@@ -214,11 +242,11 @@ internal class MessageGroupTest {
             ),
         )
 
-        assertEquals("TOOL:read-1[TOOL:read-2]", roles(groups))
+        assertEquals("TOOL:read-1[], TOOL:read-2[]", roles(groups))
     }
 
     @Test
-    fun `same-kind file mutations merge across tool names`() {
+    fun `file mutations keep their own groups across tool names`() {
         val groups = groupMessages(
             listOf(
                 fileTool("edit-1", "entry/src/main/ets/pages/Index.ets", ToolKind.EDIT, name = "edit"),
@@ -227,7 +255,7 @@ internal class MessageGroupTest {
             ),
         )
 
-        assertEquals("TOOL:edit-1[TOOL:write-1, TOOL:write-2]", roles(groups))
+        assertEquals("TOOL:edit-1[], TOOL:write-1[], TOOL:write-2[]", roles(groups))
     }
 
     @Test
@@ -245,7 +273,7 @@ internal class MessageGroupTest {
     }
 
     @Test
-    fun `same-kind search calls with file paths merge`() {
+    fun `same-kind search calls with file paths keep their own groups`() {
         val groups = groupMessages(
             listOf(
                 fileTool("glob-1", "entry/src/Index.ets", ToolKind.SEARCH, name = "glob"),
@@ -253,7 +281,7 @@ internal class MessageGroupTest {
             ),
         )
 
-        assertEquals("TOOL:glob-1[TOOL:glob-2]", roles(groups))
+        assertEquals("TOOL:glob-1[], TOOL:glob-2[]", roles(groups))
     }
 
     @Test
@@ -270,7 +298,7 @@ internal class MessageGroupTest {
     }
 
     @Test
-    fun `same-kind other tools with file paths merge`() {
+    fun `same-kind other tools with file paths keep their own groups`() {
         val groups = groupMessages(
             listOf(
                 agent("a1"),
@@ -281,13 +309,13 @@ internal class MessageGroupTest {
         )
 
         assertEquals(
-            "AGENT:a1[], TOOL:ide-search-symbol[TOOL:ide-open-file, TOOL:ide-read-file]",
+            "AGENT:a1[], TOOL:ide-search-symbol[], TOOL:ide-open-file[], TOOL:ide-read-file[]",
             roles(groups),
         )
     }
 
     @Test
-    fun `same-kind other tools without a narration parent merge`() {
+    fun `same-kind other tools without a narration parent keep their own groups`() {
         val groups = groupMessages(
             listOf(
                 tool("ide-list-tree", ToolKind.OTHER),
@@ -295,11 +323,11 @@ internal class MessageGroupTest {
             ),
         )
 
-        assertEquals("TOOL:ide-list-tree[TOOL:ide-open-file]", roles(groups))
+        assertEquals("TOOL:ide-list-tree[], TOOL:ide-open-file[]", roles(groups))
     }
 
     @Test
-    fun `consecutive unknown-kind file tools merge`() {
+    fun `consecutive unknown-kind file tools keep their own groups`() {
         val groups = groupMessages(
             listOf(
                 fileTool("unknown-1", "entry/src/main/ets/pages/Index.ets", kind = null),
@@ -307,7 +335,7 @@ internal class MessageGroupTest {
             ),
         )
 
-        assertEquals("TOOL:unknown-1[TOOL:unknown-2]", roles(groups))
+        assertEquals("TOOL:unknown-1[], TOOL:unknown-2[]", roles(groups))
     }
 
     @Test
@@ -320,7 +348,7 @@ internal class MessageGroupTest {
             ),
         )
 
-        val anchors = turnFooterAnchors(groups)
+        val anchors = footerAnchors(groups)
 
         assertTrue("normal" in anchors.agentByAnchorId.values)
         assertTrue("subtask" in anchors.agentByAnchorId.values)
@@ -335,7 +363,7 @@ internal class MessageGroupTest {
             ),
         )
 
-        val anchors = turnFooterAnchors(groups)
+        val anchors = footerAnchors(groups)
         val status = anchors.terminalStatusByAnchorId.getValue("t1")
 
         assertEquals("stopped", status.status)
@@ -352,13 +380,37 @@ internal class MessageGroupTest {
             ),
         )
 
-        val anchors = turnFooterAnchors(groups)
+        val anchors = footerAnchors(groups)
         val status = anchors.terminalStatusByAnchorId.getValue("tool-read-1")
 
         assertEquals("failed", status.status)
         assertEquals("model failed", status.errorText)
         assertEquals(30L, status.timestamp)
         assertEquals("a1", anchors.agentByAnchorId["tool-read-1"])
+    }
+
+    @Test
+    fun `empty non-todo tool is still a visible turn anchor`() {
+        val emptyTool = ConversationItem.tool(
+            ToolItemTestFactory.create(
+                id = "empty-tool",
+                kind = ToolKind.OTHER,
+                text = "",
+            ),
+        ).also { recordOrigin(it, "m1") }
+        val groups = groupMessages(
+            listOf(
+                agent("a1", errorText = "model failed", completedAt = 30, sourceMessageId = "m1"),
+                emptyTool,
+            ),
+        )
+
+        val anchors = footerAnchors(groups)
+        val status = anchors.terminalStatusByAnchorId.getValue("tool-empty-tool")
+
+        assertEquals("failed", status.status)
+        assertEquals("model failed", status.errorText)
+        assertEquals(30L, status.timestamp)
     }
 
     @Test
@@ -370,7 +422,7 @@ internal class MessageGroupTest {
             ),
         )
 
-        val anchors = turnFooterAnchors(groups)
+        val anchors = footerAnchors(groups)
         val status = anchors.terminalStatusByAnchorId.getValue("t1")
 
         assertEquals("stopped", status.status)
@@ -391,7 +443,7 @@ internal class MessageGroupTest {
             ),
         )
 
-        val anchors = turnFooterAnchors(groups)
+        val anchors = footerAnchors(groups)
         val status = anchors.terminalStatusByAnchorId.getValue("placeholder")
 
         assertEquals("failed", status.status)
@@ -408,7 +460,7 @@ internal class MessageGroupTest {
             ),
         )
 
-        val anchors = turnFooterAnchors(groups)
+        val anchors = footerAnchors(groups)
 
         assertEquals("a1", anchors.agentByAnchorId["t1"])
         assertTrue(anchors.terminalStatusByAnchorId.isEmpty())
@@ -425,7 +477,7 @@ internal class MessageGroupTest {
             ),
         )
 
-        val anchors = turnFooterAnchors(groups)
+        val anchors = footerAnchors(groups)
 
         assertEquals("stopped", anchors.terminalStatusByAnchorId.getValue("t1").status)
         assertFalse("t2" in anchors.terminalStatusByAnchorId)

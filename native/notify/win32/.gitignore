@@ -1,0 +1,6 @@
+# Build outputs of build.cmd; the shipped copy lives in ../prebuilt/win32-x64/.
+*.dll
+*.lib
+*.exp
+*.obj
+build.log

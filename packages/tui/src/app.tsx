@@ -66,7 +66,7 @@ import { DialogAlert } from "./ui/dialog-alert"
 import { ToastProvider, useToast } from "./ui/toast"
 import { isDefaultTitle } from "./util/session"
 import { KVProvider, useKV } from "./context/kv"
-import { AnnouncementsProvider, useAnnouncements } from "./context/announcements"
+import { NotificationsProvider, useNotifications } from "./context/notifications"
 import { I18nProvider, useI18n } from "./i18n"
 import * as Model from "./util/model"
 import { ArgsProvider, useArgs, type Args } from "./context/args"
@@ -312,7 +312,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                                                     <ThemeProvider mode={mode}>
                                                       <LocalProvider>
                                                         <PromptStashProvider>
-                                                          <AnnouncementsProvider>
+                                                          <NotificationsProvider>
                                                             <DialogProvider>
                                                               <FrecencyProvider>
                                                                 <PromptHistoryProvider>
@@ -329,7 +329,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                                                                 </PromptHistoryProvider>
                                                               </FrecencyProvider>
                                                             </DialogProvider>
-                                                          </AnnouncementsProvider>
+                                                          </NotificationsProvider>
                                                         </PromptStashProvider>
                                                       </LocalProvider>
                                                     </ThemeProvider>
@@ -378,7 +378,7 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
   const local = useLocal()
   const { t, lng } = useI18n()
   const kv = useKV()
-  const announcements = useAnnouncements()
+  const notifications = useNotifications()
   const keymap = useOpencodeKeymap()
   const event = useEvent()
   const sdk = useSDK()
@@ -570,49 +570,52 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
     open(url).catch(() => {})
     dialog.clear()
   }
-  const [pendingAnnouncementPrompt, setPendingAnnouncementPrompt] = createSignal(false)
-  let announcementDialogRequest = 0
-  let announcementDialogOpen = false
-  const openAnnouncements = (automatic = false) => {
-    if (!announcements.agreementAccepted() || announcementDialogOpen) return
-    const request = ++announcementDialogRequest
-    if (!automatic) setPendingAnnouncementPrompt(false)
-    void import("./component/dialog-announcements").then(({ DialogAnnouncements }) => {
-      if (request !== announcementDialogRequest || !announcements.agreementAccepted()) return
-      if (automatic) {
-        if (announcements.unread() === 0 || announcementDialogOpen) return
-        if (!dialog.canOpenAutomatic) {
-          setPendingAnnouncementPrompt(true)
-          return
-        }
+  const [pendingNotificationPrompt, setPendingNotificationPrompt] = createSignal(false)
+  let notificationDialogRequest = 0
+  let notificationDialogOpen = false
+  createEffect(() => {
+    lng()
+    notificationDialogRequest++
+    setPendingNotificationPrompt(false)
+    if (notificationDialogOpen) dialog.clear()
+  })
+  const openNotifications = () => {
+    if (!notifications.agreementAccepted() || notificationDialogOpen) return
+    const request = ++notificationDialogRequest
+    void import("./component/dialog-notifications").then(({ DialogNotifications }) => {
+      if (request !== notificationDialogRequest || !notifications.agreementAccepted()) return
+      if (notifications.unread() === 0 || notificationDialogOpen) return
+      if (!dialog.canOpenAutomatic) {
+        setPendingNotificationPrompt(true)
+        return
       }
       const replace = (render: () => JSX.Element) =>
         batch(() => {
           dialog.replace(render, () => {
-            announcementDialogOpen = false
+            notificationDialogOpen = false
           })
-          announcementDialogOpen = true
+          notificationDialogOpen = true
         })
-      replace(() => <DialogAnnouncements replace={replace} openSingleUnread={automatic} />)
+      replace(() => <DialogNotifications replace={replace} openSingleUnread />)
     })
   }
   createEffect(() => {
-    const version = announcements.promptVersion
-    if (!announcements.agreementAccepted() || version === 0) return
-    announcements.ackPrompt(version)
-    if (announcementDialogOpen) return
-    setPendingAnnouncementPrompt(true)
+    const version = notifications.promptVersion
+    if (!notifications.agreementAccepted() || version === 0) return
+    notifications.ackPrompt(version)
+    if (notificationDialogOpen) return
+    setPendingNotificationPrompt(true)
   })
   createEffect(() => {
-    if (!announcements.agreementAccepted()) {
-      announcementDialogRequest++
-      setPendingAnnouncementPrompt(false)
-      if (announcementDialogOpen) dialog.clear()
+    if (!notifications.agreementAccepted()) {
+      notificationDialogRequest++
+      setPendingNotificationPrompt(false)
+      if (notificationDialogOpen) dialog.clear()
       return
     }
-    if (!ready() || !startupDialogsSettled() || !pendingAnnouncementPrompt() || !dialog.canOpenAutomatic) return
-    setPendingAnnouncementPrompt(false)
-    openAnnouncements(true)
+    if (!ready() || !startupDialogsSettled() || !pendingNotificationPrompt() || !dialog.canOpenAutomatic) return
+    setPendingNotificationPrompt(false)
+    openNotifications()
   })
   const currentWorktreeWorkspace = createMemo(() => {
     const workspaceID = project.workspace.current()
@@ -930,15 +933,6 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
           dialog.clear()
         },
         category: t("category.system"),
-      },
-      {
-        name: "announcements.open",
-        title: t("command.announcements"),
-        category: t("category.system"),
-        slashName: "announcements",
-        slashAliases: ["announcement"],
-        enabled: announcements.agreementAccepted,
-        run: () => openAnnouncements(),
       },
       {
         name: "release.notes",
@@ -1280,7 +1274,7 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
 
     const extensions = getDevEcoExtensions()
     if (extensions.agreementReviewDialog && extensions.isAgreementReviewError?.(message)) {
-      announcements.setAgreement()
+      notifications.setAgreement()
       const AgreementReviewDialog = extensions.agreementReviewDialog
       dialog.replace(() => (
         <AgreementReviewDialog
@@ -1298,6 +1292,13 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
       dialog.replace(() => <RealNameDialog onComplete={() => dialog.clear()} />)
       return
     }
+
+    // Credit-exhausted errors already render their own inline card in the
+    // conversation (session-error.tsx shows the cloud message), so the generic
+    // error toast would only repeat the same text a second time. Only the
+    // structured gateway type counts here: the text regex would also swallow
+    // third-party quota errors that merely mention credits.
+    if (extensions.creditErrorMessage?.(error ?? {})) return
 
     toast.show({
       variant: "error",

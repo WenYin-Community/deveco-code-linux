@@ -40,17 +40,30 @@ internal object ToolItemTestFactory {
             locations = locations,
             rawInput = rawInput,
             rawOutput = rawOutput,
-            _meta = name?.let { JsonObject(mapOf("tool_name" to JsonPrimitive(it))) },
+            _meta = name?.let { JsonObject(mapOf("toolName" to JsonPrimitive(it))) },
         )
         return when {
             name.equals(
                 "task",
                 ignoreCase = true,
-            ) -> ConversationItem.Assistant.ToolItem.Subagent(native, description = null)
+            ) -> ConversationItem.Assistant.ToolItem.Subagent(native)
 
-            kind == ToolKind.READ -> ConversationItem.Assistant.ToolItem.Read(native)
+            name.equals("read", ignoreCase = true) -> ConversationItem.Assistant.ToolItem.Read(native)
 
-            kind == ToolKind.EDIT || kind == ToolKind.DELETE ->
+            name?.lowercase() in setOf("bash", "shell", "pwsh", "powershell", "cmd") ->
+                ConversationItem.Assistant.ToolItem.Shell(native)
+
+            name?.lowercase() in setOf(
+                "edit",
+                "write",
+                "apply_patch",
+                "patch",
+                "delete",
+                "delete_file",
+                "remove",
+                "move",
+                "rename",
+            ) ->
                 ConversationItem.Assistant.ToolItem.FileMutation(native)
 
             else -> ConversationItem.Assistant.ToolItem.Generic(native)

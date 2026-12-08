@@ -22,4 +22,14 @@ internal object SessionTabPolicy {
      */
     fun <T> revealTarget(candidates: List<T>, hasWindow: (T) -> Boolean): T? =
         candidates.lastOrNull(hasWindow) ?: candidates.lastOrNull()
+
+    /**
+     * Older editors a newly constructed chat editor may take over: only editors in
+     * the very same window (a real editor-area split). The platform moves a dragged
+     * tab by closing the source composite and building a replacement in the target
+     * window; closing an editor in another window would kill the moved chat or the
+     * window it moved to. [sameWindow] compares window identity; callers retry
+     * while the new editor's own window is still unresolved.
+     */
+    fun <T> takeoverTargets(others: List<T>, sameWindow: (T) -> Boolean): List<T> = others.filter(sameWindow)
 }

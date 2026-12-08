@@ -1374,6 +1374,29 @@ describe("session.message-v2.fromError", () => {
     })
   })
 
+  test("keeps error code semantics when the gateway also supplies an unrelated type", () => {
+    const input = {
+      type: "error",
+      error: { type: "invalid_request_error", code: "context_length_exceeded" },
+    }
+    expect(MessageV2.fromError(input, { providerID }).name).toBe("ContextOverflowError")
+  })
+
+  test("maps the non-stream credit service error to a retryable cloud message", () => {
+    const input = new APICallError({
+      message: "Service Unavailable",
+      url: "https://example.com",
+      requestBodyValues: {},
+      statusCode: 503,
+      responseBody: JSON.stringify({ error: { type: "CreditServiceUnavailable", message: "权益服务暂不可用" } }),
+      isRetryable: false,
+    })
+    expect(MessageV2.fromError(input, { providerID })).toMatchObject({
+      name: "APIError",
+      data: { message: "权益服务暂不可用", isRetryable: true },
+    })
+  })
+
   test("serializes response error codes", () => {
     const cases = [
       {
@@ -1408,6 +1431,67 @@ describe("session.message-v2.fromError", () => {
           responseBody: JSON.stringify(input),
         },
       })
+    })
+  })
+
+  test("preserves the credit exhaustion marker from an SSE error", () => {
+    const input = {
+      type: "error",
+      error: {
+        type: "CreditExhausted",
+        code: "insufficient_credit",
+        message: "积分已耗尽，请充值后继续使用 (insufficient_credit)",
+      },
+    }
+    const result = MessageV2.fromError(input, { providerID })
+
+    expect(result).toStrictEqual({
+      name: "APIError",
+      data: {
+        message: input.error.message,
+        isRetryable: false,
+        responseBody: JSON.stringify(input),
+      },
+    })
+  })
+
+  test("maps the real credit stream errors by type without relying on message text", () => {
+    const cases = [
+      { type: "CreditInsufficient", code: "403", retryable: false },
+      { type: "CreditAccountNotFound", code: "403", retryable: false },
+      { type: "CreditAccountUnavailable", code: "403", retryable: false },
+      { type: "CreditServiceUnavailable", code: "503", retryable: true },
+    ]
+    for (const item of cases) {
+      const input = { type: "error", error: { ...item, message: "云端原文，不含旧标记", param: null } }
+      const result = MessageV2.fromError(input, { providerID })
+      expect(result).toStrictEqual({
+        name: "APIError",
+        data: {
+          message: input.error.message,
+          isRetryable: item.retryable,
+          responseBody: JSON.stringify(input),
+        },
+      })
+    }
+  })
+
+  test("preserves structured credit errors after the AI SDK strips the stream envelope", () => {
+    const input = {
+      type: "CreditInsufficient",
+      code: "403",
+      message: "您的AI积分不足，请领取权益后重试",
+      param: null,
+    }
+    const result = MessageV2.fromError({ type: "error", error: input }, { providerID })
+
+    expect(result).toStrictEqual({
+      name: "APIError",
+      data: {
+        message: input.message,
+        isRetryable: false,
+        responseBody: JSON.stringify({ type: "error", error: input }),
+      },
     })
   })
 

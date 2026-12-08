@@ -450,6 +450,38 @@ it.live(
   }),
 )
 
+it.live("tracks changes when the session opens a subdirectory of the repository", () =>
+  Effect.gen(function* () {
+    const dir = yield* scopedGitTmpdir()
+    yield* write(`${dir}/root.txt`, "root")
+    yield* write(`${dir}/pkg/file.txt`, "before")
+    yield* exec(dir, ["git", "add", "."])
+    yield* exec(dir, [
+      "git",
+      "-c",
+      "user.name=Snapshot Test",
+      "-c",
+      "user.email=snapshot@example.com",
+      "commit",
+      "-m",
+      "init",
+    ])
+    yield* Effect.gen(function* () {
+      // From a subdirectory, git rm treats the directory as a pathspec and rejects
+      // --pathspec-from-file, and diff-files names paths from the repository root.
+      // Either one left the snapshot unable to stage anything.
+      const snapshot = yield* Snapshot.Service
+      const before = yield* snapshot.track()
+      expect(before).toBeTruthy()
+      yield* write(`${dir}/pkg/file.txt`, "after")
+      yield* write(`${dir}/pkg/new.txt`, "new")
+      const patch = yield* snapshot.patch(before!)
+      expect(patch.files).toContain(fwd(dir, "pkg/file.txt"))
+      expect(patch.files).toContain(fwd(dir, "pkg/new.txt"))
+    }).pipe(provideInstance(`${dir}/pkg`))
+  }),
+)
+
 it.instance(
   "codegenie repository is excluded from snapshots",
   Effect.gen(function* () {

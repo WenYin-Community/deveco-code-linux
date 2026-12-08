@@ -16,6 +16,7 @@ const PROJECT_ID = "550e8400-e29b-41d4-a716-446655440000"
 const EVENT_KEYS = [
   "sourceType",
   "sourceVersion",
+  "pluginVersion",
   "os_arch",
   "os_name",
   "os_version",
@@ -23,6 +24,8 @@ const EVENT_KEYS = [
   "sessionid",
   "projectId",
   "commandName",
+  "isLoggedIn",
+  "deviceId",
 ]
 
 const originalDataDir = Global.Path.data
@@ -33,20 +36,19 @@ afterEach(() => {
 
 type HarnessState = {
   loggedIn: boolean
-  jwtExpired: boolean | null
   analyticsEnabled: boolean
 }
 
 // Same shape as the other analytics plugin tests: invoke the hook directly with fake
 // dependencies instead of booting a session.
 function createHarness() {
-  const state: HarnessState = { loggedIn: true, jwtExpired: false, analyticsEnabled: true }
+  const state: HarnessState = { loggedIn: true, analyticsEnabled: true }
   const { uploader, upload, flush } = createUploaderStub()
   const plugin = createAnalyticsPlugin({
     collector: createCollectorStub(state),
     uploader,
     isLoggedIn: async () => state.loggedIn,
-    isJwtExpired: async () => state.jwtExpired,
+    installId: async () => "3f2a1b4c5d6e4f708a9b0c1d2e3f4051",
     diagnostic: async () => undefined,
     projectId: async () => PROJECT_ID,
     codeAttribution: createAttributionStub(),
@@ -60,7 +62,6 @@ function createHarness() {
 function createCollectorStub(state: HarnessState) {
   return {
     init: async () => undefined,
-    setLoggedIn: () => undefined,
     analyticsEnabled: async () => state.analyticsEnabled,
     startSession: () => undefined,
     recordResponseDelta: () => undefined,
@@ -150,6 +151,7 @@ test("slash command emits exactly one DevEcoCodeSlash upload", async () => {
   expect(uploadedSlashEvent(harness)).toEqual({
     sourceType: "DevEco-Code-Cli",
     sourceVersion: "1.2.3",
+    pluginVersion: "",
     os_arch: os.arch(),
     os_name: process.platform,
     os_version: os.release(),
@@ -157,6 +159,8 @@ test("slash command emits exactly one DevEcoCodeSlash upload", async () => {
     sessionid: "session-1",
     projectId: PROJECT_ID,
     commandName: "my-flow",
+    isLoggedIn: true,
+    deviceId: "3f2a1b4c5d6e4f708a9b0c1d2e3f4051",
   })
   expect(uploadedSlashEvent(harness).timestamp).toBeGreaterThanOrEqual(before)
   expect(uploadedSlashEvent(harness).timestamp).toBeLessThanOrEqual(Date.now())
@@ -192,16 +196,16 @@ test("analytics disabled emits nothing", async () => {
   expect(harness.upload).toHaveBeenCalledTimes(0)
 })
 
-test("logged-out and jwt-expired identities emit nothing", async () => {
+// 未登录不再阻断采集：登录态只是事件上的 isLoggedIn 标记，斜杠命令名与登录无关。
+test("logged-out identities still report the command name", async () => {
   const harness = createHarness()
   harness.state.loggedIn = false
   await runCommand(harness, { command: "my-flow" })
 
   harness.state.loggedIn = true
-  harness.state.jwtExpired = true
   await runCommand(harness, { command: "my-flow" })
 
-  expect(harness.upload).toHaveBeenCalledTimes(0)
+  expect(harness.upload).toHaveBeenCalledTimes(2)
 })
 
 test("empty command names are skipped", async () => {

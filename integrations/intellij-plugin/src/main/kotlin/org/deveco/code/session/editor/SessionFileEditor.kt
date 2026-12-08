@@ -1,8 +1,13 @@
 package org.deveco.code.session.editor
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.editor.colors.EditorColorsListener
@@ -10,29 +15,63 @@ import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.FileEditorState
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.UserDataHolderBase
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.ui.JBColor
 import com.intellij.ui.OnePixelSplitter
+import com.intellij.util.Alarm
+import com.intellij.util.ui.JBUI
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.AcpClientService
 import org.deveco.code.action.DevEcoSessionActions
 import org.deveco.code.action.PendingChatHandoff
+import org.deveco.code.attention.AttentionNavigation
 import org.deveco.code.platform.devEcoComposePanel
 import org.deveco.code.session.SessionController
 import org.deveco.code.session.SessionControllerRegistry
 import org.deveco.code.session.SessionModelStore
 import org.deveco.code.session.SessionViewStateStore
-import org.deveco.code.session.TokenUsageStore
-import org.deveco.code.session.editor.SessionEditorPreview
-import org.deveco.code.session.editor.SessionVirtualFile
-import org.deveco.code.session.model.FileReference
+import org.deveco.code.session.model.SessionLinkTarget
 import org.deveco.code.session.model.SessionViewState
 import org.deveco.code.session.model.SessionViewportState
 import org.deveco.code.session.model.ToolFileLocation
+import org.deveco.code.session.model.conversation.ConversationItem
+import org.deveco.code.session.model.conversation.ToolItem
+import org.deveco.code.session.model.conversation.displayLocation
+import org.deveco.code.session.model.conversation.displayPath
+import org.deveco.code.session.model.parseSessionLink
+import org.deveco.code.session.model.prompt.PromptDraft
+import org.deveco.code.session.panel.ExtensionPanel
+import org.deveco.code.session.panel.JcefBrowser
+import org.deveco.code.session.panel.LocalPanelSwingHost
+import org.deveco.code.session.panel.PanelDataStore
+import org.deveco.code.session.panel.PanelFullscreen
+import org.deveco.code.session.panel.PanelHeaderActions
+import org.deveco.code.session.panel.PanelMetrics
+import org.deveco.code.session.panel.PanelState
+import org.deveco.code.session.panel.PanelStateMachine
+import org.deveco.code.session.panel.PanelTabHosts
+import org.deveco.code.session.panel.PanelTabType
+import org.deveco.code.session.panel.SideChatControllers
+import org.deveco.code.session.panel.routePanelView
+import org.deveco.code.session.ui.LocalOpenChatSession
+import org.deveco.code.session.ui.SessionLinkOpener
 import org.deveco.code.session.ui.SessionScreen
+import org.deveco.code.session.ui.composer.LocalMentionExternalItems
+import org.deveco.code.session.ui.composer.LocalOpenMentionReference
+import org.deveco.code.session.ui.composer.MentionKind
+import org.deveco.code.session.ui.composer.panelMentionItems
+import org.deveco.code.session.ui.composer.ComposerDropHandle
+import org.deveco.code.session.ui.composer.detachComposerFileDrop
+import org.deveco.code.session.ui.composer.installComposerFileDrop
 import org.deveco.code.session.ui.messages.LocalPreviewedFilePath
+import org.deveco.code.sessions.DevEcoSessions
+import org.deveco.code.util.fileNameFromPath
 import java.awt.BorderLayout
 import java.awt.Dimension
+import java.awt.event.HierarchyEvent
+import java.awt.event.HierarchyListener
 import java.beans.PropertyChangeListener
 import javax.swing.JComponent
 import javax.swing.JPanel
@@ -46,9 +85,10 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         private const val DEFAULT_PREVIEW_PROPORTION = 0.62f
         private const val MIN_PREVIEW_PROPORTION = 0.2f
         private const val MAX_PREVIEW_PROPORTION = 0.85f
-        private const val SPLIT_ANIM_FRAME_MS = 15
-        private const val SPLIT_ANIM_DURATION_MS = 180
-        private const val COMPOSE_PANEL_MIN_WIDTH = 800
+        private const val SPLIT_ANIM_FRAME_MS = 16
+        private const val SPLIT_ANIM_DURATION_MS = 220
+        private const val VIEW_STATE_DEBOUNCE_MS = 500
+        private const val COMPOSE_PANEL_PREFERRED_WIDTH = 800
     }
 
     private val service = project.getService(AcpClientService::class.java)
@@ -87,7 +127,6 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
     @Volatile
     private var composeRestoredState: SessionViewState? = restoredViewState
     private val modelStore = SessionModelStore.getInstance(project)
-    private val tokenUsageStore = TokenUsageStore.getInstance(project)
 
     // Owned by the registry so it survives its tab closing mid-stream; reopening the tab
     // re-attaches to the same controller.
@@ -107,11 +146,43 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         restoredViewState?.followTail ?: true,
     )
 
-    private val draftText = mutableStateOf(restoredViewState?.draft.orEmpty())
+    private val draftText = mutableStateOf("")
+
+    // Mirrors whether an OS file drag is currently over this chat panel; the
+    // composer reads it to show the drop affordance (see installComposerFileDrop).
+    private val composerDropActive = mutableStateOf(false)
+    private var composerDropHandle: ComposerDropHandle? = null
+
+    // Same affordance state for the side-chat composer inside the panel host.
+    private val sideChatDropActive = mutableStateOf(false)
+    private var sideChatDropHandle: ComposerDropHandle? = null
     private var previewOpen = false
     private var previewProportion = restoredViewState?.previewProportion ?: DEFAULT_PREVIEW_PROPORTION
     private var splitAnimation: javax.swing.Timer? = null
     private var animatingSplit = false
+    private val viewStateAlarm = Alarm(Alarm.ThreadToUse.SWING_THREAD, project)
+
+    // Extension panel (§7): live mirror of the session's PanelState. Every
+    // mutation goes through the pure state machine and is written back to the
+    // per-session view state atomically, so a session switch restores it.
+    private val panelState = mutableStateOf(restoredViewState?.panel ?: PanelState())
+
+    // Keeps the outgoing panel mounted while its width animates to zero. The
+    // persisted panelState flips immediately; the visual state follows only
+    // when the close animation finishes.
+    private val panelRenderState = mutableStateOf(panelState.value)
+    private val panelFullscreen = PanelFullscreen(project)
+
+    // Side chats of the bound session (§7.8). A switch closes them exactly like
+    // closing their tabs; the incoming session lazily creates its own.
+    private val sideChats = mutableStateOf(newSideChats())
+    private val panelHosts = mutableStateOf(newPanelHosts())
+
+    // Created eagerly (not during composition) so no listener registration or
+    // HTTP read happens on a Compose render pass. Its lifetime is the bound
+    // session: a switch or a collapse disposes it. Null while the panel is
+    // collapsed, so a closed panel keeps no listeners at all (§15.3).
+    private var panelStore: PanelDataStore? = null
 
     // Session the Compose content is keyed by: changing it disposes the old screen and
     // rebuilds SessionScreen (and all its remembered state) for the new controller.
@@ -125,39 +196,250 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
     private fun editorBg(): java.awt.Color =
         com.intellij.openapi.editor.colors.EditorColorsManager.getInstance().globalScheme.defaultBackground
 
+    private fun newPanelId(): String = "tab-" + java.util.UUID.randomUUID().toString()
+
+    /**
+     * Side-chat controllers live outside SessionControllerRegistry (§13.2) so
+     * the main chat's single-tab cache can never dispose one the panel renders.
+     */
+    private fun newSideChats(): SideChatControllers = SideChatControllers(project).also { Disposer.register(this, it) }
+
+    private fun newPanelHosts(): PanelTabHosts = PanelTabHosts().also { Disposer.register(this, it) }
+
+    /** One store per bound session; the editor's disposal owns it (§15.3). */
+    private fun ensurePanelStore(): PanelDataStore =
+        panelStore ?: PanelDataStore(project, service, controller, boundSessionId)
+            .also { Disposer.register(this, it) }
+            .also { panelStore = it }
+            .also { it.primeTurnTracking() }
+
+    private fun releasePanelStore() {
+        panelStore?.let { Disposer.dispose(it) }
+        panelStore = null
+    }
+
+    /** The panel is on screen: it, not the single preview, owns the split. */
+    private fun panelVisible(state: PanelState = panelState.value): Boolean = state.opened && state.tabs.isNotEmpty()
+
+    /**
+     * A side chat lives as long as its tab within the bound session (§13.3):
+     * switching tabs or collapsing the panel keeps its turn running. Closing
+     * the tab or switching the main session releases its controller.
+     */
+    private fun releaseClosedSideChats(previous: PanelState, next: PanelState) {
+        val surviving = next.tabs.filter { it.type == PanelTabType.SIDE_CHAT }
+            .mapNotNull { next.tabState(it.id).sideChatSessionId }
+            .toSet()
+        previous.tabs.filter { it.type == PanelTabType.SIDE_CHAT }
+            .mapNotNull { previous.tabState(it.id).sideChatSessionId }
+            .filterNot { it in surviving }
+            .forEach { sideChats.value.close(it) }
+    }
+
+    /**
+     * Single writer of panel state: applies a pure transition, mirrors it for
+     * Compose, persists it per session, and reconciles the splitter/fullscreen
+     * layout with the new state.
+     */
+    private fun updatePanel(transform: (PanelState) -> PanelState) {
+        val previous = panelState.value
+        val next = transform(previous)
+        if (next == previous) return
+        val sessionId = boundSessionId
+        val hosts = panelHosts.value
+        releaseClosedSideChats(previous, next)
+        hosts.retain(next.tabs)
+        panelState.value = next
+        viewStateStore.update(sessionId) { existing ->
+            (existing ?: SessionViewState.initial()).copy(panel = next)
+        }
+        applyPanelLayout(previous, next)
+    }
+
+    private fun applyPanelLayout(previous: PanelState, next: PanelState, animate: Boolean = true) {
+        if (next.fullscreen != previous.fullscreen) {
+            if (next.fullscreen) panelFullscreen.enter() else panelFullscreen.exit()
+        }
+        val visible = panelVisible(next)
+        val wasVisible = panelVisible(previous)
+        // Opening the panel takes the second component back from the single
+        // preview (§14); the preview's editor is released, not just hidden.
+        if (visible) {
+            if (previewOpen || editorPreview.location != null) {
+                previewOpen = false
+                editorPreview.close()
+            }
+            showSecondComponent(panelContainer)
+        }
+        val target = when {
+            !visible -> PanelMetrics.COLLAPSED_PROPORTION
+            next.fullscreen -> PanelMetrics.FULLSCREEN_PROPORTION
+            else -> next.proportion
+        }
+        // Restoring a session can pass an already-open panel to this method, so
+        // visibility must follow the resulting layout instead of only open/close
+        // transitions. showSecondComponent() can also re-show the splitter divider.
+        setPreviewSplitterVisible(visible)
+        // The store must exist before the host composes the panel body. It stays
+        // alive while collapsed (turn cards need the same diff source); only the
+        // live panel listeners are suspended.
+        if (visible) ensurePanelStore().setPanelVisible(true)
+        // Width only moves on open/close/fullscreen, never on tab switches, so
+        // switching tabs cannot make the panel jump (§7.4).
+        val widthMayMove = visible != wasVisible || next.fullscreen != previous.fullscreen
+        val closing = wasVisible && !visible
+        val keepRenderedForAnimation =
+            animate && closing && next.tabs.isNotEmpty() && target != splitter.proportion
+        // A minimum width applied before an opening animation makes the panel
+        // jump straight to that width while the splitter proportion is still
+        // near its collapsed value. Keep it unconstrained for the duration of
+        // the resize and restore the user-facing minimum once it settles.
+        val animatingWidth = animate && widthMayMove && target != splitter.proportion
+        setPanelMinimumWidth(if (animatingWidth || animatingSplit) false else visible)
+        if (!keepRenderedForAnimation) panelRenderState.value = next
+        if (target != splitter.proportion && (widthMayMove || !visible)) {
+            if (animatingWidth && (visible || keepRenderedForAnimation)) {
+                animateSplitTo(target) {
+                    if (keepRenderedForAnimation) panelRenderState.value = next
+                    if (visible) setPanelMinimumWidth(true)
+                }
+            } else {
+                snapSplitTo(target)
+            }
+        }
+        if (!visible) {
+            panelStore?.setPanelVisible(false)
+        }
+    }
+
+    /** Restoring a session is not a user drag: set the width without animating. */
+    private fun snapSplitTo(target: Float) {
+        splitAnimation?.stop()
+        // A restore must not feed the outgoing session's panel state back into
+        // resize handling. The proportion listener treats !animatingSplit as a
+        // user drag and would otherwise persist 0.999 into that panel.
+        animatingSplit = true
+        try {
+            splitter.proportion = target
+        } finally {
+            animatingSplit = false
+        }
+    }
+
     private val previewedFilePath = mutableStateOf<String?>(null)
     private val composePanel = devEcoComposePanel {
         key(currentSession.value, contentGeneration.value) {
-            CompositionLocalProvider(LocalPreviewedFilePath provides previewedFilePath.value) {
-                SessionScreen(
-                    project = project,
-                    controller = controller,
-                    restoredStateProvider = { composeRestoredState },
-                    currentDraft = draftText.value,
-                    onOpenFile = ::openFilePreview,
-                    onViewportChanged = { viewport ->
-                        viewportState = viewport
-                        composeRestoredState = (composeRestoredState ?: SessionViewState.initial()).copy(
-                            anchorMessageId = viewport.anchorMessageId,
-                            firstVisibleItemIndex = viewport.firstVisibleItemIndex,
-                            firstVisibleItemOffset = viewport.firstVisibleItemOffset,
-                            followTail = viewport.followTail,
-                        )
-                    },
-                    onDraftChanged = { newText ->
-                        draftText.value = newText
-                        viewStateStore.update(boundSessionId) { existing ->
-                            if (existing != null) {
-                                existing.copy(draft = newText)
-                            } else {
-                                SessionViewState.initial().copy(
-                                    draft = newText,
-                                    fileReferences = controller.fileReferences.toList(),
-                                )
+            val store = ensurePanelStore()
+            CompositionLocalProvider(
+                LocalPreviewedFilePath provides previewedFilePath.value,
+                LocalOpenChatSession provides { sessionId, title ->
+                    AttentionNavigation.open(project, sessionId, title.ifBlank { null })
+                },
+                LocalOpenMentionReference provides { kind, reference, title ->
+                    when (kind) {
+                        MentionKind.TASK -> {
+                            if (reference.isNotBlank()) {
+                                AttentionNavigation.open(project, reference, title.ifBlank { null })
                             }
                         }
-                    },
-                )
+                        MentionKind.WEB -> if (reference.isNotBlank()) openWebReference(reference)
+                        MentionKind.TERMINAL -> updatePanel { state ->
+                            val tab = state.tabs.firstOrNull {
+                                it.type == PanelTabType.TERMINAL &&
+                                    (it.id == reference || (reference.isBlank() && it.title == title))
+                            }
+                            if (tab != null) {
+                                state.copy(opened = true, activeTabId = tab.id)
+                            } else {
+                                PanelStateMachine.openView(state, PanelTabType.TERMINAL, ::newPanelId)
+                            }
+                        }
+                        MentionKind.SUBAGENT -> updatePanel { state ->
+                            val target = reference.ifBlank {
+                                state.tabs
+                                    .firstOrNull {
+                                        it.type == PanelTabType.SUBAGENTS &&
+                                            it.title == title &&
+                                            state.tabState(it.id).subagentSessionId != null
+                                    }
+                                    ?.let { state.tabState(it.id).subagentSessionId }
+                                    .orEmpty()
+                            }
+                            routePanelView(state, PanelTabType.SUBAGENTS, target.ifBlank { null }, ::newPanelId)
+                        }
+                        else -> Unit
+                    }
+                },
+                LocalMentionExternalItems provides {
+                    panelMentionItems(panelState.value, panelHosts.value, project.basePath)
+                },
+            ) {
+                Column(Modifier.fillMaxSize()) {
+                    PanelHeaderActions(
+                        state = panelState.value,
+                        onOpenChanges = {
+                            updatePanel { PanelStateMachine.openView(it, PanelTabType.CHANGES, ::newPanelId) }
+                        },
+                        onOpenSubagents = {
+                            updatePanel { PanelStateMachine.openSubagentList(it, ::newPanelId) }
+                        },
+                        onTogglePanel = { updatePanel { PanelStateMachine.toggle(it, ::newPanelId) } },
+                    )
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        SessionScreen(
+                            project = project,
+                            controller = controller,
+                            restoredStateProvider = { composeRestoredState },
+                            currentDraft = draftText.value,
+                            onOpenFile = ::openFilePreview,
+                            onViewportChanged = { viewport ->
+                                viewportState = viewport
+                                composeRestoredState = (composeRestoredState ?: SessionViewState.initial()).copy(
+                                    anchorMessageId = viewport.anchorMessageId,
+                                    firstVisibleItemIndex = viewport.firstVisibleItemIndex,
+                                    firstVisibleItemOffset = viewport.firstVisibleItemOffset,
+                                    followTail = viewport.followTail,
+                                )
+                                scheduleViewStatePersist()
+                            },
+                            onDraftChanged = { newText ->
+                                draftText.value = newText
+                                controller.chatSession.draft.text = newText
+                                scheduleViewStatePersist()
+                            },
+                            turnChangesByPromptOrdinal = store.turnChangesByPromptOrdinal,
+                            onOpenPanelView = { type, path ->
+                                updatePanel { state ->
+                                    val next = routePanelView(state, type, path, ::newPanelId)
+                                    val tabId = next.activeTabId
+                                    if (type == PanelTabType.CHANGES && path != null && tabId != null) {
+                                        PanelStateMachine.updateTabState(next, tabId) { it.copy(selectedPath = path) }
+                                    } else {
+                                        next
+                                    }
+                                }
+                            },
+                            rightPanelVisible = panelVisible(),
+                            onOpenUrl = ::openSessionLink,
+                            onPromptBookmarksChanged = { bookmarks ->
+                                viewStateStore.update(boundSessionId) { existing ->
+                                    (existing ?: SessionViewState.initial()).copy(promptBookmarks = bookmarks)
+                                }
+                            },
+                            onViewedTurnsChanged = { viewed ->
+                                viewStateStore.update(boundSessionId) { existing ->
+                                    (existing ?: SessionViewState.initial()).copy(viewedTurnIds = viewed)
+                                }
+                            },
+                            onFindQueryChanged = { query ->
+                                viewStateStore.update(boundSessionId) { existing ->
+                                    (existing ?: SessionViewState.initial()).copy(findQuery = query)
+                                }
+                            },
+                            dragOverHighlight = composerDropActive.value,
+                        )
+                    }
+                }
             }
         }
     }.apply {
@@ -167,13 +449,15 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         override fun addLayoutComponent(name: String?, comp: java.awt.Component?) = Unit
         override fun removeLayoutComponent(comp: java.awt.Component?) = Unit
         override fun preferredLayoutSize(parent: java.awt.Container) =
-            Dimension(COMPOSE_PANEL_MIN_WIDTH, parent.components.firstOrNull()?.preferredSize?.height ?: 0)
+            Dimension(COMPOSE_PANEL_PREFERRED_WIDTH, parent.components.firstOrNull()?.preferredSize?.height ?: 0)
 
         override fun minimumLayoutSize(parent: java.awt.Container) = Dimension(0, 0)
         override fun layoutContainer(parent: java.awt.Container) {
             if (parent.componentCount > 0) {
-                val w = COMPOSE_PANEL_MIN_WIDTH.coerceAtLeast(parent.width)
-                parent.getComponent(0).setBounds(0, 0, w, parent.height)
+                // Never lay the conversation out wider than the split's own
+                // bounds. A forced 800px child paints (and hit-tests) over the
+                // panel once the divider moves left, hiding the header actions.
+                parent.getComponent(0).setBounds(0, 0, parent.width, parent.height)
             }
         }
     }).apply {
@@ -182,6 +466,45 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         minimumSize = Dimension(0, 0)
         add(composePanel)
     }
+
+    // Panel host (§7.1): replaces the single-preview second component. It reads
+    // the live panelState mirror, so opening/closing tabs never rebuilds the
+    // conversation's composition.
+    private val panelHost: JComponent = devEcoComposePanel {
+        CompositionLocalProvider(LocalPanelSwingHost provides this@SessionFileEditor.panelHost) {
+            key(currentSession.value) {
+                val state = panelRenderState.value
+                if (state.opened && state.tabs.isNotEmpty()) {
+                    ExtensionPanel(
+                        project = project,
+                        controller = controller,
+                        store = ensurePanelStore(),
+                        sideChats = sideChats.value,
+                        hosts = panelHosts.value,
+                        state = state,
+                        onState = ::updatePanel,
+                        onOpenFile = { location -> controller.openFileAtLine(location.path, location.line ?: 0) },
+                        onOpenUrl = ::openSessionLink,
+                        newId = ::newPanelId,
+                        sideChatDragOver = sideChatDropActive.value,
+                        onSideChatShown = ::sideChatDropRecover,
+                    )
+                }
+            }
+        }
+    }.apply {
+        background = editorBg()
+    }
+    private val panelContainer = JPanel(BorderLayout()).apply {
+        isOpaque = true
+        background = editorBg()
+        minimumSize = Dimension(0, 0)
+        add(panelHost, BorderLayout.CENTER)
+    }
+
+    // Baseline single-file preview (§14). The splitter's second component can
+    // only host one of the two, so the panel and this preview swap places: the
+    // panel wins while it is open, the preview takes over when it is collapsed.
     private val previewHost = JPanel(BorderLayout()).apply {
         isOpaque = true
         background = editorBg()
@@ -203,17 +526,32 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
     private val splitter = OnePixelSplitter(false, 0.999f).apply {
         setHonorComponentsMinimumSize(true)
         firstComponent = composeHost
-        secondComponent = previewHost
+        secondComponent = panelContainer
         background = editorBg()
         setResizeEnabled(false)
+        divider.isOpaque = true
+        divider.background = JBColor(0xD0D0D0, 0x393B40)
+        divider.preferredSize = Dimension(1, 1)
         divider.isVisible = false
         addPropertyChangeListener("proportion") {
-            if (previewOpen && !animatingSplit) previewProportion = proportion
+            when {
+                panelState.value.opened && !animatingSplit && !panelState.value.fullscreen -> {
+                    val current = proportion
+                    val clamped = current.coerceIn(PanelMetrics.MIN_PROPORTION, PanelMetrics.MAX_PROPORTION)
+                    if (clamped != current) {
+                        this.proportion = clamped
+                    } else {
+                        updatePanel { PanelStateMachine.resize(it, current) }
+                    }
+                }
+
+                previewOpen && !animatingSplit -> previewProportion = proportion
+            }
         }
     }
 
     // Wrapper panel that forces the editor background as the base layer
-    private val component: JComponent = object : JPanel(java.awt.BorderLayout()) {
+    private val chatComponent: JComponent = object : JPanel(java.awt.BorderLayout()) {
         override fun paintComponent(g: java.awt.Graphics) {
             g.color = editorBg()
             g.fillRect(0, 0, width, height)
@@ -222,16 +560,87 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         isOpaque = true
         background = editorBg()
         add(splitter, java.awt.BorderLayout.CENTER)
-        addMouseWheelListener { e -> e.consume() }
+    }
+
+    // Native editor-window mode keeps the same session list implementation on
+    // the left. The component is built eagerly but only enters the hierarchy
+    // when the platform really moved this editor out of the main frame.
+    private val detachedSessionsHost = JPanel(BorderLayout()).apply {
+        isOpaque = true
+        background = editorBg()
+        minimumSize = Dimension(JBUI.scale(240), 0)
+        add(devEcoComposePanel { DevEcoSessions(project, hostEditor = this@SessionFileEditor) }, BorderLayout.CENTER)
+    }
+    private val detachedSplitter = OnePixelSplitter(false, 0.26f).apply {
+        setHonorComponentsMinimumSize(true)
+        background = editorBg()
+    }
+    private var detachedWindow = false
+    private var windowUpdateScheduled = false
+    private val windowHierarchyListener = HierarchyListener { event ->
+        val flags = HierarchyEvent.PARENT_CHANGED.toLong() or HierarchyEvent.SHOWING_CHANGED.toLong()
+        if (event.changeFlags and flags != 0L) scheduleWindowModeUpdate()
+    }
+    private val presentationComponent: JComponent = object : JPanel(BorderLayout()) {
+        override fun paintComponent(g: java.awt.Graphics) {
+            g.color = editorBg()
+            g.fillRect(0, 0, width, height)
+        }
+    }.apply {
+        isOpaque = true
+        background = editorBg()
+        add(chatComponent, BorderLayout.CENTER)
+        addHierarchyListener(windowHierarchyListener)
+    }
+
+    private fun scheduleWindowModeUpdate(attempt: Int = 0) {
+        if (disposed || windowUpdateScheduled) return
+        windowUpdateScheduled = true
+        ApplicationManager.getApplication().invokeLater {
+            windowUpdateScheduled = false
+            if (disposed) return@invokeLater
+            val resolved = updateWindowMode()
+            if (!resolved && attempt < 12) scheduleWindowModeUpdate(attempt + 1)
+        }
+    }
+
+    /** Returns false while the platform has not attached the editor to an EditorWindow yet. */
+    private fun updateWindowMode(): Boolean {
+        val isDetached = isInDetachedEditorWindow(project, this) ?: return false
+        if (isDetached == detachedWindow) return true
+        detachedWindow = isDetached
+        log.info("chat-window: mode=${if (isDetached) "detached" else "docked"} session=$boundSessionId")
+        if (isDetached) {
+            presentationComponent.remove(chatComponent)
+            detachedSplitter.firstComponent = detachedSessionsHost
+            detachedSplitter.secondComponent = chatComponent
+            presentationComponent.add(detachedSplitter, BorderLayout.CENTER)
+        } else {
+            detachedSplitter.firstComponent = null
+            detachedSplitter.secondComponent = null
+            presentationComponent.remove(detachedSplitter)
+            presentationComponent.add(chatComponent, BorderLayout.CENTER)
+        }
+        presentationComponent.revalidate()
+        presentationComponent.repaint()
+        project.getService(SessionEditorRegistry::class.java)?.setDetached(this, isDetached)
+        return true
     }
 
     private val colorsListener = EditorColorsListener {
         val bg = editorBg()
         composePanel.background = bg
+        panelHost.background = bg
+        panelContainer.background = bg
         previewHost.background = bg
         splitter.background = bg
-        component.background = bg
-        component.repaint()
+        detachedSessionsHost.background = bg
+        detachedSplitter.background = bg
+        chatComponent.background = bg
+        presentationComponent.background = bg
+        chatComponent.repaint()
+        presentationComponent.repaint()
+        panelContainer.repaint()
         previewHost.repaint()
     }
     private val colorsConnection = project.messageBus.connect().also {
@@ -239,6 +648,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
     }
 
     init {
+        scheduleWindowModeUpdate()
         attachController()
         // Splitting the editor area (or docking the chat) makes the platform open a second
         // editor for the same file. The chat is one tab: the editor that opens last takes
@@ -247,14 +657,79 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         if (project.getService(SessionEditorRegistry::class.java).register(this)) {
             ApplicationManager.getApplication().invokeLater { takeOverFromOlderEditors() }
         }
+        // OS file drags land on the compose panel; the controller is captured
+        // at drop time and the commit verifies it is still the bound session,
+        // so a drop resolved after a session switch or disposal is discarded
+        // instead of landing on the newly bound one.
+        composerDropHandle = installComposerFileDrop(
+            panel = composePanel,
+            controllerProvider = { if (disposed) null else controller },
+            enabledProvider = { !controller.memoryLimitReached },
+            onDragStateChanged = { composerDropActive.value = it },
+        )
+        // Side chats render the same SessionScreen inside the extension panel
+        // host, so they carry their own drop entry: it resolves whichever side
+        // chat the panel is showing at drag time and rejects the drag while
+        // another tab is active or the session is gone. The host is shared
+        // with browser/terminal tabs whose embeds own their DnD targets, so
+        // new components are only claimed while a side chat is showing, and
+        // SideChatSession re-claims the persistent skiko surface when it
+        // composes (see sideChatDropRecover).
+        sideChatDropHandle = installComposerFileDrop(
+            panel = panelHost,
+            controllerProvider = { if (disposed) null else activeSideChatController() },
+            enabledProvider = { activeSideChatController()?.memoryLimitReached == false },
+            onDragStateChanged = { sideChatDropActive.value = it },
+            canClaimSubtree = { activeSideChatController() != null },
+        )
+    }
+
+    // The side-chat drop entry only accepts while the panel actually shows a
+    // side chat; a null (no side-chat tab active, session closed or never
+    // created) rejects the drag outright.
+    private fun activeSideChatController(): SessionController? {
+        val state = panelRenderState.value
+        val tab = state.activeTab ?: return null
+        if (tab.type != PanelTabType.SIDE_CHAT) return null
+        return sideChats.value.controller(state.tabState(tab.id).sideChatSessionId)
+    }
+
+    // Runs when a side chat session composes: components that arrived while
+    // another tab was showing (browser/terminal embeds with their own DnD
+    // targets) were deliberately left unclaimed, so the persistent skiko
+    // surface — which by now carries only the platform's target — is
+    // re-claimed for the drop entry. Effects run after the recomposition that
+    // swapped the tabs, so the outgoing embeds are already out of the tree.
+    private fun sideChatDropRecover() {
+        if (!disposed) sideChatDropHandle?.coverage?.attach(panelHost)
     }
 
     private fun takeOverFromOlderEditors(attempt: Int = 0) {
         if (disposed || project.isDisposed) return
-        val older = project.getService(SessionEditorRegistry::class.java).others(this)
+        val others = project.getService(SessionEditorRegistry::class.java).others(this)
             .filterIsInstance<SessionFileEditor>()
-            .mapNotNull { editor -> editorWindowOf(editor)?.let { editor to it } }
+        val resolved = others.mapNotNull { editor ->
+            (editorWindowOf(editor) ?: windowOf(project, editor))?.let { editor to it }
+        }
+        // Drag-out moves the tab between windows: the platform closes the source
+        // composite itself and builds this replacement in the target window. Taking
+        // over a tab that lives in another window would close the moved chat (or the
+        // window it moved to); only a real split — same window, second editor — is
+        // a takeover. Cross-window leftovers die with the platform's close. While
+        // this editor is still mounting (no window yet) nothing can be classified,
+        // so retry instead of closing a tab that may belong to another window.
+        val myWindow = editorWindowOf(this) ?: windowOf(project, this)
+        if (myWindow == null && others.isNotEmpty()) {
+            if (attempt < 2) {
+                ApplicationManager.getApplication().invokeLater { takeOverFromOlderEditors(attempt + 1) }
+            } else {
+                log.warn("chat-tab: no window for the new chat editor, leaving older tabs alone")
+            }
+            return
+        }
+        val older = SessionTabPolicy.takeoverTargets(resolved) { it.second === myWindow }
         if (older.isEmpty()) {
+            if (resolved.isNotEmpty()) return
             // The other tab may still be mounting; try again before giving up.
             if (attempt < 2) {
                 ApplicationManager.getApplication().invokeLater { takeOverFromOlderEditors(attempt + 1) }
@@ -284,14 +759,19 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
      */
     fun switchTo(sessionId: String) {
         if (!SessionTabPolicy.requiresRebind(boundSessionId, sessionId)) return
+        viewStateAlarm.cancelAllRequests()
         persistViewState()
         SessionControllerRegistry.getInstance(project).release(controller)
-        boundSessionId = sessionId
         file.sessionId = sessionId
+        Disposer.dispose(panelHosts.value)
+        panelHosts.value = newPanelHosts()
+        Disposer.dispose(sideChats.value)
+        sideChats.value = newSideChats()
+        boundSessionId = sessionId
         pendingHandoff = consumePending()
         restoredViewState = viewStateStore.get(sessionId)
         composeRestoredState = restoredViewState
-        draftText.value = restoredViewState?.draft.orEmpty()
+        draftText.value = ""
         viewportState = SessionViewportState(
             restoredViewState?.anchorMessageId,
             restoredViewState?.firstVisibleItemIndex ?: 0,
@@ -299,17 +779,21 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
             restoredViewState?.followTail ?: true,
         )
         resetPreview()
-        previewProportion = restoredViewState?.previewProportion ?: DEFAULT_PREVIEW_PROPORTION
+        panelState.value = restoredViewState?.panel ?: PanelState()
+        panelRenderState.value = panelState.value
+        // §7.8: side chats belong to the outgoing session; closing them here is
+        // the same teardown closing their tabs would do.
         controller = SessionControllerRegistry.getInstance(project).acquire(sessionId) {
             createController(sessionId, restoredViewState)
         }
         attachController()
+        restoreFilePreview()
         // Set last: the key change rebuilds SessionScreen against the new controller.
         currentSession.value = sessionId
     }
 
     private fun createController(sessionId: String, restored: SessionViewState?): SessionController =
-        SessionController(sessionId, service, modelStore, tokenUsageStore, restored, project) {
+        SessionController(sessionId, service, modelStore, restored, project) {
             restoreFilePreview()
         }
 
@@ -330,25 +814,14 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         if (handoff.fileReference != null) {
             actions.lastJumpSessionId = boundSessionId
         }
-        if (handoff.draft == null && handoff.fileReference == null) return handoff
-        // Atomic merge-write like every other SessionViewState writer: a
-        // plain get+save pair could drop a concurrent field update.
-        viewStateStore.update(boundSessionId) { existing ->
-            (existing ?: SessionViewState.initial()).copy(
-                draft = handoff.draft ?: (existing?.draft ?: ""),
-                fileReferences = if (handoff.fileReference != null) {
-                    (existing?.fileReferences ?: emptyList()) + handoff.fileReference
-                } else {
-                    existing?.fileReferences ?: emptyList()
-                },
-            )
-        }
         return handoff
     }
 
     private fun attachController() {
         pendingHandoff?.let { handoff ->
-            handoff.fullPrompt?.let { controller.pendingPrompt = it }
+            handoff.draft?.let { controller.chatSession.draft.text = it }
+            handoff.fileReference?.let { controller.chatSession.draft.addFileReference(it) }
+            handoff.fullPrompt?.let { controller.chatSession.stagePromptDraft(PromptDraft.of(it)) }
             handoff.autoSendPrompt?.let { controller.autoSendOnReady = it }
             handoff.mode?.let { mode ->
                 // A headless-reused controller is already past load-complete, where the
@@ -361,6 +834,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
             }
         }
         pendingHandoff = null
+        draftText.value = controller.chatSession.draft.text
         // A headless-reused controller skips loadSession()/onLoaded, so restore the
         // saved file preview here instead (deferred: openFilePreview may read disk).
         // Fresh controllers restore via onLoaded after loadSession().
@@ -370,59 +844,150 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         controller.start()
     }
 
-    /**
-     * Remove @path text from draft for file references that are already stored as chips.
-     * This prevents showing both the chip and the @path text after a tab switch.
-     */
-    private fun cleanDraftForFileRefs(draft: String, fileRefs: List<FileReference>): String {
-        if (fileRefs.isEmpty() || !draft.contains('@')) return draft
-        var result = draft
-        for (ref in fileRefs) {
-            val atPath = "@${ref.path}"
-            if (result.contains(atPath)) {
-                result = result.replace(atPath, "").trim()
+    private fun restoreFilePreview() {
+        val application = ApplicationManager.getApplication()
+        if (!application.isDispatchThread) {
+            application.invokeLater {
+                if (!disposed) restoreFilePreview()
             }
+            return
         }
-        return result
+        restoreFilePreviewOnEdt()
     }
 
-    private fun restoreFilePreview() {
-        val state = restoredViewState ?: return
-        val path = state.previewFilePath ?: return
+    private fun restoreFilePreviewOnEdt() {
+        ApplicationManager.getApplication().assertIsDispatchThread()
+        val state = restoredViewState
+        // R2: a session that had the panel open restores its tabs verbatim.
+        val panel = state?.panel
+        if (panel != null && panel.tabs.isNotEmpty()) {
+            // Route through updatePanel so the store, splitter and fullscreen
+            // side effects run exactly as they do for a user action.
+            val previous = panelState.value
+            panelState.value = panel
+            applyPanelLayout(previous, panel, animate = false)
+            return
+        }
+        // A panel-less or never-visited session must never inherit the outgoing
+        // session's divider, minimum width or half-finished animation.
+        collapsePanelLayout()
+        previewProportion = state?.previewProportion
+            ?.takeIf { it in MIN_PREVIEW_PROPORTION..MAX_PREVIEW_PROPORTION }
+            ?: DEFAULT_PREVIEW_PROPORTION
+        val path = state?.previewFilePath ?: return
         openFilePreview(
-            ToolFileLocation(
-                path = path,
-                line = state.previewLine,
-                offset = state.previewOffset,
-                limit = state.previewLimit,
-            ),
+            ToolFileLocation(path, state.previewLine, state.previewOffset, state.previewLimit),
         )
+    }
+
+    private fun openFilePreview(item: ToolItem) {
+        // §14: the panel owns the splitter's second component, so a reference
+        // click while it is open goes to the main editor instead of fighting the
+        // panel for that space. With the panel collapsed the click keeps the
+        // baseline single-file preview.
+        val path = item.displayPath()?.takeIf { it.isNotBlank() } ?: return
+        if (panelVisible()) {
+            controller.openFileAtLine(path, item.displayLocation().line ?: 0)
+            return
+        }
+        openFilePreview(item.displayLocation(path))
     }
 
     private fun openFilePreview(location: ToolFileLocation) {
         splitAnimation?.stop()
         animatingSplit = false
+        showSecondComponent(previewHost)
         try {
             if (!editorPreview.open(location)) return
         } catch (e: Throwable) {
-            log.error("openFilePreview: exception while opening '${location.path.substringAfterLast('/')}'", e)
+            log.error("openFilePreview: exception while opening '${fileNameFromPath(location.path)}'", e)
             return
         }
+    }
+
+    private fun openSessionLink(raw: String) {
+        when (val target = parseSessionLink(raw)) {
+            is SessionLinkTarget.Http -> {
+                if (!JcefBrowser.isSupported()) {
+                    SessionLinkOpener.browse(target.url)
+                    return
+                }
+                val current = panelState.value
+                val next = PanelStateMachine.newBrowserTab(current, target.url, ::newPanelId)
+                if (next == current) {
+                    SessionLinkOpener.browse(target.url)
+                } else {
+                    updatePanel { next }
+                }
+            }
+
+            is SessionLinkTarget.Mail -> SessionLinkOpener.mail(target.url)
+
+            is SessionLinkTarget.File -> {
+                val line = target.line ?: 1
+                controller.openFileAtLine(
+                    target.path,
+                    (line - 1).coerceAtLeast(0),
+                    target.endLine?.minus(1),
+                )
+            }
+
+            null -> Unit
+        }
+    }
+
+    private fun openWebReference(url: String) {
+        val current = panelState.value
+        val existing = current.tabs.firstOrNull {
+            it.type == PanelTabType.BROWSER && current.tabState(it.id).url == url
+        }
+        if (existing != null) {
+            updatePanel { it.copy(opened = true, activeTabId = existing.id) }
+            return
+        }
+        openSessionLink(url)
     }
 
     private fun closeFilePreview() {
         if (!previewOpen && editorPreview.location == null) return
         previewProportion = splitter.proportion.coerceIn(MIN_PREVIEW_PROPORTION, MAX_PREVIEW_PROPORTION)
-        animateSplitTo(0.999f) {
+        animateSplitTo(PanelMetrics.COLLAPSED_PROPORTION) {
             previewOpen = false
             setPreviewSplitterVisible(false)
             editorPreview.close()
         }
     }
 
+    /** The splitter hosts either the panel or the single preview, never both. */
+    private fun showSecondComponent(target: JPanel) {
+        ApplicationManager.getApplication().assertIsDispatchThread()
+        if (splitter.secondComponent === target) return
+        splitter.secondComponent = target
+    }
+
+    /**
+     * Only the open panel keeps its minimum width. When collapsed, the same
+     * component stays mounted for animation and must be allowed to shrink to
+     * zero, otherwise the panel could never finish closing.
+     */
+    private fun setPanelMinimumWidth(visible: Boolean) {
+        val width = if (visible) JBUI.scale(PanelMetrics.PANEL_MIN_WIDTH_DP) else 0
+        if (panelContainer.minimumSize.width != width) {
+            panelContainer.minimumSize = Dimension(width, 0)
+            panelContainer.revalidate()
+        }
+    }
+
     private fun setPreviewSplitterVisible(visible: Boolean) {
         splitter.setResizeEnabled(visible)
         splitter.divider.isVisible = visible
+    }
+
+    /** Chat-only layout shared by reset, session switch and a panel-less restore. */
+    private fun collapsePanelLayout() {
+        setPanelMinimumWidth(false)
+        setPreviewSplitterVisible(false)
+        snapSplitTo(PanelMetrics.COLLAPSED_PROPORTION)
     }
 
     private fun animateSplitTo(target: Float, after: (() -> Unit)? = null) {
@@ -434,7 +999,8 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
             addActionListener {
                 val progress = (((System.nanoTime() - startedAt) / 1_000_000f) / SPLIT_ANIM_DURATION_MS.toFloat())
                     .coerceIn(0f, 1f)
-                val eased = 1f - (1f - progress) * (1f - progress)
+                val remaining = 1f - progress
+                val eased = 1f - remaining * remaining * remaining
                 splitter.proportion = start + (target - start) * eased
                 if (progress >= 1f) {
                     stop()
@@ -447,17 +1013,18 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
     }
 
     private fun resetPreview() {
-        splitAnimation?.stop()
-        animatingSplit = false
         previewOpen = false
-        splitter.proportion = 0.999f
-        setPreviewSplitterVisible(false)
+        collapsePanelLayout()
         editorPreview.close()
+        panelFullscreen.exit()
+        releasePanelStore()
+        panelState.value = PanelState()
+        panelRenderState.value = panelState.value
     }
 
-    override fun getComponent(): JComponent = component
+    override fun getComponent(): JComponent = presentationComponent
     override fun getFile(): VirtualFile = file
-    override fun getPreferredFocusedComponent(): JComponent = component
+    override fun getPreferredFocusedComponent(): JComponent = chatComponent
     override fun getName(): String = MyMessageBundle.message("session.editor.name")
     override fun setState(state: FileEditorState) = Unit
     override fun isModified() = false
@@ -475,13 +1042,22 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
     // all run on the EDT, like this callback.
     override fun selectNotify() {
         if (!disposed && file.sessionId != boundSessionId) switchTo(file.sessionId)
+        scheduleWindowModeUpdate()
     }
 
     override fun dispose() {
+        presentationComponent.removeHierarchyListener(windowHierarchyListener)
+        composerDropHandle?.let { detachComposerFileDrop(composePanel, it) }
+        composerDropHandle = null
+        sideChatDropHandle?.let { detachComposerFileDrop(panelHost, it) }
+        sideChatDropHandle = null
         colorsConnection.disconnect()
         disposed = true
+        viewStateAlarm.cancelAllRequests()
         persistViewState()
         splitAnimation?.stop()
+        panelFullscreen.exit()
+        releasePanelStore()
         editorPreview.dispose()
         project.getService(SessionEditorRegistry::class.java).unregister(this)
         // Release, not dispose: stays headless in the registry while still generating.
@@ -493,13 +1069,6 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
 
     private fun persistViewState() {
         val viewport = viewportState
-        // Clean up draft: remove @path text for file references that are already stored as chips,
-        // so we don't show both the chip and the @path text after a tab switch.
-        val cleanedDraft = cleanDraftForFileRefs(draftText.value, controller.fileReferences)
-        // Merge into the existing state instead of constructing a fresh one —
-        // fields this snapshot does not own (e.g. selectedModelId) must
-        // survive the editor's disposal, or a model picked without a prompt
-        // is lost the moment the user switches sessions.
         viewStateStore.update(boundSessionId) { existing ->
             (existing ?: SessionViewState.initial()).copy(
                 anchorMessageId = viewport.anchorMessageId,
@@ -513,12 +1082,19 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                 previewOffset = editorPreview.location?.offset,
                 previewLimit = editorPreview.location?.limit,
                 previewProportion = if (previewOpen) splitter.proportion else previewProportion,
-                draft = cleanedDraft,
-                fileReferences = controller.fileReferences.toList(),
-                attachments = controller.attachments.map {
-                    it.copy(thumbnail = null, originalBytes = null, optimizedBytes = null, optimizedMime = null)
-                },
+                panel = panelState.value,
+                draft = controller.chatSession.draft.text,
+                promptParts = controller.chatSession.draft.parts.toList(),
+                textFollowsContext = controller.chatSession.draft.textFollowsContext,
             )
         }
+    }
+
+    private fun scheduleViewStatePersist() {
+        if (disposed) return
+        viewStateAlarm.cancelAllRequests()
+        viewStateAlarm.addRequest({
+            if (!disposed) persistViewState()
+        }, VIEW_STATE_DEBOUNCE_MS)
     }
 }

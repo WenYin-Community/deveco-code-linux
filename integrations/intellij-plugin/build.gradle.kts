@@ -6,9 +6,11 @@ import org.objectweb.asm.Opcodes
 import java.security.MessageDigest
 import java.util.zip.ZipFile
 import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 import com.diffplug.spotless.extra.wtp.EclipseWtpFormatterStep
+import org.gradle.api.tasks.testing.Test
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
 import org.jetbrains.intellij.platform.gradle.tasks.PatchPluginXmlTask
 
@@ -69,6 +71,7 @@ kotlin {
             kotlin.exclude(
                 "**/FenceLanguage261.kt",
                 "**/IdeMcpSession.kt",
+                "**/ImageActionsMarkdownRendererExtension.kt",
                 "**/MarkdownChipRenderer261.kt",
                 "**/PlatformComposePanel261.kt",
                 "**/PlatformComposeTab261.kt",
@@ -92,10 +95,10 @@ java {
     toolchain.languageVersion.set(JavaLanguageVersion.of(21))
 }
 
-// Keep announcement admission aligned with the CLI bundled from this repository.
+// Keep notification admission aligned with the CLI bundled from this repository.
 val generateProductAgreementVersion = tasks.register("generateProductAgreementVersion") {
     val source = layout.projectDirectory.file("../../packages/opencode/src/cli/deveco-product-agreement.ts")
-    val output = layout.buildDirectory.dir("generated-sources/product-agreement")
+    val output = layout.buildDirectory.dir("generated-sources/notification-agreement")
     inputs.file(source)
     outputs.dir(output)
     doLast {
@@ -104,10 +107,10 @@ val generateProductAgreementVersion = tasks.register("generateProductAgreementVe
                 .find(source.asFile.readText())?.groupValues?.get(1),
         ) { "Could not read the CLI product agreement version" }
         require(version.matches(Regex("[A-Za-z0-9._-]+"))) { "Invalid CLI product agreement version" }
-        output.get().file("org/deveco/code/announcement/ProductAgreementVersion.kt").asFile.apply {
+        output.get().file("org/deveco/code/notification/ProductAgreementVersion.kt").asFile.apply {
             parentFile.mkdirs()
             writeText(
-                "package org.deveco.code.announcement\n\n" +
+                "package org.deveco.code.notification\n\n" +
                     "internal const val PRODUCT_AGREEMENT_VERSION = \"$version\"\n",
             )
         }
@@ -315,6 +318,65 @@ tasks.matching { it.name in setOf("spotlessKotlin", "spotlessJava", "spotlessXml
 sourceSets.main { resources.exclude("cli/**") }
 val repositoryLicensePaths = listOf("LICENSE", "LICENSING.md", "NOTICE", "LICENSES/MIT.txt")
 val repositoryLicenseFiles = repositoryLicensePaths.map { layout.projectDirectory.file("../../$it").asFile }
+// native/notify/prebuilt is committed and packaged as-is, so verify it against
+// SHA256SUMS: a shim rebuilt nowhere (source edited, artifact left alone) or a
+// hand-replaced binary must fail the build instead of shipping silently.
+abstract class VerifyNativeShimTask : DefaultTask() {
+    @get:InputDirectory
+    abstract val prebuilt: DirectoryProperty
+
+    @TaskAction
+    fun verify() {
+        val dir = prebuilt.get().asFile
+        val sums = dir.resolve("SHA256SUMS")
+        check(sums.isFile) { "Missing ${sums.absolutePath}" }
+        val listed = mutableSetOf<String>()
+        val problems =
+            sums.readLines().filter { it.isNotBlank() }.mapNotNull { line ->
+                val parts = line.trim().split(Regex("\\s+"), limit = 2)
+                if (parts.size != 2) return@mapNotNull "malformed line: $line"
+                val relative = parts[1].trim()
+                listed += relative
+                val file = dir.resolve(relative)
+                if (!file.isFile) return@mapNotNull "missing $relative"
+                val actual =
+                    MessageDigest
+                        .getInstance("SHA-256")
+                        .digest(file.readBytes())
+                        .joinToString("") { "%02x".format(it) }
+                if (!actual.equals(parts[0], ignoreCase = true)) {
+                    "hash mismatch for $relative: expected ${parts[0]}, actual $actual"
+                } else {
+                    null
+                }
+            } + dir
+                .walkTopDown()
+                .filter { it.isFile && it != sums }
+                .map { it.relativeTo(dir).invariantSeparatorsPath }
+                // Everything under prebuilt/ is packaged (processResources
+                // copies the tree), so an unlisted file ships unverified.
+                .filter { it !in listed }
+                .map { "unlisted file: $it (add it to SHA256SUMS or remove it)" }
+                .toList()
+        check(problems.isEmpty()) {
+            "native notify shim does not match SHA256SUMS (run native/notify/win32/build.cmd on Windows or native/notify/darwin/build.sh on macOS):\n" +
+                problems.joinToString("\n")
+        }
+    }
+}
+
+val verifyNativeShim =
+    tasks.register<VerifyNativeShimTask>("verifyNativeShim") {
+        group = "verification"
+        description = "Verifies native/notify/prebuilt against SHA256SUMS."
+        // This build is a single-project build rooted at integrations/intellij-plugin.
+        prebuilt.set(layout.projectDirectory.dir("../../native/notify/prebuilt"))
+    }
+
+tasks.matching { it.name == "processResources" }.configureEach { dependsOn(verifyNativeShim) }
+
+val nativePrebuiltDir = layout.projectDirectory.dir("../../native/notify/prebuilt")
+
 tasks.named<ProcessResources>("processResources") {
     // Capture plain files instead of the build script in the configuration-cache action.
     val licensingFiles = repositoryLicenseFiles
@@ -323,9 +385,73 @@ tasks.named<ProcessResources>("processResources") {
         licensingFiles.forEach { require(it.isFile) { "Required licensing file is missing: $it" } }
     }
     from(tasks.named<BuildLocalCliTask>("bundleLocalCli").flatMap { it.cliResourceDir }) { into("cli") }
+    // Fallback copy inside the plugin jar. The loose tree beside the jars is
+    // preferred at runtime; this copy keeps packages working when a downstream
+    // repackager drops non-lib files or the plugin runs from an exploded
+    // classpath.
+    from(nativePrebuiltDir) {
+        into("native")
+        exclude("SHA256SUMS")
+    }
     from(rootProject.file("../..")) {
         include(repositoryLicensePaths)
         into("META-INF/deveco")
+    }
+}
+
+// Ship the notification shims both ways: loose files beside the plugin jars
+// (`<plugin>/native/<platform>/...`, the preferred runtime path) and inside the
+// plugin jar (the fallback used when a package lost the loose tree). The
+// runtime resolves the loose file from the installed plugin directory (plugin
+// descriptor first, class-path location as fallback), then extracts the jar
+// copy into the content-addressed cache. `buildPlugin` archives the prepared
+// sandbox, so wiring `prepareSandbox` covers both the zip and runIde.
+tasks.withType<org.jetbrains.intellij.platform.gradle.tasks.PrepareSandboxTask>().configureEach {
+    from(nativePrebuiltDir) {
+        into("${project.name}/native")
+        exclude("SHA256SUMS")
+    }
+}
+
+// The runtime resolves the shims from these exact loose paths, so a package
+// without them would silently disable desktop notifications. Fail the build
+// instead of shipping such a package.
+tasks.named<Zip>("buildPlugin") {
+    doLast {
+        val archive = archiveFile.get().asFile
+        val expected =
+            listOf(
+                "native/darwin/libnotify_shim.dylib",
+                "native/win32-x64/notify_shim.dll",
+            )
+        val pluginJarPattern = Regex("(?:.*/)?lib/deveco-code-jetbrains-plugin-[^/]+\\.jar$")
+        ZipFile(archive).use { zip ->
+            val names = zip.entries().asSequence().map { it.name }.toSet()
+            expected.forEach { relative ->
+                check(names.any { it.endsWith("/$relative") }) {
+                    "buildPlugin is missing $relative in ${archive.name}; " +
+                        "check the PrepareSandboxTask native copy"
+                }
+            }
+            // The jar copy is the runtime fallback, so a package that only
+            // carries the loose tree is incomplete.
+            val pluginJar =
+                zip.entries().asSequence().firstOrNull { pluginJarPattern.matches(it.name) }
+                    ?: error("buildPlugin zip has no plugin implementation jar: ${archive.name}")
+            val found = mutableSetOf<String>()
+            ZipInputStream(zip.getInputStream(pluginJar)).use { input ->
+                while (found.size < expected.size) {
+                    val entry = input.nextEntry ?: break
+                    if (entry.name in expected) found += entry.name
+                }
+            }
+            expected.forEach { relative ->
+                check(relative in found) {
+                    "buildPlugin jar is missing $relative in ${archive.name}; " +
+                        "check processResources(i.e. nativePrebuiltDir)"
+                }
+            }
+        }
     }
 }
 
@@ -334,16 +460,17 @@ tasks.named<ProcessResources>("processResources") {
 // (an ".exe" suffix and a node_modules/ path), so only manifest.txt and
 // vendor/info.txt live in src/test/resources; the binary-like entries are
 // generated into an extra test resource dir at build time instead. The extra
-// dir is "generated-test-resources" (NOT ".../cli") so the fixture keeps its
-// "cli/" classpath prefix: a SourceDirectorySet copies a dir's contents to the
-// resource root, so srcDir(".../cli") would flatten "cli/" away.
+// dir is "generated-test-resources" (NOT ".../cli-fixture") so the fixture
+// keeps its "cli-fixture/" classpath prefix: a SourceDirectorySet copies a
+// dir's contents to the resource root, so srcDir(".../cli-fixture") would
+// flatten it away.
 val cliTestFixtureDir = layout.buildDirectory.dir("generated-test-resources")
 val generateCliTestFixtures = tasks.register("generateCliTestFixtures") {
     description = "Generates the placeholder CLI entries extracted by CliBinaryExtractorTest"
     val fixtureDir = cliTestFixtureDir
     outputs.dir(fixtureDir)
     doLast {
-        val cliDir = fixtureDir.get().asFile.resolve("cli")
+        val cliDir = fixtureDir.get().asFile.resolve("cli-fixture")
         cliDir.resolve("bin/deveco").let { it.parentFile.mkdirs(); it.writeText("fake-unix-binary\n") }
         cliDir.resolve("bin/deveco.exe").let { it.parentFile.mkdirs(); it.writeText("fake-windows-binary\n") }
         cliDir
@@ -353,6 +480,12 @@ val generateCliTestFixtures = tasks.register("generateCliTestFixtures") {
 }
 sourceSets.test {
     resources.srcDir(generateCliTestFixtures.map { it.outputs.files })
+}
+
+tasks.test {
+    minHeapSize = "1g"
+    maxHeapSize = "3g"
+    jvmArgs("-XX:+ExitOnOutOfMemoryError", "-XX:-HeapDumpOnOutOfMemoryError")
 }
 
 // Read more: https://plugins.jetbrains.com/docs/intellij/tools-intellij-platform-gradle-plugin.html
@@ -699,6 +832,12 @@ if (legacyPlatform) {
 
 dependencies {
     testImplementation(libs.junit)
+    testImplementation(libs.jna)
+    // The IDE ships a working, pre-initialized JNA (lib/util-8.jar + lib/jna/<arch>).
+    // Bundling our own copy shadows it in the plugin classloader and then fails to
+    // load the dispatch library because the IDE runs with -Djna.nosys=true and
+    // -Djna.noclasspath=true. Compile against JNA, use the platform's at runtime.
+    compileOnly(libs.jna)
     if (legacyPlatform) {
         implementation(libs.jewel.bridge)
         implementation(libs.jewel.markdown.styling)
@@ -719,6 +858,8 @@ dependencies {
 
     if (localDevEcoStudio.isPresent) {
         compileOnly(fileTree(File(localIdeHome.get(), "lib")) { include("*.jar") })
+        // The panel's terminal tab mounts the platform Terminal plugin's widget.
+        compileOnly(fileTree(File(localIdeHome.get(), "plugins/terminal/lib")) { include("*.jar") })
         if (!legacyPlatform) {
             compileOnly(fileTree(File(localIdeHome.get(), "plugins/mcpserver/lib")) { include("*.jar") })
         }
@@ -731,15 +872,23 @@ dependencies {
         } else if (legacyPlatform) {
             // Exact upstream baseline of Studio 243.24978.46.
             intellijIdeaCommunity("2024.3.3") { useInstaller = false }
+            bundledPlugin("org.jetbrains.plugins.terminal")
         } else {
             intellijIdea("2026.1.1") { useInstaller = false }
             @Suppress("UnstableApiUsage")
             composeUI()
             bundledModule("intellij.platform.jewel.markdown.core")
+            bundledModule("intellij.platform.jewel.markdown.extensions.autolink")
+            bundledModule("intellij.platform.jewel.markdown.extensions.gfmAlerts")
+            bundledModule("intellij.platform.jewel.markdown.extensions.gfmStrikethrough")
             bundledModule("intellij.platform.jewel.markdown.extensions.gfmTables")
+            bundledModule("intellij.platform.jewel.markdown.extensions.images")
             bundledModule("intellij.platform.jewel.markdown.ideLafBridgeStyling")
             bundledPlugin("com.intellij.mcpServer")
+            bundledPlugin("org.jetbrains.plugins.terminal")
         }
+        // JSON language for the MCP config editor (com.intellij.modules.json).
+        bundledModule("intellij.json")
         testFramework(TestFrameworkType.Platform)
 
         // Add plugin dependencies for compilation here, for example:

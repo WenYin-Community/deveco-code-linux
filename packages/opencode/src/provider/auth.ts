@@ -224,6 +224,10 @@ export const layer: Layer.Layer<Service, never, Auth.Service | Plugin.Service> =
           expires,
           ...extra,
         })
+        if (input.providerID === "deveco") {
+          const { reportLoginStatus } = yield* Effect.promise(() => import("@/plugin/deveco/usage-report"))
+          void reportLoginStatus(Date.now())
+        }
       }
     })
 

@@ -37,12 +37,14 @@ import com.intellij.util.ui.UIUtil
 import org.deveco.code.session.model.ToolFileLocation
 import org.deveco.code.session.ui.SessionMarkdownTheme
 import org.deveco.code.session.ui.messages.MarkdownWithCodeBlocks
+import org.deveco.code.util.fileNameFromPath
 import org.deveco.code.util.resolveVirtualFileWithRefresh
 import org.deveco.code.util.runInEdt
 import org.jetbrains.jewel.bridge.JewelComposePanel
 import org.jetbrains.jewel.bridge.toComposeColor
 import java.awt.BorderLayout
 import java.awt.Color
+import java.awt.Cursor
 import java.awt.Dimension
 import java.util.concurrent.atomic.AtomicLong
 import javax.swing.JButton
@@ -50,12 +52,17 @@ import javax.swing.JPanel
 
 private const val PREVIEW_MIN_WIDTH = 320
 
+internal typealias EmbeddedBinaryPreview = (VirtualFile, ByteArray?, ToolFileLocation) -> Boolean
+
 internal class SessionEditorPreview(
     private val project: Project,
     private val host: JPanel,
     private val onCloseRequested: () -> Unit,
     private val onPreviewChanged: (String?) -> Unit = {},
     private val onMounted: () -> Unit = {},
+    private val binaryPreview: EmbeddedBinaryPreview? = null,
+    private val onOpenFailed: () -> Unit = {},
+    private val showHeader: Boolean = true,
 ) {
     private val log = Logger.getInstance(SessionEditorPreview::class.java)
     private var editor: EditorEx? = null
@@ -101,19 +108,38 @@ internal class SessionEditorPreview(
         ApplicationManager.getApplication().executeOnPooledThread {
             val virtualFile = project.resolveVirtualFileWithRefresh(location.path)
             if (virtualFile == null) {
-                log.debug("Cannot open file preview: '${location.path.substringAfterLast('/')}'")
+                log.debug("Cannot open file preview: '${fileNameFromPath(location.path)}'")
+                reportOpenFailure(myVersion)
                 return@executeOnPooledThread
             }
             if (virtualFile.isDirectory) {
                 log.debug("Preview: skipping directory '${virtualFile.name}'")
+                reportOpenFailure(myVersion)
                 return@executeOnPooledThread
             }
             // The platform creates documents for text files only, so a binary file (image,
             // archive) can never mount in the text preview; open it in the main editor
             // instead, which renders images natively — same as the composer chips do.
             if (virtualFile.fileType.isBinary) {
+                if (binaryPreview != null) {
+                    val bytes = runCatching { virtualFile.contentsToByteArray() }.getOrNull()
+                    if (bytes == null) {
+                        reportOpenFailure(myVersion)
+                        return@executeOnPooledThread
+                    }
+                    UIUtil.invokeAndWaitIfNeeded {
+                        if (myVersion != openVersion.get()) return@invokeAndWaitIfNeeded
+                        releaseEditor()
+                        if (binaryPreview.invoke(virtualFile, bytes, location)) {
+                            this.location = location
+                            onPreviewChanged(location.path)
+                            onMounted()
+                        }
+                    }
+                    return@executeOnPooledThread
+                }
                 project.runInEdt {
-                    OpenFileDescriptor(project, virtualFile, 0, 0).navigate(true)
+                    if (myVersion == openVersion.get()) OpenFileDescriptor(project, virtualFile, 0, 0).navigate(true)
                 }
                 return@executeOnPooledThread
             }
@@ -129,6 +155,7 @@ internal class SessionEditorPreview(
                 // Not a programming error: the file can have vanished or become unreadable
                 // between the resolve above and this read, so keep it out of error reports.
                 log.warn("Preview: no document for '${virtualFile.name}'")
+                reportOpenFailure(myVersion)
                 return@executeOnPooledThread
             }
             UIUtil.invokeAndWaitIfNeeded {
@@ -147,7 +174,10 @@ internal class SessionEditorPreview(
                 } catch (e: Throwable) {
                     log.error("Preview: editor creation failed for '${virtualFile.name}'", e)
                     null
-                } ?: return@invokeAndWaitIfNeeded
+                } ?: run {
+                    reportOpenFailure(myVersion)
+                    return@invokeAndWaitIfNeeded
+                }
                 editor = createdEditor
                 editorFile = virtualFile
                 mountEditor(createdEditor, location, background)
@@ -197,7 +227,7 @@ internal class SessionEditorPreview(
             isOpaque = true
             this.background = background
             minimumSize = Dimension(PREVIEW_MIN_WIDTH, 0)
-            add(buildHeader(location), BorderLayout.NORTH)
+            if (showHeader) add(buildHeader(location), BorderLayout.NORTH)
             add(newEditor.component, BorderLayout.CENTER)
         }
         host.removeAll()
@@ -251,7 +281,7 @@ internal class SessionEditorPreview(
             isOpaque = true
             this.background = background
             minimumSize = Dimension(PREVIEW_MIN_WIDTH, 0)
-            add(buildHeader(location), BorderLayout.NORTH)
+            if (showHeader) add(buildHeader(location), BorderLayout.NORTH)
             add(centerPanel, BorderLayout.CENTER)
         }
         host.border = null
@@ -288,6 +318,7 @@ internal class SessionEditorPreview(
         )
         add(
             JButton("×").apply {
+                cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
                 isFocusable = false
                 isOpaque = false
                 isContentAreaFilled = false
@@ -310,15 +341,41 @@ internal class SessionEditorPreview(
         host.repaint()
     }
 
-    fun dispose() {
-        close()
+    fun dispose(clearHost: Boolean = true) {
+        openVersion.incrementAndGet()
+        releaseEditor()
+        location = null
+        if (clearHost) {
+            host.removeAll()
+            host.border = null
+            host.minimumSize = Dimension(0, 0)
+            host.revalidate()
+            host.repaint()
+        }
         colorsConnection.disconnect()
     }
 
     private fun releaseEditor() {
-        editor?.let { EditorFactory.getInstance().releaseEditor(it) }
+        editor?.let { oldEditor ->
+            // The host can be shared with the next preview. Detach only this
+            // editor before release, so no visible component paints the
+            // platform's green disposed-editor background while loading.
+            oldEditor.component.parent?.remove(oldEditor.component)
+            EditorFactory.getInstance().releaseEditor(oldEditor)
+        }
         editor = null
         editorFile = null
+    }
+
+    private fun reportOpenFailure(version: Long) {
+        UIUtil.invokeAndWaitIfNeeded {
+            if (version != openVersion.get()) return@invokeAndWaitIfNeeded
+            releaseEditor()
+            host.removeAll()
+            host.revalidate()
+            host.repaint()
+            onOpenFailed()
+        }
     }
 
     private fun positionEditor(editor: EditorEx, location: ToolFileLocation) {

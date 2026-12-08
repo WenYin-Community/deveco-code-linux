@@ -28,7 +28,7 @@ import { useRouteData } from "@opencode-ai/tui/context/route"
 import { usePromptRef } from "@opencode-ai/tui/context/prompt"
 import { useLocal } from "@opencode-ai/tui/context/local"
 import { useSDK } from "@opencode-ai/tui/context/sdk"
-import { useAnnouncements } from "@opencode-ai/tui/context/announcements"
+import { useNotifications } from "@opencode-ai/tui/context/notifications"
 import { providerRevision } from "@opencode-ai/tui/context/sync"
 import { Prompt, type PromptRef } from "@opencode-ai/tui/component/prompt"
 import { usePluginRuntime } from "@opencode-ai/tui/plugin/runtime"
@@ -124,7 +124,7 @@ function createHomeGate(sync: SyncObject) {
 
 function createGateCheck(sync: SyncObject, apply: (destination: GateDestination) => void) {
   const sdk = useSDK()
-  const announcements = useAnnouncements()
+  const notifications = useNotifications()
   const { t } = useI18n()
   let checked = false
   let revision = 0
@@ -135,7 +135,7 @@ function createGateCheck(sync: SyncObject, apply: (destination: GateDestination)
     checked = true
     const current = ++revision
     const destination = await resolveHomeDestination(sync, sdk, t, (agreement) => {
-      if (current === revision) announcements.setAgreement(agreement)
+      if (current === revision) notifications.setAgreement(agreement)
     }).catch(homeCheckFailure)
     if (current === revision) apply(destination)
   }

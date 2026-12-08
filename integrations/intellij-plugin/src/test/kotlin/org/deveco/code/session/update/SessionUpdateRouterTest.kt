@@ -9,7 +9,11 @@ import com.agentclientprotocol.model.ToolCallId
 import com.agentclientprotocol.model.ToolCallStatus
 import com.agentclientprotocol.model.ToolKind
 import com.intellij.openapi.diagnostic.Logger
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import org.deveco.code.acp.AcpSessionUpdate
+import org.deveco.code.session.model.conversation.ActivityError
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -184,6 +188,62 @@ internal class SessionUpdateRouterTest {
         assertEquals(listOf("live", "finish-thought", "agent:server"), fixture.events)
     }
 
+    @Test
+    fun `terminal error chunk defers rendering until the failure reason is resolved`() {
+        val fixture = Fixture(prompting = true)
+        fixture.accept(errorUpdate("agent-1", "HTTP 500 after retries"))
+        fixture.drain()
+
+        assertEquals(listOf("live", "finish-thought"), fixture.events)
+        assertEquals(
+            listOf(ActivityError(name = "APIError", message = "HTTP 500 after retries")),
+            fixture.terminalErrors,
+        )
+    }
+
+    @Test
+    fun `terminal credit error preserves its structured type`() {
+        val fixture = Fixture(prompting = true)
+        fixture.accept(
+            errorUpdate(
+                "error-1",
+                "您的AI积分不足，请领取权益后重试",
+                type = "CreditInsufficient",
+            ),
+        )
+        fixture.drain()
+
+        assertEquals(
+            listOf(
+                ActivityError(
+                    name = "APIError",
+                    message = "您的AI积分不足，请领取权益后重试",
+                    type = "CreditInsufficient",
+                ),
+            ),
+            fixture.terminalErrors,
+        )
+    }
+
+    @Test
+    fun `ordinary agent chunk keeps the turn running`() {
+        val fixture = Fixture(prompting = true)
+        fixture.accept(agentUpdate("agent-1", "working"))
+        fixture.drain()
+
+        assertTrue(fixture.terminalErrors.isEmpty())
+    }
+
+    @Test
+    fun `out-of-window error chunk does not settle the turn`() {
+        val fixture = Fixture()
+        fixture.accept(errorUpdate("agent-1", "late failure"))
+        fixture.drain()
+
+        assertTrue(fixture.terminalErrors.isEmpty())
+        assertEquals(1, fixture.outOfWindow)
+    }
+
     private class Fixture(
         var loading: Boolean = false,
         var prompting: Boolean = false,
@@ -191,6 +251,7 @@ internal class SessionUpdateRouterTest {
         var stopped: Boolean = false,
     ) {
         val events = mutableListOf<String>()
+        val terminalErrors = mutableListOf<ActivityError>()
         val routes = events
         val warnings = mutableListOf<String>()
         var outOfWindow = 0
@@ -209,9 +270,11 @@ internal class SessionUpdateRouterTest {
             isServerTurn = { serverTurn },
             isStopped = { stopped },
             finishThought = { events.add("finish-thought") },
+            resetAnonymousUserReplay = {},
             onAgentMessage = {
                 events.add("agent:${(it.content as ContentBlock.Text).text}")
             },
+            onTerminalTurnError = { terminalErrors.add(it) },
             onUserMessage = {
                 events.add("user:${(it.content as ContentBlock.Text).text}")
             },
@@ -255,6 +318,17 @@ internal class SessionUpdateRouterTest {
     private fun agentUpdate(id: String, text: String) = SessionUpdate.AgentMessageChunk(
         content = ContentBlock.Text(text),
         messageId = MessageId(id),
+    )
+
+    private fun errorUpdate(id: String, text: String, type: String? = null) = SessionUpdate.AgentMessageChunk(
+        content = ContentBlock.Text(text),
+        messageId = MessageId(id),
+        _meta = buildJsonObject {
+            putJsonObject("error") {
+                put("name", "APIError")
+                type?.let { put("type", it) }
+            }
+        },
     )
 
     private fun thoughtUpdate(id: String, text: String) = SessionUpdate.AgentThoughtChunk(

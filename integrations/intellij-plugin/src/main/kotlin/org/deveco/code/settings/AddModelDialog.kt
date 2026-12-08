@@ -250,6 +250,7 @@ internal class AddModelDialog(
     // Reset button for Tab 1. Made a field so applyApiKeyState can disable
     // it for built-in providers whose auth must never be removed.
     private val resetApiKeyButton = JButton(msg("settings.models.dialog.resetApiKey")).apply {
+        cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
         isFocusPainted = false
         margin = Insets(0, 8, 0, 8)
         addActionListener { resetApiKey() }
@@ -1436,6 +1437,7 @@ internal class AddModelDialog(
         }
         val deleteButton = JButton(AllIcons.Actions.GC).apply {
             toolTipText = msg("settings.models.delete")
+            cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
             isContentAreaFilled = false
             isBorderPainted = false
             isOpaque = false

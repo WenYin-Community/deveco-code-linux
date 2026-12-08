@@ -1,7 +1,7 @@
 package org.deveco.code.sessions.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import org.deveco.code.util.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
@@ -26,6 +26,7 @@ import org.jetbrains.jewel.ui.component.Text
 enum class ConfigTab(private val displayKey: String, val iconName: String) {
     Skill("sidebar.tab.skill", "skill"),
     Models("sidebar.tab.models", "model"),
+    Mcp("sidebar.tab.mcp", "mcp"),
     ;
 
     val displayName: String get() = MyMessageBundle.message(displayKey)

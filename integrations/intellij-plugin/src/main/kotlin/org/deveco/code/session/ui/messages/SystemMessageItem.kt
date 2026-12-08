@@ -2,7 +2,7 @@ package org.deveco.code.session.ui.messages
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import org.deveco.code.util.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -11,6 +11,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -20,13 +21,20 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import org.deveco.code.DevEcoIcons
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.session.SessionController
 import org.deveco.code.session.model.conversation.ConversationItem
-import org.deveco.code.session.model.PermissionChoice
+import org.deveco.code.session.model.interaction.InteractionState
+import org.deveco.code.session.model.interaction.PermissionInteraction
+import org.deveco.code.util.openProductSettings
 import org.jetbrains.jewel.markdown.Markdown
 import org.jetbrains.jewel.markdown.extensions.LocalMarkdownBlockRenderer
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
+import org.jetbrains.jewel.ui.icon.PathIconKey
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
+
+private val CreditWarningIconKey = PathIconKey("/icons/credit-warning.svg", DevEcoTheme::class.java)
+private val CreditWarningLightIconKey = PathIconKey("/icons/credit-warning-light.svg", DevEcoTheme::class.java)
 
 /**
  * Permission card state.
@@ -45,20 +53,104 @@ internal enum class PermissionCardState {
 }
 
 @Composable
+internal fun CreditExhaustedItem(controller: SessionController?, cloudMessage: String? = null) {
+    val description = cloudMessage ?: MyMessageBundle.message("session.error.creditExhausted.description")
+    val descriptionLines = description.replace("\\n", "\n").split('\n')
+    val isLightTheme = DevEcoTheme.panel.luminance() >= 0.5f
+    val textColor = if (isLightTheme) Color(0xFF333333) else Color(0xFFF2F2F2)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Column(
+            Modifier
+                .widthIn(max = DevEcoTheme.userBubbleMaxWidth.dp)
+                .wrapContentWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (isLightTheme) Color(0xFFFFFAEB) else Color(0xFF3D3223))
+                .border(
+                    1.dp,
+                    if (isLightTheme) Color(0xFFFBE3B2) else Color(0xFF55472F),
+                    RoundedCornerShape(10.dp),
+                )
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    if (isLightTheme) CreditWarningLightIconKey else CreditWarningIconKey,
+                    null,
+                    Modifier.size(16.dp),
+                    tint = Color.Unspecified,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    MyMessageBundle.message("session.error.creditExhausted.title"),
+                    color = textColor,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            descriptionLines.forEach { line ->
+                Text(
+                    line,
+                    color = textColor,
+                    fontSize = 12.sp,
+                    lineHeight = 20.sp,
+                    softWrap = cloudMessage != null,
+                    modifier = Modifier.padding(start = 24.dp),
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                Modifier.padding(start = 24.dp),
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                CreditActionLink(MyMessageBundle.message("session.error.creditExhausted.viewBenefits"), isLightTheme) {
+                    controller?.openAiBenefits()
+                }
+                CreditActionLink(MyMessageBundle.message("session.error.creditExhausted.configureModel"), isLightTheme) {
+                    controller?.project?.openProductSettings("ai.coding.models")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CreditActionLink(label: String, isLightTheme: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .clickable(onClick = onClick)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .padding(vertical = 2.dp),
+    ) {
+        DisableSelection {
+            Text(
+                label,
+                color = if (isLightTheme) Color(0xFF2470B2) else Color(0xFF6894ED),
+                fontSize = 13.sp,
+            )
+        }
+    }
+}
+
+@Composable
 internal fun SystemItem(
     item: ConversationItem.System,
     card: Color,
     muted: Color,
-    choices: List<PermissionChoice>?,
-    permissionResult: String? = null,
-    permissionDenied: Boolean = false,
+    permission: PermissionInteraction?,
+    onPermissionSelected: (String) -> Unit,
 ) {
+    val pendingOptions = permission
+        ?.takeIf { it.state == InteractionState.PENDING }
+        ?.options
+        .orEmpty()
+
     // Determine card state
     val state = when {
-        permissionDenied -> PermissionCardState.DENIED
-        choices != null -> {
+        permission?.state == InteractionState.REJECTED -> PermissionCardState.DENIED
+        pendingOptions.isNotEmpty() -> {
             // Check if this is a sensitive permission request (contains warning keywords)
-            val haystack = item.title + "\n" + item.text
+            val haystack = item.text
             if (haystack.contains("上传", ignoreCase = true) ||
                 haystack.contains("服务器", ignoreCase = true) ||
                 haystack.contains("网络", ignoreCase = true)
@@ -68,7 +160,7 @@ internal fun SystemItem(
                 PermissionCardState.REQUEST
             }
         }
-        permissionResult != null -> PermissionCardState.SUCCESS
+        permission?.state == InteractionState.ACCEPTED -> PermissionCardState.SUCCESS
         else -> PermissionCardState.SYSTEM
     }
 
@@ -161,21 +253,21 @@ internal fun SystemItem(
         }
 
         // Buttons (only for request/warning states)
-        choices?.let {
+        if (pendingOptions.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
             Row(
                 Modifier.padding(start = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                it.forEach { choice ->
+                pendingOptions.forEach { choice ->
                     Box(
                         modifier = Modifier
-                            .clickable { choice.select() }
+                            .clickable { onPermissionSelected(choice.id) }
                             .pointerHoverIcon(PointerIcon.Hand),
                     ) {
                         DisableSelection {
                             Text(
-                                choice.name,
+                                choice.label,
                                 color = DevEcoTheme.linkAccent,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,

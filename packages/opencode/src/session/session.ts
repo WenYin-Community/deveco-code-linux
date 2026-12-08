@@ -31,10 +31,12 @@ import { ProjectTable } from "@opencode-ai/core/project/sql"
 import { MessageV2 } from "./message-v2"
 import type { InstanceContext } from "../project/instance-context"
 import { InstanceState } from "@/effect/instance-state"
+import { KeyedMutex } from "@opencode-ai/core/effect/keyed-mutex"
 import { Snapshot } from "@/snapshot"
 import { ProjectV2 } from "@opencode-ai/core/project"
 import { WorkspaceV2 } from "@opencode-ai/core/workspace"
 import { SessionID, MessageID, PartID } from "./schema"
+import { SideChat } from "./side-chat"
 
 import type { Provider } from "@/provider/provider"
 import { Permission } from "@/permission"
@@ -170,6 +172,15 @@ function getForkedTitle(title: string): string {
   return `${title} (fork #1)`
 }
 
+// A fork must not inherit the goal loop: both sessions would keep running the same
+// objective. The key mirrors SessionGoal's metadata key; goal.ts imports this module.
+function forkMetadata(metadata: Record<string, unknown> | undefined) {
+  if (!metadata) return metadata
+  const cloned = structuredClone(metadata)
+  delete cloned["deveco_goal"]
+  return cloned
+}
+
 function sessionPath(worktree: string, cwd: string) {
   return path.relative(path.resolve(worktree), cwd).replaceAll("\\", "/")
 }
@@ -275,6 +286,7 @@ export type CreateInput = Types.DeepMutable<Schema.Schema.Type<typeof CreateInpu
 export const ForkInput = Schema.Struct({
   sessionID: SessionID,
   messageID: Schema.optional(MessageID),
+  sideChat: Schema.optional(Schema.Boolean),
   btw: Schema.optional(
     Schema.Struct({
       question: Schema.String,
@@ -495,7 +507,7 @@ export interface Interface {
   readonly fork: (input: typeof ForkInput.Type) => Effect.Effect<Info, NotFound>
   readonly touch: (sessionID: SessionID) => Effect.Effect<void>
   readonly get: (id: SessionID) => Effect.Effect<Info, NotFound>
-  readonly setTitle: (input: { sessionID: SessionID; title: string }) => Effect.Effect<void>
+  readonly setTitle: (input: { sessionID: SessionID; title: string; ifDefault?: boolean }) => Effect.Effect<boolean>
   readonly setArchived: (input: { sessionID: SessionID; time?: number }) => Effect.Effect<void>
   readonly setMetadata: (input: typeof SetMetadataInput.Type) => Effect.Effect<void>
   readonly setPermission: (input: { sessionID: SessionID; permission: PermissionV1.Ruleset }) => Effect.Effect<void>
@@ -533,6 +545,12 @@ export interface Interface {
     sessionID: SessionID,
     predicate: (msg: SessionV1.WithParts) => boolean,
   ) => Effect.Effect<Option.Option<SessionV1.WithParts>, NotFound>
+  /**
+   * The provider the session actually used most recently, for account-scoped
+   * side effects that must follow the real model rather than the session row.
+   * Falls back to the session's own model when no message has run yet.
+   */
+  readonly lastUsedProvider: (sessionID: SessionID) => Effect.Effect<string | undefined>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Session") {}
@@ -558,6 +576,7 @@ export const layer: Layer.Layer<
     const database = yield* Database.Service
     const background = yield* BackgroundJob.Service
     const events = yield* EventV2Bridge.Service
+    const titleLocks = KeyedMutex.makeUnsafe<SessionID>()
     const flags = yield* RuntimeFlags.Service
 
     const createNext = Effect.fn("Session.createNext")(function* (input: {
@@ -757,19 +776,26 @@ export const layer: Layer.Layer<
     const fork = Effect.fn("Session.fork")(function* (input: typeof ForkInput.Type) {
       const ctx = yield* InstanceState.context
       const original = yield* get(input.sessionID)
+      const msgs = yield* messages({ sessionID: input.sessionID })
+      const target = input.messageID ? msgs.findIndex((msg) => msg.info.id === input.messageID) : msgs.length
+      if (input.messageID && target < 0) {
+        return yield* new NotFoundError({ message: `Message not found: ${input.messageID}` })
+      }
+      const copied = msgs.slice(0, target < 0 ? msgs.length : target)
       const title = getForkedTitle(original.title)
       const session = yield* createNext({
         directory: ctx.directory,
         path: sessionPath(ctx.worktree, ctx.directory),
         workspaceID: original.workspaceID,
         title,
-        metadata: structuredClone(original.metadata),
+        metadata: {
+          ...forkMetadata(original.metadata),
+          ...(input.sideChat ? { sideChat: { inheritedMessages: 0 } } : {}),
+        },
       })
-      const msgs = yield* messages({ sessionID: input.sessionID })
       const idMap = new Map<string, MessageID>()
-      const target = input.messageID ? msgs.findIndex((msg) => msg.info.id === input.messageID) : msgs.length
 
-      for (const msg of msgs.slice(0, target < 0 ? msgs.length : target)) {
+      for (const msg of copied) {
         const newID = MessageID.ascending()
         idMap.set(msg.info.id, newID)
 
@@ -793,6 +819,19 @@ export const layer: Layer.Layer<
           }
           yield* updatePart(p)
         }
+      }
+      if (input.sideChat) {
+        yield* setMetadata({
+          sessionID: session.id,
+          metadata: {
+            ...structuredClone(session.metadata),
+            sideChat: {
+              inheritedMessages: copied.length,
+              parentThreadId: input.sessionID,
+              ...(input.messageID ? { anchorMessageId: input.messageID } : {}),
+            },
+          },
+        })
       }
 
       if (input.btw) {
@@ -850,7 +889,7 @@ export const layer: Layer.Layer<
           } satisfies SessionV1.TextPart)
         }
       }
-      return session
+      return input.sideChat ? yield* get(session.id) : session
     })
 
     const patch = (sessionID: SessionID, info: Patch) =>
@@ -872,9 +911,16 @@ export const layer: Layer.Layer<
       yield* patch(sessionID, { time: { updated: Date.now() } }).pipe(Effect.orDie)
     })
 
-    const setTitle = Effect.fn("Session.setTitle")(function* (input: { sessionID: SessionID; title: string }) {
-      yield* patch(input.sessionID, { title: input.title }).pipe(Effect.orDie)
-    })
+    const setTitle = Effect.fn("Session.setTitle")((input: { sessionID: SessionID; title: string; ifDefault?: boolean }) =>
+      titleLocks.withLock(input.sessionID)(
+        Effect.gen(function* () {
+          const title = (yield* get(input.sessionID).pipe(Effect.orDie)).title
+          if (input.ifDefault && !isDefaultTitle(title)) return false
+          yield* patch(input.sessionID, { title: input.title }).pipe(Effect.orDie)
+          return true
+        }),
+      ),
+    )
 
     const setArchived = Effect.fn("Session.setArchived")(function* (input: { sessionID: SessionID; time?: number }) {
       yield* patch(input.sessionID, { time: { archived: input.time } }).pipe(Effect.orDie)
@@ -1012,6 +1058,12 @@ export const layer: Layer.Layer<
       return Option.none<SessionV1.WithParts>()
     })
 
+    const lastUsedProvider: Interface["lastUsedProvider"] = Effect.fn("Session.lastUsedProvider")(function* (sessionID) {
+      const lastUser = yield* findMessage(sessionID, (msg) => msg.info.role === "user" && !!msg.info.model).pipe(Effect.orDie)
+      if (Option.isSome(lastUser) && lastUser.value.info.role === "user") return lastUser.value.info.model.providerID
+      return (yield* get(sessionID).pipe(Effect.orDie)).model?.providerID
+    })
+
     return Service.of({
       list,
       listGlobal,
@@ -1039,6 +1091,7 @@ export const layer: Layer.Layer<
       getPart,
       updatePartDelta,
       findMessage,
+      lastUsedProvider,
     })
   }),
 )

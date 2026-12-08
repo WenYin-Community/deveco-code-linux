@@ -1,0 +1,126 @@
+package org.deveco.code.session.panel
+
+import androidx.compose.foundation.background
+import org.deveco.code.util.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.intellij.openapi.editor.colors.EditorColorsManager
+import org.deveco.code.DevEcoTheme
+import org.deveco.code.MyMessageBundle
+import org.deveco.code.util.hoverable
+import org.jetbrains.jewel.bridge.toComposeColor
+import org.jetbrains.jewel.ui.component.Icon
+import org.jetbrains.jewel.ui.component.Text
+import javax.swing.JComponent
+
+/**
+ * The Swing component hosting the panel's Compose scene. Compose popups render
+ * into the same Skia canvas and are painted over by SwingPanel interop (the
+ * terminal, the browser), so menus that must float above those tabs are shown
+ * as native JBPopups anchored to this host instead.
+ */
+internal val LocalPanelSwingHost = staticCompositionLocalOf<JComponent?> { null }
+
+/** Shared empty state (§9.4 / §10.2 / §11.3 / §13.4): icon, headline, hint. */
+@Composable
+internal fun PanelEmptyState(type: PanelTabType, headlineKey: String, hintKey: String) {
+    Column(
+        Modifier.fillMaxSize().padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        TabTypeIcon(type, Modifier.size(28.dp), DevEcoTheme.muted.copy(alpha = 0.6f))
+        Spacer(Modifier.height(12.dp))
+        Text(
+            MyMessageBundle.message(headlineKey),
+            color = DevEcoTheme.foreground,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(MyMessageBundle.message(hintKey), color = DevEcoTheme.muted, fontSize = 12.sp)
+    }
+}
+
+/** `+N -N` badge pair used by the change list and the new-tab card. */
+@Composable
+internal fun DiffCounts(
+    additions: Int,
+    deletions: Int,
+    fontSize: androidx.compose.ui.unit.TextUnit = 11.sp,
+    additionsColor: Color = DevEcoTheme.lineDiffAdded,
+    deletionsColor: Color = DevEcoTheme.lineDiffRemoved,
+) {
+    // Same palette as the conversation's inline edit counts, so a file's
+    // numbers look identical in the tool card and in the panel.
+    if (additions >= 0) {
+        Text("+$additions", color = additionsColor, fontSize = fontSize, maxLines = 1)
+    }
+    if (deletions >= 0) {
+        Spacer(Modifier.width(6.dp))
+        Text("-$deletions", color = deletionsColor, fontSize = fontSize, maxLines = 1)
+    }
+}
+
+/** Small text button used for stop/retry inside cards and toolbars. */
+@Composable
+internal fun PanelTextButton(label: String, danger: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+    var hovered by remember { mutableStateOf(false) }
+    val color = when {
+        !enabled -> DevEcoTheme.muted.copy(alpha = 0.5f)
+        danger -> DevEcoTheme.stopRed
+        else -> DevEcoTheme.foreground
+    }
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(if (hovered && enabled) DevEcoTheme.hover else DevEcoTheme.subtleOverlay)
+            .hoverable { hovered = it }
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+    ) {
+        Text(label, color = color, fontSize = 11.sp, maxLines = 1)
+    }
+}
+
+/** Row separator matching the panel's other dividers. */
+@Composable
+internal fun PanelDivider() {
+    Box(Modifier.fillMaxWidth().height(1.dp).background(DevEcoTheme.lightOverlay.copy(alpha = 0.5f)))
+}
+
+@Composable
+internal fun PanelDividerVertical() {
+    Box(
+        Modifier
+            .padding(horizontal = 6.dp)
+            .width(1.dp)
+            .height(14.dp)
+            .background(DevEcoTheme.lightOverlay.copy(alpha = 0.5f)),
+    )
+}
+
+internal val panelBackground: Color @Composable
+    get() = EditorColorsManager.getInstance().globalScheme.defaultBackground.toComposeColor()

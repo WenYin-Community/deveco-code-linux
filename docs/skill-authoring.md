@@ -51,7 +51,7 @@ never loads.
 
 Host-owned Skills are embedded from `packages/opencode/resources/skills/`.
 Harness independently builds and installs `deveco-cli`, `hmos-arkui-develop-skill`,
-`hmos-dfx-analyzer` and `ui-verification-with-deeplink`. Do not duplicate these
+`hmos-dfx-analyzer`, `hmos-one-sdk-skill` and `ui-verification-with-deeplink`. Do not duplicate these
 resources or add a CLI dependency to the host build.
 
 - Build-time embedding: `packages/opencode/script/skill-sources.ts` (used by

@@ -25,6 +25,13 @@ export class InvalidModeError extends Schema.TaggedErrorClass<InvalidModeError>(
   mode: Schema.String,
 }) {}
 
+export class InvalidSideChatBoundaryError extends Schema.TaggedErrorClass<InvalidSideChatBoundaryError>()(
+  "ACPInvalidSideChatBoundaryError",
+  {
+    sessionId: Schema.String,
+  },
+) {}
+
 export class AuthRequiredError extends Schema.TaggedErrorClass<AuthRequiredError>()("ACPAuthRequiredError", {
   providerId: Schema.optional(Schema.String),
 }) {}
@@ -54,6 +61,7 @@ export type Error =
   | InvalidModelError
   | InvalidEffortError
   | InvalidModeError
+  | InvalidSideChatBoundaryError
   | AuthRequiredError
   | UnknownAuthMethodError
   | UnsupportedOperationError
@@ -74,6 +82,11 @@ export function toRequestError(error: Error) {
       return RequestError.invalidParams({ effort: error.effort }, `effort not found: ${error.effort}`)
     case "ACPInvalidModeError":
       return RequestError.invalidParams({ mode: error.mode }, `mode not found: ${error.mode}`)
+    case "ACPInvalidSideChatBoundaryError":
+      return RequestError.invalidParams(
+        { sessionId: error.sessionId },
+        `invalid side-chat history boundary: ${error.sessionId}`,
+      )
     case "ACPAuthRequiredError":
       return RequestError.authRequired({ providerId: error.providerId }, "provider authentication required")
     case "ACPUnknownAuthMethodError":

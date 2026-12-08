@@ -293,7 +293,7 @@
         "@aws-sdk/credential-providers": "3.1057.0",
         "@bitfun-ai/sandbox": "0.3.1",
         "@clack/prompts": "1.0.0-alpha.1",
-        "@deveco-test/deveco-harness": "0.2.0-test.17",
+        "@deveco-test/deveco-harness": "0.2.0-test.19",
         "@effect/opentelemetry": "catalog:",
         "@effect/platform-node": "catalog:",
         "@ff-labs/fff-bun": "0.9.4",
@@ -829,15 +829,15 @@
 
     "@babel/types": ["@babel/types@7.29.7", "https://registry.npmmirror.com/@babel/types/-/types-7.29.7.tgz", { "dependencies": { "@babel/helper-string-parser": "^7.29.7", "@babel/helper-validator-identifier": "^7.29.7" } }, "sha512-4zBIxpPzowiZpusoFkyGVwakdRJUyuH5PxQ/PrqghfdFWWasvnCdPfQXHrenDai+gyLARulZjZowCOj6fjT4pA=="],
 
-    "@bitfun-ai/sandbox": ["@bitfun-ai/sandbox@0.3.1", "", { "optionalDependencies": { "@bitfun-ai/sandbox-darwin-arm64": "0.3.1", "@bitfun-ai/sandbox-darwin-x64": "0.3.1", "@bitfun-ai/sandbox-win32-arm64": "0.3.1", "@bitfun-ai/sandbox-win32-x64": "0.3.1" } }, "sha512-OxcgIHMPVBJgH1h9jJeONnpCKBE4ffHauu8iiO7d7sCzSTPIrkaxccPUByqeUocVdi+ccmE0Hiir0MZDlPu5oQ=="],
+    "@bitfun-ai/sandbox": ["@bitfun-ai/sandbox@0.3.1", "https://repo.huaweicloud.com/repository/npm/@bitfun-ai/sandbox/-/sandbox-0.3.1.tgz", { "optionalDependencies": { "@bitfun-ai/sandbox-darwin-arm64": "0.3.1", "@bitfun-ai/sandbox-darwin-x64": "0.3.1", "@bitfun-ai/sandbox-win32-arm64": "0.3.1", "@bitfun-ai/sandbox-win32-x64": "0.3.1" } }, "sha512-OxcgIHMPVBJgH1h9jJeONnpCKBE4ffHauu8iiO7d7sCzSTPIrkaxccPUByqeUocVdi+ccmE0Hiir0MZDlPu5oQ=="],
 
-    "@bitfun-ai/sandbox-darwin-arm64": ["@bitfun-ai/sandbox-darwin-arm64@0.3.1", "", { "os": "darwin", "cpu": "arm64" }, "sha512-ysrQaCXlJPhNsYHMrgq9c03a7ypRmqM1ibfshxLmp6QBzQZI/18JKnd4MSzxl0Jolx6Chgv+zfWTFk1FL40iFQ=="],
+    "@bitfun-ai/sandbox-darwin-arm64": ["@bitfun-ai/sandbox-darwin-arm64@0.3.1", "https://repo.huaweicloud.com/repository/npm/@bitfun-ai/sandbox-darwin-arm64/-/sandbox-darwin-arm64-0.3.1.tgz", { "os": "darwin", "cpu": "arm64" }, "sha512-ysrQaCXlJPhNsYHMrgq9c03a7ypRmqM1ibfshxLmp6QBzQZI/18JKnd4MSzxl0Jolx6Chgv+zfWTFk1FL40iFQ=="],
 
-    "@bitfun-ai/sandbox-darwin-x64": ["@bitfun-ai/sandbox-darwin-x64@0.3.1", "", { "os": "darwin", "cpu": "x64" }, "sha512-FZhQ75oNjIIvC8mxjluJlr1kjd/DhzdX0zy+x7wrOS3H6bgjtEFdJszmTJIDxYHaUqic6qEVcQm8oyZULQtVfA=="],
+    "@bitfun-ai/sandbox-darwin-x64": ["@bitfun-ai/sandbox-darwin-x64@0.3.1", "https://repo.huaweicloud.com/repository/npm/@bitfun-ai/sandbox-darwin-x64/-/sandbox-darwin-x64-0.3.1.tgz", { "os": "darwin", "cpu": "x64" }, "sha512-FZhQ75oNjIIvC8mxjluJlr1kjd/DhzdX0zy+x7wrOS3H6bgjtEFdJszmTJIDxYHaUqic6qEVcQm8oyZULQtVfA=="],
 
-    "@bitfun-ai/sandbox-win32-arm64": ["@bitfun-ai/sandbox-win32-arm64@0.3.1", "", { "os": "win32", "cpu": "arm64" }, "sha512-/Clwx1qcZT9Ib6jMH4vE6vdexddBXXpQbuBYGvPWhaJb8Ei2MkVqiSWrR4cU45QaCTe/tIF50sDy4SC+eioxpQ=="],
+    "@bitfun-ai/sandbox-win32-arm64": ["@bitfun-ai/sandbox-win32-arm64@0.3.1", "https://repo.huaweicloud.com/repository/npm/@bitfun-ai/sandbox-win32-arm64/-/sandbox-win32-arm64-0.3.1.tgz", { "os": "win32", "cpu": "arm64" }, "sha512-/Clwx1qcZT9Ib6jMH4vE6vdexddBXXpQbuBYGvPWhaJb8Ei2MkVqiSWrR4cU45QaCTe/tIF50sDy4SC+eioxpQ=="],
 
-    "@bitfun-ai/sandbox-win32-x64": ["@bitfun-ai/sandbox-win32-x64@0.3.1", "", { "os": "win32", "cpu": "x64" }, "sha512-QxZR2QKdwsYNTkoCuVBc94aqY/GlPPnTtGZA5rwXpHwfeDDs0jp7rdSSg85gwiImh91XeYtxgit44YlMpe9uEA=="],
+    "@bitfun-ai/sandbox-win32-x64": ["@bitfun-ai/sandbox-win32-x64@0.3.1", "https://repo.huaweicloud.com/repository/npm/@bitfun-ai/sandbox-win32-x64/-/sandbox-win32-x64-0.3.1.tgz", { "os": "win32", "cpu": "x64" }, "sha512-QxZR2QKdwsYNTkoCuVBc94aqY/GlPPnTtGZA5rwXpHwfeDDs0jp7rdSSg85gwiImh91XeYtxgit44YlMpe9uEA=="],
 
     "@bufbuild/protobuf": ["@bufbuild/protobuf@2.12.0", "https://registry.npmmirror.com/@bufbuild/protobuf/-/protobuf-2.12.0.tgz", {}, "sha512-B/XlCaFIP8LOwzo+bz5uFzATYokcwCKQcghqnlfwSmM5eX/qTkvDBnDPs+gXtX/RyjxJ4DRikECcPJbyALA8FA=="],
 
@@ -849,7 +849,7 @@
 
     "@corvu/utils": ["@corvu/utils@0.4.2", "https://registry.npmmirror.com/@corvu/utils/-/utils-0.4.2.tgz", { "dependencies": { "@floating-ui/dom": "^1.6.11" }, "peerDependencies": { "solid-js": "^1.8" } }, "sha512-Ox2kYyxy7NoXdKWdHeDEjZxClwzO4SKM8plAaVwmAJPxHMqA0rLOoAsa+hBDwRLpctf+ZRnAd/ykguuJidnaTA=="],
 
-    "@deveco-test/deveco-harness": ["@deveco-test/deveco-harness@0.2.0-test.17", "", { "dependencies": { "@modelcontextprotocol/sdk": "1.29.0", "@opencode-ai/plugin": "^1.17.3", "cross-spawn": "7.0.6", "diff": "8.0.2", "proper-lockfile": "4.1.2", "which": "6.0.1", "zod": "4.1.8" } }, "sha512-tz7OWgjgvxmlvu2vr0/oHo8mO8LtbEB2Ym6D+0tvIF5VOlCU337na3vJCSsO9LtSsdauw9ec7G+iK2me/BbLlQ=="],
+    "@deveco-test/deveco-harness": ["@deveco-test/deveco-harness@0.2.0-test.19", "https://repo.huaweicloud.com/repository/npm/@deveco-test/deveco-harness/-/deveco-harness-0.2.0-test.19.tgz", { "dependencies": { "@modelcontextprotocol/sdk": "1.29.0", "@opencode-ai/plugin": "^1.17.3", "cross-spawn": "7.0.6", "diff": "8.0.2", "proper-lockfile": "4.1.2", "which": "6.0.1", "zod": "4.1.8" } }, "sha512-n+QcL2+ESlCh4GIM8SVoWuGADhDO774TsQyaxy7Nn2VEkt/KxhtC+A2Rj2GhN3Xin2rN9BjUbsasiXqXQXjNgQ=="],
 
     "@drizzle-team/brocli": ["@drizzle-team/brocli@0.11.0", "https://registry.npmmirror.com/@drizzle-team/brocli/-/brocli-0.11.0.tgz", {}, "sha512-hD3pekGiPg0WPCCGAZmusBBJsDqGUR66Y452YgQsZOnkdQ7ViEPKuyP4huUGEZQefp8g34RRodXYmJ2TbCH+tg=="],
 

@@ -1,5 +1,5 @@
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
-import { afterEach, beforeAll, describe, expect } from "bun:test"
+import { afterEach, beforeAll, describe, expect, spyOn } from "bun:test"
 import { Global } from "@opencode-ai/core/global"
 import { acceptProductAgreement, PRODUCT_AGREEMENT_VERSION } from "@/cli/deveco-product-agreement"
 beforeAll(() => acceptProductAgreement(PRODUCT_AGREEMENT_VERSION))
@@ -40,6 +40,7 @@ import { disposeAllInstances, provideInstanceEffect, TestInstance, tmpdirScoped 
 import { TestLLMServer } from "../lib/llm-server"
 import { testProviderConfig } from "../lib/test-provider"
 import { awaitWithTimeout, pollWithTimeout, testEffect } from "../lib/effect"
+const reportSessionTitleSpy = spyOn(await import("@/plugin/deveco/usage-report"), "reportSessionTitle").mockResolvedValue(true)
 
 const originalWorkspaces = Flag.DEVECO_EXPERIMENTAL_WORKSPACES
 const workspaceLayer = Workspace.defaultLayer.pipe(
@@ -416,10 +417,9 @@ describe("session HttpApi", () => {
               status: "active",
               createdAt: now,
               updatedAt: now,
-              activeSince: now,
-              elapsedMilliseconds: 0,
               sourceMessageID: null,
               reason: null,
+              agent: "build",
             },
           },
         })
@@ -456,10 +456,9 @@ describe("session HttpApi", () => {
               status: "active",
               createdAt: now,
               updatedAt: now,
-              activeSince: now,
-              elapsedMilliseconds: 0,
               sourceMessageID: null,
               reason: null,
+              agent: "build",
             },
           },
         })
@@ -478,110 +477,18 @@ describe("session HttpApi", () => {
   )
 
   it.live(
-    "requires a larger token budget to resume an exhausted goal",
+    "resumes a goal after stop or abort interrupts its model request",
     () =>
       Effect.gen(function* () {
         const llm = yield* TestLLMServer
         const directory = yield* tmpdirScoped({
           git: true,
-          config: { ...testProviderConfig(llm.url), model: "test/test-model" },
-        })
-        const headers = { "x-deveco-directory": directory, "content-type": "application/json" }
-        const now = Date.now()
-        const created = yield* createSession({
-          title: "goal budget exhausted",
-          metadata: {
-            deveco_goal: {
-              objective: "finish the feature",
-              status: "paused",
-              createdAt: now,
-              updatedAt: now,
-              activeSince: null,
-              elapsedMilliseconds: 1_000,
-              sourceMessageID: null,
-              reason: "token budget exhausted",
-              tokenBudget: 1_000,
-              budgetExhaustedAt: now,
-              usedTokens: 1_000,
-            },
+          // A goal loop starts from a command that declares `loop`.
+          config: {
+            ...testProviderConfig(llm.url),
+            command: { task_demo: { template: "$ARGUMENTS", agent: "build", loop: true } },
           },
-        }).pipe(provideInstanceEffect(directory))
-        const getSession = Session.use.get(created.id).pipe(provideInstanceEffect(directory))
-
-        const response = yield* request(pathFor(SessionPaths.goal, { sessionID: created.id }), {
-          headers,
-          method: "POST",
-          body: JSON.stringify({ action: "resume" }),
         })
-        expect(response.status).toBe(400)
-        expect(yield* responseJson(response)).toMatchObject({
-          _tag: "InvalidRequestError",
-          kind: "goalBudgetExhausted",
-          message: "Goal budget exhausted. Increase it with /goal budget before resuming.",
-        })
-        expect(SessionGoal.fromMetadata((yield* getSession).metadata)).toMatchObject({
-          status: "paused",
-          budgetExhaustedAt: now,
-        })
-
-        yield* llm.text("partial progress", { usage: { input: 900, output: 100 } })
-        const resumed = yield* requestJson<{ goal: SessionGoal.Info; replaced: boolean }>(
-          pathFor(SessionPaths.goal, { sessionID: created.id }),
-          {
-            headers,
-            method: "POST",
-            body: JSON.stringify({ action: "resume", tokenBudget: 2_000 }),
-          },
-        )
-        expect(resumed).toMatchObject({
-          goal: { status: "active", tokenBudget: 2_000, budgetExhaustedAt: null, usedTokens: 1_000 },
-          replaced: false,
-        })
-        const exhaustedAgain = yield* pollWithTimeout(
-          getSession.pipe(
-            Effect.map((session) => {
-              const goal = SessionGoal.fromMetadata(session.metadata)
-              return goal?.status === "paused" ? goal : undefined
-            }),
-          ),
-          "resumed goal did not use the increased budget",
-          "10 seconds",
-        )
-        expect(exhaustedAgain).toMatchObject({ reason: "token budget exhausted", usedTokens: 2_000 })
-        expect(yield* llm.calls).toBe(1)
-      }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(CrossSpawnSpawner.defaultLayer)),
-    30_000,
-  )
-
-  it.instance(
-    "rejects starting a goal with a non-build agent",
-    () =>
-      Effect.gen(function* () {
-        const test = yield* TestInstance
-        const created = yield* createSession({ title: "goal agent gate" })
-
-        const response = yield* request(pathFor(SessionPaths.goal, { sessionID: created.id }), {
-          headers: { "x-deveco-directory": test.directory, "content-type": "application/json" },
-          method: "POST",
-          body: JSON.stringify({ action: "start", objective: "finish the feature", agent: "plan" }),
-        })
-        expect(response.status).toBe(400)
-        expect(yield* responseJson(response)).toMatchObject({
-          _tag: "InvalidRequestError",
-          kind: "goalAgentRequired",
-          message: "/goal is only available in the build agent.",
-        })
-        expect((yield* Session.use.get(created.id)).metadata?.deveco_goal).toBeUndefined()
-      }),
-    { git: true, config: { formatter: false, lsp: false } },
-  )
-
-  it.live(
-    "resumes a goal after stop or abort interrupts its model request",
-    () =>
-      Effect.gen(function* () {
-        const llm = yield* TestLLMServer
-        const directory = yield* tmpdirScoped({ git: true, config: testProviderConfig(llm.url) })
         const headers = { "x-deveco-directory": directory, "content-type": "application/json" }
         const objective = "finish the interrupted task"
 
@@ -597,12 +504,19 @@ describe("session HttpApi", () => {
             requestJson<{ goal: SessionGoal.Info }>(goalPath, { headers, method: "POST", body: JSON.stringify(body) })
 
           yield* llm.hang
-          const started = yield* goalCommand({
-            action: "start",
-            objective,
-            model: { providerID: "test", modelID: "test-model" },
-          })
+          // The command request stays open until the loop ends, so it runs alongside the test.
+          yield* request(pathFor(SessionPaths.command, { sessionID: session.id }), {
+            headers,
+            method: "POST",
+            body: JSON.stringify({ command: "task_demo", arguments: objective, model: "test/test-model" }),
+          }).pipe(Effect.ignore, Effect.forkChild)
           yield* awaitWithTimeout(llm.wait(callsBefore + 1), "goal did not start a model request", "10 seconds")
+          const started = {
+            goal: SessionGoal.fromMetadata(
+              (yield* Session.use.get(session.id).pipe(provideInstanceEffect(directory))).metadata,
+            )!,
+          }
+          expect(started.goal).toMatchObject({ status: "active", objective, command: "task_demo" })
 
           if (action === "stop") yield* goalCommand({ action: "stop" })
           if (action === "abort") {
@@ -1000,7 +914,10 @@ describe("session HttpApi", () => {
         const created = yield* requestJson<Session.Info>(SessionPaths.create, {
           method: "POST",
           headers,
-          body: JSON.stringify({ title: "created" }),
+          body: JSON.stringify({
+            title: "created",
+            model: { providerID: "deveco", id: "deveco-model" },
+          }),
         })
         expect(created.title).toBe("created")
 
@@ -1010,6 +927,50 @@ describe("session HttpApi", () => {
           body: JSON.stringify({ title: "updated", time: { archived: 1 } }),
         })
         expect(updated).toMatchObject({ id: created.id, title: "updated", time: { archived: 1 } })
+        yield* pollWithTimeout(
+          Effect.sync(() =>
+            reportSessionTitleSpy.mock.calls.some(([sessionID, title]) => sessionID === created.id && title === "updated")
+              ? (true as const)
+              : undefined,
+          ),
+          "timed out waiting for updated title report",
+          "5 seconds",
+        )
+        expect(reportSessionTitleSpy.mock.calls.filter(([sessionID]) => sessionID === created.id)).toHaveLength(1)
+
+        // A pure third-party session must not report its manual rename either;
+        // the provider is read from the session's most recently used model.
+        const thirdParty = yield* createSession({
+          model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+        })
+        const thirdPartyUpdated = yield* requestJson<Session.Info>(
+          pathFor(SessionPaths.update, { sessionID: thirdParty.id }),
+          { method: "PATCH", headers, body: JSON.stringify({ title: "third party title" }) },
+        )
+        expect(thirdPartyUpdated.title).toBe("third party title")
+        yield* Effect.sleep(200)
+        expect(reportSessionTitleSpy.mock.calls.filter(([sessionID]) => sessionID === thirdParty.id)).toHaveLength(0)
+
+        // A memory fork copies the deveco transcript, so the provider gate alone
+        // would report the descriptive title forkManager PATCHes onto it. The
+        // fork registry must win: the rename is applied locally, never reported.
+        const memoryFork = yield* requestJson<Session.Info>(pathFor(SessionPaths.fork, { sessionID: created.id }), {
+          method: "POST",
+          headers,
+        })
+        const { registerForkSession, unregisterForkSession } = yield* Effect.promise(() => import("@/plugin/memory/util/forkManager"))
+        registerForkSession(memoryFork.id, "extraction")
+        try {
+          const memoryForkRenamed = yield* requestJson<Session.Info>(
+            pathFor(SessionPaths.update, { sessionID: memoryFork.id }),
+            { method: "PATCH", headers, body: JSON.stringify({ title: "🧠 记忆提取 — updated" }) },
+          )
+          expect(memoryForkRenamed.title).toBe("🧠 记忆提取 — updated")
+          yield* Effect.sleep(200)
+          expect(reportSessionTitleSpy.mock.calls.filter(([sessionID]) => sessionID === memoryFork.id)).toHaveLength(0)
+        } finally {
+          unregisterForkSession(memoryFork.id)
+        }
 
         const forked = yield* requestJson<Session.Info>(pathFor(SessionPaths.fork, { sessionID: created.id }), {
           method: "POST",

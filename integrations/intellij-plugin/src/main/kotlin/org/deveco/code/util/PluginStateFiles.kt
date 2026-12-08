@@ -3,6 +3,7 @@ package org.deveco.code.util
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import com.intellij.openapi.project.Project
+import java.lang.reflect.Type
 import java.nio.charset.StandardCharsets
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
@@ -25,6 +26,15 @@ internal object PluginStateFiles {
         val file = path(project, name)
         if (!Files.isRegularFile(file)) null else gson.fromJson(Files.readString(file), type)
     }.getOrNull()
+
+    fun <T> readJson(project: Project, name: String, type: Type): T? = runCatching {
+        val file = path(project, name)
+        if (!Files.isRegularFile(file)) null else gson.fromJson<T>(Files.readString(file), type)
+    }.getOrNull()
+
+    fun delete(project: Project, name: String) {
+        Files.deleteIfExists(path(project, name))
+    }
 
     fun writeJson(project: Project, name: String, value: Any) {
         write(path(project, name), gson.toJson(value).toByteArray(StandardCharsets.UTF_8))

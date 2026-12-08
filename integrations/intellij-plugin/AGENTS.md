@@ -1,56 +1,172 @@
 # AGENTS.md
 
-IntelliJ Platform plugin (Kotlin/JVM) that embeds OpenCode via the Agent Client Protocol (ACP). Not an ArkTS/HarmonyOS project, despite the surrounding DevEco tooling environment.
+IntelliJ Platform plugin written in Kotlin/JVM. It embeds DevEco Code through ACP and
+uses the DevEco HTTP sidecar for durable session data. This is not an ArkTS/HarmonyOS
+application.
 
-## Build & run
+## Environment and packaging
 
-- Build: `./gradlew build` (Windows: `gradlew.bat`). Gradle config cache + build cache are enabled in `gradle.properties`.
-- Run IDE with plugin loaded: `./gradlew runIde` (sandbox under `s/`, see below).
-- Run tests / full check: `./gradlew check` (JUnit 4 tests under `src/test`; a fresh worktree needs `bun install` at the repo root first, see Conventions).
-- Verify plugin compatibility: `./gradlew verifyPlugin`.
-- Predefined IntelliJ Run/Debug configs live in `.run/` (`runIde`, `runTests` → `:check`, `runVerifications` → `:verifyPlugin`).
+### Environment
 
-## Toolchain quirks (easy to get wrong)
+- Use JDK 21 and the Bun version pinned by the root `package.json`.
+- From the repository root, install Bun dependencies before building the bundled CLI:
 
-- **Sandbox paths are intentionally short** (`sandboxContainer = "s"`, `projectName = "p"`) to stay within the Windows AF_UNIX socket 108-character path limit. Do not lengthen them.
-- **Kotlin stdlib is NOT bundled** (`kotlin.stdlib.default.dependency=false` in `gradle.properties`). The `acp-jvm` dependency excludes `kotlin-stdlib` and `kotlinx-coroutines-core-jvm` to avoid class-loader conflicts on plugin reload — preserve these excludes when updating.
-- **Repositories**: Huawei Cloud mirror (`https://repo.huaweicloud.com/repository/maven/`) is primary, `mavenCentral()` and IntelliJ `defaultRepositories()` are fallbacks. Configured in `settings.gradle.kts`.
-- UI is built with Compose via Jewel (`addComposeTab`). Bundled Jewel markdown modules are declared as `<dependencies>` in `plugin.xml` and as `bundledModule(...)` in `build.gradle.kts` — keep both in sync.
-- Requires the `com.intellij.modules.compose` module, so the plugin only runs on Compose-capable IDE builds.
+```bash
+bun install
+bun run --cwd packages/opencode postinstall
+```
 
-## Architecture
+- Run Gradle from `integrations/intellij-plugin`:
+  - macOS: `./gradlew <task>`
+  - Windows: `.\gradlew.bat <task>`
+- Gradle 9.6.1 is pinned. A fresh worktree may need `gradle/wrapper/gradle-wrapper.jar`
+  restored before using the wrapper; the publish workflow contains that bootstrap step.
+- `runIde -PideSdkPath=<path>` requires a compatible local DevEco Studio SDK/JBR.
 
-- Plugin ID: `org.deveco.code.deveco-code-jetbrains-plugin`; name "DevEco Code". Config in `src/main/resources/META-INF/plugin.xml`.
-- `SharedAcpBackend` (app-level `@Service`) owns the single `deveco acp --hostname 127.0.0.1 --port <port>` subprocess shared by all open projects: it spawns/kills the process (spawned on first project attach, killed when the last attachment is disposed), holds the HTTP sidecar port/`DevEcoHttpApi`, and demultiplexes session updates / permission prompts to the owning project's facade by session id. The ACP wire itself runs over the child's stdio; `--port` only configures the backend's HTTP sidecar. The process is spawned in the plugin's deveco storage root — never a project directory: on Windows a process's cwd locks that directory against deletion. Lifecycle is expressed in the Disposer tree: each spawned `AcpClientConnection` is registered as a child of the backend, and each project's claim is an `Attachment` handle the facade registers under itself (project disposal detaches; the last one out stops the process). Disposer registration/disposal never happens under the backend's monitor — dispose callbacks run under the Disposer tree lock and re-enter that monitor, so mixing the two lock orders can deadlock.
-- `AcpClientService` (project-level `@Service`) is the per-project facade over `SharedAcpBackend`: it keeps per-project listeners, permission handlers, `SessionStatusTracker`, the IDE MCP endpoint and the project cwd (sent per `session/new`/`session/load` and as `?directory=` on every HTTP call), and delegates connection ops to the shared backend. Consumers never talk to the backend directly. The service doubles as a Disposer anchor: the `IdeMcpSession` and the backend `Attachment` are registered as its children, so project disposal detaches and stops the MCP endpoint structurally — its `dispose()` body is intentionally empty.
-- `DevEcoToolWindowFactory` registers a "DevEco Code" tool window with a Compose "Sessions" tab.
-- Background subagent status stream: `SharedAcpBackend` also owns one SSE reader on the sidecar's `/global/event` (10s heartbeats; a watchdog closes a stale stream, reconnect backs off exponentially). The reader thread only parses — events, resyncs, and the routing state they mutate (child→parent edges, busy/settled/deferred children in `AcpClientService`) run on one ordered worker (`postStatusTask`), preserving stream order without blocking the reader, which would starve the watchdog into reconnect loops. The resync probe and per-child final-state reads are HTTP and run on pooled threads, posting results back to the worker. `session.status` drives the sidebar/composer running state (`SessionStatusTracker.extraRunningIds` / `serverTurn`) and live-settles background task cards, whose completion notices the backend only replays.
-- Package layout under `src/main/kotlin/org/deveco/code/`:
-  - `acp/` — ACP wire types, `SharedAcpBackend` (app-level owner of the shared subprocess), `AcpClientConnection` (subprocess + stdio bridge, cwd passed per session), `AcpClientService` (per-project facade), `AcpToolInputParser`.
-  - `action/` — `NewSessionAction`, `DevEcoSessionActions`.
-  - `session/` — `SessionController`, stores (`SessionModelStore`, `SessionStorage`, `SessionViewStateStore`, `TokenUsageStore`, `SessionRefreshTopic`), `Thumbnailer`, plus subpackages:
-    - `model/` — `ChatModels`, `SessionViewState`, `ToolFileLocation`.
-    - `editor/` — `SessionFileEditor`, `SessionFileEditorProvider`, `SessionVirtualFile`, `SessionEditorPreview`.
-    - `ui/` — `SessionScreen`, `SessionMessageItem` (dispatcher); `messages/` (per-role item renderers: Agent/System/Thought/Tool/UserMessageItem); `composer/` (`SessionComposer` + sub-components: selectors, popups, attachments, image viewer).
-  - `sessions/` — `DevEcoSessions` (sessions-list panel) and `ui/` — `SessionsScreen`, `SessionCard`, `SessionContextMenu`, `SidebarNav` (session list).
-  - `settings/` — `AICodingConfigurable`, `ArchivedSessionsConfigurable`, `SkillSettingsConfigurable`.
-  - `sidebar/` — `SessionStatusTracker` (running/abnormal session tracking).
-  - `skill/` — `SkillStore`, `SkillEntry`.
-  - `toolwindow/` — tool window factory.
-  - `util/` — `ModifierExtensions` (`Modifier.hoverable`), `ProjectExtensions` (`opencodeConfigDir`, `runInEdt`, `errorMessage`).
-  - Root package holds only the widely-used singletons `DevEcoTheme` and `MyMessageBundle`.
+### Packaging
 
-## Runtime / environment
+`platformTarget` defaults to `261`. `cliTarget` is `darwin-arm64` for macOS Apple
+Silicon, `darwin-x64` for macOS Intel, and `win32-x64` for Windows x64.
 
-- The plugin runs only the CLI bundled in the plugin jar (extracted to `<system>/@deveco`, keyed by plugin version); if the bundled binary is unavailable, `AcpClientService.connect()` returns `false` with a FAILED status. There are no PATH or env-var fallbacks.
-- Every `SharedAcpBackend` connection generates fresh per-process HTTP basic-auth credentials (`SecureRandom`: `deveco_<random>` username + 256-bit random password) and hands them to the `deveco acp` subprocess via env vars `DEVECO_SERVER_USERNAME`/`DEVECO_SERVER_PASSWORD`; the backend then enforces basic auth on every route. All plugin HTTP calls (incl. `deleteSession`, which uses the HTTP API directly) send this Authorization header. The HTTP endpoint is loopback-only: `--hostname` is hardcoded to `127.0.0.1`.
-- `runIde` logs land in `.intellijPlatform/sandbox/*/*/log/idea.log` (see `.run/*.xml`).
+When packaging, use `DEVECO_CHANNEL=stable` unless another channel is explicitly requested.
+Set it explicitly; otherwise the CLI infers its channel from the current Git branch.
 
-## Conventions
+```bash
+# macOS
+DEVECO_CHANNEL=stable ./gradlew buildPlugin -PplatformTarget=261 -PcliTarget=darwin-arm64
+```
 
-- Source is Kotlin only (no `src/main/java`). Package root `org.deveco.code`.
-- Version catalog: `gradle/libs.versions.toml`. Add external deps there, reference as `libs.<alias>`.
-- Formatting: Spotless (ktlint 1.8.0 + eclipse-wtp XML) is wired into `check`; run `./gradlew spotlessApply` before committing.
-- Lifecycle: stateful objects implement `Disposable` and are registered with `Disposer.register(parent, child)` under their owning service (`AcpClientService` for project scope, `SharedAcpBackend` for app scope) instead of being disposed by hand — teardown then follows the Disposer tree down from Project/Application. `AcpClientConnection.dispose()` is idempotent because both direct teardown (connection replaced/retired) and the tree can reach the same object.
-- Tests live in `src/test/kotlin` (JUnit 4); `./gradlew check` runs them plus Spotless. No CI.
-- `build` depends on `bundleLocalCli`, which rebuilds the deveco CLI from `packages/opencode` with bun; a fresh worktree needs `bun install` at the repo root first.
+```powershell
+# Windows
+$env:DEVECO_CHANNEL = "stable"
+.\gradlew.bat buildPlugin -PplatformTarget=261 -PcliTarget=win32-x64
+```
+
+### Build constraints
+
+- Kotlin stdlib is not bundled. Preserve the `acp-jvm` exclusions for `kotlin-stdlib`
+  and `kotlinx-coroutines-core-jvm`.
+- UI uses Compose through Jewel. Keep bundled Jewel modules synchronized between
+  `plugin.xml` and `build.gradle.kts`, and preserve the `com.intellij.modules.compose`
+  dependency.
+- Source is Kotlin under `org.deveco.code`. Add dependencies through
+  `gradle/libs.versions.toml`.
+- Plugin tests run through Gradle; root-level `bun test` does not cover them.
+
+## Model and architecture
+
+### Runtime boundaries
+
+- `SharedAcpBackend` owns one shared `deveco acp` process, the HTTP sidecar, and routing
+  by session ID. `AcpClientService` is the project-level facade.
+- ACP is the live transport. Convert protocol values at the ACP boundary before they
+  enter domain or UI APIs.
+
+### Session ownership
+
+The long-lived ownership hierarchy is:
+
+```text
+SessionController                  session runtime facade
+├── ChatSession                    session state aggregate
+│   └── ConversationThread
+│       └── ConversationActivity
+│           ├── ConversationInput
+│           └── ConversationItem
+└── SessionContext                 collaboration context
+    └── references ChatSession, project, ACP, options, and commands
+```
+
+- `SessionController` is the runtime entry point and coordinator for one IDE session. It
+  drives lifecycle and user operations but must not become a second state store.
+- `ChatSession` owns the session state: conversation, draft, view, configuration, status,
+  and lifecycle.
+- `ConversationThread` owns one main or subagent conversation.
+- `ConversationActivity` owns one turn. Session lifecycle is the parent; turn execution
+  is the child, and one session may contain zero, one, or many turns.
+- `ConversationInput` is committed/admitted turn input.
+- `ConversationItem` is the ordered user/assistant/tool/system transcript projection.
+- `SessionContext` supplies shared session capabilities to feature components. It
+  references `ChatSession` and services but must not own a parallel copy of their state.
+- Preserve stable message IDs across optimistic, live, replay, and snapshot state.
+
+Long-lived supporting responsibilities:
+
+- `Prompt` is the committed model-input source of truth.
+- `PromptDraft` is editable composer state and is intentionally narrower than `Prompt`.
+- `ConversationView` and `SessionViewState` are UI-only state.
+- `SessionConfiguration` and `SessionModelStore` own model/mode preferences.
+- `SessionSnapshot` reconciles durable backend state with optimistic/local state.
+- `SessionStorage` is existing auxiliary persistence, never a second transcript. Do not
+  extend it with new persisted data without explicit approval.
+
+Do not add a parallel top-level session, conversation, turn, message, prompt, or view
+model. Add a new model only when it has an independent identity, lifecycle, owner,
+or multiple consumers.
+
+`ConversationActivity.inputs` and `.items` are separate projections and currently require
+explicit synchronization. Do not add a third copy of user text, attachments, or delivery
+state.
+
+`ConversationItem.ToolItem.native` is existing ACP coupling debt. Do not deepen it or pass
+`SessionUpdate` objects into additional layers.
+
+### Extension rules
+
+Prefer these extension points:
+
+| New content | Extend first |
+| --- | --- |
+| AI provider/model | `SessionConfiguration`, `ModelChoice`, `SessionModelStore` |
+| User input kind | `PromptPart` and its ACP adapter |
+| Assistant/tool message kind | `ConversationItem` and its projector |
+| Turn behavior/state | `TurnEvent`, `PromptTurn`, `ConversationActivity` |
+| Session lifecycle concern | `SessionLifecycle` plus an owner-owned subscription |
+| UI-only state | `ConversationView` or `SessionViewState` |
+| New local persisted state | Do not add without explicit approval |
+| Durable backend field | `SessionSnapshot` projection |
+| ACP-specific field | ACP mapper, never a new domain field directly |
+
+- One state has one owner and one source of truth.
+- Organize production code around models and functions associated with those models.
+  Before adding logic, identify its owning model, file, and lifecycle; do not place it in
+  a generic helper or `Utils` bucket. If no existing model owns it, first determine whether
+  an existing model can be extended before introducing a new one.
+- Derive values when possible; do not persist duplicate state.
+- Do not introduce a persistence mechanism in the plugin without explicit approval. New
+  persisted state creates upgrade and compatibility requirements.
+- Closed variants use sealed hierarchies. Open categories use stable IDs and maps or
+  registries.
+- If a value is derivable, UI-only, protocol-only, or single-use, do not introduce a shared
+  model.
+
+### File size
+
+- New handwritten Kotlin source and test files stay below 1000 lines.
+- Treat 700 lines as an early warning and identify the next ownership boundary.
+- Unless strictly necessary and fully justified, do not add new functions, models, or
+  fields to an existing file above 1000 lines.
+- Do not evade the limit by moving code into another oversized file or a large anonymous
+  host object.
+- Split by owner, lifecycle, or reason to change, not arbitrary line count.
+- Generated sources and vendored code are exempt.
+
+## Pre-commit
+
+### Required checks
+
+1. Run `spotlessApply` proactively before committing.
+2. Run `check` for compilation and tests.
+3. Run `formatCheck` or `spotlessCheck` to verify formatting.
+4. Run `verifyPlugin` when changing plugin metadata, dependencies, or platform
+   compatibility.
+
+### Documentation
+
+- When package ownership changes, update this file in the same change.
+
+### Comment rules
+
+- Add comments only for necessary non-obvious constraints, invariants, or surprising
+  behavior. Keep them accurate and concise; do not add long explanatory comments,
+  change-history notes, or log-style comments.

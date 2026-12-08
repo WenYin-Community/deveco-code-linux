@@ -263,10 +263,6 @@ export function useCommandShortcut(command: string): Accessor<string> {
 // keymap owning route state.
 export const LOCAL_COMMAND_SESSION_ID_DATA_KEY = "deveco.local_command.session_id"
 
-// Slash names whose execution is handled by the prompt submit path instead of by the command
-// `run`; reporting them from the command would double count the same user action.
-const PROMPT_INTERCEPTED_SLASH_COMMANDS = new Set(["goal"])
-
 // Slash names whose execution terminates the client. /exit tears the renderer down and ends the
 // process before the report's fire-and-forget flush can finish, so the event would only reach the
 // server on the next launch (the queue retries) — and exit carries no workflow value anyway.
@@ -303,7 +299,6 @@ export function registerLocalCommandReporting<TTarget extends object, TEvent ext
   keymap.prependCommandTransformer((command, ctx) => {
     const slashName = command.slashName
     if (typeof slashName !== "string" || !slashName) return
-    if (PROMPT_INTERCEPTED_SLASH_COMMANDS.has(slashName)) return
     if (CLIENT_TERMINATING_SLASH_COMMANDS.has(slashName)) return
     ctx.skipOriginal()
     ctx.add({

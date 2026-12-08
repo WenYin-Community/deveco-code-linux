@@ -37,6 +37,7 @@ describe("Runtime.resolve", () => {
         DEVECO_STORAGE_ROOT: root,
         DEVECO_SOURCE_TYPE: "DevEco-Code-Plugin",
         DEVECO_SOURCE_VERSION: "6.0.1.100",
+        DEVECO_PLUGIN_VERSION: "1.2.3",
       }),
     ).toEqual({
       mode: "deveco-studio",
@@ -45,6 +46,7 @@ describe("Runtime.resolve", () => {
       analyticsSource: {
         sourceType: "DevEco-Code-Plugin",
         sourceVersion: "6.0.1.100",
+        pluginVersion: "1.2.3",
       },
       configSources: {
         project: false,
@@ -61,8 +63,14 @@ describe("Runtime.resolve", () => {
       Runtime.resolve({
         DEVECO_SOURCE_TYPE: "DevEco-Code-Plugin",
         DEVECO_SOURCE_VERSION: "6.0.1.100",
+        DEVECO_PLUGIN_VERSION: "1.2.3",
       }).analyticsSource,
     ).toEqual({ sourceType: "DevEco-Code-Cli" })
+    expect(Runtime.getAnalyticsSource("9.9.9")).toEqual({
+      sourceType: "DevEco-Code-Cli",
+      sourceVersion: "9.9.9",
+      pluginVersion: "",
+    })
   })
 
   test("validates Studio analytics metadata without blocking a missing version", () => {
@@ -72,7 +80,14 @@ describe("Runtime.resolve", () => {
         DEVECO_RUNTIME_MODE: "deveco-studio",
         DEVECO_STORAGE_ROOT: root,
       }).analyticsSource,
-    ).toEqual({ sourceType: "DevEco-Code-Plugin", sourceVersion: "unknown" })
+    ).toEqual({ sourceType: "DevEco-Code-Plugin", sourceVersion: "unknown", pluginVersion: "unknown" })
+    expect(
+      Runtime.resolve({
+        DEVECO_RUNTIME_MODE: "deveco-studio",
+        DEVECO_STORAGE_ROOT: root,
+        DEVECO_PLUGIN_VERSION: "bad\u0000version",
+      }).analyticsSource.pluginVersion,
+    ).toBe("unknown")
     expect(() =>
       Runtime.resolve({
         DEVECO_RUNTIME_MODE: "deveco-studio",
@@ -106,6 +121,7 @@ describe("Runtime.resolve", () => {
           DEVECO_STORAGE_ROOT: root,
           DEVECO_SOURCE_TYPE: "DevEco-Code-Plugin",
           DEVECO_SOURCE_VERSION: "6.0.1.100",
+          DEVECO_PLUGIN_VERSION: "1.2.3",
           DEVECO_DB: path.join(os.tmpdir(), "must-not-be-used.db"),
         },
         stdout: "pipe",
@@ -123,7 +139,11 @@ describe("Runtime.resolve", () => {
     })
     expect(output.database.startsWith(path.join(root, "data") + path.sep)).toBe(true)
     expect(output.projectConfig).toBe(path.join(root, "config", "projects", "project_id", ".deveco"))
-    expect(output.analytics).toEqual({ sourceType: "DevEco-Code-Plugin", sourceVersion: "6.0.1.100" })
+    expect(output.analytics).toEqual({
+      sourceType: "DevEco-Code-Plugin",
+      sourceVersion: "6.0.1.100",
+      pluginVersion: "1.2.3",
+    })
     await fs.rm(root, { recursive: true, force: true })
   })
 })

@@ -4,16 +4,21 @@ import com.agentclientprotocol.annotations.UnstableApi
 import com.agentclientprotocol.model.SessionId
 import com.agentclientprotocol.model.SessionInfo
 import com.intellij.testFramework.LightPlatformTestCase
-import org.deveco.code.session.model.AttachmentItem
 import org.deveco.code.session.model.FileReference
+import org.deveco.code.session.model.prompt.PromptPart
+import org.deveco.code.session.model.prompt.pathToPromptUri
+import org.deveco.code.session.panel.ChangeEntry
+import org.deveco.code.session.panel.ChangeStatus
+import org.deveco.code.session.panel.TurnChangeSnapshot
+import org.deveco.code.session.replay.ConversationReplay
 import org.deveco.code.util.PluginStateFiles
 import java.nio.file.Files
 
 /**
  * Platform-fixture unit tests for [SessionStorage]: the properties-backed
  * persistence layer for session flags, titles, favorites/archive records,
- * durations, per-message attachments / file refs / original texts, prompt
- * history and the delete-local-session cleanup. State files are wiped per
+ * durations, per-message attachments / file refs / original texts and the
+ * delete-local-session cleanup. State files are wiped per
  * test for isolation.
  */
 @OptIn(UnstableApi::class)
@@ -25,9 +30,10 @@ class SessionStorageTest : LightPlatformTestCase() {
         super.setUp()
         Files.deleteIfExists(PluginStateFiles.path(getProject(), "sessions.properties"))
         Files.deleteIfExists(PluginStateFiles.path(getProject(), "durations.properties"))
+        Files.deleteIfExists(PluginStateFiles.path(getProject(), "turn-changes-s1.json"))
         (getProject() as com.intellij.serviceContainer.ComponentManagerImpl).replaceServiceInstance(
             SessionViewStateStore::class.java,
-            SessionViewStateStore().also { viewStateStore = it },
+            SessionViewStateStore(getProject()).also { viewStateStore = it },
             testRootDisposable,
         )
     }
@@ -197,11 +203,18 @@ class SessionStorageTest : LightPlatformTestCase() {
 
     // --- Attachments / file refs / original texts ---
 
-    private fun attachment(name: String, path: String) =
-        AttachmentItem(name = name, path = path, mimeType = "text/plain", isImage = false)
+    private fun tempFile(): java.io.File = java.nio.file.Files.createTempFile("attachment", ".txt").toFile()
+
+    private fun attachment(name: String, path: String): PromptPart.ResourceLink = PromptPart.ResourceLink(
+        uri = pathToPromptUri(path),
+        name = name,
+    )
 
     fun testAttachmentsRoundTripWithEscaping() {
-        val items = listOf(attachment("a|b%2", "/tmp/x|y%z"), attachment("plain.txt", "/tmp/plain.txt"))
+        val escapedName = if (java.io.File.separatorChar == '/') "x|y%z.txt" else "x%y%z.txt"
+        val escapedPath =
+            java.io.File(java.nio.file.Files.createTempDirectory("attachment%dir").toFile(), escapedName).path
+        val items = listOf(attachment("a|b%2", escapedPath), attachment("plain.txt", tempFile().path))
 
         SessionStorage.saveAttachments(project(), "s1", mapOf(0 to items.subList(0, 1), 2 to items.subList(1, 2)))
 
@@ -212,20 +225,112 @@ class SessionStorageTest : LightPlatformTestCase() {
     }
 
     fun testSaveAttachmentsWithEmptyMapClears() {
-        SessionStorage.saveAttachments(project(), "s1", mapOf(0 to listOf(attachment("a", "/a"))))
+        SessionStorage.saveAttachments(
+            project(),
+            "s1",
+            mapOf(0 to listOf(attachment("a", tempFile().path))),
+        )
         SessionStorage.saveAttachments(project(), "s1", emptyMap())
 
         assertTrue(SessionStorage.loadAttachmentsByIndex(project(), "s1").isEmpty())
     }
 
     fun testFileRefsRoundTripAndRemoval() {
-        val refs = listOf(FileReference("/src/a b.txt", 1, 5))
+        val refs = listOf(
+            FileReference("/src/a b.txt", 1, 5, "selected\n文本|with pipe"),
+            FileReference("/src/a b.txt", 10, 20),
+        )
 
         SessionStorage.saveFileRefs(project(), "s1", mapOf(0 to refs))
         assertEquals(mapOf(0 to refs), SessionStorage.loadFileRefsByIndex(project(), "s1"))
 
         SessionStorage.removeFileRefs(project(), "s1")
         assertTrue(SessionStorage.loadFileRefsByIndex(project(), "s1").isEmpty())
+    }
+
+    fun testPromptArtifactsPersistAndDiscardByOrdinal() {
+        val attachments = listOf(attachment("a.txt", tempFile().path))
+        val refs = listOf(FileReference("/src/a.txt", 1, 5, "selected"))
+        SessionStorage.setBackendUserMsgCount(project(), "s1", 0)
+
+        SessionStorage.persistPromptArtifacts(
+            project = project(),
+            sessionId = "s1",
+            userMsgIndex = 0,
+            originalText = "/skill typed",
+            promptText = "expanded template",
+            attachments = attachments,
+            fileReferences = refs,
+            replayableSlashText = true,
+        )
+
+        assertEquals(mapOf(0 to attachments), SessionStorage.loadAttachmentsByIndex(project(), "s1"))
+        assertEquals(mapOf(0 to refs), SessionStorage.loadFileRefsByIndex(project(), "s1"))
+        assertEquals(mapOf(0 to "/skill typed"), SessionStorage.loadOriginalTexts(project(), "s1"))
+
+        SessionStorage.discardPromptArtifacts(project(), "s1", 0)
+
+        assertTrue(SessionStorage.loadAttachmentsByIndex(project(), "s1").isEmpty())
+        assertTrue(SessionStorage.loadFileRefsByIndex(project(), "s1").isEmpty())
+        assertTrue(SessionStorage.loadOriginalTexts(project(), "s1").isEmpty())
+    }
+
+    fun testDecorationOrdinalAdvancesAfterEachBackendUser() {
+        val refs = mutableMapOf(0 to listOf(FileReference("/tmp/one.kt", 1, 5)))
+        assertEquals(0, SessionStorage.getBackendUserMsgCount(project(), "s1"))
+        SessionStorage.saveFileRefs(
+            project(),
+            "s1",
+            refs,
+        )
+        SessionStorage.setBackendUserMsgCount(project(), "s1", 1)
+
+        val next = SessionStorage.getBackendUserMsgCount(project(), "s1")
+        refs[next] = listOf(FileReference("/tmp/two.kt", 2, 3))
+        SessionStorage.saveFileRefs(
+            project(),
+            "s1",
+            refs,
+        )
+
+        assertEquals(setOf(0, 1), SessionStorage.loadFileRefsByIndex(project(), "s1").keys)
+    }
+
+    fun testLegacyDetectionAndNewSessionReplayStaysEmpty() {
+        assertFalse(SessionStorage.isLegacyConversation(project(), "new-session"))
+        val replay = ConversationReplay()
+        replay.reset(project(), "new-session")
+
+        assertTrue(replay.originalTexts.isEmpty())
+        assertTrue(replay.fileReferences.isEmpty())
+        assertTrue(replay.attachments.isEmpty())
+        assertTrue(replay.interruptedIndices.isEmpty())
+        assertFalse(SessionStorage.isLegacyConversation(project(), "new-session"))
+    }
+
+    fun testLegacySessionReplayLoadsOrdinalDecorations() {
+        SessionStorage.saveFileRefs(
+            project(),
+            "legacy-session",
+            mapOf(0 to listOf(FileReference("/tmp/legacy.kt", 1, 5, "selected"))),
+        )
+        assertTrue(SessionStorage.isLegacyConversation(project(), "legacy-session"))
+
+        val replay = ConversationReplay()
+        replay.reset(project(), "legacy-session")
+
+        assertEquals("selected", replay.fileReferences.getValue(0).single().selectedText)
+    }
+
+    fun testFourFieldFileRefsRemainReadable() {
+        val props = PluginStateFiles.readProperties(project(), "sessions.properties")
+        props.setProperty("deveco.sessions.filerefs.legacy4", "0|/tmp/legacy4.kt|1|5")
+        PluginStateFiles.writeProperties(project(), "sessions.properties", props)
+
+        assertEquals(
+            listOf(FileReference("/tmp/legacy4.kt", 1, 5)),
+            SessionStorage.loadFileRefsByIndex(project(), "legacy4")[0],
+        )
     }
 
     fun testOriginalTextsRoundTripWithEscapes() {
@@ -256,25 +361,45 @@ class SessionStorageTest : LightPlatformTestCase() {
         assertTrue(SessionStorage.loadInterruptedIndices(project(), "s1").isEmpty())
     }
 
-    // --- Prompt history ---
+    // --- Turn change cards ---
 
-    fun testPromptHistoryRoundTripWithDelimitersAndMetadata() {
-        val history = listOf(
-            PromptHistoryEntry(
-                "hello\nworld|with\ttabs\\and backslash",
-                listOf(attachment("notes|1.txt", "/tmp/notes\t1.txt")),
-                listOf(FileReference("/src/main.kt", 10, 20)),
-            ),
-            PromptHistoryEntry("second", emptyList(), emptyList()),
+    fun testUndoneTurnChangesKeepTheirCardSnapshot() {
+        val change = ChangeEntry(
+            path = "note.md",
+            status = ChangeStatus.MODIFIED,
+            additions = 1,
+            deletions = 0,
+            beforeText = "b8t\n",
+            afterText = "b8t\n111\n",
+            hasFullSnapshot = true,
         )
 
-        SessionStorage.savePromptHistory(project(), "s1", history)
-        assertEquals(history, SessionStorage.loadPromptHistory(project(), "s1"))
+        SessionStorage.saveTurnChanges(
+            project(),
+            "s1",
+            mapOf(1 to TurnChangeSnapshot(listOf(change), fromTools = true, undone = true)),
+        )
 
-        SessionStorage.savePromptHistory(project(), "s1", emptyList())
-        assertTrue(SessionStorage.loadPromptHistory(project(), "s1").isEmpty())
+        val loaded = SessionStorage.loadTurnChanges(project(), "s1").getValue(1)
+        assertTrue(loaded.undone)
+        assertEquals(listOf(change), loaded.changes)
     }
 
+    fun testLegacyTurnChangeWithoutCountsLoadsAsUnknown() {
+        val file = PluginStateFiles.path(project(), "turn-changes-s1.json")
+        Files.createDirectories(file.parent)
+        Files.writeString(
+            file,
+            """
+            [{"ordinal":0,"changes":[{"path":"note.md","status":"MODIFIED","hasFullSnapshot":false}]}]
+            """.trimIndent(),
+        )
+
+        val change = SessionStorage.loadTurnChanges(project(), "s1").getValue(0).changes.single()
+
+        assertEquals(-1, change.additions)
+        assertEquals(-1, change.deletions)
+    }
     // --- Teardown ---
 
     fun testDeleteLocalSessionClearsAllPersistedState() {
@@ -283,7 +408,11 @@ class SessionStorageTest : LightPlatformTestCase() {
         SessionStorage.setCustomTitle(project(), "s1", "Doomed")
         SessionStorage.addNewSession(project(), "s1")
         SessionStorage.saveLastDuration(project(), "s1", 9L)
-        SessionStorage.saveAttachments(project(), "s1", mapOf(0 to listOf(attachment("a", "/a"))))
+        SessionStorage.saveAttachments(
+            project(),
+            "s1",
+            mapOf(0 to listOf(attachment("a", tempFile().path))),
+        )
         SessionStorage.saveFileRefs(project(), "s1", mapOf(0 to listOf(FileReference("/f", 1, 2))))
         SessionStorage.saveOriginalTexts(project(), "s1", mapOf(0 to "text"))
         SessionStorage.saveInterruptedIndices(project(), "s1", setOf(2))

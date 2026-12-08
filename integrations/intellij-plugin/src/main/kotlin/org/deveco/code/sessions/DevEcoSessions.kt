@@ -15,7 +15,7 @@ import com.agentclientprotocol.model.SessionInfo
 import com.agentclientprotocol.model.SessionUpdate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import org.deveco.code.util.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -57,6 +57,7 @@ import com.intellij.openapi.fileEditor.FileEditorManagerEvent
 import com.intellij.openapi.fileEditor.FileEditorManagerListener
 import com.intellij.openapi.fileEditor.impl.FileEditorManagerImpl
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.Messages
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.deveco.code.session.SessionStorage
@@ -72,6 +73,7 @@ import org.deveco.code.session.editor.SessionEditorRegistry
 import org.deveco.code.session.editor.SessionTabPolicy
 import org.deveco.code.session.editor.placeChatTabFirst
 import org.deveco.code.session.editor.revealChatTab
+import org.deveco.code.session.editor.windowOf
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.sessions.ui.CollapsibleMenu
 import org.deveco.code.sessions.ui.ConfigTab
@@ -84,10 +86,12 @@ import org.deveco.code.sessions.ui.showRenameDialog
 import org.jetbrains.jewel.ui.component.Text
 
 @Composable
-private fun rememberSelectedSessionId(project: Project): MutableState<String?> {
+private fun rememberSelectedSessionId(project: Project, hostEditor: SessionFileEditor?): MutableState<String?> {
     val state = remember {
         mutableStateOf(
-            (FileEditorManager.getInstance(project).selectedFiles.firstOrNull {
+            // A detached window's session list must highlight the conversation its own
+            // editor renders; the manager's selection can point at the main frame.
+            hostEditor?.sessionFile?.sessionId ?: (FileEditorManager.getInstance(project).selectedFiles.firstOrNull {
                 it is SessionVirtualFile
             } as? SessionVirtualFile)?.sessionId,
         )
@@ -194,18 +198,18 @@ private fun rememberSessionHandlers(
 
 @Composable
 @OptIn(UnstableApi::class)
-fun DevEcoSessions(project: Project) {
-    AuthenticatedDevEcoSessions(project)
+fun DevEcoSessions(project: Project, hostEditor: SessionFileEditor? = null) {
+    AuthenticatedDevEcoSessions(project, hostEditor)
 }
 
 @Composable
 @OptIn(UnstableApi::class)
-private fun AuthenticatedDevEcoSessions(project: Project) {
+private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFileEditor?) {
     val service = remember(project) { project.getService(AcpClientService::class.java) }
     val actions = remember(project) { DevEcoSessionActions.forProject(project) }
     var state by remember { mutableStateOf(SessionsUiState()) }
     var refreshKey by remember { mutableStateOf(0) }
-    var selectedSessionId by rememberSelectedSessionId(project)
+    var selectedSessionId by rememberSelectedSessionId(project, hostEditor)
     var firstLoad by remember { mutableStateOf(true) }
 
     var menuCollapsed by remember { mutableStateOf(false) }
@@ -257,11 +261,16 @@ private fun AuthenticatedDevEcoSessions(project: Project) {
         // with (DevEcoGenie restores lastActiveSessionId on connect).
         if (firstLoad) {
             firstLoad = false
-            val last = SessionStorage.lastActiveSessionId(project)
-            if (last != null) {
-                project.runInEdt {
-                    val item = state.sessions.firstOrNull { it.info.sessionId.value == last }
-                    if (item != null) ops.openSession(last, item.info.title ?: last, focusEditor = false)
+            // A detached window's list must not re-open anything: its editor already
+            // renders a conversation, and a second restore could re-bind it or open
+            // a competing tab in the main frame.
+            if (hostEditor == null) {
+                val last = SessionStorage.lastActiveSessionId(project)
+                if (last != null) {
+                    project.runInEdt {
+                        val item = state.sessions.firstOrNull { it.info.sessionId.value == last }
+                        if (item != null) ops.openSession(last, item.info.title ?: last, focusEditor = false)
+                    }
                 }
             }
         }
@@ -288,6 +297,7 @@ private fun AuthenticatedDevEcoSessions(project: Project) {
                 when (tab) {
                     ConfigTab.Skill -> project.openProductSettings("ai.coding.skill")
                     ConfigTab.Models -> project.openProductSettings("ai.coding.models")
+                    ConfigTab.Mcp -> project.openProductSettings("ai.coding.mcp")
                 }
             },
         )
@@ -308,7 +318,12 @@ private fun AuthenticatedDevEcoSessions(project: Project) {
             callbacks = SessionListCallbacks(
                 onOpen = { session ->
                     selectedSessionId = session.sessionId.value
-                    ops.openSession(session.sessionId.value, session.title ?: session.sessionId.value, focusEditor = false)
+                    ops.openSession(
+                        session.sessionId.value,
+                        session.title ?: session.sessionId.value,
+                        focusEditor = false,
+                        hostEditor = hostEditor,
+                    )
                 },
                 onStop = { session ->
                     val id = session.sessionId.value
@@ -331,11 +346,10 @@ private fun AuthenticatedDevEcoSessions(project: Project) {
                     if (id == actions.lastJumpSessionId) {
                         actions.lastJumpSessionId = null
                     }
-                    val mgr = FileEditorManager.getInstance(project)
                     // Close the chat tab only if it is the one rendering this session.
-                    mgr.openFiles.filterIsInstance<SessionVirtualFile>()
-                        .filter { it.sessionId == id }
-                        .forEach { mgr.closeFile(it) }
+                    // The manager's closeFile resolves windows itself, including a
+                    // floating editor container hosting the tab.
+                    ops.closeChatTabsOf(id)
                     // Archived sessions leave the visible list; drop any cached controller
                     // so it is not re-attached with stale content later.
                     SessionControllerRegistry.getInstance(project).evict(id)
@@ -371,6 +385,106 @@ private fun AuthenticatedDevEcoSessions(project: Project) {
                             if (item.info.sessionId.value == id) item.copy(info = item.info.copy(title = newName)) else item
                         })
                         onRefresh()
+                        ApplicationManager.getApplication().executeOnPooledThread {
+                            try {
+                                service.renameSession(id, newName)
+                            } catch (e: Exception) {
+                                log.warn("Server-side rename failed for $id", e)
+                            }
+                        }
+                    }
+                },
+                onBatchArchive = { infos ->
+                    // Single-session archive is UI-gated to non-running, non-new
+                    // sessions; batch archive keeps that contract by skipping both.
+                    val newIds = SessionStorage.newSessionIds(project)
+                    val archivable = infos.filter { it.sessionId.value !in runningIds && it.sessionId.value !in newIds }
+                    val skipped = infos.size - archivable.size
+                    if (archivable.isEmpty()) {
+                        Messages.showInfoMessage(
+                            project,
+                            MyMessageBundle.message("session.batch.archive.noneArchivable"),
+                            MyMessageBundle.message("session.menu.archive"),
+                        )
+                    } else {
+                        // Design: cancel on the left, primary archive action on the right.
+                        val confirmed = Messages.showDialog(
+                            project,
+                            MyMessageBundle.message("session.batch.archive.confirm"),
+                            MyMessageBundle.message("session.batch.archive.title", archivable.size),
+                            arrayOf(
+                                MyMessageBundle.message("session.batch.cancel"),
+                                MyMessageBundle.message("session.menu.archive"),
+                            ),
+                            1,
+                            Messages.getInformationIcon(),
+                        ) == 1
+                        if (confirmed) {
+                            val ids = archivable.map { it.sessionId.value }.toSet()
+                            if (actions.lastJumpSessionId in ids) actions.lastJumpSessionId = null
+                            state = state.copy(busy = true, error = null)
+                            // Batch storage writes stay off the click thread: one read
+                            // and one write per properties file for the whole selection.
+                            ApplicationManager.getApplication().executeOnPooledThread {
+                                SessionStorage.markReadBatch(project, ids)
+                                SessionStorage.markInteractedBatch(project, ids)
+                                SessionStorage.archiveBatch(project, archivable)
+                                // Same optimistic contract as single-session archive: hide
+                                // locally as soon as storage is durable, then let server
+                                // persistence run fire-and-forget.
+                                project.runInEdt {
+                                    val mgr = FileEditorManager.getInstance(project)
+                                    mgr.openFiles.filterIsInstance<SessionVirtualFile>()
+                                        .filter { it.sessionId in ids }
+                                        .forEach { mgr.closeFile(it) }
+                                    val registry = SessionControllerRegistry.getInstance(project)
+                                    ids.forEach { registry.evict(it) }
+                                    val remaining = state.sessions.filter { it.info.sessionId.value !in ids }
+                                    state = state.copy(
+                                        sessions = remaining,
+                                        status = MyMessageBundle.message("toolwindow.deveco.status.connected", remaining.size),
+                                        busy = false,
+                                    )
+                                    if (skipped > 0) {
+                                        Messages.showInfoMessage(
+                                            project,
+                                            MyMessageBundle.message("session.batch.archive.skipped", skipped),
+                                            MyMessageBundle.message("session.menu.archive"),
+                                        )
+                                    }
+                                }
+                                for (session in archivable) {
+                                    try {
+                                        service.archiveSession(session.sessionId.value)
+                                    } catch (e: Exception) {
+                                        log.warn("Server-side archive failed for ${session.sessionId.value}", e)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                onBatchDelete = { infos ->
+                    // Design: destructive action on the left, primary cancel on the
+                    // right so an accidental Enter does not delete conversations.
+                    val confirmed = Messages.showDialog(
+                        project,
+                        MyMessageBundle.message("session.batch.delete.confirm"),
+                        MyMessageBundle.message("session.batch.delete.title", infos.size),
+                        arrayOf(
+                            MyMessageBundle.message("session.menu.delete"),
+                            MyMessageBundle.message("session.batch.cancel"),
+                        ),
+                        1,
+                        Messages.getErrorIcon(),
+                    ) == 0
+                    if (confirmed) {
+                        ops.deleteSessions(
+                            infos.map { it.sessionId.value },
+                            runningIds,
+                            onStateChange = onStateChange,
+                            onRefresh = onRefresh,
+                        )
                     }
                 },
             ),
@@ -441,8 +555,17 @@ internal class SessionOps(
     // FileEditorManager selection events because the tab itself never changes.
     var onSessionActivated: ((String) -> Unit)? = null
 
-    fun openSession(id: String, title: String, focusEditor: Boolean = true) {
+    fun openSession(
+        id: String,
+        title: String,
+        focusEditor: Boolean = true,
+        hostEditor: SessionFileEditor? = null,
+    ) {
         val mgr = FileEditorManager.getInstance(project)
+        // Callers that do not name a host (toolbar actions, the bridge) still target
+        // the detached window while one is open: the main-frame list is hidden then,
+        // and opening there would strand the detached chat.
+        val host = hostEditor ?: SessionEditorRegistry.getInstance(project).detachedChatEditor()
         val normalized = if (SessionTitlePolicy.isUntitled(title)) MyMessageBundle.message("session.new.title") else title
         val registry = SessionEditorRegistry.getInstance(project)
         val live = registry.editors()
@@ -468,8 +591,11 @@ internal class SessionOps(
         }
         if (live.isEmpty()) {
             // Opening (or reopening) the chat always starts at the first tab of the
-            // leftmost group; selecting it later keeps whatever position it has.
-            placeChatTabFirst(project, file, focusEditor)
+            // leftmost group; selecting it later keeps whatever position it has. A
+            // session list inside a detached window reopens the chat in that window:
+            // placing it in the main frame would empty the detached window, which
+            // then auto-closes and takes the session list with it.
+            placeChatTabFirst(project, file, focusEditor, host?.let { windowOf(project, it) })
         } else {
             val revealTarget = registry.attachedChatEditor() ?: currentEditor
             if (revealTarget != null) revealChatTab(project, file, revealTarget, focusEditor)
@@ -536,6 +662,18 @@ internal class SessionOps(
         SessionStorage.markInteracted(project, sessionId)
     }
 
+    /**
+     * Closes every chat tab rendering [sessionId], wherever it lives: the manager's
+     * openFiles/closeFile aggregate all splitters, including floating editor
+     * containers, so a dragged-out tab closes in its own window.
+     */
+    fun closeChatTabsOf(sessionId: String) {
+        val mgr = FileEditorManager.getInstance(project)
+        mgr.openFiles.filterIsInstance<SessionVirtualFile>()
+            .filter { it.sessionId == sessionId }
+            .forEach { mgr.closeFile(it) }
+    }
+
     fun stopSession(id: String) {
         ApplicationManager.getApplication().executeOnPooledThread { service.cancelSession(id) }
     }
@@ -577,6 +715,73 @@ internal class SessionOps(
         }
     }
 
+    /**
+     * Batch delete: server-side removal runs sequentially on a pooled thread
+     * (404 counts as already-deleted, like the single-session flow), running
+     * sessions are cancelled first, and local cleanup (storage purge, editor
+     * tabs, controller eviction) plus the state update happen in one EDT pass
+     * at the end. Failures are aggregated into a single status message.
+     */
+    fun deleteSessions(
+        sessionIds: List<String>,
+        runningIds: Set<String>,
+        onStateChange: ((SessionsUiState) -> SessionsUiState) -> Unit,
+        onRefresh: () -> Unit,
+    ) {
+        if (sessionIds.isEmpty()) return
+        onStateChange {
+            it.copy(status = MyMessageBundle.message("toolwindow.deveco.status.deleting"), busy = true, error = null)
+        }
+        if (sessionActions.lastJumpSessionId in sessionIds) {
+            sessionActions.lastJumpSessionId = null
+        }
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val deleted = mutableSetOf<String>()
+            var failed = 0
+            for (sessionId in sessionIds) {
+                try {
+                    if (sessionId in runningIds) runCatching { service.cancelSession(sessionId) }
+                    service.deleteSession(sessionId)
+                    SessionStorage.deleteLocalSession(project, sessionId)
+                    deleted.add(sessionId)
+                } catch (e: Exception) {
+                    log.warn("deleteSessions: server-side delete failed for $sessionId", e)
+                    if (e.message?.contains("404") == true) {
+                        SessionStorage.deleteLocalSession(project, sessionId)
+                        deleted.add(sessionId)
+                    } else {
+                        failed++
+                    }
+                }
+            }
+            SessionStorage.markReadBatch(project, deleted)
+            project.runInEdt {
+                val mgr = FileEditorManager.getInstance(project)
+                mgr.openFiles.filterIsInstance<SessionVirtualFile>()
+                    .filter { it.sessionId in deleted }
+                    .forEach { mgr.closeFile(it) }
+                val registry = SessionControllerRegistry.getInstance(project)
+                deleted.forEach { registry.evict(it) }
+                onStateChange {
+                    val remaining = it.sessions.filter { item -> item.info.sessionId.value !in deleted }
+                    it.copy(
+                        sessions = remaining,
+                        status = if (failed > 0) {
+                            MyMessageBundle.message("session.batch.delete.partialFailed", failed)
+                        } else {
+                            MyMessageBundle.message("toolwindow.deveco.status.connected", remaining.size)
+                        },
+                        error = if (failed > 0) MyMessageBundle.message("session.batch.delete.partialFailed", failed) else null,
+                        busy = false,
+                    )
+                }
+                // A refresh rebuilds the state and drops the error, so keep the
+                // partial-failure message visible until the next refresh.
+                if (failed == 0) onRefresh()
+            }
+        }
+    }
+
     private fun finalizeLocalDeletion(
         sessionId: String,
         onStateChange: ((SessionsUiState) -> SessionsUiState) -> Unit,
@@ -584,11 +789,8 @@ internal class SessionOps(
     ) {
         SessionStorage.deleteLocalSession(project, sessionId)
         project.runInEdt {
-            val mgr = FileEditorManager.getInstance(project)
             // Close the chat tab only if it is the one rendering the deleted session.
-            mgr.openFiles.filterIsInstance<SessionVirtualFile>()
-                .filter { it.sessionId == sessionId }
-                .forEach { mgr.closeFile(it) }
+            closeChatTabsOf(sessionId)
             // Drop the cached controller so a deleted session is never re-attached.
             SessionControllerRegistry.getInstance(project).evict(sessionId)
             onStateChange {
@@ -604,6 +806,7 @@ internal class SessionOps(
     fun createNewSession(
         onStateChange: ((SessionsUiState) -> SessionsUiState) -> Unit,
         onRefresh: () -> Unit,
+        hostEditor: SessionFileEditor? = null,
     ): Boolean {
         onStateChange {
             it.copy(status = MyMessageBundle.message("toolwindow.deveco.status.creating"), busy = true, error = null)
@@ -625,7 +828,12 @@ internal class SessionOps(
                         // the tab opens, so the constructed or re-bound editor consumes a
                         // keyed handoff instead of leaving the slot to a later editor.
                         sessionActions.rekeyNextSessionHandoff(existing)
-                        openSession(existing, MyMessageBundle.message("toolwindow.deveco.new.title"), focusEditor = false)
+                        openSession(
+                            existing,
+                            MyMessageBundle.message("toolwindow.deveco.new.title"),
+                            focusEditor = false,
+                            hostEditor = hostEditor,
+                        )
                         onRefresh()
                     }
                     return@executeOnPooledThread
@@ -654,7 +862,12 @@ internal class SessionOps(
                         )
                     }
                     sessionActions.rekeyNextSessionHandoff(id)
-                    openSession(id, MyMessageBundle.message("toolwindow.deveco.new.title"), focusEditor = false)
+                    openSession(
+                        id,
+                        MyMessageBundle.message("toolwindow.deveco.new.title"),
+                        focusEditor = false,
+                        hostEditor = hostEditor,
+                    )
                     onRefresh()
                 }
             } catch (e: LinkageError) {
@@ -669,7 +882,12 @@ internal class SessionOps(
                     project.runInEdt {
                         onStateChange { it.copy(busy = false, error = null) }
                         sessionActions.rekeyNextSessionHandoff(orphan.sessionId.value)
-                        openSession(orphan.sessionId.value, MyMessageBundle.message("toolwindow.deveco.new.title"), focusEditor = false)
+                        openSession(
+                            orphan.sessionId.value,
+                            MyMessageBundle.message("toolwindow.deveco.new.title"),
+                            focusEditor = false,
+                            hostEditor = hostEditor,
+                        )
                         onRefresh()
                     }
                 } else {

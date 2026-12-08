@@ -83,6 +83,28 @@ internal fun AssistantContentState.afterCanonicalResult(result: ActivityResult):
     -> AssistantContentState.Completed
 }
 
+/**
+ * Whether a durable result may refine a terminal the transcript already shows.
+ *
+ * ACP and HTTP write the same turn's outcome from independent paths, so the
+ * canonical read can land after the local settle. It may correct a provisional
+ * failure or incompleteness, but must not revive a cancelled turn or turn a
+ * delivered reply into a late error.
+ */
+internal fun ActivityResult.mayBeRefinedBy(next: ActivityResult): Boolean = when (this) {
+    ActivityResult.Completed -> next == ActivityResult.Completed
+
+    is ActivityResult.Cancelled -> next is ActivityResult.Cancelled
+
+    is ActivityResult.Failed -> next is ActivityResult.Failed || next == ActivityResult.Completed
+
+    is ActivityResult.Incomplete -> next is ActivityResult.Incomplete || next == ActivityResult.Completed
+
+    ActivityResult.Running,
+    ActivityResult.Unknown,
+    -> true
+}
+
 private fun DevEcoHttpApi.SessionMessageTime.canonicalResult(): ActivityResult? {
     val normalizedFinish = finish?.lowercase()
     return when {
@@ -98,6 +120,7 @@ private fun DevEcoHttpApi.SessionMessageTime.canonicalResult(): ActivityResult? 
             ActivityError(
                 name = errorName,
                 message = errorMessage ?: errorName,
+                type = errorType,
             ),
         )
 

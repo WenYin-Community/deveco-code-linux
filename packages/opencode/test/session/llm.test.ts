@@ -357,6 +357,47 @@ describe("session.llm.ai-sdk adapter", () => {
     })
   })
 
+  test("preserves the raw DevEco credit error and its cloud message", async () => {
+    const input = { type: "CreditInsufficient", code: "403", message: "云端积分不足", param: null }
+    const exit = await Effect.runPromiseExit(
+      LLMAISDK.toLLMEvents(LLMAISDK.adapterState(), { type: "raw", rawValue: { error: input } }),
+    )
+
+    expect(exit).toEqual(Exit.succeed([]))
+  })
+
+  test("preserves the cloud details exposed by the AI SDK error event", async () => {
+    const input = { type: "CreditInsufficient", code: "403", message: "云端积分不足", param: null }
+    const state = LLMAISDK.adapterState()
+    await Effect.runPromise(LLMAISDK.toLLMEvents(state, { type: "raw", rawValue: { error: input } }))
+    const exit = await Effect.runPromiseExit(
+      LLMAISDK.toLLMEvents(state, uncheckedAdapterEvent({ type: "error", error: input.message })),
+    )
+
+    expect(Exit.isFailure(exit)).toBe(true)
+    if (Exit.isFailure(exit)) expect(Cause.squash(exit.cause)).toEqual({ type: "error", error: input })
+  })
+
+  test("preserves the DevEco OverLimitRequestBody raw error when the AI SDK strips the envelope", async () => {
+    const input = {
+      type: "OverLimitRequestBody",
+      code: "400",
+      message: "当前对话达到上下文容量上限，请稍后重试或创建新对话。",
+      param: {
+        originalMessage:
+          "This model's maximum context length is 202752 tokens. However, you requested 1 output tokens and your prompt contains at least 202752 input tokens.",
+      },
+    }
+    const state = LLMAISDK.adapterState()
+    await Effect.runPromise(LLMAISDK.toLLMEvents(state, { type: "raw", rawValue: { error: input } }))
+    const exit = await Effect.runPromiseExit(
+      LLMAISDK.toLLMEvents(state, uncheckedAdapterEvent({ type: "error", error: input.message })),
+    )
+
+    expect(Exit.isFailure(exit)).toBe(true)
+    if (Exit.isFailure(exit)) expect(Cause.squash(exit.cause)).toEqual({ type: "error", error: input })
+  })
+
   test("emits undefined usage when every AI SDK usage field is missing", async () => {
     // If every numeric field is undefined the translator should signal "no usage info"
     // by emitting undefined, not by polluting the event with usage: {}. Downstream cost

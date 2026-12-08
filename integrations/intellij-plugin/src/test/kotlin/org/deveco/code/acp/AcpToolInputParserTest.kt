@@ -9,6 +9,21 @@ import org.junit.Test
 internal class AcpToolInputParserTest {
 
     @Test
+    fun `reads the camel case tool name from meta`() {
+        assertEquals(
+            "grep",
+            AcpToolInputParser.toolNameFromMeta(
+                JsonObject(mapOf("toolName" to JsonPrimitive("grep"))),
+            ),
+        )
+        assertNull(
+            AcpToolInputParser.toolNameFromMeta(
+                JsonObject(mapOf("tool_name" to JsonPrimitive("grep"))),
+            ),
+        )
+    }
+
+    @Test
     fun `parses a completed task_result wrapper`() {
         val wrapper = AcpToolInputParser.parseTaskWrapper(
             "<task id=\"ses_123\" state=\"completed\"><task_result>all done</task_result></task>",
@@ -100,5 +115,26 @@ internal class AcpToolInputParserTest {
 
         assertNull(AcpToolInputParser.backgroundJobId(rawOutput))
         assertNull(AcpToolInputParser.backgroundJobId(null))
+    }
+
+    @Test
+    fun `chatSessionRef reads the session id and completed metadata`() {
+        val rawInput = JsonObject(mapOf("sessionID" to JsonPrimitive("ses_target")))
+        val rawOutput = JsonObject(
+            mapOf(
+                "metadata" to JsonObject(
+                    mapOf(
+                        "title" to JsonPrimitive("你好"),
+                        "status" to JsonPrimitive("interrupted"),
+                    ),
+                ),
+            ),
+        )
+
+        assertEquals(
+            ChatSessionRef("ses_target", "你好", "interrupted"),
+            AcpToolInputParser.chatSessionRef(rawInput, rawOutput),
+        )
+        assertNull(AcpToolInputParser.chatSessionRef(JsonObject(emptyMap()), rawOutput))
     }
 }

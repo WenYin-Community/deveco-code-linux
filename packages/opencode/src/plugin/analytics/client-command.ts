@@ -2,6 +2,7 @@ import { devecoAuth } from "../deveco"
 import { globalCollector } from "./collector"
 import { createEnvironmentFields } from "./events"
 import { getOrCreateProjectId, usableProjectDirectory } from "./project-id"
+import { getAnalyticsInstallId } from "./install-id"
 import { getVersion } from "./storage"
 import { ANALYTICS_ACTION, SLASH_COMMAND_NAME_MAX_LENGTH } from "./types"
 import type { AnalyticsSubmission, DevEcoCodeSlashEvent } from "./types"
@@ -27,9 +28,10 @@ interface ClientCommandUploader {
 }
 
 export interface ClientCommandDependencies {
-  isLoggedIn(): Promise<boolean>
-  isJwtExpired(): Promise<boolean | null>
   analyticsEnabled(): Promise<boolean>
+  // 登录态与安装级标识只做打标，不参与门禁。
+  isLoggedIn(): Promise<boolean>
+  installId(): Promise<string | undefined>
   projectId(directory: string): Promise<string>
   uploader: ClientCommandUploader
   version(): string
@@ -50,18 +52,19 @@ export function createClientCommandRecorder(dependencies: ClientCommandDependenc
       // The queue validator rejects empty names, so such an event would be silently dropped on
       // the next queue read; skip it before enqueueing anything.
       if (!commandName) return
-      // Same identity gate as the server hook: the command hook also rejects expired JWTs, and a
-      // client report must not be accepted on a different eligibility rule.
-      if (!(await dependencies.isLoggedIn())) return
-      if ((await dependencies.isJwtExpired()) === true) return
+      // 与服务器侧 hook 同一门禁：只看隐私开关。登录态自 3.0 起不再阻断采集，
+      // 客户端上报与服务端分发必须用同一套规则，否则同一条斜杠命令会因入口不同而丢一半。
       if (!(await dependencies.analyticsEnabled())) return
       const directory = (await usableProjectDirectory(input.directory)) ?? process.cwd()
+      const deviceId = await dependencies.installId()
       const event: DevEcoCodeSlashEvent = {
         ...createEnvironmentFields(dependencies.version()),
         timestamp: Date.now(),
         sessionid: boundedSessionID(input.sessionID),
         projectId: await dependencies.projectId(directory),
         commandName,
+        isLoggedIn: await dependencies.isLoggedIn(),
+        ...(deviceId ? { deviceId } : {}),
       }
       // upload() is an awaited local encrypted queue write; the network flush is fire-and-forget
       // so a slow upload can never delay the command that triggered the report.
@@ -74,9 +77,9 @@ export function createClientCommandRecorder(dependencies: ClientCommandDependenc
 }
 
 export const recordClientCommand = createClientCommandRecorder({
-  isLoggedIn: () => devecoAuth.isLoggedIn(),
-  isJwtExpired: () => devecoAuth.isJwtExpired(),
   analyticsEnabled: () => globalCollector.analyticsEnabled(),
+  isLoggedIn: () => devecoAuth.isLoggedIn(),
+  installId: () => getAnalyticsInstallId(),
   projectId: getOrCreateProjectId,
   uploader: globalUploader,
   version: getVersion,

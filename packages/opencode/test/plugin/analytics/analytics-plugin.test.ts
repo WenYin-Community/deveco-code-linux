@@ -8,12 +8,13 @@ import { RuntimeFlags } from "@/effect/runtime-flags"
 import { InstanceState } from "@/effect/instance-state"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { TestConfig } from "../../fixture/config"
-import { TestInstance } from "../../fixture/fixture"
+import { TestInstance, tmpdir } from "../../fixture/fixture"
 import { testEffect } from "../../lib/effect"
 import { createAnalyticsPlugin } from "@/plugin/analytics/analytics-plugin"
 import type { CodeAttributionTracker, CodeAttributionTrackerOptions } from "@/plugin/analytics/code-attribution"
 import { SessionCollector, type SessionStart } from "@/plugin/analytics/collector"
 import { createEnvironmentFields } from "@/plugin/analytics/events"
+import { getAnalyticsInstallId } from "@/plugin/analytics/install-id"
 import { ANALYTICS_ACTION } from "@/plugin/analytics/types"
 import type {
   AiSessionEvent,
@@ -21,10 +22,16 @@ import type {
   CodeAttributionTotals,
   DevEcoCodeAttributionEvent,
 } from "@/plugin/analytics/types"
+import fs from "fs/promises"
+
+// 安装级 install id 的规范形态：安装器写下的 UUID v4 去连字符。
+const INSTALL_ID_UUID = "3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4051"
+const INSTALL_ID = INSTALL_ID_UUID.replace(/-/g, "")
 
 const builtEvent: AiSessionEvent = {
   sourceType: "DevEco-Code-Cli",
   sourceVersion: "1.2.3",
+  pluginVersion: "",
   os_arch: "arm64",
   os_name: process.platform,
   os_version: "os-version",
@@ -83,7 +90,6 @@ function attributionEvent(
 function createHarnessState() {
   return {
     loggedIn: true,
-    jwtExpired: false as boolean | null,
     shouldCollect: true,
     diagnosticThrows: false,
     active: false,
@@ -96,6 +102,7 @@ function createHarnessState() {
 
 function createHarnessCalls(state: ReturnType<typeof createHarnessState>) {
   return {
+    installId: mock(async (): Promise<string | undefined> => INSTALL_ID),
     startSession: mock((_input: SessionStart) => {
       state.active = true
     }),
@@ -113,7 +120,9 @@ function createHarnessCalls(state: ReturnType<typeof createHarnessState>) {
     recordBuildExecution: mock((_isBuildSuccess: boolean) => undefined),
     markWorkflow: mock((_workflow: string) => undefined),
     recordDevecoCliCommand: mock((_command: string, _subcommand?: string) => undefined),
-    buildEvent: mock(async () => builtEvent),
+    buildEvent: mock(
+      async (_projectId: string, _projectPath: string, _isLoggedIn?: boolean, _deviceId?: string) => builtEvent,
+    ),
     upload: mock(async (_submission: AnalyticsSubmission) => true),
     projectId: mock(async () => "550e8400-e29b-41d4-a716-446655440000"),
     setAttributionEnabled: mock(async (_enabled: boolean) => undefined),
@@ -134,9 +143,6 @@ function createHarnessCalls(state: ReturnType<typeof createHarnessState>) {
 function createCollector(state: ReturnType<typeof createHarnessState>, calls: ReturnType<typeof createHarnessCalls>) {
   return {
     init: async () => undefined,
-    setLoggedIn: (value: boolean) => {
-      if (!value) state.active = false
-    },
     analyticsEnabled: calls.analyticsEnabled,
     startSession: calls.startSession,
     recordResponseDelta: () => undefined,
@@ -169,7 +175,8 @@ function createAttribution(calls: ReturnType<typeof createHarnessCalls>) {
   )
 }
 
-function createHarness() {
+// overrides 用于替换单个依赖（例如把 installId 换成真实解析器或强制 undefined）。
+function createHarness(overrides: Partial<Parameters<typeof createAnalyticsPlugin>[0]> = {}) {
   const state = createHarnessState()
   const calls = createHarnessCalls(state)
   const codeAttribution = createAttribution(calls)
@@ -185,7 +192,7 @@ function createHarness() {
       flush: calls.flush,
     },
     isLoggedIn: async () => state.loggedIn,
-    isJwtExpired: async () => state.jwtExpired,
+    installId: calls.installId,
     diagnostic: async (message) => {
       if (state.diagnosticThrows) throw new Error("diagnostic unavailable")
       state.diagnostics.push(message)
@@ -195,6 +202,7 @@ function createHarness() {
     version: () => "1.2.3",
     recordD2aObservations: calls.recordD2aObservations,
     clearD2aProgress: calls.clearD2aProgress,
+    ...overrides,
   })
   return {
     plugin,
@@ -203,7 +211,6 @@ function createHarness() {
     diagnostics: state.diagnostics,
     isActive: () => state.active,
     setLoggedIn: (value: boolean) => (state.loggedIn = value),
-    setJwtExpired: (value: boolean | null) => (state.jwtExpired = value),
     setDiagnosticThrows: (value: boolean) => (state.diagnosticThrows = value),
     setShouldCollect: (value: boolean) => (state.shouldCollect = value),
     setSessionID: (value: string | null) => (state.sessionID = value),
@@ -255,28 +262,18 @@ test("starts ai_session for Huawei and API-key style providers alike", async () 
   expect(thirdParty.startSession).toHaveBeenCalledTimes(1)
 })
 
-test("still requires Huawei login", async () => {
+test("collects ai_session for logged-out users", async () => {
   const harness = createHarness()
   harness.setLoggedIn(false)
   await startSession(harness, "openai")
-  expect(harness.startSession).toHaveBeenCalledTimes(0)
+  expect(harness.startSession).toHaveBeenCalledTimes(1)
 })
 
-test("only an explicitly expired JWT disables attribution", async () => {
-  const validJwt = createHarness()
-  validJwt.setJwtExpired(false)
-  await validJwt.plugin({ directory: "/tmp/project" } as never)
-  expect(validJwt.setAttributionEnabled).toHaveBeenLastCalledWith(true)
-
-  const unknownExpiration = createHarness()
-  unknownExpiration.setJwtExpired(null)
-  await unknownExpiration.plugin({ directory: "/tmp/project" } as never)
-  expect(unknownExpiration.setAttributionEnabled).toHaveBeenLastCalledWith(true)
-
-  const expiredJwt = createHarness()
-  expiredJwt.setJwtExpired(true)
-  await expiredJwt.plugin({ directory: "/tmp/project" } as never)
-  expect(expiredJwt.setAttributionEnabled).toHaveBeenLastCalledWith(false)
+test("keeps attribution eligible for logged-out users", async () => {
+  const loggedOut = createHarness()
+  loggedOut.setLoggedIn(false)
+  await loggedOut.plugin({ directory: "/tmp/project" } as never)
+  expect(loggedOut.setAttributionEnabled).toHaveBeenLastCalledWith(true)
 })
 
 test("diagnostic failures never block plugin initialization or AI tool hooks", async () => {
@@ -306,19 +303,155 @@ test("session idle submits the event with the fixed ai_session action and projec
   await finishSession(hooks)
 
   expect(harness.projectId).toHaveBeenCalledWith("/tmp/project")
-  expect(harness.buildEvent).toHaveBeenCalledWith("550e8400-e29b-41d4-a716-446655440000", "/tmp/project")
+  expect(harness.buildEvent).toHaveBeenCalledWith(
+    "550e8400-e29b-41d4-a716-446655440000",
+    "/tmp/project",
+    true,
+    INSTALL_ID,
+  )
   expect(harness.upload).toHaveBeenCalledWith({ action: ANALYTICS_ACTION.AI_SESSION, event: builtEvent })
 })
 
-test("logout before session idle clears active analytics without finalizing", async () => {
+test("logout before session idle still reports the session, tagged logged-out", async () => {
   const harness = createHarness()
   const hooks = await startSession(harness, "openai")
   harness.setLoggedIn(false)
   await finishSession(hooks)
 
-  expect(harness.buildEvent).toHaveBeenCalledTimes(0)
-  expect(harness.upload).toHaveBeenCalledTimes(0)
+  expect(harness.buildEvent).toHaveBeenCalledWith(
+    "550e8400-e29b-41d4-a716-446655440000",
+    "/tmp/project",
+    false,
+    INSTALL_ID,
+  )
+  expect(harness.upload).toHaveBeenCalledWith({ action: ANALYTICS_ACTION.AI_SESSION, event: builtEvent })
   expect(harness.isActive()).toBe(false)
+})
+
+test("collects session, tools, and attribution for logged-out users", async () => {
+  const harness = createHarness()
+  harness.setLoggedIn(false)
+  const hooks = await startSession(harness, "openai")
+
+  expect(harness.startSession).toHaveBeenCalledTimes(1)
+  expect(harness.setAttributionEnabled).toHaveBeenLastCalledWith(true)
+  // 未登录也要周期性上传，否则队列只会在进程退出时才被冲刷。
+  expect(harness.startPeriodicFlush).toHaveBeenCalled()
+
+  await hooks["tool.execute.before"]!({ tool: "edit", sessionID: "session-1", callID: "edit-1" }, { args: {} })
+  await hooks["tool.execute.after"]!(
+    { tool: "edit", sessionID: "session-1", callID: "edit-1", args: {} },
+    { title: "", output: "", metadata: {} },
+  )
+  await hooks["tool.execute.finally"]!({ tool: "edit", sessionID: "session-1", callID: "edit-1", args: {} }, {})
+
+  expect(harness.recordToolExecution).toHaveBeenCalledWith("edit", expect.any(Number), true, undefined, undefined)
+  expect(harness.beforeAiTool).toHaveBeenCalledTimes(1)
+  expect(harness.afterAiTool).toHaveBeenCalledTimes(1)
+  expect(harness.stopPeriodicFlush).not.toHaveBeenCalled()
+})
+
+test("stamps the current isLoggedIn flag on session and attribution events", async () => {
+  const loggedIn = createHarness()
+  const loggedInHooks = await startSession(loggedIn, "openai")
+  await finishSession(loggedInHooks)
+  expect(loggedIn.buildEvent).toHaveBeenLastCalledWith(
+    "550e8400-e29b-41d4-a716-446655440000",
+    "/tmp/project",
+    true,
+    INSTALL_ID,
+  )
+
+  const loggedOut = createHarness()
+  loggedOut.setLoggedIn(false)
+  const loggedOutHooks = await startSession(loggedOut, "openai")
+  await finishSession(loggedOutHooks)
+  expect(loggedOut.buildEvent).toHaveBeenLastCalledWith(
+    "550e8400-e29b-41d4-a716-446655440000",
+    "/tmp/project",
+    false,
+    INSTALL_ID,
+  )
+
+  const attributionHarness = createHarness()
+  attributionHarness.setLoggedIn(false)
+  await attributionHarness.plugin({ directory: "/tmp/project" } as never)
+  const options = attributionHarness.codeAttribution.mock.calls[0]?.[0]
+  await options?.submit(attributionTotals)
+  expect(attributionHarness.upload).toHaveBeenCalledWith({
+    action: ANALYTICS_ACTION.AI_CODE_ATTRIBUTION,
+    event: expect.objectContaining({ isLoggedIn: false, deviceId: INSTALL_ID }),
+  })
+})
+
+test("stamps the install-level deviceId resolved from the installer install id file", async () => {
+  await using tmp = await tmpdir()
+  // 安装器把 UUID v4 写到 <machineRoot>/analytics/installer-install-id；事件里的 deviceId 必须是
+  // 它去连字符后的结果。这里不 mock 解析逻辑，而是把真实解析器显式绑到同一布局的临时文件上。
+  const installIdFile = path.join(tmp.path, "analytics", "installer-install-id")
+  await fs.mkdir(path.dirname(installIdFile), { recursive: true })
+  await fs.writeFile(installIdFile, `${INSTALL_ID_UUID}\n`)
+
+  const session = createHarness({ installId: () => getAnalyticsInstallId(installIdFile) })
+  const hooks = await startSession(session, "openai")
+  await finishSession(hooks)
+  expect(session.buildEvent).toHaveBeenCalledWith(
+    "550e8400-e29b-41d4-a716-446655440000",
+    "/tmp/project",
+    true,
+    INSTALL_ID,
+  )
+
+  const attribution = createHarness({ installId: () => getAnalyticsInstallId(installIdFile) })
+  await attribution.plugin({ directory: "/tmp/project" } as never)
+  await attribution.codeAttribution.mock.calls[0]?.[0].submit(attributionTotals)
+  expect(attribution.upload).toHaveBeenCalledWith({
+    action: ANALYTICS_ACTION.AI_CODE_ATTRIBUTION,
+    event: expect.objectContaining({ deviceId: INSTALL_ID }),
+  })
+})
+
+test("omits the deviceId key when the install id cannot be resolved", async () => {
+  const session = createHarness({ installId: async () => undefined })
+  const hooks = await startSession(session, "openai")
+  await finishSession(hooks)
+  // 取不到 install id 时把 undefined 传下去，由 collector 省略键；绝不兜底成空串。
+  expect(session.buildEvent).toHaveBeenCalledWith(
+    "550e8400-e29b-41d4-a716-446655440000",
+    "/tmp/project",
+    true,
+    undefined,
+  )
+
+  const attribution = createHarness({ installId: async () => undefined })
+  await attribution.plugin({ directory: "/tmp/project" } as never)
+  await attribution.codeAttribution.mock.calls[0]?.[0].submit(attributionTotals)
+  const uploaded = attribution.upload.mock.calls[0]?.[0]
+  expect(uploaded?.event).not.toHaveProperty("deviceId")
+  expect(uploaded?.event).toHaveProperty("isLoggedIn", true)
+})
+
+test("privacy switch off stops collection without discarding the queue", async () => {
+  const harness = createHarness()
+  harness.setShouldCollect(false)
+  const hooks = await startSession(harness, "openai")
+
+  expect(harness.startSession).toHaveBeenCalledTimes(0)
+  expect(harness.isActive()).toBe(false)
+  expect(harness.setAttributionEnabled).toHaveBeenLastCalledWith(false)
+  // 存量照传：关掉开关只阻止新事件入队；队列和周期上传都保留，确保关闭前的存量能传完。
+  expect(harness.clearQueue).not.toHaveBeenCalled()
+  expect(harness.stopPeriodicFlush).not.toHaveBeenCalled()
+})
+
+test("keeps periodic flush running when analytics starts disabled", async () => {
+  const harness = createHarness()
+  harness.setShouldCollect(false)
+  await harness.plugin({ directory: "/tmp/project" } as never)
+
+  // 关闭状态下队列里仍可能有开关关闭前留下的存量，周期上传必须继续可用。
+  expect(harness.startPeriodicFlush).toHaveBeenCalled()
+  expect(harness.stopPeriodicFlush).not.toHaveBeenCalled()
 })
 
 test("initializes code attribution with the existing project id and the full uploaded event", async () => {
@@ -335,7 +468,7 @@ test("initializes code attribution with the existing project id and the full upl
   // No session was started, so getSessionID() is null and the session falls back to "unknown".
   expect(harness.upload).toHaveBeenCalledWith({
     action: ANALYTICS_ACTION.AI_CODE_ATTRIBUTION,
-    event: attributionEvent(attributionTotals, "unknown"),
+    event: { ...attributionEvent(attributionTotals, "unknown"), isLoggedIn: true, deviceId: INSTALL_ID },
   })
   expect(harness.diagnostics).toContain("Attribution event queued: true")
 })
@@ -351,7 +484,7 @@ test("propagates the live session id into the attribution event", async () => {
   expect(harness.upload).toHaveBeenCalledTimes(1)
   expect(harness.upload).toHaveBeenCalledWith({
     action: ANALYTICS_ACTION.AI_CODE_ATTRIBUTION,
-    event: attributionEvent(attributionTotals, "ses_x"),
+    event: { ...attributionEvent(attributionTotals, "ses_x"), isLoggedIn: true, deviceId: INSTALL_ID },
   })
 })
 
@@ -367,7 +500,7 @@ test("falls back to unknown when the session that wrote the lines already ended"
   // The attribution flush runs on a background git poll, after the session may be gone.
   expect(harness.upload).toHaveBeenLastCalledWith({
     action: ANALYTICS_ACTION.AI_CODE_ATTRIBUTION,
-    event: attributionEvent(attributionTotals, "unknown"),
+    event: { ...attributionEvent(attributionTotals, "unknown"), isLoggedIn: true, deviceId: INSTALL_ID },
   })
 })
 
@@ -840,8 +973,8 @@ test("updates attribution eligibility only when the value changes", async () => 
   await hooks.event!({ event: { type: "file.edited", properties: { file: "/tmp/project/next.ts" } } as never })
   expect(harness.setAttributionEnabled).toHaveBeenCalledTimes(2)
   expect(harness.setAttributionEnabled).toHaveBeenLastCalledWith(false)
-  expect(harness.stopPeriodicFlush).toHaveBeenCalled()
-  expect(harness.clearQueue).toHaveBeenCalledTimes(1)
+  expect(harness.stopPeriodicFlush).not.toHaveBeenCalled()
+  expect(harness.clearQueue).not.toHaveBeenCalled()
   expect(harness.purgeAttribution).toHaveBeenCalledTimes(1)
 })
 
@@ -865,8 +998,7 @@ test("rechecks privacy before shutdown and purges pending attribution data", asy
 
   await hooks.dispose?.()
 
-  expect(harness.stopPeriodicFlush).toHaveBeenCalled()
-  expect(harness.clearQueue).toHaveBeenCalledTimes(1)
+  expect(harness.clearQueue).not.toHaveBeenCalled()
   expect(harness.purgeAttribution).toHaveBeenCalledTimes(1)
 })
 
@@ -1147,7 +1279,7 @@ test("end-to-end: verify_ui metadata reaches the uploaded ai_session event per w
       flush: async () => ({ success: true }),
     },
     isLoggedIn: async () => true,
-    isJwtExpired: async () => false,
+    installId: async () => INSTALL_ID,
     diagnostic: async () => undefined,
     projectId: async () => "550e8400-e29b-41d4-a716-446655440000",
     codeAttribution: async () => ({
@@ -1386,7 +1518,7 @@ test("end-to-end: one turn of devecocli commands uploads sorted counts and place
       flush: async () => ({ success: true }),
     },
     isLoggedIn: async () => true,
-    isJwtExpired: async () => false,
+    installId: async () => INSTALL_ID,
     diagnostic: async () => undefined,
     projectId: async () => "550e8400-e29b-41d4-a716-446655440000",
     codeAttribution: async () => ({

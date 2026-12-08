@@ -16,6 +16,7 @@ import { SessionCompaction } from "./compaction"
  import { SessionSnip } from "./snip"
  import { TURN_TAG_SYSTEM_NOTE } from "./snip-shared"
 import { SystemPrompt } from "./system"
+import { SIDE_CHAT_SYSTEM_NOTE, SideChat } from "./side-chat"
 import { Instruction } from "./instruction"
 import { Plugin } from "../plugin"
 import { MAX_STEPS_PROMPT } from "@opencode-ai/core/session/runner/max-steps"
@@ -142,6 +143,7 @@ export const layer = Layer.effect(
         cancel: (sessionID: SessionID) => cancel(sessionID),
         resolvePromptParts: (template: string) => resolvePromptParts(template),
         prompt: (input: PromptInput) => prompt(input).pipe(Effect.catch(Effect.die)),
+        startLoop: (input: LoopStartInput) => startLoop(input).pipe(Effect.catch(Effect.die)),
         deliverBackground: (input: TaskBackgroundDelivery) => deliverBackground(input),
       } satisfies TaskPromptOps
     })
@@ -332,9 +334,25 @@ export const layer = Layer.effect(
         .find((line) => line.length > 0)
       if (!cleaned) return
       const t = cleaned.length > 100 ? cleaned.substring(0, 97) + "..." : cleaned
-      yield* sessions
-        .setTitle({ sessionID: input.session.id, title: t })
-        .pipe(Effect.catchCause((cause) => Effect.logError("failed to generate title", { error: Cause.squash(cause) })))
+      const saved = yield* sessions.setTitle({ sessionID: input.session.id, title: t, ifDefault: true }).pipe(
+        Effect.matchCauseEffect({
+          onFailure: (cause) => Effect.logError("failed to generate title", { error: Cause.squash(cause) }).pipe(Effect.as(false)),
+          onSuccess: (value) => Effect.succeed(value),
+        }),
+      )
+      if (!saved) return
+      // Third-party providers never touch the DevEco credit gateway, so their
+      // titles must not be reported as if they belonged to a credit session.
+      if (input.providerID !== "deveco") return
+      // Memory forks (extraction / skill-review / dream) are background agents,
+      // not user conversations; their generated title must never reach the cloud.
+      const { isForkedSession } = yield* Effect.promise(() => import("@/plugin/memory/util/forkManager"))
+      if (isForkedSession(input.session.id)) return
+      const { reportSessionTitle } = yield* Effect.promise(() => import("@/plugin/deveco/usage-report"))
+      yield* Effect.promise(() => reportSessionTitle(input.session.id, t)).pipe(
+        Effect.catchCause((cause) => Effect.logWarning("failed to report generated title", { error: Cause.squash(cause) })),
+        Effect.forkIn(scope, { startImmediately: true }),
+      )
     })
 
     const handleSubtask = Effect.fn("SessionPrompt.handleSubtask")(function* (input: {
@@ -1251,6 +1269,35 @@ export const layer = Layer.effect(
       return yield* promptImpl(routed.input)
     })
 
+    // Starts a goal loop session run by `input.prompt.agent`. The admitted prompt is
+    // bound before the first turn: update_goal is accepted from it on.
+    const startLoop = Effect.fn("SessionPrompt.startLoop")(function* (input: LoopStartInput) {
+      const sessionID = input.prompt.sessionID
+      const run = loop({ sessionID })
+
+      const unfinished = input.resume ? yield* goals.get(sessionID) : null
+      if (unfinished && unfinished.status !== "complete" && unfinished.agent === input.prompt.agent) {
+        // A process that died mid-loop leaves the goal marked active with nothing running.
+        if (unfinished.status === "active") yield* goals.pause(sessionID, "interrupted")
+        const resumed = yield* goals.resume(sessionID, {
+          admitPrompt: () =>
+            promptImpl({ ...input.prompt, noReply: true }).pipe(Effect.map((message) => message.info.id)),
+        })
+        if (resumed?.status === "active") return yield* run
+      }
+
+      const started = yield* goals.start(sessionID, input.objective, {
+        agent: input.prompt.agent,
+        command: input.command,
+        owner: input.owner,
+      })
+      const message = yield* promptImpl({ ...input.prompt, noReply: true }).pipe(
+        Effect.onError(() => goals.pause(sessionID, "failed to start goal execution").pipe(Effect.ignore)),
+      )
+      yield* goals.bindPrompt({ sessionID, createdAt: started.goal.createdAt, messageID: message.info.id })
+      return yield* run
+    })
+
     const lastAssistant = Effect.fnUntraced(function* (sessionID: SessionID) {
       const match = yield* sessions.findMessage(sessionID, (m) => m.info.role !== "user").pipe(Effect.orDie)
       if (Option.isSome(match)) return match.value
@@ -1290,16 +1337,6 @@ export const layer = Layer.effect(
           const { user: lastUser, assistant: lastAssistant, finished: lastFinished, tasks } = MessageV2.latest(msgs)
 
           if (!lastUser) throw new Error("No user message found in stream. This should never happen.")
-
-          const budget = yield* goals.checkBudget(sessionID)
-          if (budget.exhausted) {
-            yield* Effect.logInfo("goal token budget exhausted", {
-              "session.id": sessionID,
-              usedTokens: budget.usedTokens,
-              tokenBudget: budget.goal?.tokenBudget,
-            })
-            break
-          }
 
           TurnRecovery.observe(recovery, lastUser, msgs)
           if (
@@ -1476,8 +1513,13 @@ export const layer = Layer.effect(
               MessageV2.toModelMessagesEffect(msgs, model, { injectMessageIds: true }),
             ])
             const system = [...env, ...instructions, ...(skills ? [skills] : []), TURN_TAG_SYSTEM_NOTE]
+            if (SideChat.fromMetadata(session.metadata)) system.push(SIDE_CHAT_SYSTEM_NOTE)
             const goal = yield* goals.get(sessionID)
             if (goal?.status === "active") system.push(SessionGoal.systemPrompt(goal))
+            // Only the agent that runs the goal is offered update_goal, and a loop
+            // subagent resumes through the task tool, not from its own session.
+            if (goal?.status === "paused" && goal.agent === agent.name && !goal.owner)
+              system.push(SessionGoal.pausedPrompt())
             const format = lastUser.format ?? { type: "text" as const }
             if (format.type === "json_schema") system.push(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
             const turn = {
@@ -1507,7 +1549,7 @@ export const layer = Layer.effect(
               tools,
               model,
               toolChoice: format.type === "json_schema" ? "required" : undefined,
-            }).pipe(Effect.ensuring(goals.settleUsage({ sessionID, goal, messageID: handle.message.id })))
+            })
 
             const outcome = yield* TurnRecovery.settle({
               ...turn,
@@ -1550,10 +1592,22 @@ export const layer = Layer.effect(
               ),
             ),
         ),
+        // An interrupted loop must not stay active: a later prompt (or a resumed
+        // task_id for a subagent loop) would otherwise silently keep continuing it.
+        // A goal the caller already paused keeps the caller's reason.
         Effect.onError((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.void
-            : goals.pause(input.sessionID, "goal execution failed unexpectedly").pipe(Effect.ignore),
+          goals.get(input.sessionID).pipe(
+            Effect.flatMap((goal) =>
+              goal?.status === "active"
+                ? goals.pause(
+                    input.sessionID,
+                    Cause.hasInterruptsOnly(cause) ? "interrupted" : "goal execution failed unexpectedly",
+                  )
+                : Effect.void,
+            ),
+            Effect.ignore,
+            Effect.uninterruptible,
+          ),
         ),
       )
       return yield* state.ensureRunning(input.sessionID, lastAssistant(input.sessionID), work)
@@ -1600,7 +1654,9 @@ export const layer = Layer.effect(
       }
 
       const requestedAgent = (yield* agentMode.resolveCommandAgent(input)) ?? input.agent
-      const agentName = cmd.agent ?? requestedAgent
+      // Dispatch commands run in the current session: the main agent decides
+      // when to call the task tool, matching the TUI's @agent flow.
+      const agentName = cmd.dispatch ? requestedAgent : (cmd.agent ?? requestedAgent)
 
       const templateCommand = yield* Effect.promise(async () => cmd.template)
 
@@ -1622,7 +1678,7 @@ export const layer = Layer.effect(
 
       const taskModel = yield* Effect.gen(function* () {
         if (cmd.model) return Provider.parseModel(cmd.model)
-        if (cmd.agent) {
+        if (!cmd.dispatch && cmd.agent) {
           const cmdAgent = yield* agents.get(cmd.agent)
           if (cmdAgent?.model) return cmdAgent.model
         }
@@ -1649,6 +1705,10 @@ export const layer = Layer.effect(
         (part) => part.type !== "file" || !inputFiles.has(fileURLToPath(part.url)),
       )
       const isSubtask = (agent.mode === "subagent" && cmd.subtask !== false) || cmd.subtask === true
+      const dispatchText = cmd.dispatch
+        ? " Use the above message and context to generate a prompt and call the task tool with subagent: " +
+          (cmd.agent ?? input.command)
+        : undefined
       const parts = isSubtask
         ? [
             {
@@ -1660,7 +1720,11 @@ export const layer = Layer.effect(
               prompt: templateParts.find((y) => y.type === "text")?.text ?? "",
             },
           ]
-        : [...uniqueTemplateParts, ...(input.parts ?? [])]
+        : [
+            ...uniqueTemplateParts,
+            ...(input.parts ?? []),
+            ...(dispatchText ? [{ type: "text" as const, synthetic: true, text: dispatchText }] : []),
+          ]
 
       const userAgent = isSubtask ? (requestedAgent ?? (yield* agents.defaultInfo()).name) : agent.name
       const userModel = isSubtask
@@ -1669,6 +1733,14 @@ export const layer = Layer.effect(
           : yield* currentModel(input.sessionID)
         : taskModel
 
+      // A loop command starts a goal loop session whose objective is the command arguments.
+      const loopObjective = cmd.loop && !isSubtask && !isDebugCommand ? input.arguments.trim() : undefined
+      if (loopObjective === "") {
+        const error = new NamedError.Unknown({ message: `/${input.command} requires an objective.` })
+        yield* events.publish(Session.Event.Error, { sessionID: input.sessionID, error: error.toObject() })
+        throw error
+      }
+
       yield* plugin.trigger(
         "command.execute.before",
         { command: input.command, sessionID: input.sessionID, arguments: input.arguments },
@@ -1676,6 +1748,20 @@ export const layer = Layer.effect(
       )
 
       const result = yield* Effect.gen(function* () {
+        if (loopObjective !== undefined) {
+          return yield* startLoop({
+            objective: loopObjective,
+            command: input.command,
+            prompt: {
+              sessionID: input.sessionID,
+              messageID: input.messageID,
+              model: userModel,
+              agent: agent.name,
+              parts,
+              variant: input.variant,
+            },
+          })
+        }
         if (!isDebugCommand)
           return yield* promptImpl({
             sessionID: input.sessionID,
@@ -1787,6 +1873,17 @@ export const PromptInput = Schema.Struct({
   ),
 })
 export type PromptInput = Schema.Schema.Type<typeof PromptInput>
+
+export type LoopStartInput = {
+  prompt: Omit<PromptInput, "noReply"> & { agent: string }
+  objective: string
+  // The loop command that started the goal; omitted for loop agents run as subtasks.
+  command?: string
+  // The goal a subagent loop was started under.
+  owner?: SessionGoal.Info["owner"]
+  // Continue the session's unfinished loop, keeping its objective, instead of starting a new one.
+  resume?: boolean
+}
 
 export class LoopInput extends Schema.Class<LoopInput>("SessionPrompt.LoopInput")({
   sessionID: SessionID,

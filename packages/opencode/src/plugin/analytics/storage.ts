@@ -5,6 +5,7 @@ import os from "os"
 import { Flock } from "@opencode-ai/core/util/flock"
 import { Global } from "@opencode-ai/core/global"
 import { LocalCrypto } from "@/security/local-crypto"
+import { dropOnReadRecord, dumpAnalyticsEvent } from "./event-dump"
 import type {
   AiCodeAttributionEvent,
   AiSessionEvent,
@@ -227,6 +228,7 @@ function isToolExecution(value: unknown): value is ToolExecution {
 // instead of one long &&-chain (the repository gate caps cyclomatic complexity at 20).
 const AI_SESSION_STRING_FIELDS = [
   "sourceVersion",
+  "pluginVersion",
   "os_arch",
   "os_name",
   "os_version",
@@ -252,6 +254,23 @@ const AI_SESSION_NUMBER_FIELDS = [
 const AI_SESSION_NULLABLE_BOOLEAN_FIELDS = ["isFirstBuildSuccess", "isFinalBuildSuccess"] as const
 
 const AI_SESSION_NULLABLE_NUMBER_FIELDS = ["firstBuildElapsed", "finalBuildElapsed"] as const
+
+// 安装级 deviceId 的规范形态：32 位小写 hex（install-id 生成的是 UUID v4 去连字符）。
+// 缺键合法（采集时取不到 install id），有键就必须完全匹配——非法值视为校验失败。
+const DEVICE_ID_PATTERN = /^[0-9a-f]{32}$/
+
+function isOptionalDeviceId(value: unknown): boolean {
+  return value === undefined || (typeof value === "string" && DEVICE_ID_PATTERN.test(value))
+}
+
+// 登录态：loginState 是旧口径（字符串），isLoggedIn 是新口径（布尔）。
+// 缺键合法（老事件 / 采集时无法判定），有键则按各自口径严格校验。
+function hasOptionalLoginState(value: Record<string, unknown>): boolean {
+  return (
+    (value.loginState === undefined || value.loginState === "logged-in" || value.loginState === "logged-out") &&
+    (value.isLoggedIn === undefined || typeof value.isLoggedIn === "boolean")
+  )
+}
 
 function hasStrings(value: Record<string, unknown>, keys: readonly string[]): boolean {
   return keys.every((key) => typeof value[key] === "string")
@@ -320,7 +339,10 @@ function hasOptionalTelemetryFields(value: Record<string, unknown>): boolean {
     (value.workflow === undefined || typeof value.workflow === "string") &&
     (value.cacheTokens === undefined || typeof value.cacheTokens === "number") &&
     (value.buildCount === undefined ||
-      (typeof value.buildCount === "number" && Number.isSafeInteger(value.buildCount) && value.buildCount >= 0))
+      (typeof value.buildCount === "number" && Number.isSafeInteger(value.buildCount) && value.buildCount >= 0)) &&
+    // 登录态（旧字符串 loginState / 新布尔 isLoggedIn）与安装级 deviceId：缺键合法，有键校验。
+    hasOptionalLoginState(value) &&
+    isOptionalDeviceId(value.deviceId)
   )
 }
 
@@ -331,6 +353,7 @@ function aiSessionEventKeys(value: Record<string, unknown>): string[] {
   return [
     "sourceType",
     "sourceVersion",
+    "pluginVersion",
     "os_arch",
     "os_name",
     "os_version",
@@ -366,6 +389,11 @@ function aiSessionEventKeys(value: Record<string, unknown>): string[] {
     // cacheTokens landed after the current schema version was sealed; events queued before it must
     // keep uploading, so the key is optional (tolerate missing, validate when present).
     ...(Object.hasOwn(value, "cacheTokens") ? ["cacheTokens"] : []),
+    // 登录态与安装级标识同理：旧事件缺键，新事件有值。loginState 是旧口径，迁移窗口内仍可能
+    // 出现在队列里；isLoggedIn 是新口径，两个键都要容忍，否则旧事件会被判非法丢弃。
+    ...(Object.hasOwn(value, "loginState") ? ["loginState"] : []),
+    ...(Object.hasOwn(value, "isLoggedIn") ? ["isLoggedIn"] : []),
+    ...(Object.hasOwn(value, "deviceId") ? ["deviceId"] : []),
     "firstBuildElapsed",
     "finalBuildElapsed",
   ]
@@ -413,7 +441,14 @@ const ATTRIBUTION_TOTAL_KEYS = [
 ] as const
 
 // Environment and session keys of the current full shape (sourceType is checked by its own guard).
-const ATTRIBUTION_ENV_STRING_FIELDS = ["sourceVersion", "os_arch", "os_name", "os_version", "sessionid"] as const
+const ATTRIBUTION_ENV_STRING_FIELDS = [
+  "sourceVersion",
+  "pluginVersion",
+  "os_arch",
+  "os_name",
+  "os_version",
+  "sessionid",
+] as const
 
 function hasValidAttributionTotals(value: Record<string, unknown>): boolean {
   return (
@@ -437,11 +472,26 @@ function isAiCodeAttributionEvent(value: unknown): value is AiCodeAttributionEve
   if (!isRecord(value) || !hasValidAttributionTotals(value)) {
     return false
   }
-  if (hasExactKeys(value, ATTRIBUTION_TOTAL_KEYS)) {
+  // loginState / isLoggedIn / deviceId 是后加的可选键：旧事件缺键，新事件有值。
+  if (!isOptionalDeviceId(value.deviceId) || !hasOptionalLoginState(value)) {
+    return false
+  }
+  const optionalKeys = [
+    ...(Object.hasOwn(value, "loginState") ? ["loginState"] : []),
+    ...(Object.hasOwn(value, "isLoggedIn") ? ["isLoggedIn"] : []),
+    ...(Object.hasOwn(value, "deviceId") ? ["deviceId"] : []),
+  ]
+  if (hasExactKeys(value, [...ATTRIBUTION_TOTAL_KEYS, ...optionalKeys])) {
     return true
   }
   return (
-    hasExactKeys(value, ["sourceType", "timestamp", ...ATTRIBUTION_ENV_STRING_FIELDS, ...ATTRIBUTION_TOTAL_KEYS]) &&
+    hasExactKeys(value, [
+      "sourceType",
+      "timestamp",
+      ...ATTRIBUTION_ENV_STRING_FIELDS,
+      ...ATTRIBUTION_TOTAL_KEYS,
+      ...optionalKeys,
+    ]) &&
     isSlashCommandTimestamp(value.timestamp) &&
     isAnalyticsSourceType(value.sourceType) &&
     hasStrings(value, ATTRIBUTION_ENV_STRING_FIELDS)
@@ -646,6 +696,7 @@ function isBuildProjectEvent(value: unknown): value is BuildProjectAnalyticsEven
     hasExactKeys(value, [
       "sourceType",
       "sourceVersion",
+      "pluginVersion",
       "os_arch",
       "os_name",
       "os_version",
@@ -655,6 +706,7 @@ function isBuildProjectEvent(value: unknown): value is BuildProjectAnalyticsEven
     ]) &&
     value.sourceType === "DevEco-Code-Cli" &&
     typeof value.sourceVersion === "string" &&
+    typeof value.pluginVersion === "string" &&
     typeof value.os_arch === "string" &&
     typeof value.os_name === "string" &&
     typeof value.os_version === "string" &&
@@ -668,6 +720,7 @@ function isBuildProjectEvent(value: unknown): value is BuildProjectAnalyticsEven
 
 const SLASH_COMMAND_STRING_FIELDS = [
   "sourceVersion",
+  "pluginVersion",
   "os_arch",
   "os_name",
   "os_version",
@@ -693,6 +746,7 @@ function isDevEcoCodeSlashEvent(value: unknown): value is DevEcoCodeSlashEvent {
     hasExactKeys(value, [
       "sourceType",
       "sourceVersion",
+      "pluginVersion",
       "os_arch",
       "os_name",
       "os_version",
@@ -700,11 +754,15 @@ function isDevEcoCodeSlashEvent(value: unknown): value is DevEcoCodeSlashEvent {
       "sessionid",
       "projectId",
       "commandName",
+      ...(Object.hasOwn(value, "isLoggedIn") ? ["isLoggedIn"] : []),
+      ...(Object.hasOwn(value, "deviceId") ? ["deviceId"] : []),
     ]) &&
     isAnalyticsSourceType(value.sourceType) &&
     hasStrings(value, SLASH_COMMAND_STRING_FIELDS) &&
     isSlashCommandTimestamp(value.timestamp) &&
-    isSlashCommandName(value.commandName)
+    isSlashCommandName(value.commandName) &&
+    (value.isLoggedIn === undefined || typeof value.isLoggedIn === "boolean") &&
+    isOptionalDeviceId(value.deviceId)
   )
 }
 
@@ -712,7 +770,7 @@ function isDevEcoCodeSlashEvent(value: unknown): value is DevEcoCodeSlashEvent {
 // levels: an extra key anywhere in the payload (options content, an error string, a filesystem
 // path) rejects the whole event instead of being silently dropped, and the summary numbers have to
 // equal what the entries say.
-const PLUGIN_EVENT_STRING_FIELDS = ["sourceVersion", "os_arch", "os_name", "os_version"] as const
+const PLUGIN_EVENT_STRING_FIELDS = ["sourceVersion", "pluginVersion", "os_arch", "os_name", "os_version"] as const
 const PLUGIN_EVENT_COUNT_FIELDS = [
   "pluginCount",
   "installedCount",
@@ -760,11 +818,23 @@ function isPluginEntryInfo(value: unknown): boolean {
 
 function isDevEcoCodePluginEvent(value: unknown): value is DevEcoCodePluginEvent {
   if (!isRecord(value)) return false
-  if (!hasExactKeys(value, ["sourceType", ...PLUGIN_EVENT_STRING_FIELDS, ...PLUGIN_EVENT_COUNT_FIELDS, "plugins"]))
+  if (
+    !hasExactKeys(value, [
+      "sourceType",
+      ...PLUGIN_EVENT_STRING_FIELDS,
+      ...PLUGIN_EVENT_COUNT_FIELDS,
+      "plugins",
+      // isLoggedIn / deviceId 是后加的可选键：旧事件缺键，未登录事件有值。
+      ...(Object.hasOwn(value, "isLoggedIn") ? ["isLoggedIn"] : []),
+      ...(Object.hasOwn(value, "deviceId") ? ["deviceId"] : []),
+    ])
+  )
     return false
   if (!isAnalyticsSourceType(value.sourceType)) return false
   if (!hasStrings(value, PLUGIN_EVENT_STRING_FIELDS)) return false
   if (!PLUGIN_EVENT_COUNT_FIELDS.every((field) => isCount(value[field]))) return false
+  if (value.isLoggedIn !== undefined && typeof value.isLoggedIn !== "boolean") return false
+  if (!isOptionalDeviceId(value.deviceId)) return false
   if (!Array.isArray(value.plugins) || !value.plugins.every(isPluginEntryInfo)) return false
   // isPluginEntryInfo already checked every element, so the list is safe to read as the contract type.
   const derived = derivePluginSummary(value.plugins as readonly PluginEntryInfo[])
@@ -780,6 +850,24 @@ function createPendingEvent(submission: AnalyticsQueueSubmission): PendingAnalyt
   }
 }
 
+// 登录态字段的口径迁移：旧事件打的是字符串 loginState，新事件是布尔 isLoggedIn。
+// 不 bump ANALYTICS_SCHEMA_VERSION（bump 会直接丢弃整个待上报队列），改成读取时原地迁移。
+// 返回 true 表示发生了迁移，调用方据此让磁盘只改写一次。
+function migrateLegacyLoginState(pending: unknown): boolean {
+  if (!isRecord(pending) || !isRecord(pending.event) || !Object.hasOwn(pending.event, "loginState")) {
+    return false
+  }
+  const event = pending.event
+  // 万一两个键同时存在（非法组合），以新口径为准，只清掉旧键。
+  if (!Object.hasOwn(event, "isLoggedIn")) {
+    // 只迁移两个合法取值；其他值删掉旧键后保持「未观测」，不伪造成 false。
+    if (event.loginState === "logged-in") event.isLoggedIn = true
+    else if (event.loginState === "logged-out") event.isLoggedIn = false
+  }
+  delete event.loginState
+  return true
+}
+
 function parseStorage(value: unknown): { storage: AnalyticsStorage; needsSave: boolean } {
   if (!isRecord(value)) {
     return { storage: createStorage(), needsSave: false }
@@ -789,7 +877,18 @@ function parseStorage(value: unknown): { storage: AnalyticsStorage; needsSave: b
   }
 
   const source = Array.isArray(value.pendingEvents) ? value.pendingEvents : []
-  const pendingEvents = source.filter(isPendingAnalyticsEvent).slice(-ANALYTICS_MAX_PENDING_EVENTS)
+  // 迁移必须发生在校验之前：校验器是精确键集，带 loginState 的旧事件会先被 filter 掉，
+  // 那样「可等价迁移的数据」就变成了「被丢弃的数据」。
+  const migratedLoginState = source.reduce((changed, pending) => migrateLegacyLoginState(pending) || changed, false)
+  const validPendingEvents = source.filter(isPendingAnalyticsEvent)
+  // 被 envelope 校验拒绝的条目在这里被永久丢弃（下方 needsSave 会把过滤后的结果写回磁盘）。
+  // 落一条 drop-on-read 让"为什么队列里少了一条"可追溯；只能安全读取 queueId / action，
+  // 拿不到就不带该字段。parseStorage 是同步函数，void 触发不 await。
+  for (const dropped of source) {
+    if (validPendingEvents.includes(dropped)) continue
+    void dumpAnalyticsEvent(dropOnReadRecord(dropped))
+  }
+  const pendingEvents = validPendingEvents.slice(-ANALYTICS_MAX_PENDING_EVENTS)
   const d2a = normalizeD2aRuns(value.d2aRuns)
   const d2aRequests = normalizeD2aRequests(value.d2aRequests)
   return {
@@ -807,6 +906,7 @@ function parseStorage(value: unknown): { storage: AnalyticsStorage; needsSave: b
     needsSave:
       !Array.isArray(value.pendingEvents) ||
       pendingEvents.length !== source.length ||
+      migratedLoginState ||
       typeof value.lastFlush !== "number" ||
       d2a.dropped > 0,
   }
@@ -848,7 +948,17 @@ async function mutateStorage<T>(fn: (storage: AnalyticsStorage) => T | Promise<T
 
 export async function enqueuePendingEvent(submission: AnalyticsQueueSubmission): Promise<number> {
   return mutateStorage((storage) => {
-    storage.pendingEvents.push(createPendingEvent(submission))
+    const pending = createPendingEvent(submission)
+    // 明文原始 payload 落盘（开发态开关）。queueId 在 createPendingEvent 里生成，
+    // 所以记录点必须在 push 之前这里。mutateStorage 回调是同步上下文：void 不 await。
+    void dumpAnalyticsEvent({
+      at: Date.now(),
+      phase: "enqueue",
+      action: pending.action,
+      queueId: pending.queueId,
+      event: pending.event,
+    })
+    storage.pendingEvents.push(pending)
     storage.pendingEvents = storage.pendingEvents.slice(-ANALYTICS_MAX_PENDING_EVENTS)
     return storage.pendingEvents.length
   })
@@ -926,6 +1036,10 @@ function isStorageShape(value: unknown): value is AnalyticsStorage {
   )
 }
 
+function isCurrentSchema(value: { schemaVersion?: unknown }): boolean {
+  return value.schemaVersion === ANALYTICS_SCHEMA_VERSION
+}
+
 export async function loadStorage(): Promise<AnalyticsStorage> {
   const filePath = getAnalyticsFilePath()
   try {
@@ -934,6 +1048,10 @@ export async function loadStorage(): Promise<AnalyticsStorage> {
     const encrypted = LocalCrypto.isEncryptedBlob(persisted)
     const value = encrypted ? JSON.parse(LocalCrypto.decryptForLocalStorage(persisted)) : persisted
     if (isStorageShape(value)) {
+      // isStorageShape 不看版本，旧版本事件要在这里拦下，才与 parseStorage 的结论一致（整个队列丢弃）。
+      // 走锁内的 mutateStorage 而不是直接返回空 storage：parseStorage 产出的空队列会随之落盘，
+      // 否则旧版明文文件会一直以明文留在磁盘上，直到下一次写入。
+      if (!isCurrentSchema(value)) return mutateStorage((fresh) => fresh)
       if (!value.userid) value.userid = "unknown"
       if (!encrypted) {
         // Legacy plaintext file: migrate to the encrypted format under the
@@ -941,6 +1059,19 @@ export async function loadStorage(): Promise<AnalyticsStorage> {
         // this read are never clobbered by the lock-free rewrite.
         return mutateStorage((fresh) => {
           if (!fresh.userid) fresh.userid = "unknown"
+          return fresh
+        })
+      }
+      // getPendingEvents() 走这条读路径，同样要迁移旧登录态字段，否则调用方看到的形状
+      // 与 parseStorage 不一致。迁移只改内存；需要落盘时走 mutateStorage 重新在锁内读取，
+      // 不能直接保存刚读到的快照——那会覆盖并发持锁写入方更新的记录。
+      let migratedLoginState = false
+      value.pendingEvents.forEach((pending) => {
+        if (migrateLegacyLoginState(pending)) migratedLoginState = true
+      })
+      if (migratedLoginState) {
+        return mutateStorage((fresh) => {
+          fresh.pendingEvents.forEach(migrateLegacyLoginState)
           return fresh
         })
       }

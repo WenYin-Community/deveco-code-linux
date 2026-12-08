@@ -86,6 +86,8 @@ export interface AnalyticsEvent {
   pathRedactionMode: "hmac-sha256-installation"
   sourceType: AnalyticsSourceType
   sourceVersion: string
+  // IDE plugin version in deveco-studio mode; "" on the CLI, which has no plugin to report.
+  pluginVersion: string
   os_arch: string
   os_name: string
   os_version: string

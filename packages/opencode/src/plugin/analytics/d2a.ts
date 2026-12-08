@@ -515,6 +515,7 @@ export function isD2aWorkflowAnalyticsEvent(value: unknown): value is D2aWorkflo
     "os_arch",
     "os_name",
     "os_version",
+    "pluginVersion",
     "runId",
     "schemaVersion",
     "sourceType",
@@ -556,6 +557,7 @@ export function isD2aWorkflowAnalyticsEvent(value: unknown): value is D2aWorkflo
     typeof value.variant === "string" &&
     D2A_VARIANTS.includes(value.variant as (typeof D2A_VARIANTS)[number]) &&
     typeof value.sourceVersion === "string" &&
+    typeof value.pluginVersion === "string" &&
     typeof value.os_arch === "string" &&
     typeof value.os_name === "string" &&
     typeof value.os_version === "string" &&

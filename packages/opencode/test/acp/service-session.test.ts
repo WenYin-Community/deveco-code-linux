@@ -17,6 +17,7 @@ import { Effect } from "effect"
 import * as ACPService from "@/acp/service"
 import * as ACPError from "@/acp/error"
 import { UsageService } from "@/acp/usage"
+import { SIDE_CHAT_SYSTEM_NOTE } from "@/session/side-chat"
 import type { Provider } from "@/provider/provider"
 
 const providerID = ProviderV2.ID.make("test")
@@ -144,7 +145,10 @@ const provider: Provider.Info = {
 describe("ACP service sessions", () => {
   const makeService = (
     messages: readonly { info: unknown; parts: readonly unknown[] }[] = [],
-    options?: { abort?: (input: { sessionID: string }) => Promise<{ data: boolean }> },
+    options?: {
+      abort?: (input: { sessionID: string }) => Promise<{ data: boolean }>
+      session?: { metadata?: Record<string, unknown> }
+    },
   ) => {
     const updates: SessionNotification[] = []
     const mcpAdds: string[] = []
@@ -187,7 +191,7 @@ describe("ACP service sessions", () => {
       },
       session: {
         create: () => Promise.resolve({ data: { id: "ses_new" } }),
-        get: () => Promise.resolve({ data: { id: "ses_loaded" } }),
+        get: () => Promise.resolve({ data: { id: "ses_loaded", ...options?.session } }),
         list: (input: { directory?: string }) =>
           Promise.resolve({
             data: input.directory ? sessions.filter((session) => session.directory === input.directory) : sessions,
@@ -510,6 +514,92 @@ describe("ACP service sessions", () => {
 
     expect(result.configOptions?.find((option) => option.id === "effort")?.currentValue).toBe("high")
     expect(result.configOptions?.find((option) => option.id === "mode")?.currentValue).toBe("plan")
+  })
+
+  it("replays only side-chat history after the persisted boundary and injects the system note", async () => {
+    const { service, updates, prompts } = makeService(
+      [
+        {
+          info: {
+            id: "msg_parent",
+            sessionID: "ses_loaded",
+            role: "user",
+            model: { providerID: "test", modelID: "test-model", variant: "default" },
+            agent: "build",
+          },
+          parts: [{ id: "prt_parent", messageID: "msg_parent", sessionID: "ses_loaded", type: "text", text: "parent" }],
+        },
+        {
+          info: { id: "msg_side", sessionID: "ses_loaded", role: "assistant" },
+          parts: [
+            { id: "prt_side", messageID: "msg_side", sessionID: "ses_loaded", type: "text", text: "side response" },
+          ],
+        },
+      ],
+      {
+        session: {
+          metadata: {
+            sideChat: { inheritedMessages: 1, parentThreadId: "ses_parent", anchorMessageId: "msg_anchor" },
+          },
+        },
+      },
+    )
+    const loaded = await Effect.runPromise(
+      service.loadSession({
+        cwd: "/workspace",
+        sessionId: "ses_loaded",
+        mcpServers: [],
+      }),
+    )
+
+    expect(updates.filter((update) => update.update.sessionUpdate.endsWith("_message_chunk"))).toEqual([
+      {
+        sessionId: "ses_loaded",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          messageId: "msg_side",
+          content: { type: "text", text: "side response" },
+        },
+      },
+    ])
+
+    await Effect.runPromise(service.prompt({ sessionId: "ses_loaded", prompt: [{ type: "text", text: "hello" }] }))
+    expect(prompts[0]).toMatchObject({ system: SIDE_CHAT_SYSTEM_NOTE })
+    expect(prompts[0]).toMatchObject({ agent: "plan" })
+    expect(loaded.modes?.currentModeId).toBe("plan")
+    updates.length = 0
+    await Effect.runPromise(service.resumeSession({ cwd: "/workspace", sessionId: "ses_loaded", mcpServers: [] }))
+    expect(updates.filter((update) => update.update.sessionUpdate === "user_message_chunk")).toEqual([])
+    await Effect.runPromise(service.setSessionMode({ sessionId: "ses_loaded", modeId: "build" }))
+    await Effect.runPromise(service.prompt({ sessionId: "ses_loaded", prompt: [{ type: "text", text: "edit now" }] }))
+    expect(prompts[1]).toMatchObject({ agent: "build" })
+  })
+
+  it("rejects missing, invalid, or out-of-range side-chat boundaries before loading", async () => {
+    const message = {
+      info: { id: "msg_parent", sessionID: "ses_loaded", role: "user" },
+      parts: [{ id: "prt_parent", messageID: "msg_parent", sessionID: "ses_loaded", type: "text", text: "parent" }],
+    }
+    for (const metadata of [
+      { sideChat: true },
+      { sideChat: {} },
+      { sideChat: { inheritedMessages: -1 } },
+      { sideChat: { inheritedMessages: 0.5 } },
+      { sideChat: { inheritedMessages: 2 } },
+    ]) {
+      const { service, updates } = makeService([message], { session: { metadata } })
+      for (const load of [service.loadSession, service.resumeSession]) {
+        const error = await Effect.runPromise(
+          load({ cwd: "/workspace", sessionId: "ses_loaded", mcpServers: [] }).pipe(
+            Effect.mapError(ACPError.toRequestError),
+            Effect.flip,
+          ),
+        )
+        expect(error).toMatchObject({ code: -32602 })
+        expect(error.message).toContain("invalid side-chat history boundary")
+      }
+      expect(updates).toEqual([])
+    }
   })
 
   it("falls back to the default mode when the restored agent is not advertised", async () => {
@@ -992,7 +1082,6 @@ describe("ACP service sessions", () => {
     const result = await Effect.runPromise(
       service.prompt({
         sessionId: session.sessionId,
-        messageId: "00000000-0000-4000-8000-000000000001",
         prompt: [{ type: "text", text: "hello" }],
       }),
     )
@@ -1017,7 +1106,7 @@ describe("ACP service sessions", () => {
         cachedWriteTokens: 13,
         totalTokens: 171,
       },
-      userMessageId: "00000000-0000-4000-8000-000000000001",
+      userMessageId: "msg_user_persisted",
       _meta: {},
     })
     expect(usageUpdates).toEqual([session.sessionId])
@@ -1247,9 +1336,12 @@ describe("ACP service sessions", () => {
   })
 })
 
-function assistantInfo(tokens: UsageService.AssistantTokenCost["tokens"]): UsageService.AssistantMessage {
+function assistantInfo(
+  tokens: UsageService.AssistantTokenCost["tokens"],
+): UsageService.AssistantMessage & { parentID: string } {
   return {
     role: "assistant",
+    parentID: "msg_user_persisted",
     providerID: "test",
     modelID: "test-model",
     cost: 0,

@@ -76,3 +76,25 @@ test("serializes concurrent auth file updates across service instances", async (
     }),
   )
 })
+
+// The DELETE /mcp/:name/auth handler has no existence guard (retained
+// credentials must stay reachable after the server is deleted and instances
+// rebuild) — this pins the safety property that makes the guard removable.
+test("remove is a safe no-op for unknown names", async () => {
+  const file = authFile()
+
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const auth = yield* authService(file.layer)
+      yield* auth.updateTokens("kept", { accessToken: "token" }, "https://kept.example/mcp")
+      yield* auth.remove("never-existed")
+      yield* auth.remove("kept")
+      yield* auth.remove("kept")
+
+      expect(yield* auth.get("kept")).toBeUndefined()
+      expect(yield* auth.get("never-existed")).toBeUndefined()
+      const stored = JSON.parse(file.raw())
+      expect(Object.keys(stored)).toEqual([])
+    }),
+  )
+})

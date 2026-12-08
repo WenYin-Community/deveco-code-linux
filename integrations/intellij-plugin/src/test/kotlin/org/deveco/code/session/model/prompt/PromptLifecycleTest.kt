@@ -24,8 +24,9 @@ internal class PromptLifecycleTest {
             },
         )
 
+        val restoredText = history.navigate(-1)!!.text
         val restored = PromptDraft().apply {
-            restore(history.navigate(-1)!!)
+            restore(Prompt(listOf(PromptPart.Text(restoredText))))
         }
         val resubmitted = ConversationInput.fromPrompt(
             id = "USER-new",

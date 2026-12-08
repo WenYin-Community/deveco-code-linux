@@ -64,21 +64,7 @@ import { usePromptMove } from "./move"
 import { readLocalAttachment } from "./local-attachment"
 import { shouldKeepMessagesOnInterrupt } from "./interrupt"
 import { DialogConfirm } from "../../ui/dialog-confirm"
-import { DialogGoalBudget } from "../../routes/session/dialog-goal-budget"
-import { GoalStatus } from "../../routes/session/goal-status"
-import {
-  GOAL_AGENT,
-  GOAL_BUDGET_KV_KEY,
-  createGoalCommandReport,
-  formatGoalBudget,
-  formatGoalHelp,
-  goalElapsedSeconds,
-  goalFromMetadata,
-  goalTokenUsage,
-  isGoalCommandAgent,
-  parseGoalBudget,
-  parseGoalCommand,
-} from "../../prompt/goal"
+import { goalFromMetadata } from "../../prompt/goal"
 
 registerSpinner()
 
@@ -381,23 +367,6 @@ export function Prompt(props: PromptProps) {
       cost: cost > 0 ? money.format(cost) : undefined,
     }
   })
-
-  function defaultGoalBudget() {
-    const value = kv.get(GOAL_BUDGET_KV_KEY, null)
-    if (typeof value !== "number") return null
-    const parsed = parseGoalBudget(String(value))
-    return parsed.valid ? parsed.value : null
-  }
-
-  function goalHelpMessage() {
-    const current = props.sessionID ? goalFromMetadata(sync.session.get(props.sessionID)?.metadata) : null
-    return formatGoalHelp({
-      budget: defaultGoalBudget(),
-      goal: current,
-      duration: current ? formatDuration(goalElapsedSeconds(current)) || "0s" : "0s",
-      usedTokens: current && props.sessionID ? goalTokenUsage(current, sync.data.message[props.sessionID] ?? []) : 0,
-    })
-  }
 
   const [store, setStore] = createStore<{
     prompt: PromptInfo
@@ -730,19 +699,6 @@ export function Prompt(props: PromptProps) {
               }}
             />
           ))
-        },
-      },
-      {
-        title: "Start or control a long-running goal",
-        name: "prompt.goal",
-        category: t("category.prompt"),
-        slashName: "goal",
-        enabled: local.agent.current()?.name === GOAL_AGENT,
-        run: () => {
-          const text = "/goal "
-          input.setText(text)
-          setStore("prompt", { input: text, parts: [] })
-          input.gotoBufferEnd()
         },
       },
       {
@@ -1235,35 +1191,8 @@ export function Prompt(props: PromptProps) {
     if (auto()?.visible) return false
     if (!store.prompt.input) return false
     const trimmed = store.prompt.input.trim()
-    const initialGoalCommand = parseGoalCommand(trimmed)
-    // /goal is executed by this submit path, never by SessionPrompt.command: the palette command
-    // only prefills the prompt. Report the interception once per submit, including the branches
-    // that reject it (wrong agent, missing session), so local goal usage is never conflated with
-    // the server-dispatched built-in.
-    const reportGoalCommand = createGoalCommandReport((sessionID) => sdk.reportClientCommand("goal", sessionID))
     const agent = local.agent.current()
     if (!agent) return false
-    if (initialGoalCommand && !isGoalCommandAgent(agent.name)) {
-      reportGoalCommand(props.sessionID)
-      clearSubmittedPrompt(store.mode)
-      toast.show({
-        message: "/goal is only available in the build agent. Switch to build and try again.",
-        variant: "warning",
-      })
-      return true
-    }
-    if (initialGoalCommand?.action === "open_budget") {
-      clearSubmittedPrompt(store.mode)
-      reportGoalCommand(props.sessionID)
-      const budget = await DialogGoalBudget.show(dialog, defaultGoalBudget())
-      if (budget === undefined) return true
-      kv.set(GOAL_BUDGET_KV_KEY, budget)
-      toast.show({
-        variant: "success",
-        message: `Default Goal budget set to ${formatGoalBudget(budget)}.`,
-      })
-      return true
-    }
     if (trimmed === "exit" || trimmed === "quit" || trimmed === ":q") {
       void exit()
       return true
@@ -1279,67 +1208,6 @@ export function Prompt(props: PromptProps) {
       setStore("prompt", { input: "", parts: [] })
       setStore("extmarkToPartIndex", new Map())
       showBtwUsage()
-      return true
-    }
-    if (initialGoalCommand?.action === "help") {
-      clearSubmittedPrompt(store.mode)
-      reportGoalCommand(props.sessionID)
-      void DialogAlert.show(dialog, "Goal mode", goalHelpMessage)
-      return true
-    }
-    if (
-      initialGoalCommand &&
-      (initialGoalCommand.action === "stop" ||
-        initialGoalCommand.action === "clear" ||
-        initialGoalCommand.action === "resume")
-    ) {
-      clearSubmittedPrompt(store.mode)
-      reportGoalCommand(props.sessionID)
-      if (!props.sessionID) {
-        toast.show({
-          message: initialGoalCommand.action === "resume" ? "No goal exists to resume." : "No session goal exists yet.",
-          variant: initialGoalCommand.action === "resume" ? "info" : "error",
-        })
-        return true
-      }
-      const currentGoal =
-        initialGoalCommand.action === "resume"
-          ? goalFromMetadata(sync.session.get(props.sessionID)?.metadata)
-          : null
-      if (initialGoalCommand.action === "resume" && !currentGoal) {
-        toast.show({ message: "No goal exists to resume.", variant: "info" })
-        return true
-      }
-      if (initialGoalCommand.action === "resume" && currentGoal?.budgetExhaustedAt != null) {
-        const tokenBudget = defaultGoalBudget()
-        const usedTokens = goalTokenUsage(currentGoal, sync.data.message[props.sessionID] ?? [])
-        if (tokenBudget !== null && tokenBudget <= usedTokens) {
-          toast.show({
-            message: "Goal budget exhausted. Increase it with /goal budget before resuming.",
-            variant: "warning",
-          })
-          return true
-        }
-      }
-      try {
-        const body =
-          initialGoalCommand.action === "resume" && currentGoal?.budgetExhaustedAt != null
-            ? { action: "resume" as const, tokenBudget: defaultGoalBudget() }
-            : { action: initialGoalCommand.action }
-        await sdk.client.session.goal(
-          {
-            sessionID: props.sessionID,
-            body,
-          },
-          { throwOnError: true },
-        )
-      } catch (error) {
-        toast.show({
-          title: "Goal command failed",
-          message: errorMessage(error),
-          variant: "error",
-        })
-      }
       return true
     }
     const selectedModel = local.model.current()
@@ -1466,74 +1334,26 @@ export function Prompt(props: PromptProps) {
       return true
     }
 
-    const goalCommand = parseGoalCommand(inputText)
-    if (goalCommand) {
-      clearSubmittedPrompt(currentMode)
-      reportGoalCommand(sessionID)
-      if (goalCommand.action === "open_budget") return true
-      if (goalCommand.action === "help") {
-        void DialogAlert.show(dialog, "Goal mode", goalHelpMessage)
-        return true
-      }
-
+    const slashCommand =
+      store.mode !== "shell" && inputText.startsWith("/")
+        ? sync.data.command.find((x) => x.name === inputText.split("\n")[0].split(" ")[0].slice(1))
+        : undefined
+    // A command that declares `loop` starts a goal loop session, which replaces the
+    // session's unfinished goal, so any such command asks for confirmation first.
+    if (slashCommand?.loop) {
       const currentGoal = goalFromMetadata(workspaceSession?.metadata)
-      if (goalCommand.action === "start" && (currentGoal?.status === "active" || currentGoal?.status === "paused")) {
+      if (currentGoal?.status === "active" || currentGoal?.status === "paused") {
         const confirmed = await DialogConfirm.show(
           dialog,
           "Replace active goal?",
-          `Current: ${currentGoal.objective}\n\nNew: ${goalCommand.objective}`,
+          `Current: ${currentGoal.objective}\n\nNew: ${inputText.slice(slashCommand.name.length + 1).trim()}`,
           { confirmLabel: "Replace", initialActive: "cancel" },
         )
-        if (!confirmed) return true
-      }
-
-      move.startSubmit()
-      try {
-        if (goalCommand.action === "start") {
-          const tokenBudget = defaultGoalBudget()
-          await sdk.client.session.goal(
-            {
-              sessionID,
-              body: {
-                action: "start",
-                objective: goalCommand.objective,
-                ...(tokenBudget === null ? {} : { tokenBudget }),
-                agent: GOAL_AGENT,
-                model: {
-                  providerID: selectedModel.providerID,
-                  modelID: selectedModel.modelID,
-                },
-                variant,
-                parts: [...editorParts, ...nonTextParts],
-              },
-            },
-            { throwOnError: true },
-          )
-          if (editorParts.length > 0) editor.markSelectionSent()
-        } else {
-          await sdk.client.session.goal(
-            {
-              sessionID,
-              body: { action: goalCommand.action },
-            },
-            { throwOnError: true },
-          )
+        if (!confirmed) {
+          clearSubmittedPrompt(currentMode)
+          return true
         }
-      } catch (error) {
-        toast.show({
-          title: "Goal command failed",
-          message: errorMessage(error),
-          variant: "error",
-        })
       }
-
-      if (!props.sessionID) {
-        setTimeout(() => {
-          route.navigate({ type: "session", sessionID })
-        }, 50)
-      }
-      if (finishMoveProgress) move.finishSubmit()
-      return true
     }
 
     if (store.mode === "shell") {
@@ -1548,10 +1368,7 @@ export function Prompt(props: PromptProps) {
         command: inputText,
       })
       setStore("mode", "normal")
-    } else if (
-      inputText.startsWith("/") &&
-      sync.data.command.some((x) => x.name === inputText.split("\n")[0].split(" ")[0].slice(1))
-    ) {
+    } else if (slashCommand) {
       move.startSubmit()
       sendSlashCommand({
         sessionID,
@@ -1821,7 +1638,6 @@ export function Prompt(props: PromptProps) {
       <box gap={2} flexDirection="row">
         <Switch>
           <Match when={store.mode === "normal"}>
-            <Show when={props.sessionID}>{(sessionID) => <GoalStatus sessionID={sessionID()} />}</Show>
             <Switch>
               <Match when={usage()}>
                 {(item) => (

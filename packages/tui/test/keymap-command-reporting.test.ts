@@ -34,11 +34,6 @@ function registerPaletteCommands(keymap: ReturnType<typeof createTestKeymap>["ke
         run: () => void ran.push("model.list"),
       },
       {
-        name: "prompt.goal",
-        slashName: "goal",
-        run: () => void ran.push("prompt.goal"),
-      },
-      {
         name: "app.exit",
         slashName: "exit",
         run: () => void ran.push("app.exit"),
@@ -108,20 +103,6 @@ test("IDE-initiated UI actions are not counted as user slash commands", () => {
   dispatchExternalCommand(harness.keymap, "session.list")
 
   expect(ran).toEqual(["session.list"])
-  expect(harness.reported).toEqual([])
-  off()
-  harness.cleanup()
-})
-
-test("the /goal palette command is reported by the prompt interception instead", () => {
-  const harness = createHarness()
-  const ran: string[] = []
-  const off = registerPaletteCommands(harness.keymap, ran)
-
-  harness.keymap.dispatchCommand("prompt.goal")
-
-  // The command only prefills the prompt with "/goal "; the submit path performs and reports it.
-  expect(ran).toEqual(["prompt.goal"])
   expect(harness.reported).toEqual([])
   off()
   harness.cleanup()

@@ -1,7 +1,6 @@
 package org.deveco.code.session.tool
 
 import com.agentclientprotocol.model.ToolCallContent
-import com.agentclientprotocol.model.ToolKind
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -12,7 +11,7 @@ import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.callId
 import org.deveco.code.session.model.conversation.content
-import org.deveco.code.session.model.conversation.kind
+import org.deveco.code.session.model.conversation.isFileEdit
 import org.deveco.code.session.model.conversation.locations
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.rawOutput
@@ -35,7 +34,21 @@ import java.util.concurrent.ConcurrentHashMap
  * the result is `Changed` represented as `-1`, never a fabricated number.
  */
 internal class ToolEditTracker(private val sessionId: String, private val workingDirectory: String) {
-    data class FileEdit(val path: String, val additions: Int, val deletions: Int)
+    /**
+     * [beforeText]/[afterText] are the complete file contents around the tool
+     * call when the tracker could read them. They are deliberately separate
+     * from the line counts: a protocol diff may only describe one hunk, and a
+     * hunk is never safe to write back as if it were the whole file.
+     */
+    data class FileEdit(
+        val path: String,
+        val additions: Int,
+        val deletions: Int,
+        val beforeText: String? = null,
+        val afterText: String? = null,
+    ) {
+        val hasFullText: Boolean get() = beforeText != null && afterText != null
+    }
 
     private data class Snapshot(val path: Path?, val displayPath: String, val text: String?)
 
@@ -43,7 +56,6 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
 
     fun parseEdits(tool: ConversationItem.Assistant.ToolItem.FileMutation): List<FileEdit> {
         val edits = LinkedHashMap<String, IntArray>()
-        val kind = tool.kind()
         val content = tool.content()
         val rawInput = tool.rawInput()
         val rawOutput = tool.rawOutput()
@@ -65,20 +77,21 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
             rawInput.str("filePath"),
             rawInput.str("filepath"),
             rawInput.str("path"),
+            rawInput.str("pathInProject"),
         )
-        if (edits.isEmpty() && kind == ToolKind.EDIT && inputPath != null) {
-            val oldStr = rawInput.str("oldString")
-            val newStr = rawInput.str("newString")
+        if (edits.isEmpty() && tool.isFileEdit() && inputPath != null) {
+            val oldStr = rawInput.str("oldString") ?: rawInput.str("oldText")
+            val newStr = rawInput.str("newString") ?: rawInput.str("newText")
             if (oldStr != null || newStr != null) {
                 mergeEdit(edits, inputPath, diffLineCounts(oldStr, newStr))
-            } else if (rawInput.has("content")) {
+            } else if (rawInput.has("content") || rawInput.has("text") || rawInput.has("file_text")) {
                 mergeEdit(edits, inputPath, intArrayOf(-1, -1))
             }
         }
-        if (edits.isEmpty() && kind == ToolKind.EDIT) {
+        if (edits.isEmpty() && tool.isFileEdit()) {
             parsePatchEdits(rawInput.str("patchText"), edits)
         }
-        if (edits.isEmpty() && kind == ToolKind.EDIT) {
+        if (edits.isEmpty() && tool.isFileEdit()) {
             for (loc in locations) {
                 val p = loc.path.takeIf { it.isNotBlank() } ?: continue
                 edits.putIfAbsent(p, intArrayOf(0, 0))
@@ -113,7 +126,7 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
         val key = snapshotKey(toolCallId)
         if (snapshots.containsKey(key)) return
         val edits = parseEdits(tool)
-        if (edits.isNotEmpty() && tool.kind() == ToolKind.EDIT) capture(tool, edits)
+        if (edits.isNotEmpty() && tool.isFileEdit()) capture(tool, edits)
     }
 
     fun resolve(tool: ConversationItem.Assistant.ToolItem.FileMutation, parsed: List<FileEdit>): List<FileEdit> {
@@ -133,7 +146,15 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
             } else {
                 diffLineCounts(snap.text, current)
             }
-            resolved.add(FileEdit(snap.displayPath, counts[0], counts[1]))
+            resolved.add(
+                FileEdit(
+                    path = snap.displayPath,
+                    additions = counts[0],
+                    deletions = counts[1],
+                    beforeText = snap.text,
+                    afterText = current,
+                ),
+            )
         }
         resolved.addAll(byPath.values)
         return resolved
@@ -155,6 +176,7 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
         }
         val rawInput = tool.rawInput()
         return rawInput.has("oldString") || rawInput.has("newString") ||
+            rawInput.has("oldText") || rawInput.has("newText") ||
             !rawInput.str("patchText").isNullOrBlank()
     }
 
@@ -294,6 +316,11 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
             return intArrayOf(newLines.size - common, oldLines.size - common)
         }
 
-        private fun lines(text: String?): List<String> = if (text.isNullOrEmpty()) emptyList() else text.lines()
+        private fun lines(text: String?): List<String> = when {
+            text.isNullOrEmpty() -> emptyList()
+            text.endsWith("\r\n") -> text.dropLast(2).lines()
+            text.endsWith("\n") || text.endsWith("\r") -> text.dropLast(1).lines()
+            else -> text.lines()
+        }
     }
 }

@@ -34,6 +34,7 @@ describe("acp session state", () => {
           model: model("anthropic", "claude-sonnet"),
           variant: "high",
           modeId: "build",
+          sideChat: { inheritedMessages: 4, parentThreadId: "ses_parent", anchorMessageId: "msg_anchor" },
         }),
       )
       const loaded = yield* ACPSession.Service.use((session) => session.get("ses_1"))
@@ -45,6 +46,7 @@ describe("acp session state", () => {
         model: model("anthropic", "claude-sonnet"),
         variant: "high",
         modeId: "build",
+        sideChat: { inheritedMessages: 4, parentThreadId: "ses_parent", anchorMessageId: "msg_anchor" },
       })
       expect(loaded.createdAt).toEqual(createdAt)
       expect(loaded.knownParts.size).toBe(0)

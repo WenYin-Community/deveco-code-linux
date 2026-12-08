@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test"
 import type { UserInfo } from "@/plugin/deveco/types"
 import { ACCESS_TOKEN_EXPIRES_MS, PROVIDER_ID } from "@/plugin/deveco/types"
 import type { AuthOAuthResult, Hooks, PluginInput } from "@opencode-ai/plugin"
@@ -7,6 +7,14 @@ import { AppRuntime } from "@/effect/app-runtime"
 import { devecoAuth } from "@/plugin/deveco/auth"
 import { sessionChatIdMap } from "@/plugin/deveco/session"
 import { regionPolicy } from "@/plugin/deveco/region-policy"
+import { __resetClientLanguage, reportClientLanguage } from "@/plugin/deveco/client-language"
+
+mock.module("../../../huawei-endpoints.json", () => ({
+  default: {
+    devecoStudio: "https://cn.devecostudio.huawei.com",
+    devecoApiMaaS: "https://cn.devecostudio.huawei.com/sse/codeGenie/maas/v2",
+  },
+}))
 
 // 真实 @/auth 导出 OAUTH_DUMMY_KEY = "opencode-oauth-dummy-key"，与测试断言一致，无需 mock。
 // 真实 @opencode-ai/core/global 模块副作用（创建数据目录）安全，auth-plugin 本身不消费其值。
@@ -21,12 +29,15 @@ import { regionPolicy } from "@/plugin/deveco/region-policy"
 
 let improvementEnabled = true
 const tokenRefresh = await import("@/plugin/deveco/token-refresh")
+const { isHuaweiInferenceRequest } = await import("@/plugin/deveco/auth-plugin")
 const improvementConsent = await import("@/plugin/deveco/improvement-consent")
-const isImprovementConsentGrantedSpy = spyOn(improvementConsent, "isImprovementConsentGranted").mockImplementation(
-  () => Promise.resolve(improvementEnabled),
+const isImprovementConsentGrantedSpy = spyOn(improvementConsent, "isImprovementConsentGranted").mockImplementation(() =>
+  Promise.resolve(improvementEnabled),
 )
 const access = await import("@/plugin/deveco/access")
 const accessSpy = spyOn(access, "requireDevEcoAccess")
+const usageReport = await import("@/plugin/deveco/usage-report")
+const reportLoginStatusSpy = spyOn(usageReport, "reportLoginStatus")
 const { DevEcoAuthPlugin } = await import("@/plugin/deveco/auth-plugin")
 
 type AuthCallbackResult =
@@ -67,6 +78,7 @@ const minimalPluginInput: PluginInput = {
 
 beforeEach(() => {
   capturedFetchCall = null
+  __resetClientLanguage()
   accessSpy.mockReset().mockResolvedValue("access-token-123")
   sessionChatIdMap.clear()
   globalBusEmitCalls = []
@@ -79,6 +91,7 @@ beforeEach(() => {
   }) as typeof GlobalBus.emit)
   appRuntimeRunPromiseSpy.mockReset().mockResolvedValue(undefined)
   ensureValidTokenSpy.mockReset().mockResolvedValue(null)
+  reportLoginStatusSpy.mockReset().mockResolvedValue(true)
   regionCheckSpy.mockReset().mockResolvedValue({ allowed: true })
   originalGlobalFetch = globalThis.fetch
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -100,6 +113,7 @@ afterAll(() => {
   regionCheckSpy.mockRestore()
   accessSpy.mockRestore()
   isImprovementConsentGrantedSpy.mockRestore()
+  reportLoginStatusSpy.mockRestore()
 })
 
 async function getFetchFn(
@@ -139,6 +153,19 @@ describe("DevEcoAuthPlugin config hook", () => {
     } finally {
       syncSpy.mockRestore()
     }
+  })
+
+  test("reports an already authenticated startup without waiting for the upload", async () => {
+    const hooks: Hooks = await DevEcoAuthPlugin(minimalPluginInput)
+    await hooks.config!({})
+    expect(reportLoginStatusSpy).toHaveBeenCalledTimes(1)
+  })
+
+  test("shares one startup report when config is invoked for more than one project", async () => {
+    const hooks: Hooks = await DevEcoAuthPlugin(minimalPluginInput)
+    await hooks.config!({})
+    await hooks.config!({})
+    expect(reportLoginStatusSpy).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -287,6 +314,57 @@ describe("fetch region restriction", () => {
     expect(response.status).toBe(451)
     expect(await response.json()).toEqual({ error: "DevEco Code is currently only available in Mainland China." })
     expect(capturedFetchCall).toBeNull()
+  })
+})
+
+describe("configured inference endpoint", () => {
+  test("recognizes the local usage mock while retaining the gateway path", () => {
+    expect(isHuaweiInferenceRequest("https://cn.devecostudio.huawei.com/sse/codeGenie/maas/v2/chat/completions")).toBe(
+      true,
+    )
+    expect(isHuaweiInferenceRequest("https://example.com/sse/codeGenie/maas/v2/chat/completions")).toBe(false)
+    expect(isHuaweiInferenceRequest("https://example.com/v2/chat/completions")).toBe(false)
+  })
+
+  test("preserves region and access checks for the local model mock", async () => {
+    mock.module("../../../huawei-endpoints.json", () => ({
+      default: {
+        devecoStudio: "https://cn.devecostudio.huawei.com",
+        devecoApiMaaS: "http://127.0.0.1:18080/sse/codeGenie/maas/v2",
+      },
+    }))
+    const { isHuaweiInferenceRequest: isMockInferenceRequest, DevEcoAuthPlugin: MockDevEcoAuthPlugin } = await import(
+      "@/plugin/deveco/auth-plugin"
+    )
+    expect(isMockInferenceRequest("http://127.0.0.1:18080/sse/codeGenie/maas/v2/chat/completions")).toBe(true)
+    const hooks = await MockDevEcoAuthPlugin(minimalPluginInput)
+    const result = await hooks.auth!.loader!(() => Promise.resolve(validOauthAuth) as never, PROVIDER_ID as never)
+    const fetchFn = result.fetch!
+    await fetchFn("http://127.0.0.1:18080/sse/codeGenie/maas/v2/chat/completions", {
+      body: JSON.stringify({ stream: true }),
+    })
+    expect(regionCheckSpy).toHaveBeenCalledTimes(1)
+    expect(accessSpy).toHaveBeenCalledTimes(1)
+    expect(capturedFetchCall).not.toBeNull()
+  })
+})
+
+describe("inference request language", () => {
+  test("lang defaults to en when the client has not reported a language", async () => {
+    const fetchFn = await getFetchFn(() => Promise.resolve(validOauthAuth))
+    await fetchFn(testUrl)
+    expect((capturedFetchCall!.init!.headers as Headers).get("lang")).toBe("en")
+  })
+
+  test("lang follows the language the client reported through the HTTP middleware (Chinese is cn, not zh)", async () => {
+    reportClientLanguage("zh-CN")
+    const fetchFn = await getFetchFn(() => Promise.resolve(validOauthAuth))
+    await fetchFn(testUrl)
+    expect((capturedFetchCall!.init!.headers as Headers).get("lang")).toBe("cn")
+
+    reportClientLanguage("en")
+    await fetchFn(testUrl)
+    expect((capturedFetchCall!.init!.headers as Headers).get("lang")).toBe("en")
   })
 })
 
@@ -485,6 +563,7 @@ describe("authorize callback", () => {
     expect(r.refresh).toBe("refresh-token-456")
     expect(r.expires).toBeGreaterThanOrEqual(before + ACCESS_TOKEN_EXPIRES_MS)
     expect(r.expires).toBeLessThanOrEqual(after + ACCESS_TOKEN_EXPIRES_MS)
+    expect(reportLoginStatusSpy).not.toHaveBeenCalled()
   })
 
   test("should return failed with error when login succeeds but userInfo is undefined", async () => {
@@ -514,6 +593,7 @@ describe("authorize callback", () => {
     const result = await callback()
     expect(result.type).toBe("failed")
     expect((result as AuthCallbackResult & { type: "failed" }).error).toBeUndefined()
+    expect(reportLoginStatusSpy).not.toHaveBeenCalled()
   })
 
   test("should return failed with region error when unsupportedRegion", async () => {

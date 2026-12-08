@@ -6,6 +6,8 @@ import com.agentclientprotocol.model.ToolCallContent
 import com.agentclientprotocol.model.ToolCallId
 import com.agentclientprotocol.model.ToolCallStatus
 import com.agentclientprotocol.model.ToolKind
+import org.deveco.code.session.model.prompt.Prompt
+import org.deveco.code.session.model.prompt.PromptPart
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -55,7 +57,7 @@ internal class ConversationItemTest {
                 kind = ToolKind.SEARCH,
                 status = ToolCallStatus.IN_PROGRESS,
                 _meta = kotlinx.serialization.json.JsonObject(
-                    mapOf("tool_name" to kotlinx.serialization.json.JsonPrimitive("grep")),
+                    mapOf("toolName" to kotlinx.serialization.json.JsonPrimitive("grep")),
                 ),
             ),
         )
@@ -101,6 +103,24 @@ internal class ConversationItemTest {
     }
 
     @Test
+    fun `user display text prefers the plugin cache over expanded prompt text`() {
+        val user = ConversationItem.user(
+            id = "legacy-user",
+            text = "cached question",
+            pluginCachedDisplayText = "cached question",
+        ).copy(
+            input = ConversationInput.text("legacy-user", "cached question").copy(
+                prompt = Prompt(
+                    parts = listOf(PromptPart.Text("cached question")),
+                    expandedTextSnapshot = "expanded server body",
+                ),
+            ),
+        )
+
+        assertEquals("cached question", user.displayText)
+    }
+
+    @Test
     fun `merged background tool call retains its terminal marker`() {
         val first = ConversationItem.Assistant.ToolItem.Subagent(
             native = SessionUpdate.ToolCall(
@@ -109,13 +129,11 @@ internal class ConversationItemTest {
                 kind = ToolKind.THINK,
                 status = ToolCallStatus.COMPLETED,
             ),
-            description = "Inspect code",
         )
         val terminal = ConversationItem.Assistant.ToolItem.Subagent(
             native = first.native.copy(
                 content = listOf(ToolCallContent.Content(ContentBlock.Text("done"))),
             ),
-            description = "Inspect code",
         )
 
         val item = mergeConversationToolItem(first, terminal, backgroundMerged = true)

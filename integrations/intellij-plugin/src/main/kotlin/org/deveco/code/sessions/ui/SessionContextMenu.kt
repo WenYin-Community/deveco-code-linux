@@ -31,6 +31,7 @@ internal data class SessionContextActions(
     val onDelete: () -> Unit,
     val onArchive: () -> Unit,
     val onToggleFavorite: () -> Unit,
+    val onMultiSelect: () -> Unit,
 )
 
 internal fun showNativeSessionContextMenu(
@@ -66,6 +67,10 @@ internal fun showNativeSessionContextMenu(
                 ),
             )
         }
+        // Batch actions sit below the destructive entries behind a separator,
+        // for both empty and regular conversations.
+        addSeparator()
+        add(SimpleAction(MyMessageBundle.message("session.menu.batchActions"), actions.onMultiSelect))
     }
     ApplicationManager.getApplication().invokeLater {
         val invoker = currentInvoker() ?: return@invokeLater

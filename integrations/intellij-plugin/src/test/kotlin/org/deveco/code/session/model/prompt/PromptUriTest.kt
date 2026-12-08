@@ -61,6 +61,14 @@ internal class PromptUriTest {
     }
 
     @Test
+    fun `windows resource links display the file name`() {
+        val uri = pathToPromptUri("""C:\Users\zhouhuan\AppData\讲.txt""")
+        val prompt = Prompt(listOf(PromptPart.ResourceLink(uri, "讲.txt")))
+
+        assertEquals("讲.txt", prompt.toFileReferences().single().fileName)
+    }
+
+    @Test
     fun `file URIs use the canonical triple slash form`() {
         assertEquals(
             "file:///tmp/project/Main.kt#L10-L20",
@@ -81,5 +89,24 @@ internal class PromptUriTest {
 
         assertEquals(10..20, resource.lineRange)
         assertEquals(10..20, link.lineRange)
+    }
+
+    @Test
+    fun `deveco context uris keep the display title`() {
+        val uri = devecoContextUri("task", "task-login", "登录 & 布局 修复")
+
+        assertTrue(uri.startsWith("deveco-context://task/"))
+        assertEquals("登录 & 布局 修复", devecoContextUriTitle(uri))
+        assertNull(devecoContextUriTitle(devecoContextUri("task", "task-login")))
+        assertNull(devecoContextUriTitle("file:///tmp/Main.kt?name=no"))
+    }
+
+    @Test
+    fun `deveco context uris keep the reference identity`() {
+        val uri = devecoContextUri("task", "ses_target", "简单问候", "ses_target")
+
+        assertEquals("ses_target", devecoContextUriRef(uri))
+        assertEquals("简单问候", devecoContextUriTitle(uri))
+        assertNull(devecoContextUriRef(devecoContextUri("task", "ses_target", "简单问候")))
     }
 }

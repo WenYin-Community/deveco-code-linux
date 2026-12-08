@@ -3,7 +3,7 @@ package org.deveco.code.session.ui.composer
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import org.deveco.code.util.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
@@ -21,6 +21,8 @@ import org.jetbrains.jewel.ui.component.Text
 
 private val IMAGE_VIEWER_WIDTH = 600.dp
 private val IMAGE_VIEWER_HEIGHT = 500.dp
+
+internal val LocalImagePreview = staticCompositionLocalOf<(ByteArray) -> Unit> { {} }
 
 @Composable
 internal fun ImageViewerPopup(

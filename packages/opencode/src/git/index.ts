@@ -57,6 +57,18 @@ export interface PatchOptions {
   readonly maxOutputBytes?: number
 }
 
+/**
+ * Which two of git's three trees a diff compares. Every field is optional, so a
+ * caller that passes only a ref keeps the historical `<ref>` → worktree form.
+ * - `cached` compares the index instead of the worktree (`git diff --cached`).
+ * - `to` compares two commits (`git diff <ref> <to>`) instead of `<ref>` → worktree.
+ * - neither, with no ref: straight `git diff` (worktree vs index).
+ */
+export interface DiffQuery {
+  readonly cached?: boolean
+  readonly to?: string
+}
+
 export interface Result {
   readonly exitCode: number
   readonly text: () => string
@@ -81,9 +93,14 @@ export interface Interface {
   readonly mergeBase: (cwd: string, base: string, head?: string) => Effect.Effect<string | undefined>
   readonly show: (cwd: string, ref: string, file: string, prefix?: string) => Effect.Effect<string>
   readonly status: (cwd: string) => Effect.Effect<Item[]>
-  readonly diff: (cwd: string, ref: string) => Effect.Effect<Item[]>
-  readonly stats: (cwd: string, ref: string) => Effect.Effect<Stat[]>
-  readonly patch: (cwd: string, ref: string, file: string, options?: PatchOptions) => Effect.Effect<Patch>
+  readonly diff: (cwd: string, ref?: string, query?: DiffQuery) => Effect.Effect<Item[]>
+  readonly stats: (cwd: string, ref?: string, query?: DiffQuery) => Effect.Effect<Stat[]>
+  readonly patch: (
+    cwd: string,
+    ref: string | undefined,
+    file: string,
+    options?: PatchOptions & DiffQuery,
+  ) => Effect.Effect<Patch>
   readonly patchAll: (cwd: string, ref: string, options?: PatchOptions) => Effect.Effect<Patch>
   readonly patchUntracked: (cwd: string, file: string, options?: PatchOptions) => Effect.Effect<Patch>
   readonly statUntracked: (cwd: string, file: string) => Effect.Effect<Stat | undefined>
@@ -225,9 +242,19 @@ export const layer = Layer.effect(
       })
     })
 
-    const diff = Effect.fn("Git.diff")(function* (cwd: string, ref: string) {
+    // `git diff`'s revision arguments, built from [query]. With nothing set this is
+    // exactly the historical single-ref form, so every existing caller is unaffected.
+    const range = (ref: string | undefined, query?: DiffQuery) => [
+      ...(query?.cached ? ["--cached"] : []),
+      ...(ref ? [ref] : []),
+      ...(query?.to ? [query.to] : []),
+    ]
+
+    const diff = Effect.fn("Git.diff")(function* (cwd: string, ref?: string, query?: DiffQuery) {
       const list = nuls(
-        yield* text(["diff", "--no-ext-diff", "--no-renames", "--name-status", "-z", ref, "--", "."], { cwd }),
+        yield* text(["diff", "--no-ext-diff", "--no-renames", "--name-status", "-z", ...range(ref, query), "--", "."], {
+          cwd,
+        }),
       )
       return list.flatMap((code, idx) => {
         if (idx % 2 !== 0) return []
@@ -237,9 +264,11 @@ export const layer = Layer.effect(
       })
     })
 
-    const stats = Effect.fn("Git.stats")(function* (cwd: string, ref: string) {
+    const stats = Effect.fn("Git.stats")(function* (cwd: string, ref?: string, query?: DiffQuery) {
       return nuls(
-        yield* text(["diff", "--no-ext-diff", "--no-renames", "--numstat", "-z", ref, "--", "."], { cwd }),
+        yield* text(["diff", "--no-ext-diff", "--no-renames", "--numstat", "-z", ...range(ref, query), "--", "."], {
+          cwd,
+        }),
       ).flatMap((item) => {
         const a = item.indexOf("\t")
         const b = item.indexOf("\t", a + 1)
@@ -260,9 +289,23 @@ export const layer = Layer.effect(
       })
     })
 
-    const patch = Effect.fn("Git.patch")(function* (cwd: string, ref: string, file: string, options?: PatchOptions) {
+    const patch = Effect.fn("Git.patch")(function* (
+      cwd: string,
+      ref: string | undefined,
+      file: string,
+      options?: PatchOptions & DiffQuery,
+    ) {
       const result = yield* run(
-        ["diff", "--patch", "--no-ext-diff", "--no-renames", `--unified=${options?.context ?? 3}`, ref, "--", file],
+        [
+          "diff",
+          "--patch",
+          "--no-ext-diff",
+          "--no-renames",
+          `--unified=${options?.context ?? 3}`,
+          ...range(ref, options),
+          "--",
+          file,
+        ],
         { cwd, maxOutputBytes: options?.maxOutputBytes },
       )
       return { text: result.truncated ? "" : result.text(), truncated: result.truncated } satisfies Patch

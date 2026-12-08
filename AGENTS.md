@@ -2,6 +2,10 @@
 - The default development branch in this repo is `develop`.
 - A local `main` ref may not exist; use `develop` or `origin/develop` for diffs.
 
+## Scoped Instructions
+
+- When working in `integrations/intellij-plugin`, read and follow [integrations/intellij-plugin/AGENTS.md](integrations/intellij-plugin/AGENTS.md). Those plugin-specific rules refine the repository-wide rules in this file.
+
 ## Branch Names
 
 Use a short branch name of at most three words, separated by hyphens. Do not use slashes or type prefixes such as `feat/` or `fix/`.
@@ -175,7 +179,7 @@ Skills come in two modes. Decide by intent:
 
 - **Built-in** — host-owned Skills come from `packages/opencode/resources/skills/`
   and are embedded at build time. Harness owns `deveco-cli`,
-  `hmos-arkui-develop-skill`, `hmos-dfx-analyzer`, and
+  `hmos-arkui-develop-skill`, `hmos-dfx-analyzer`, `hmos-one-sdk-skill`, and
   `ui-verification-with-deeplink`; its config hook installs these resources.
 - **User** — personal or temporary. Lives in a user directory: global
   `~/.config/deveco/skills/`, or project `.deveco/skills/`.

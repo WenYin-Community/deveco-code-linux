@@ -35,8 +35,10 @@ object DevEcoTheme {
     val linkAccent: Color get() = JBColor.namedColor("Link.activeForeground", 0x5B8DEF).toComposeColor()
     // Inline markdown chips: code spans get a filled rounded chip on the panel
     // background, links a filled rounded chip too (drawn from text layout geometry
+    val promptBookmark: Color get() = JBColor(0xC58A1D, 0xE0A94A).toComposeColor()
     // in MarkdownChipRenderer261.kt, mirrored as flat spans on the 243 line).
     val inlineCodeChipBg: Color get() = JBColor(0xDFE1E5, 0x393B40).toComposeColor()
+    val inlineCodeBg: Color get() = JBColor(0xF1F2F4, 0x2D2F33).toComposeColor()
     val inlineCodeChipText: Color get() = JBColor(0x000000, 0xFFFFFF).toComposeColor()
     val linkChipBg: Color get() = JBColor(0xDCE4F0, 0x2B2E33).toComposeColor()
     val danger: Color get() = JBColor(0xE53935, 0xE57373).toComposeColor()
@@ -46,6 +48,8 @@ object DevEcoTheme {
     val popupBackground: Color get() = JBColor(0xF2F2F2, 0x2B2B2B).toComposeColor()
     val popupBorder: Color get() = JBColor(0x999999, 0x3C3C3C).toComposeColor()
     val tooltipShadow: Color get() = JBColor(0x1B1F26, 0x000000).toComposeColor()
+    val actionTooltipBackground: Color get() = JBColor(0xF5F5F5, 0x2B2B2B).toComposeColor()
+    val actionTooltipForeground: Color get() = JBColor(0x1E1F22, 0xDFE1E5).toComposeColor()
     val dropdownSelected: Color get() = JBColor(0xE0E0E0, 0x3D3D3D).toComposeColor()
     val dropdownHover: Color get() = JBColor(0xE8E8E8, 0x353535).toComposeColor()
     val onAccent: Color get() = JBColor(0x1E1F22, 0xFFFFFF).toComposeColor()
@@ -59,6 +63,7 @@ object DevEcoTheme {
     val mutedActionAlpha: Float get() = 0.7f
     val borderAlpha: Float get() = 0.38f
     val pressedAccentSoft: Color get() = pressedAccent.copy(alpha = 0.4f)
+    val controlHoverBg: Color get() = subtleOverlay.copy(alpha = 0.65f)
     val selectedHoveredSessionBg: Color get() = JBColor(0xD4E2FF, 0x2E436E).toComposeColor()
     val selectedSessionBg: Color get() = JBColor(0xDFE1E5, 0x4E5157).toComposeColor()
     val hoveredSessionBg: Color get() = JBColor(0xEBECF0, 0x393B40).toComposeColor()
@@ -113,11 +118,11 @@ object DevEcoTheme {
     val firstMessageTop: Int get() = 16
     val messageHorizontalPadding: Int get() = 24
 
-    // In-turn nodes (AGENT text, THOUGHT, TOOL) share one 8px rhythm. A node group
-    // takes nodeGap + nodePadding on top and nodePadding at the bottom, so two
-    // adjacent nodes end up 8px apart without an explicit gap row. Children inside
-    // a group get nodePadding on both sides plus a nodeGap spacer, which lands on
-    // the same 8px between siblings.
+    // In-turn nodes (AGENT text, THOUGHT, TOOL) share one 12px rhythm at the top
+    // level: a node group takes turnNodeTop on top and nodePadding at the bottom,
+    // so two adjacent nodes end up 12px apart without an explicit gap row.
+    // Children inside a group keep the tighter nodeGap + nodePadding rhythm.
+    val turnNodeTop: Int get() = 10
     val nodePadding: Int get() = 2
     val nodeGap: Int get() = 4
 
@@ -135,6 +140,13 @@ object DevEcoTheme {
 
     val lineDiffAdded: Color get() = Color(0xFF4EC9B0)
     val lineDiffRemoved: Color get() = Color(0xFFF48771)
+
+    // Subagent danger red: its only remaining use is the stop-all action of
+    // the subagent list header; row states render muted text by design.
+    val subagentFail: Color get() = JBColor(0xE84026, 0xD94838).toComposeColor()
+
+    // Neutral circle behind each avatar chip of the end-of-turn summary stack.
+    val subagentAvatarChipBg: Color get() = JBColor(0xE4E6EA, 0x393B3F).toComposeColor()
 
     // Tool-type-specific output styles
     val toolEditBg: Color get() = JBColor(0xF0F4EE, 0x1B2A1F).toComposeColor()

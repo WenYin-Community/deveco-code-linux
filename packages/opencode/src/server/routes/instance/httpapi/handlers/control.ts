@@ -49,6 +49,10 @@ export const controlHandlers = HttpApiBuilder.group(RootHttpApi, "control", (han
       return true
     })
 
-    return handlers.handle("authList", authList).handle("authSet", authSet).handle("authRemove", authRemove).handle("log", log)
+    return handlers
+      .handle("authList", authList)
+      .handle("authSet", authSet)
+      .handle("authRemove", authRemove)
+      .handle("log", log)
   }),
 )

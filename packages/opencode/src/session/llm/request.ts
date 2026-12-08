@@ -8,7 +8,7 @@ import type { Agent } from "@/agent/agent"
 import type { Provider } from "@/provider/provider"
 import { ProviderTransform } from "@/provider/transform"
 import { SystemPrompt } from "../system"
-import { InstallationVersion } from "@opencode-ai/core/installation/version"
+import { InstallationChannel, InstallationVersion } from "@opencode-ai/core/installation/version"
 import { Runtime } from "@opencode-ai/core/runtime"
 import { Effect, Record } from "effect"
 import { jsonSchema, tool as aiTool, type ModelMessage, type Tool } from "ai"
@@ -134,9 +134,11 @@ function ensureCopilotNoopTool(input: PrepareInput, tools: Record<string, Tool>)
 }
 
 export function devecoAffinityHeaders(
-  input: { sessionID: string; parentSessionID?: string; messageID: string },
+  input: { sessionID: string; parentSessionID?: string; messageID: string; agentName: string },
   projectID: string | undefined,
 ): Record<string, string> {
+  // Debug bypass for the dev cloud only; release channels must never emit it.
+  const development = !["latest", "prod", "beta"].includes(InstallationChannel)
   const source = Runtime.current.analyticsSource
   const pluginVersion = process.env.DEVECO_PLUGIN_VERSION?.trim() ?? "unknown"
   return {
@@ -144,10 +146,15 @@ export function devecoAffinityHeaders(
     "x-deveco-session": input.sessionID,
     ...(input.parentSessionID ? { "x-deveco-parent-session": input.parentSessionID } : {}),
     "x-deveco-task": input.messageID,
+    // Custom agent names come from config keys / markdown filenames and may be
+    // non-ASCII, which Headers rejects as an invalid value. Matches the
+    // x-deveco-directory encoding convention so the server can decode it back.
+    "x-deveco-agent": encodeURIComponent(input.agentName),
     "x-deveco-client":
       source.sourceType === "DevEco-Code-Plugin"
         ? `deveco-code-plugin@${pluginVersion}`
         : `deveco-code@${InstallationVersion}`,
+    ...(development ? { "X-DevEco-Credit-Debug": "deveco-code-tui-debug" } : {}),
     "User-Agent": USER_AGENT,
   }
 }
@@ -164,7 +171,12 @@ function affinityHeaders(input: PrepareInput, projectID: string | undefined): Re
   }
   if (input.model.providerID.startsWith("deveco")) {
     return devecoAffinityHeaders(
-      { sessionID: input.sessionID, parentSessionID: input.parentSessionID, messageID: input.user.id },
+      {
+        sessionID: input.sessionID,
+        parentSessionID: input.parentSessionID,
+        messageID: input.user.id,
+        agentName: input.agent.name,
+      },
       projectID,
     )
   }
@@ -240,8 +252,16 @@ function resolveTools(input: Pick<PrepareInput, "tools" | "agent" | "permission"
     Object.keys(input.tools),
     Permission.merge(input.agent.permission, input.permission ?? []),
   )
-  return Record.filter(input.tools, (_, k) => input.user.tools?.[k] !== false && !disabled.has(k))
+  return Record.filter(
+    input.tools,
+    // update_goal is the loop kernel's own exit: the registry only offers it to the
+    // agent running the session's goal, so an allowlist-style permission set must
+    // not leave a loop with no way to finish.
+    (_, k) => k === UPDATE_GOAL_TOOL || (input.user.tools?.[k] !== false && !disabled.has(k)),
+  )
 }
+
+const UPDATE_GOAL_TOOL = "update_goal"
 
 export function hasToolCalls(messages: ModelMessage[]): boolean {
   for (const msg of messages) {

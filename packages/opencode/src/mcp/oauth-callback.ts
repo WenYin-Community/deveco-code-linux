@@ -60,6 +60,22 @@ const pendingAuths = new Map<string, PendingAuth>()
 // find the right entry in pendingAuths (which is keyed by oauthState).
 const mcpNameToState = new Map<string, string>()
 
+// Flows between their start and their pendingAuths registration (or exit):
+// pendingAuths alone cannot keep the server alive across that gap — a second
+// flow completing during it would stopIfIdle the listener out from under the
+// first, leaving it to time out for the full window (review finding). The
+// index.ts authenticate flow holds this lease for its whole body.
+let startupFlows = 0
+
+export function beginAuthFlow() {
+  startupFlows++
+}
+
+export function endAuthFlow() {
+  startupFlows = Math.max(0, startupFlows - 1)
+  stopIfIdle()
+}
+
 const CALLBACK_TIMEOUT_MS = 5 * 60 * 1000 // 5 minutes
 
 function cleanupStateIndex(oauthState: string) {
@@ -71,11 +87,19 @@ function cleanupStateIndex(oauthState: string) {
   }
 }
 
-function stopIfIdle() {
-  if (pendingAuths.size > 0 || !server) return
+// Manual auth flows (POST /mcp/:name/auth) hold no startup lease and register
+// no pending, so nothing else ends their listener: the index.ts finishAuth and
+// removeAuth terminals call this to close it when no flow still needs it.
+export function stopIfIdle() {
+  if (pendingAuths.size > 0 || startupFlows > 0 || !server) return
 
-  server.close()
+  const closingServer = server
   server = undefined
+  // closeIdleConnections drops the browser's keep-alive sockets right away —
+  // plain close() only stops accepting new connections and lets keep-alives
+  // drain on their own, holding the port busy for the next ensureRunning.
+  closingServer.closeIdleConnections?.()
+  closingServer.close()
 }
 
 function handleRequest(req: import("http").IncomingMessage, res: import("http").ServerResponse) {
@@ -141,31 +165,81 @@ function handleRequest(req: import("http").IncomingMessage, res: import("http").
   stopIfIdle()
 }
 
-export async function ensureRunning(redirectUri?: string): Promise<void> {
+// Serializes callback-server startup across servers: the check-then-act from
+// `if (server) return` to listen() spans await boundaries, so two servers
+// authenticating at the same time could both pass it, and the second listen
+// would fail with EADDRINUSE while overwriting the module-level `server` with
+// a dead instance (review finding). Each run chains onto the previous one; a
+// failed run must not poison the chain.
+let startupChain: Promise<void> = Promise.resolve()
+
+// heldLeases counts the leases the CALLER itself holds: an authenticate flow
+// acquires its lease before startAuth, so the raw startupFlows total would
+// always count the caller as an active conflict and it could never rebind
+// away from a listener the manual auth flow left behind (review finding). The
+// conflict check therefore only counts OTHER flows.
+export function ensureRunning(redirectUri?: string, heldLeases = 0): Promise<void> {
+  const run = startupChain.then(() => startCallbackServer(redirectUri, heldLeases))
+  startupChain = run.catch(() => {})
+  return run
+}
+
+async function startCallbackServer(redirectUri?: string, heldLeases = 0): Promise<void> {
   // Parse the redirect URI to get port and path (uses defaults if not provided)
   const { port, path } = parseRedirectUri(redirectUri)
 
-  // If server is running on a different port/path, stop it first
+  // If server is running on a different port/path, stop it first — unless a
+  // flow is still live on it: the singleton listener cannot serve two ports,
+  // and silently stopping it would cancel the active flow's pending wait.
+  // Reject explicitly so the caller can fail gracefully (review finding).
   if (server && (currentPort !== port || currentPath !== path)) {
+    if (pendingAuths.size > 0 || startupFlows > heldLeases) {
+      throw new Error(
+        `OAuth callback port conflict: another authentication is active on port ${currentPort} while this flow needs ${port}`,
+      )
+    }
     await stop()
   }
 
   if (server) return
 
-  const running = await isPortInUse(port)
-  if (running) {
-    return
-  }
+  // The server can be undefined while the port is still ours: a superseded
+  // flow's cancelPending just closed it and the socket release lags the close
+  // by a few milliseconds. Retry briefly instead of skipping — a flow without
+  // its own listener can never complete. A foreign owner that never releases
+  // falls back to the old skip behavior (its 400s come back to the browser as
+  // invalid-state callback pages).
+  if (await isPortInUse(port) && !(await waitForPortRelease(port))) return
 
   currentPort = port
   currentPath = path
 
-  server = createServer(handleRequest)
-  await new Promise<void>((resolve, reject) => {
-    server!.listen(currentPort, () => {
-      resolve()
-    })
-    server!.on("error", reject)
+  const created = createServer(handleRequest)
+  server = created
+  await listen(created, currentPort).catch((error) => {
+    // Roll back the dead instance: a leftover `server` would make the next
+    // ensureRunning return early with no listener, and the flow would wait
+    // out its whole browser window (review finding).
+    server = undefined
+    throw error
+  })
+}
+
+/** Wait up to ~2s for a listener that was just closed to actually release its
+ *  port: the socket release lags close() by a few milliseconds, and a flow
+ *  without its own listener can never complete. */
+async function waitForPortRelease(port: number): Promise<boolean> {
+  for (let i = 0; i < 20; i++) {
+    await Bun.sleep(100)
+    if (!(await isPortInUse(port))) return true
+  }
+  return false
+}
+
+function listen(target: ReturnType<typeof createServer>, port: number): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    target.listen(port, () => resolve())
+    target.on("error", reject)
   })
 }
 
@@ -213,17 +287,30 @@ export async function isPortInUse(port: number = OAUTH_CALLBACK_PORT): Promise<b
 }
 
 export async function stop(): Promise<void> {
-  if (server) {
-    await new Promise<void>((resolve) => server!.close(() => resolve()))
-    server = undefined
-  }
+  const stopping = server
+  server = undefined
 
+  // Wake the waiters first: their flows must not sit on a listener that is
+  // about to disappear (review finding).
   for (const [_name, pending] of pendingAuths) {
     clearTimeout(pending.timeout)
     pending.reject(new Error("OAuth callback server stopped"))
   }
   pendingAuths.clear()
   mcpNameToState.clear()
+  // Deliberately NOT resetting startupFlows: with heldLeases this runs while
+  // the caller still holds its own lease (rebinding a leftover listener), and
+  // zeroing would erase it — reopening the startAuth-to-waitForCallback
+  // window in which another flow could stop this flow's listener out from
+  // under it. Callers release their own leases through endAuthFlow.
+
+  if (stopping) {
+    // Same keep-alive reason as stopIfIdle: without dropping idle sockets the
+    // close callback can hang on browser keep-alives and stall every
+    // ensureRunning queued behind the startup chain (review finding).
+    stopping.closeIdleConnections?.()
+    await new Promise<void>((resolve) => stopping.close(() => resolve()))
+  }
 }
 
 export function isRunning(): boolean {

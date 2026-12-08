@@ -4,7 +4,7 @@ import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import org.deveco.code.util.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
@@ -27,8 +27,8 @@ import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.component.Text
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
-import org.deveco.code.session.model.ElicitationFieldItem
-import org.deveco.code.session.model.ElicitationItem
+import org.deveco.code.session.model.interaction.ElicitationFieldItem
+import org.deveco.code.session.model.interaction.QuestionInteraction
 
 // Roughly six option rows stay visible per step; anything longer scrolls inside the card
 // (design rule: 单步最多显示 6 项，过多滚动隐藏).
@@ -36,7 +36,8 @@ private val OPTION_AREA_MAX_HEIGHT = 240.dp
 
 @Composable
 internal fun ElicitationDialog(
-    item: ElicitationItem,
+    question: QuestionInteraction,
+    onSubmit: (Map<String, List<String>>?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val card = JBColor.namedColor("Editor.SearchField.background", 0x27282C).toComposeColor()
@@ -44,21 +45,21 @@ internal fun ElicitationDialog(
     val foreground = JBColor.namedColor("Label.foreground", 0x1E1F22).toComposeColor()
     val accent = DevEcoTheme.accent
     val muted = JBColor.namedColor("Label.infoForeground", 0x868A91).toComposeColor()
-    if (item.fields.isEmpty()) return
+    if (question.fields.isEmpty()) return
     // Multi-field questions are stepped through one field at a time, so a long
     // questionnaire cannot flood the card and push the actions off-screen.
-    var step by remember(item) { mutableStateOf(0) }
-    val multiStep = item.fields.size > 1
-    val field = item.fields[step]
-    val lastStep = step == item.fields.size - 1
-    val selections = item.selections
-    val customAnswers = item.customAnswers
-    val answers = item.fields.mapNotNull { f ->
+    var step by remember(question.id) { mutableStateOf(0) }
+    val multiStep = question.fields.size > 1
+    val field = question.fields[step]
+    val lastStep = step == question.fields.size - 1
+    val selections = question.selections
+    val customAnswers = question.customAnswers
+    val answers = question.fields.mapNotNull { f ->
         val values = selections[f.key].orEmpty().toList() +
             listOfNotNull(customAnswers[f.key]?.trim()?.takeIf { it.isNotEmpty() })
         values.distinct().takeIf { it.isNotEmpty() }?.let { f.key to it }
     }.toMap()
-    val canSubmit = item.fields.filter { it.required }.all { answers[it.key].orEmpty().isNotEmpty() }
+    val canSubmit = question.fields.filter { it.required }.all { answers[it.key].orEmpty().isNotEmpty() }
 
     Box(
         modifier = Modifier
@@ -76,12 +77,12 @@ internal fun ElicitationDialog(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = item.title,
+                    text = question.title,
                     color = accent,
                     fontSize = 14.sp,
                 )
                 if (multiStep) {
-                    Text(text = "${step + 1}/${item.fields.size}", color = muted, fontSize = 12.sp)
+                    Text(text = "${step + 1}/${question.fields.size}", color = muted, fontSize = 12.sp)
                 }
             }
 
@@ -169,7 +170,7 @@ internal fun ElicitationDialog(
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(if (nextEnabled) accent else muted.copy(alpha = 0.35f))
                                 .clickable(enabled = nextEnabled) {
-                                    if (lastStep) item.onSubmit(answers) else step++
+                                    if (lastStep) onSubmit(answers) else step++
                                 }
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                         ) {
@@ -199,7 +200,7 @@ internal fun ElicitationDialog(
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
                             .background(if (canSubmit) accent else muted.copy(alpha = 0.35f))
-                            .clickable(enabled = canSubmit) { item.onSubmit(answers) }
+                            .clickable(enabled = canSubmit) { onSubmit(answers) }
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                     ) {
                         Text(text = MyMessageBundle.message("elicitation.submit"), color = card, fontSize = 12.sp)

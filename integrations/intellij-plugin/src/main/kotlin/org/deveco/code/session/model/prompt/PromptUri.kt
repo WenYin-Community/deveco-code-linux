@@ -1,8 +1,12 @@
 package org.deveco.code.session.model.prompt
 
 import java.net.URI
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.util.UUID
 
 internal fun pathToPromptUri(path: String, range: IntRange? = null): String {
     val parsed = runCatching { URI(path) }.getOrNull()
@@ -33,6 +37,47 @@ internal fun promptUriToPath(uri: String): String {
         }.getOrDefault(parsed.path.orEmpty())
     }
     return parsed.path.orEmpty()
+}
+
+internal fun devecoContextUri(kind: String, identity: String, title: String? = null, ref: String? = null): String {
+    val base = "deveco-context://$kind/${UUID.nameUUIDFromBytes(identity.toByteArray())}"
+    val query = buildList {
+        title?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            add("name=${URLEncoder.encode(it, StandardCharsets.UTF_8)}")
+        }
+        ref?.let {
+            add("ref=${URLEncoder.encode(it, StandardCharsets.UTF_8)}")
+        }
+    }
+    return if (query.isEmpty()) base else "$base?${query.joinToString("&")}"
+}
+
+internal fun devecoContextUriTitle(uri: String): String? {
+    val parsed = runCatching { URI(uri) }.getOrNull() ?: return null
+    if (!parsed.scheme.equals("deveco-context", ignoreCase = true)) return null
+    val encoded = parsed.rawQuery
+        ?.split('&')
+        ?.firstOrNull { it.startsWith("name=") }
+        ?.substringAfter("name=")
+        ?.takeIf { it.isNotEmpty() }
+        ?: return null
+    return runCatching { URLDecoder.decode(encoded, StandardCharsets.UTF_8) }
+        .getOrNull()
+        ?.takeIf { it.isNotBlank() }
+}
+
+internal fun devecoContextUriRef(uri: String): String? {
+    val parsed = runCatching { URI(uri) }.getOrNull() ?: return null
+    if (!parsed.scheme.equals("deveco-context", ignoreCase = true)) return null
+    val encoded = parsed.rawQuery
+        ?.split('&')
+        ?.firstOrNull { it.startsWith("ref=") }
+        ?.substringAfter("ref=")
+        ?.takeIf { it.isNotEmpty() }
+        ?: return null
+    return runCatching { URLDecoder.decode(encoded, StandardCharsets.UTF_8) }
+        .getOrNull()
+        ?.takeIf { it.isNotBlank() }
 }
 
 internal fun promptLineRange(uri: String): IntRange? {

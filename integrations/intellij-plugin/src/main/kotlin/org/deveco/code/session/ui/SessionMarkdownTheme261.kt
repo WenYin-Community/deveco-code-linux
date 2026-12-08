@@ -1,38 +1,18 @@
 package org.deveco.code.session.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.runtime.*
-import androidx.compose.runtime.withFrameNanos
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.foundation.Canvas
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
@@ -45,38 +25,36 @@ import com.intellij.openapi.editor.colors.EditorColorsListener
 import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.project.Project
 import com.intellij.ui.JBColor
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
-import org.deveco.code.DevEcoTheme
-import org.deveco.code.MyMessageBundle
-import org.deveco.code.session.SessionController
-import org.deveco.code.session.model.PermissionChoice
-import org.deveco.code.session.ui.composer.SessionComposer
-import org.deveco.code.session.ui.composer.TodoDock
-import org.deveco.code.session.model.SessionViewState
-import org.deveco.code.session.model.SessionViewportState
 import org.jetbrains.jewel.bridge.theme.retrieveEditorTextStyle
 import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.intui.markdown.bridge.ProvideMarkdownStyling
 import org.jetbrains.jewel.intui.markdown.bridge.styling.create
+import org.jetbrains.jewel.intui.markdown.bridge.styling.extensions.github.alerts.create
 import org.jetbrains.jewel.markdown.MarkdownBlock
 import org.jetbrains.jewel.markdown.extensions.MarkdownRendererExtension
+import org.jetbrains.jewel.markdown.extensions.autolink.AutolinkProcessorExtension
+import org.jetbrains.jewel.markdown.extensions.github.alerts.AlertStyling
+import org.jetbrains.jewel.markdown.extensions.github.alerts.GitHubAlertProcessorExtension
+import org.jetbrains.jewel.markdown.extensions.github.alerts.GitHubAlertRendererExtension
+import org.jetbrains.jewel.markdown.extensions.github.strikethrough.GitHubStrikethroughProcessorExtension
+import org.jetbrains.jewel.markdown.extensions.github.strikethrough.GitHubStrikethroughRendererExtension
 import org.jetbrains.jewel.markdown.extensions.github.tables.GfmTableColors
 import org.jetbrains.jewel.markdown.extensions.github.tables.GfmTableMetrics
 import org.jetbrains.jewel.markdown.extensions.github.tables.GfmTableStyling
 import org.jetbrains.jewel.markdown.extensions.github.tables.GitHubTableProcessorExtension
 import org.jetbrains.jewel.markdown.extensions.github.tables.GitHubTableRendererExtension
+import org.jetbrains.jewel.markdown.extensions.images.Coil3ImageRendererExtension
 import org.jetbrains.jewel.markdown.extensions.github.tables.RowBackgroundStyle
 import org.jetbrains.jewel.markdown.processing.MarkdownProcessor
 import org.jetbrains.jewel.markdown.rendering.DefaultMarkdownBlockRenderer
+import org.jetbrains.jewel.markdown.rendering.DefaultInlineMarkdownRenderer
 import org.jetbrains.jewel.markdown.rendering.InlineMarkdownRenderer
 import org.jetbrains.jewel.markdown.rendering.InlinesStyling
 import org.jetbrains.jewel.markdown.rendering.MarkdownStyling
 import org.jetbrains.jewel.markdown.rendering.MarkdownStyling.Code
-import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
-import org.jetbrains.jewel.ui.icons.AllIconsKeys
+import org.jetbrains.jewel.ui.component.Tooltip
 
 @Composable
 internal fun SessionMarkdownTheme(project: Project, content: @Composable () -> Unit) {
@@ -105,11 +83,11 @@ internal fun SessionMarkdownTheme(project: Project, content: @Composable () -> U
     }
     // Use the IDE editor font family/size/ligatures so code blocks match the editor exactly.
     val codeTextStyle = remember(editorSchemeTick) { retrieveEditorTextStyle() }.copy(color = codeTextColor)
-    // Inline code reads in the chip text color and links as blue text; the filled
+    // Inline code reads as neutral text and links as blue text; the outlined/filled
     // chips around them are drawn from text layout geometry in
     // MarkdownChipRenderer261.kt, so the spans only carry color and font here.
     val inlineCodeSpan = SpanStyle(
-        color = DevEcoTheme.inlineCodeChipText,
+        color = textColor,
         fontFamily = codeTextStyle.fontFamily,
     )
     val linkSpan = SpanStyle(
@@ -200,6 +178,26 @@ internal fun SessionMarkdownTheme(project: Project, content: @Composable () -> U
             padding = PaddingValues(top = 8.dp, bottom = 4.dp),
         ),
     )
+    val indentedCode = Code.Indented.create(
+        textStyle = codeTextStyle,
+        padding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        shape = RoundedCornerShape(8.dp),
+        borderColor = Color.Transparent,
+    )
+    val scrollingFencedCode = Code.Fenced.create(
+        textStyle = codeTextStyle,
+        padding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        shape = RoundedCornerShape(8.dp),
+        borderColor = Color.Transparent,
+        scrollsHorizontally = true,
+    )
+    val wrappedFencedCode = Code.Fenced.create(
+        textStyle = codeTextStyle,
+        padding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        shape = RoundedCornerShape(8.dp),
+        borderColor = Color.Transparent,
+        scrollsHorizontally = false,
+    )
     val markdownStyling = MarkdownStyling.create(
         baseTextStyle = baseTextStyle,
         inlinesStyling = inlinesStyling,
@@ -210,18 +208,19 @@ internal fun SessionMarkdownTheme(project: Project, content: @Composable () -> U
         ),
         code = Code.create(
             editorTextStyle = codeTextStyle,
-            fenced = Code.Fenced.create(
-                textStyle = codeTextStyle,
-                padding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                shape = RoundedCornerShape(8.dp),
-                borderColor = Color.Transparent,
-            ),
-            indented = Code.Indented.create(
-                textStyle = codeTextStyle,
-                padding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                shape = RoundedCornerShape(8.dp),
-                borderColor = Color.Transparent,
-            ),
+            fenced = scrollingFencedCode,
+            indented = indentedCode,
+        ),
+    )
+    val wrappedMarkdownStyling = MarkdownStyling.create(
+        baseTextStyle = baseTextStyle,
+        inlinesStyling = inlinesStyling,
+        heading = heading,
+        blockQuote = markdownStyling.blockQuote,
+        code = Code.create(
+            editorTextStyle = codeTextStyle,
+            fenced = wrappedFencedCode,
+            indented = indentedCode,
         ),
     )
     // Table styling with theme-adaptive colors.
@@ -243,17 +242,36 @@ internal fun SessionMarkdownTheme(project: Project, content: @Composable () -> U
         ),
         headerBaseFontWeight = FontWeight.SemiBold,
     )
+    val alertStyling = AlertStyling.create()
     val rendererExtensions = listOf(
         GitHubTableRendererExtension(tableStyling, markdownStyling),
+        GitHubAlertRendererExtension(alertStyling, markdownStyling),
+        GitHubStrikethroughRendererExtension,
+        ImageActionsMarkdownRendererExtension(
+            Coil3ImageRendererExtension.withDefaultLoader().imageRendererExtension,
+            project,
+        ),
     )
+    val inlineRenderer = ChipInlineMarkdownRenderer(rendererExtensions, inlineCodeSpan)
     val blockRenderer = SafeOrderedListMarkdownBlockRenderer(
         styling = markdownStyling,
         rendererExtensions = rendererExtensions,
-        inlineRenderer = ChipInlineMarkdownRenderer(rendererExtensions, inlineCodeSpan),
+        inlineRenderer = inlineRenderer,
     )
-    val processor = MarkdownProcessor(
-        extensions = listOf(GitHubTableProcessorExtension),
+    val wrappedBlockRenderer = SafeOrderedListMarkdownBlockRenderer(
+        styling = wrappedMarkdownStyling,
+        rendererExtensions = listOf(
+            GitHubTableRendererExtension(tableStyling, wrappedMarkdownStyling),
+            GitHubAlertRendererExtension(alertStyling, wrappedMarkdownStyling),
+            GitHubStrikethroughRendererExtension,
+            ImageActionsMarkdownRendererExtension(
+                Coil3ImageRendererExtension.withDefaultLoader().imageRendererExtension,
+                project,
+            ),
+        ),
+        inlineRenderer = inlineRenderer,
     )
+    val processor = createSessionMarkdownProcessor()
     // Resolve the selection color from the Compose theme state, not JBColor: a
     // remembered JBColor snapshot freezes whichever LaF branch was active at
     // first composition and shipped the light blue into dark mode.
@@ -262,7 +280,15 @@ internal fun SessionMarkdownTheme(project: Project, content: @Composable () -> U
         val bg = if (isLightTheme) Color(0xFFA6D2FF) else Color(0xFF2F5FB0).copy(alpha = 0.85f)
         TextSelectionColors(handleColor = bg, backgroundColor = bg)
     }
-    CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
+    CompositionLocalProvider(
+        LocalTextSelectionColors provides selectionColors,
+        LocalMarkdownProject provides project,
+        LocalMarkdownRenderStyles provides MarkdownRenderStyles(
+            wrappedStyling = wrappedMarkdownStyling,
+            processor = processor,
+            wrappedBlockRenderer = wrappedBlockRenderer,
+        ),
+    ) {
         ProvideMarkdownStyling(
             project = project,
             markdownStyling = markdownStyling,
@@ -273,6 +299,21 @@ internal fun SessionMarkdownTheme(project: Project, content: @Composable () -> U
         }
     }
 }
+
+internal fun createSessionMarkdownProcessor() = MarkdownProcessor(
+    extensions = listOf(
+        AutolinkProcessorExtension,
+        GitHubTableProcessorExtension,
+        GitHubAlertProcessorExtension,
+        GitHubStrikethroughProcessorExtension(),
+    ),
+)
+
+internal fun createSessionInlineMarkdownRenderer(
+    rendererExtensions: List<MarkdownRendererExtension>,
+): InlineMarkdownRenderer = DefaultInlineMarkdownRenderer(rendererExtensions)
+
+internal fun createSessionStrikethroughRendererExtensions() = listOf(GitHubStrikethroughRendererExtension)
 
 // Jewel's Decimal.formatNumber throws "Input must be a positive integer" for an
 // ordered list whose start number is not positive (model output such as "0. first",
@@ -287,6 +328,7 @@ private class SafeOrderedListMarkdownBlockRenderer(
     // Feed the paragraph Text's layout back into a drawBehind chip layer: the
     // inline renderer tagged code/link ranges, and each wrapped line fragment of a
     // tagged range gets its rounded chip here.
+    @OptIn(ExperimentalFoundationApi::class)
     @Composable
     override fun RenderParagraph(
         block: MarkdownBlock.Paragraph,
@@ -300,22 +342,47 @@ private class SafeOrderedListMarkdownBlockRenderer(
         maxLines: Int,
     ) {
         val paragraphLayout = remember { mutableStateOf<TextLayoutResult?>(null) }
-        super.RenderParagraph(
-            block,
-            styling,
-            enabled,
-            onUrlClick,
-            onTextLayout = {
-                paragraphLayout.value = it
-                onTextLayout(it)
-            },
-            modifier = modifier.drawInlineChips(paragraphLayout),
-            overflow = overflow,
-            softWrap = softWrap,
-            maxLines = maxLines,
-        )
+        var hoveredTarget by remember { mutableStateOf<String?>(null) }
+        val hoverModifier = Modifier.pointerInput(block) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    if (event.type == PointerEventType.Exit) {
+                        hoveredTarget = null
+                        continue
+                    }
+                    if (event.type != PointerEventType.Move) continue
+                    val layout = paragraphLayout.value ?: continue
+                    val position = event.changes.firstOrNull()?.position ?: continue
+                    val lastIndex = (layout.layoutInput.text.length - 1).coerceAtLeast(0)
+                    val offset = layout.getOffsetForPosition(position).coerceIn(0, lastIndex)
+                    hoveredTarget = layout.layoutInput.text
+                        .getStringAnnotations(CHIP_TARGET_TAG, offset, offset + 1)
+                        .firstOrNull()
+                        ?.item
+                }
+            }
+        }
+        Tooltip(
+            tooltip = { hoveredTarget?.let { Text(it, fontSize = 11.sp) } },
+            enabled = hoveredTarget != null,
+        ) {
+            super.RenderParagraph(
+                block,
+                styling,
+                enabled,
+                onUrlClick,
+                onTextLayout = {
+                    paragraphLayout.value = it
+                    onTextLayout(it)
+                },
+                modifier = modifier.drawInlineChips(paragraphLayout).then(hoverModifier),
+                overflow = overflow,
+                softWrap = softWrap,
+                maxLines = maxLines,
+            )
+        }
     }
-
     @Composable
     override fun RenderOrderedList(
         block: MarkdownBlock.ListBlock.OrderedList,

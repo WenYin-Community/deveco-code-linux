@@ -7,6 +7,7 @@ export type AnalyticsSourceType = "DevEco-Code-Cli" | "DevEco-Code-Plugin"
 export interface AnalyticsSource {
   readonly sourceType: AnalyticsSourceType
   readonly sourceVersion?: string
+  readonly pluginVersion?: string
 }
 
 const CLI_SOURCE_TYPE = "DevEco-Code-Cli" as const
@@ -66,12 +67,9 @@ export function resolve(env: Record<string, string | undefined>): Info {
   }
 
   const requestedSourceVersion = env.DEVECO_SOURCE_VERSION?.trim()
-  const sourceVersion =
-    requestedSourceVersion &&
-    requestedSourceVersion.length <= MAX_SOURCE_VERSION_LENGTH &&
-    !/[\u0000-\u001f\u007f]/.test(requestedSourceVersion)
-      ? requestedSourceVersion
-      : "unknown"
+  const sourceVersion = isVersionText(requestedSourceVersion) ? requestedSourceVersion : "unknown"
+  const requestedPluginVersion = env.DEVECO_PLUGIN_VERSION?.trim()
+  const pluginVersion = isVersionText(requestedPluginVersion) ? requestedPluginVersion : "unknown"
 
   return {
     mode,
@@ -80,6 +78,7 @@ export function resolve(env: Record<string, string | undefined>): Info {
     analyticsSource: {
       sourceType: STUDIO_SOURCE_TYPE,
       sourceVersion,
+      pluginVersion,
     },
     configSources: {
       project: false,
@@ -91,12 +90,18 @@ export function resolve(env: Record<string, string | undefined>): Info {
   }
 }
 
+function isVersionText(value: string | undefined): value is string {
+  return !!value && value.length <= MAX_SOURCE_VERSION_LENGTH && !/[\u0000-\u001f\u007f]/.test(value)
+}
+
 export const current = resolve(process.env)
 
 export function getAnalyticsSource(defaultSourceVersion: string): Required<AnalyticsSource> {
   return {
     sourceType: current.analyticsSource.sourceType,
     sourceVersion: current.analyticsSource.sourceVersion ?? defaultSourceVersion,
+    // CLI has no plugin version to report; the key stays present with an empty value.
+    pluginVersion: current.analyticsSource.pluginVersion ?? "",
   }
 }
 

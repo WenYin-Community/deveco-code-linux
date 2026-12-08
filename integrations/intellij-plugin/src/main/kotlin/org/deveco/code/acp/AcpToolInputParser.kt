@@ -1,6 +1,7 @@
 package org.deveco.code.acp
 
 import com.intellij.openapi.diagnostic.Logger
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -13,6 +14,8 @@ internal data class ReadRange(val offset: Int?, val limit: Int?)
 
 /** Parsed `<task …>` wrapper around a background subagent notification or receipt. */
 internal data class TaskWrapper(val id: String, val state: String, val body: String)
+
+internal data class ChatSessionRef(val sessionID: String, val title: String?, val status: String?)
 
 internal data class LineDiff(val added: Int, val removed: Int) {
     fun isEmpty(): Boolean = added == 0 && removed == 0
@@ -36,9 +39,9 @@ internal object AcpToolInputParser {
             "<(task_result|task_error)>([\\s\\S]*?)</\\3>\\s*</task>$",
     )
 
-    /** Tool name from ACP `_meta.tool_name`, the metadata key the backend fills. */
+    /** Tool name from ACP `_meta.toolName`, the metadata key the backend fills. */
     fun toolNameFromMeta(meta: JsonElement?): String? = (meta as? JsonObject)
-        ?.get("tool_name")
+        ?.get("toolName")
         ?.let { (it as? JsonPrimitive)?.contentOrNull }
         ?.takeIf { it.isNotBlank() }
 
@@ -62,11 +65,47 @@ internal object AcpToolInputParser {
         return meta.field("jobId")?.asString() ?: meta.field("sessionId")?.asString()
     }
 
+    /**
+     * Child session id of a task tool call, from rawOutput metadata, without the
+     * background precondition: foreground tasks carry `metadata.sessionId` from
+     * the running stage on (the backend includes it in running tool updates),
+     * and completed/error states carry it in both variants.
+     */
+    fun childSessionId(rawOutput: Any?): String? = rawOutput.field("metadata")?.field("sessionId")?.asString()
+
+    /** Session reference of a `read_chat_session` call, from its input and completed metadata. */
+    fun chatSessionRef(rawInput: JsonElement?, rawOutput: Any?): ChatSessionRef? {
+        val sessionID = (rawInput as? JsonObject)
+            ?.get("sessionID")
+            ?.let { (it as? JsonPrimitive)?.contentOrNull }
+            ?.takeIf { it.isNotBlank() }
+            ?: return null
+        val metadata = rawOutput.field("metadata")
+        return ChatSessionRef(
+            sessionID = sessionID,
+            title = metadata.field("title").asString(),
+            status = metadata.field("status").asString(),
+        )
+    }
+
     /** Parent session id of a background task tool call, from rawOutput metadata. */
     fun backgroundParentId(rawOutput: Any?): String? {
         val meta = rawOutput.field("metadata") ?: return null
         if (meta.field("background")?.asBool() != true) return null
         return meta.field("parentSessionId")?.asString()
+    }
+
+    /** True for a full-content write without a before-text field. */
+    fun isWholeFileWrite(rawInput: Any?): Boolean {
+        val values = when (rawInput) {
+            is JsonObject -> rawInput
+            is Map<*, *> -> rawInput
+            else -> return false
+        }
+        val content = values.asString("content") ?: values.asString("text") ?: values.asString("file_text")
+        if (content == null) return false
+        return listOf("old_text", "before", "old_string", "oldString", "previous", "old")
+            .all { values.asString(it) == null }
     }
 
     /**
@@ -86,6 +125,7 @@ internal object AcpToolInputParser {
         }
         val pairs = listOf(
             Triple("old_text", "new_text", null),
+            Triple("oldText", "newText", null),
             Triple("before", "after", null),
             Triple("old_string", "new_string", null),
             Triple("oldString", "newString", null),
@@ -187,16 +227,40 @@ internal object AcpToolInputParser {
      * to the `<path>...</path>` element embedded in the rendered output text.
      */
     fun readOutputPath(rawOutput: Any?): String? {
-        val displayPath = rawOutput
-            .field("metadata")
+        val metadata = rawOutput.field("state").field("metadata") ?: rawOutput.field("metadata")
+        val displayPath = metadata
             .field("display")
             .field("path")
             ?.asString()
         if (displayPath != null) return displayPath
 
-        val outputText = rawOutput.field("output")?.asString() ?: return null
+        val metadataPath = metadata.field("filepath").asString()
+        if (metadataPath != null) return metadataPath
+
+        val outputText = rawOutput.field("output")?.asString()
+            ?: rawOutput.field("state").field("output")?.asString()
+            ?: return null
         return PATH_TAG_REGEX.find(outputText)?.groupValues?.getOrNull(1)
             ?.takeIf { it.isNotBlank() }
+    }
+
+    /** Whether the write tool reported that its target already existed. */
+    fun wroteExistingFile(rawOutput: Any?): Boolean? {
+        val metadata = rawOutput.field("state").field("metadata") ?: rawOutput.field("metadata")
+        return metadata.field("exists").asBool()
+    }
+
+    /** Per-file add/update/delete/move records reported by the patch tool. */
+    fun patchedFileTypes(rawOutput: Any?): Map<String, String> {
+        val metadata = rawOutput.field("state").field("metadata") ?: rawOutput.field("metadata")
+        val files = metadata.field("files") as? JsonArray ?: return emptyMap()
+        val result = LinkedHashMap<String, String>()
+        for (item in files) {
+            val path = item.field("movePath").asString() ?: item.field("filePath").asString() ?: continue
+            val type = item.field("type").asString() ?: continue
+            result[path] = type
+        }
+        return result
     }
 
     private fun Any?.field(name: String): Any? = when (this) {

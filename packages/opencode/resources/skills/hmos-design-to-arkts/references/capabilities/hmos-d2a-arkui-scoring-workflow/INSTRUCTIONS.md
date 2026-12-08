@@ -60,6 +60,7 @@
 4. 建立系统区排除和重叠诊断配置：
    - 读取系统 UI 策略、设计文档或调用方参数，确定顶部状态栏忽略高度和底部系统手势/小横条忽略高度；未提供时移动端默认 `ignoreTopPx=44`、`ignoreBottomPx=36`。
    - 顶部状态栏图标/文字、运营商、电量、Wi-Fi、信号以及底部系统手势/小横条只作为环境系统 UI 处理，不参与像素评分。
+   - 图标本身不计分，但**必须诊断**：A=1 页面的状态栏图标色与本带背景对比低于 60（浅底浅图标、深底深图标）时，在 `system_area_diagnostics` 输出 `status_bar_icon_contrast: low`，并指出源码中 `statusBarContentColor` 的设置位置（是否在页面可见时按本页背景设置）；该项不占本轮三个问题的名额。
    - 不得因为参考图存在 mock 状态栏或 mock 小横条就要求实现图绘制对应内容。
    - 忽略区域不等于跳过安全区检查：如果页面标题、返回按钮、搜索框、卡片、头像、列表首项等应用前景组件进入真实状态栏区域，必须作为 `top_system_area_overlap_risk` 或 safe-area 问题报告。
    - 评分流程不得修改 `EntryAbility.ets`、不得切换 `setWindowLayoutFullScreen`、不得通过关闭沉浸来消除重叠。

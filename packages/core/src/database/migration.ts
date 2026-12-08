@@ -68,9 +68,16 @@ export function applyOnly(db: Database, input: Migration[]) {
 
     for (const migration of input) {
       if (completed.has(migration.id)) continue
+      if (["1", "true"].includes(process.env.DEVECO_SKIP_MIGRATIONS ?? "")) {
+        yield* Effect.fail(
+          new Error(
+            `Pending migration ${migration.id}. DEVECO_SKIP_MIGRATIONS is set; unset it and restart to run migrations.`,
+          ),
+        )
+      }
       yield* db.transaction((tx) =>
         Effect.gen(function* () {
-          if (!process.env.DEVECO_SKIP_MIGRATIONS) yield* migration.up(tx)
+          yield* migration.up(tx)
           yield* tx.run(
             sql`INSERT INTO ${sql.identifier("migration")} (id, time_completed) VALUES (${migration.id}, ${Date.now()})`,
           )

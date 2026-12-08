@@ -6,9 +6,10 @@ import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import org.deveco.code.util.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -20,25 +21,35 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.intellij.openapi.project.Project
 import kotlinx.coroutines.delay
 import com.intellij.ui.JBColor
 import org.deveco.code.DevEcoTheme
+import org.deveco.code.DevEcoIcons
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.session.ui.TooltipPopup
 import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.icon.PathIconKey
+import org.jetbrains.jewel.ui.icons.AllIconsKeys
 
 private val ExpandIconKey = PathIconKey("/icons/expand-light.svg", DevEcoTheme::class.java)
 private val CollapseIconKey = PathIconKey("/icons/collapse-light.svg", DevEcoTheme::class.java)
-private val CopyIconKey = PathIconKey("/icons/copy-light.svg", DevEcoTheme::class.java)
 private val CheckmarkIconKey = PathIconKey("/icons/checkmark.svg", DevEcoTheme::class.java)
+private val WrapIconKey = PathIconKey("/icons/wrap.svg", DevEcoTheme::class.java)
 
 private const val DEFAULT_VISIBLE_LINES = 5
 private const val EXPANDED_VISIBLE_LINES = 10
@@ -50,14 +61,18 @@ private const val CODE_BLOCK_PADDING_DP = 24f // Jewel fenced code block vertica
 @Composable
 internal fun CodeBlockWrapper(
     code: String,
+    language: String?,
+    fileNameHint: String?,
     isExpanded: Boolean,
     onExpandToggle: () -> Unit,
     needsExpand: Boolean,
+    project: Project?,
     modifier: Modifier = Modifier,
-    content: @Composable () -> Unit,
+    content: @Composable (Boolean) -> Unit,
 ) {
     val clipboardManager = LocalClipboardManager.current
     var isCopied by remember { mutableStateOf(false) }
+    var isWrapped by remember { mutableStateOf(false) }
     var contentHeightPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
 
@@ -86,9 +101,123 @@ internal fun CodeBlockWrapper(
     Column(
         modifier = modifier.fillMaxWidth(),
     ) {
+        val languageLabel = remember(language) { fenceLanguageLabel(language) }
+        val fileNameLabel = remember(fileNameHint) { fenceFileLabel(fileNameHint) }
+        val headerLabel = remember(fileNameLabel, languageLabel) {
+            when {
+                fileNameLabel != null && languageLabel != null -> "$fileNameLabel · $languageLabel"
+                fileNameLabel != null -> fileNameLabel
+                else -> languageLabel
+            }
+        }
         val scrollState = rememberScrollState()
         LaunchedEffect(targetHeight) {
             scrollState.scrollTo(0)
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (headerLabel != null) {
+                Text(
+                    text = headerLabel,
+                    color = DevEcoTheme.mutedGray,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .widthIn(max = 200.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(DevEcoTheme.popupBorder.copy(alpha = 0.08f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+
+            Spacer(Modifier.weight(1f))
+
+            if (isCopied) {
+                Text(
+                    text = MyMessageBundle.message("codeblock.copied"),
+                    color = DevEcoTheme.mutedGray,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(end = 8.dp),
+                )
+            }
+
+            if (project != null) {
+                IconButton(
+                    onClick = { openCodeInScratch(project, code, language, fileNameHint) },
+                    tooltipText = MyMessageBundle.message("codeblock.openInEditor"),
+                ) {
+                    Icon(
+                        key = AllIconsKeys.Actions.OpenNewTab,
+                        contentDescription = MyMessageBundle.message("codeblock.openInEditor"),
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+            }
+
+            val wrapLabel = MyMessageBundle.message(
+                if (isWrapped) "codeblock.disableWrap" else "codeblock.enableWrap",
+            )
+            IconButton(
+                onClick = { isWrapped = !isWrapped },
+                tooltipText = wrapLabel,
+                active = isWrapped,
+            ) {
+                Icon(
+                    key = WrapIconKey,
+                    contentDescription = wrapLabel,
+                    tint = if (isWrapped) DevEcoTheme.accent else DevEcoTheme.mutedGray,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+
+            IconButton(
+                onClick = {
+                    clipboardManager.setText(AnnotatedString(code))
+                    isCopied = true
+                },
+                tooltipText = MyMessageBundle.message("codeblock.copy"),
+            ) {
+                if (isCopied) {
+                    Icon(
+                        key = CheckmarkIconKey,
+                        contentDescription = MyMessageBundle.message("codeblock.copied"),
+                        tint = DevEcoTheme.green,
+                        modifier = Modifier.size(16.dp),
+                    )
+                } else {
+                    Icon(
+                        key = DevEcoIcons.iconKey("copy"),
+                        contentDescription = MyMessageBundle.message("codeblock.copy"),
+                        modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
+                    )
+                }
+            }
+
+            if (needsExpand) {
+                Spacer(Modifier.width(4.dp))
+
+                val expandText = if (isExpanded)
+                    MyMessageBundle.message("codeblock.collapse")
+                else
+                    MyMessageBundle.message("codeblock.expand")
+                IconButton(
+                    onClick = onExpandToggle,
+                    tooltipText = expandText,
+                ) {
+                    Icon(
+                        key = if (isExpanded) CollapseIconKey else ExpandIconKey,
+                        contentDescription = expandText,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
         }
 
         // Use heightIn(max) so the Box shrinks to fit short content (measuring natural height),
@@ -117,7 +246,7 @@ internal fun CodeBlockWrapper(
                         contentHeightPx = coordinates.size.height
                     },
                 ) {
-                    content()
+                    content(isWrapped)
                 }
             }
 
@@ -141,63 +270,6 @@ internal fun CodeBlockWrapper(
                 ),
             )
         }
-
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (isCopied) {
-                Text(
-                    text = MyMessageBundle.message("codeblock.copied"),
-                    color = DevEcoTheme.mutedGray,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(end = 8.dp),
-                )
-            }
-
-            IconButton(
-                onClick = {
-                    clipboardManager.setText(AnnotatedString(code))
-                    isCopied = true
-                },
-                tooltipText = MyMessageBundle.message("codeblock.copy"),
-            ) {
-                if (isCopied) {
-                    Icon(
-                        key = CheckmarkIconKey,
-                        contentDescription = MyMessageBundle.message("codeblock.copied"),
-                        tint = DevEcoTheme.green,
-                        modifier = Modifier.size(16.dp),
-                    )
-                } else {
-                    Icon(
-                        key = CopyIconKey,
-                        contentDescription = MyMessageBundle.message("codeblock.copy"),
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-
-            if (needsExpand) {
-                Spacer(Modifier.width(4.dp))
-
-                val expandText = if (isExpanded)
-                    MyMessageBundle.message("codeblock.collapse")
-                else
-                    MyMessageBundle.message("codeblock.expand")
-                IconButton(
-                    onClick = onExpandToggle,
-                    tooltipText = expandText,
-                ) {
-                    Icon(
-                        key = if (isExpanded) CollapseIconKey else ExpandIconKey,
-                        contentDescription = expandText,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-        }
     }
 
     // Reset copy state after delay
@@ -213,25 +285,52 @@ internal fun CodeBlockWrapper(
 private fun IconButton(
     onClick: () -> Unit,
     tooltipText: String,
+    active: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val focusManager = LocalFocusManager.current
     val hovered by interactionSource.collectIsHoveredAsState()
-    val bgColor = if (hovered) DevEcoTheme.popupBorder.copy(alpha = 0.2f) else Color.Transparent
+    val focused by interactionSource.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(4.dp)
+    val bgColor = when {
+        active -> DevEcoTheme.accent.copy(alpha = 0.14f)
+        hovered || focused -> DevEcoTheme.popupBorder.copy(alpha = 0.2f)
+        else -> Color.Transparent
+    }
 
-    Box(
-        modifier = Modifier
-            .size(24.dp)
-            .clip(RoundedCornerShape(4.dp))
-            .background(bgColor)
-            .hoverable(interactionSource)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        content()
+    Box {
+        Box(
+            modifier = Modifier
+                .size(24.dp)
+                .clip(shape)
+                .background(bgColor)
+                .then(
+                    when {
+                        focused -> Modifier.border(1.dp, DevEcoTheme.accent.copy(alpha = 0.55f), shape)
+                        active -> Modifier.border(1.dp, DevEcoTheme.accent.copy(alpha = 0.3f), shape)
+                        else -> Modifier
+                    },
+                )
+                .hoverable(interactionSource)
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClickLabel = tooltipText,
+                    role = Role.Button,
+                    onClick = {
+                        onClick()
+                        focusManager.clearFocus()
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            content()
+        }
+
+        if (hovered || focused) {
+            TooltipPopup(tooltipText)
+        }
     }
 }

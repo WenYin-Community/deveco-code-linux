@@ -282,6 +282,7 @@ describe("loadSkillsFromDisk fallback", () => {
         "deveco-cli",
         "hmos-arkui-develop-skill",
         "hmos-dfx-analyzer",
+        "hmos-one-sdk-skill",
         "ui-verification-with-deeplink",
       ]) {
         expect(yield* fsys.existsSafe(path.join(skillsDir, name))).toBe(false)

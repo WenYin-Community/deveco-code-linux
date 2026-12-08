@@ -1,14 +1,26 @@
 package org.deveco.code.session.ui.messages
 
-import androidx.compose.foundation.clickable
+import org.deveco.code.util.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
@@ -41,16 +53,36 @@ internal fun ThoughtItem(
     preserveScroll: ((() -> Unit) -> Unit),
     showHeader: Boolean = true,
     showTreeLine: Boolean = true,
+    onOpenUrl: (String) -> Unit = {},
     textOverride: String? = null,
 ) {
     val expanded = expandedThoughts[item.id] ?: false
     Column(Modifier.fillMaxWidth()) {
         if (showHeader) {
+            val toggleExpanded = {
+                preserveScroll { expandedThoughts[item.id] = !expanded }
+            }
             // Header row
             Row(
-                Modifier.fillMaxWidth().clickable {
-                    preserveScroll { expandedThoughts[item.id] = !expanded }
-                },
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(4.dp))
+                    .focusable()
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = if (expanded) "Collapse thinking" else "Expand thinking"
+                    }
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown &&
+                            (event.key == Key.Enter || event.key == Key.Spacebar)
+                        ) {
+                            toggleExpanded()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    .clickable(onClick = toggleExpanded),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) {
@@ -117,6 +149,7 @@ internal fun ThoughtItem(
                         MarkdownWithCodeBlocks(
                             text = textOverride ?: item.text,
                             modifier = Modifier.fillMaxWidth(),
+                            onUrlClick = onOpenUrl,
                         )
                     }
                 }

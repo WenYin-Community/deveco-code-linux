@@ -2138,6 +2138,9 @@ for (const { available, expired } of [{ available: true, expired: false }, { ava
       const cache = Global.Path.cache
       const isolatedCache = yield* tmpdirScoped().pipe(Effect.provide(CrossSpawnSpawner.defaultLayer))
       const { clearDevecoModelCache } = yield* Effect.promise(() => import("@/plugin/deveco-models"))
+      const usageReport = yield* Effect.promise(() => import("@/plugin/deveco/usage-report"))
+      const reportLoginStatus = spyOn(usageReport, "reportLoginStatus").mockResolvedValue(true)
+      yield* Effect.addFinalizer(() => Effect.sync(() => reportLoginStatus.mockRestore()))
       const fetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: Parameters<typeof globalThis.fetch>[0]) => {
         expect(String(input)).toContain("/codeGenie/modelConfig?")
         if (!available) throw new Error("Model catalog unavailable")

@@ -10,6 +10,8 @@ import { withNetworkOptions, resolveNetworkOptionsNoConfig, type NetworkOptions 
 import { Filesystem } from "@/util/filesystem"
 import type { GlobalEvent } from "@opencode-ai/sdk/v2"
 import type { EventSource } from "@opencode-ai/tui/context/sdk"
+import { currentLanguage } from "@opencode-ai/tui/i18n"
+import { CLIENT_LANGUAGE_HEADER } from "@/plugin/deveco/client-language"
 import { writeHeapSnapshot } from "v8"
 import {
   DEVECO_PROCESS_ROLE,
@@ -30,10 +32,13 @@ declare global {
 
 type RpcClient = ReturnType<typeof Rpc.client<typeof rpc>>
 
-function createWorkerFetch(client: RpcClient): typeof fetch {
+export function createWorkerFetch(client: RpcClient): typeof fetch {
   const fn = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const request = new Request(input, init)
     const body = request.body ? await request.text() : undefined
+    // Read per call: the user can switch language in the dialog without a restart.
+    const language = currentLanguage()
+    if (language && !request.headers.has(CLIENT_LANGUAGE_HEADER)) request.headers.set(CLIENT_LANGUAGE_HEADER, language)
     const result = await client.call("fetch", {
       url: request.url,
       method: request.method,

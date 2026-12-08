@@ -4,7 +4,7 @@ import org.deveco.code.SmallSpinner
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import org.deveco.code.util.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,8 +18,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
-import org.deveco.code.session.TodoDockItem
-import org.deveco.code.session.TodoDockStatus
+import org.deveco.code.session.tool.TodoDockItem
+import org.deveco.code.session.tool.TodoDockStatus
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
@@ -36,7 +36,8 @@ internal fun TodoDock(
     // open items back. Cancelled/in-progress entries keep it visible so the
     // "Interrupted" badge can render.
     if (items.isEmpty() || items.all { it.status == TodoDockStatus.COMPLETED }) return
-    var expanded by remember { mutableStateOf(true) }
+    // Collapsed on first show — unlike the TUI sidebar, which defaults open.
+    var expanded by remember { mutableStateOf(false) }
     val borderColor = DevEcoTheme.toolOutputBorder
     val itemRowBg = DevEcoTheme.toolReadBg
     // Section 3: the dock must not fake execution after the turn ends —

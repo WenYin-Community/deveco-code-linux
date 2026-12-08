@@ -1,5 +1,6 @@
 package org.deveco.code.session.ui.composer
 
+import org.deveco.code.session.model.prompt.isTextLikeMimeType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

@@ -74,4 +74,22 @@ class SessionTabPolicyTest {
     fun `no candidate leaves nothing to reveal`() {
         assertNull(SessionTabPolicy.revealTarget<String>(emptyList()) { true })
     }
+
+    @Test
+    fun `a split in the same window is taken over`() {
+        val window = Any()
+        val same = "same" to window
+        assertEquals(
+            listOf(same),
+            SessionTabPolicy.takeoverTargets(listOf(same, "other" to Any())) { it.second === window },
+        )
+    }
+
+    @Test
+    fun `a tab that moved to another window is left to the platform`() {
+        val myWindow = Any()
+        assertTrue(
+            SessionTabPolicy.takeoverTargets(listOf("moved" to Any())) { it.second === myWindow }.isEmpty(),
+        )
+    }
 }

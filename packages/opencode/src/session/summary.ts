@@ -65,8 +65,15 @@ function unquoteGitPath(input: string) {
 
 export interface Interface {
   readonly summarize: (input: { sessionID: SessionID; messageID: MessageID }) => Effect.Effect<void>
-  readonly diff: (input: { sessionID: SessionID; messageID?: MessageID }) => Effect.Effect<Snapshot.FileDiff[]>
-  readonly computeDiff: (input: { messages: SessionV1.WithParts[] }) => Effect.Effect<Snapshot.FileDiff[]>
+  readonly diff: (input: {
+    sessionID: SessionID
+    messageID?: MessageID
+    scope?: "session"
+  }) => Effect.Effect<Snapshot.FileDiff[]>
+  readonly computeDiff: (input: {
+    messages: SessionV1.WithParts[]
+    latest?: boolean
+  }) => Effect.Effect<Snapshot.FileDiff[]>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionSummary") {}
@@ -79,7 +86,10 @@ export const layer = Layer.effect(
     const events = yield* EventV2Bridge.Service
     const config = yield* Config.Service
 
-    const computeDiff = Effect.fn("SessionSummary.computeDiff")(function* (input: { messages: SessionV1.WithParts[] }) {
+    const computeDiff = Effect.fn("SessionSummary.computeDiff")(function* (input: {
+      messages: SessionV1.WithParts[]
+      latest?: boolean
+    }) {
       let from: string | undefined
       let to: string | undefined
       for (const item of input.messages) {
@@ -95,7 +105,14 @@ export const layer = Layer.effect(
           if (part.type === "step-finish" && part.snapshot) to = part.snapshot
         }
       }
-      if (from && to) return yield* snapshot.diffFull(from, to)
+      if (!from) return []
+      // The changes panel compares the session's original before side with the
+      // live workspace, including resumed and interrupted turns.
+      if (input.latest) {
+        const current = yield* snapshot.track()
+        return current ? yield* snapshot.diffFull(from, current) : []
+      }
+      if (to) return yield* snapshot.diffFull(from, to)
       return []
     })
 
@@ -141,19 +158,23 @@ export const layer = Layer.effect(
       yield* sessions.updateMessage(target.info)
     })
 
-    const diff = Effect.fn("SessionSummary.diff")(function* (input: { sessionID: SessionID; messageID?: MessageID }) {
+    const diff = Effect.fn("SessionSummary.diff")(function* (input: {
+      sessionID: SessionID
+      messageID?: MessageID
+      scope?: "session"
+    }) {
+      if (!input.messageID && input.scope === "session") {
+        const all = yield* sessions.messages({ sessionID: input.sessionID }).pipe(Effect.orDie)
+        const diffs = yield* computeDiff({ messages: all, latest: true })
+        return diffs.map(unquoteDiffFile)
+      }
       if (!input.messageID) return []
       const message = (yield* sessions.messages({ sessionID: input.sessionID }).pipe(Effect.orDie)).find(
         (item) => item.info.id === input.messageID,
       )
       if (!message || message.info.role !== "user") return []
       const diffs = message.info.summary?.diffs ?? []
-      return diffs.map((item) => {
-        if (item.file === undefined) return item
-        const file = unquoteGitPath(item.file)
-        if (file === item.file) return item
-        return { ...item, file }
-      })
+      return diffs.map(unquoteDiffFile)
     })
 
     return Service.of({ summarize, diff, computeDiff })
@@ -172,8 +193,16 @@ export const defaultLayer = Layer.suspend(() =>
 export const DiffInput = Schema.Struct({
   sessionID: SessionID,
   messageID: Schema.optional(MessageID),
+  scope: Schema.optional(Schema.Literal("session")),
 })
 export type DiffInput = Schema.Schema.Type<typeof DiffInput>
+
+function unquoteDiffFile(item: Snapshot.FileDiff) {
+  if (item.file === undefined) return item
+  const file = unquoteGitPath(item.file)
+  if (file === item.file) return item
+  return { ...item, file }
+}
 
 export const node = LayerNode.make(layer, [Session.node, Snapshot.node, EventV2Bridge.node, Config.node])
 

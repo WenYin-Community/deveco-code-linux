@@ -40,7 +40,7 @@ import {
   SummarizePayload,
   UpdatePayload,
 } from "../groups/session"
-import { InvalidRequestError, PermissionNotFoundError } from "../errors"
+import { PermissionNotFoundError } from "../errors"
 import * as SessionError from "./session-errors"
 
 const tryParseJson = (text: string) =>
@@ -113,7 +113,11 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       query: typeof DiffQuery.Type
     }) {
-      return yield* summary.diff({ sessionID: ctx.params.sessionID, messageID: ctx.query.messageID })
+      return yield* summary.diff({
+        sessionID: ctx.params.sessionID,
+        messageID: ctx.query.messageID,
+        scope: ctx.query.scope,
+      })
     })
 
     const messages = Effect.fn("SessionHttpApi.messages")(function* (ctx: {
@@ -198,8 +202,23 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof UpdatePayload.Type
     }) {
       const current = yield* requireSession(ctx.params.sessionID)
-      if (ctx.payload.title !== undefined) {
-        yield* session.setTitle({ sessionID: ctx.params.sessionID, title: ctx.payload.title })
+      const title = ctx.payload.title
+      if (title !== undefined) {
+        yield* session.setTitle({ sessionID: ctx.params.sessionID, title })
+        // Third-party providers never touch the DevEco credit gateway, so their
+        // titles must not be reported as if they belonged to a credit session.
+        // Memory forks rename their child right after session.fork; that PATCH is
+        // internal bookkeeping (the child copies the parent's deveco transcript,
+        // so the provider gate alone cannot tell them apart), never a user rename.
+        const { isForkedSession } = yield* Effect.promise(() => import("@/plugin/memory/util/forkManager"))
+        const memoryFork = isForkedSession(ctx.params.sessionID)
+        if (!memoryFork && (yield* session.lastUsedProvider(ctx.params.sessionID)) === "deveco") {
+          const { reportSessionTitle } = yield* Effect.promise(() => import("@/plugin/deveco/usage-report"))
+          yield* Effect.promise(() => reportSessionTitle(ctx.params.sessionID, title)).pipe(
+            Effect.catchCause((cause) => Effect.logWarning("failed to report updated title", { error: Cause.squash(cause) })),
+            Effect.forkIn(scope, { startImmediately: true }),
+          )
+        }
       }
       if (ctx.payload.metadata !== undefined) {
         yield* session.setMetadata({ sessionID: ctx.params.sessionID, metadata: ctx.payload.metadata })
@@ -224,6 +243,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         session.fork({
           sessionID: ctx.params.sessionID,
           messageID: ctx.payload?.messageID,
+          sideChat: ctx.payload?.sideChat,
           btw: ctx.payload?.btw,
         }),
       )
@@ -376,93 +396,42 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         yield* promptSvc.cancel(ctx.params.sessionID)
         return { goal: null, replaced: false }
       }
-      if (ctx.payload.action === "resume") {
-        const current = yield* goals.resume(ctx.params.sessionID, {
-          tokenBudget: ctx.payload.tokenBudget,
-          admitPrompt: Effect.fnUntraced(function* (goal) {
-            const lastBuildPrompt = yield* session
-              .findMessage(
-                ctx.params.sessionID,
-                (message) => message.info.role === "user" && message.info.agent === SessionGoal.AGENT,
-              )
-              .pipe(Effect.orDie)
-            const previous = Option.getOrUndefined(lastBuildPrompt)?.info
-            const model = previous?.role === "user" ? previous.model : undefined
-            const message = yield* promptSvc
-              .prompt({
-                sessionID: ctx.params.sessionID,
-                agent: SessionGoal.AGENT,
-                model,
-                variant: model?.variant,
-                noReply: true,
-                parts: [{ type: "text", text: SessionGoal.continuationPrompt(goal), synthetic: true }],
-              })
-              .pipe(Effect.mapError(() => new HttpApiError.BadRequest({})))
-            return message.info.id
-          }),
-        })
-        if (current?.budgetExhaustedAt != null) {
-          return yield* Effect.fail(
-            new InvalidRequestError({
-              kind: "goalBudgetExhausted",
-              message: "Goal budget exhausted. Increase it with /goal budget before resuming.",
-            }),
-          )
-        }
-        if (current?.status === "active") {
-          yield* promptSvc.loop({ sessionID: ctx.params.sessionID }).pipe(
-            Effect.catchCause((cause) => Effect.logError("goal resume failed", { cause })),
-            Effect.forkIn(scope, { startImmediately: true }),
-          )
-        }
-        return { goal: current, replaced: false }
-      }
-
-      const agent = ctx.payload.agent ?? SessionGoal.AGENT
-      if (agent !== SessionGoal.AGENT) {
-        return yield* Effect.fail(
-          new InvalidRequestError({
-            kind: "goalAgentRequired",
-            message: `/goal is only available in the ${SessionGoal.AGENT} agent.`,
-          }),
-        )
-      }
-
-      const started = yield* goals.start(
-        ctx.params.sessionID,
-        ctx.payload.objective,
-        ctx.payload.tokenBudget ?? SessionGoal.DEFAULT_TOKEN_BUDGET,
-      )
-      const message = yield* promptSvc
-        .prompt({
-          sessionID: ctx.params.sessionID,
-          agent: SessionGoal.AGENT,
-          model: ctx.payload.model,
-          variant: ctx.payload.variant,
-          noReply: true,
-          parts: [
-            {
-              type: "text",
-              text: started.replaced ? `目标已更新 → ${started.goal.objective}` : started.goal.objective,
-              synthetic: started.replaced,
-            },
-            ...(ctx.payload.parts ?? []),
-          ],
-        })
-        .pipe(
-          Effect.onError(() => goals.pause(ctx.params.sessionID, "failed to start goal execution").pipe(Effect.ignore)),
-          Effect.mapError(() => new HttpApiError.BadRequest({})),
-        )
-      const current = yield* goals.bindPrompt({
-        sessionID: ctx.params.sessionID,
-        createdAt: started.goal.createdAt,
-        messageID: message.info.id,
+      const current = yield* goals.resume(ctx.params.sessionID, {
+        admitPrompt: Effect.fnUntraced(function* (goal) {
+          const lastLoopPrompt = yield* session
+            .findMessage(
+              ctx.params.sessionID,
+              (message) => message.info.role === "user" && message.info.agent === goal.agent,
+            )
+            .pipe(Effect.orDie)
+          const previous = Option.getOrUndefined(lastLoopPrompt)?.info
+          const model = previous?.role === "user" ? previous.model : undefined
+          const message = yield* promptSvc
+            .prompt({
+              sessionID: ctx.params.sessionID,
+              agent: goal.agent,
+              model,
+              variant: model?.variant,
+              noReply: true,
+              parts: [
+                {
+                  type: "text",
+                  text: SessionGoal.continuationPrompt(goal, yield* goals.interrupted(ctx.params.sessionID)),
+                  synthetic: true,
+                },
+              ],
+            })
+            .pipe(Effect.mapError(() => new HttpApiError.BadRequest({})))
+          return message.info.id
+        }),
       })
-      yield* promptSvc.loop({ sessionID: ctx.params.sessionID }).pipe(
-        Effect.catchCause((cause) => Effect.logError("goal start failed", { cause })),
-        Effect.forkIn(scope, { startImmediately: true }),
-      )
-      return { goal: current, replaced: started.replaced }
+      if (current?.status === "active") {
+        yield* promptSvc.loop({ sessionID: ctx.params.sessionID }).pipe(
+          Effect.catchCause((cause) => Effect.logError("goal resume failed", { cause })),
+          Effect.forkIn(scope, { startImmediately: true }),
+        )
+      }
+      return { goal: current, replaced: false }
     })
 
     const shell = Effect.fn("SessionHttpApi.shell")(function* (ctx: {

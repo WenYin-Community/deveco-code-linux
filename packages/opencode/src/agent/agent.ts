@@ -51,6 +51,8 @@ export const Info = Schema.Struct({
   prompt: Schema.optional(Schema.String),
   options: Schema.Record(Schema.String, Schema.Unknown),
   steps: Schema.optional(Schema.Finite),
+  // Run as a goal loop session when invoked through the task tool.
+  loop: Schema.optional(Schema.Boolean),
   // FR-CFG-008: per-agent sandbox profile override
   sandbox: ConfigSandbox.SandboxConfig.pipe(Schema.optional),
 }).annotate({ identifier: "Agent" })
@@ -86,13 +88,12 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Ag
 
 export const use = serviceUse(Service)
 
-// goal arrives via the Harness plugin config hook and appends after the
-// native declarations, so the visible workflow order needs an explicit pin.
+// Agents from plugin config hooks append after the native declarations, so the
+// visible workflow order needs an explicit pin.
 const workflowRank = new Map([
   ["build", 0],
-  ["goal", 1],
-  ["plan", 2],
-  ["ask", 3],
+  ["plan", 1],
+  ["ask", 2],
 ])
 
 export const layer = Layer.effect(
@@ -307,7 +308,7 @@ export const layer = Layer.effect(
           ask: {
             name: "ask",
             description:
-              "HarmonyOS Q&A primary agent. Answers knowledge questions from the local docs knowledge base AND project questions by reading local context (read-only, no edits). For code changes use the build agent.",
+              "HarmonyOS Q&A primary agent. Answers HarmonyOS development questions from the local docs knowledge base, HarmonyOS non-development questions (e.g. courses, materials, news) and other tech-stack questions via web search, project questions by reading local context (read-only, no edits). For code changes use the build agent.",
             options: {
               reasoningEffort: "low",
             },
@@ -337,6 +338,7 @@ export const layer = Layer.effect(
                   "devecocli docs *>*": "deny",
                   "devecocli.cmd docs *>*": "deny",
                 },
+                websearch: "allow",
               }),
               user,
             ),
@@ -392,6 +394,7 @@ export const layer = Layer.effect(
           item.hidden = value.hidden ?? item.hidden
           item.name = value.name ?? item.name
           item.steps = value.steps ?? item.steps
+          item.loop = value.loop ?? item.loop
           item.options = mergeDeep(item.options, value.options ?? {})
           item.permission = Permission.merge(item.permission, Permission.fromConfig(value.permission ?? {}))
           // S28: validate shape before assigning; cast needed because

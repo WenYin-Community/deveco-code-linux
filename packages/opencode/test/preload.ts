@@ -5,6 +5,7 @@ import path from "path"
 import fs from "fs/promises"
 import { randomUUID } from "node:crypto"
 import { cleanupTestRoot } from "./lib/preload-cleanup"
+import { markPluginDependenciesReady } from "./fixture/plugin"
 
 // Set XDG env vars FIRST, before any src/ imports
 const dir = path.join(os.tmpdir(), `opencode-test-data-${process.pid}-${randomUUID()}`)
@@ -20,6 +21,7 @@ process.env["XDG_CACHE_HOME"] = path.join(dir, "cache")
 process.env["XDG_CONFIG_HOME"] = path.join(dir, "config")
 process.env["XDG_STATE_HOME"] = path.join(dir, "state")
 process.env["DEVECO_MODELS_PATH"] = path.join(import.meta.dir, "tool", "fixtures", "models-api.json")
+process.env["DEVECO_DISABLE_ANALYTICS"] = "true"
 process.env["DEVECO_EXPERIMENTAL_EVENT_SYSTEM"] = "true"
 process.env["DEVECO_EXPERIMENTAL_WORKSPACES"] = "true"
 process.env["DEVECO_SERVE_CWD"] = os.tmpdir()
@@ -38,6 +40,18 @@ process.env["DEVECO_TEST_MANAGED_CONFIG_DIR"] = testManagedConfigDir
 const cacheDir = path.join(dir, "cache", "opencode")
 await fs.mkdir(cacheDir, { recursive: true })
 await fs.writeFile(path.join(cacheDir, "version"), "14")
+
+// The built-in Harness gates its UI analytics by reading <state>/deveco/kv.json
+// directly instead of readAnalyticsEnabled, so the env flag above alone is not
+// enough: record an explicit opt-out for every in-process instance as well.
+const stateDir = path.join(dir, "state", "deveco")
+await fs.mkdir(stateDir, { recursive: true })
+await fs.writeFile(path.join(stateDir, "kv.json"), JSON.stringify({ analytics_enabled: false }))
+
+// Config load forks a background npm install of @opencode-ai/plugin into every
+// config directory. Pre-mark the global config directory as installed so unit
+// tests never hit the npm registry for it.
+await markPluginDependenciesReady(path.join(dir, "config", "deveco"))
 
 // Clear provider and server auth env vars to ensure clean test state
 delete process.env["ANTHROPIC_API_KEY"]
@@ -82,8 +96,6 @@ initProjectors()
 // in-process tests using the real LLM layer only pass when an earlier file in the
 // same worker happens to call acceptProductAgreement first — an implicit ordering
 // dependency that breaks whenever bun's file scheduling changes.
-const { acceptProductAgreement, PRODUCT_AGREEMENT_VERSION } = await import(
-  "../src/cli/deveco-product-agreement"
-)
+const { acceptProductAgreement, PRODUCT_AGREEMENT_VERSION } = await import("../src/cli/deveco-product-agreement")
 
 await acceptProductAgreement(PRODUCT_AGREEMENT_VERSION)

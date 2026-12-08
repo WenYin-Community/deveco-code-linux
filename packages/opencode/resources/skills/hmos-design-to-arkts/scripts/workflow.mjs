@@ -1165,6 +1165,164 @@ function readProjectFile(projectRoot, rel, label, issues) {
   return { path, content: readFileSync(path, 'utf8') };
 }
 
+// The D/A contract (references/system-ui-decision.md) turns the system-bar
+// decision into an auditable product instead of a habit: D records whether the
+// design canvas itself covers the system bars, A records whether the window is
+// immersive, and the pair selects exactly one of T1..T4. Keeping both in the
+// product is what makes "背景没铺到屏幕边" falsifiable at the stage boundary.
+// not-required is the deliberate T2 choice for a flat band that matches the page
+// background: D stays 1, but immersion buys nothing while the deviation records it.
+const SYSTEM_UI_IMMERSIVE_BASIS = new Set(['design-driven', 'user-required', 'degraded', 'not-required']);
+
+// The status-bar content colour belongs to the window, not to the page, so an
+// immersive policy that leaves it unstated hands the decision to whatever an
+// earlier page wrote. Both the colour and the source of that colour are recorded.
+const SYSTEM_BAR_ICONS = new Set(['dark', 'light']);
+const SYSTEM_BAR_ICON_SOURCES = new Set(['design-icons', 'background-contrast']);
+
+// The same bottom inset lands in a different container depending on what the
+// canvas draws at its bottom edge: inside a fixed bar, at the end of scrolling
+// content, or both. A single "viewport padding" reading turns any scrolling page
+// into a permanent page-colour band above the gesture bar.
+const BOTTOM_FORMS = new Set(['fixed-bar', 'scroll-under', 'bar-over-scroll']);
+
+function collectSystemUiPolicyIssues(runDir, designSource = 'figma') {
+  const issues = [];
+  const policyPath = join(runDir, 'system-ui-policy.json');
+  if (!existsSync(policyPath)) {
+    issues.push(`${designSource} system-ui-policy.json is missing`);
+    return issues;
+  }
+  const policy = readJsonOrNull(policyPath, `${designSource} system UI policy`, issues);
+  if (!policy) {
+    return issues;
+  }
+  for (const field of ['designCanvasIncludesSystemBars', 'windowImmersive']) {
+    if (typeof policy[field] !== 'boolean') {
+      issues.push(`system-ui-policy.json.${field} must be a boolean`);
+    }
+  }
+  const D = policy.designCanvasIncludesSystemBars;
+  const A = policy.windowImmersive;
+  const evidence = policy.designCanvasEvidence;
+  if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence)) {
+    issues.push('system-ui-policy.json.designCanvasEvidence must be an object');
+  } else {
+    if (typeof evidence.source !== 'string' || evidence.source.length === 0) {
+      issues.push('designCanvasEvidence.source is required');
+    }
+    if (typeof evidence.reason !== 'string' || evidence.reason.length === 0) {
+      issues.push('designCanvasEvidence.reason is required');
+    }
+  }
+  // Without the canvas's own bar heights the absolute Y cannot become Y_rel, and
+  // the foreground silently inherits the mock status bar's taller band.
+  // Every canvas must state both bar heights, because either edge can be drawn
+  // while the other is cropped; a single D flag cannot express that, and a
+  // missing height leaves the absolute Y/B unconvertible.
+  const bars = policy.designCanvasBarHeights;
+  if (!bars || typeof bars !== 'object' || Array.isArray(bars)) {
+    issues.push('designCanvasBarHeights { top, bottom } is required');
+  } else {
+    for (const edge of ['top', 'bottom']) {
+      if (typeof bars[edge] !== 'number' || !Number.isFinite(bars[edge]) || bars[edge] < 0) {
+        issues.push(`designCanvasBarHeights.${edge} must be a non-negative number`);
+      }
+    }
+    // A canvas that drew any band must be immersive; one that drew none must not.
+    // This is what makes the two per-edge heights more than documentation.
+    const drawn = bars.top > 0 || bars.bottom > 0;
+    if (typeof D === 'boolean' && drawn !== D) {
+      issues.push('designCanvasIncludesSystemBars must equal whether any canvas bar height is positive');
+    }
+  }
+  if (!SYSTEM_UI_IMMERSIVE_BASIS.has(policy.immersiveBasis)) {
+    issues.push(`immersiveBasis must be one of ${[...SYSTEM_UI_IMMERSIVE_BASIS].join('/')}`);
+  }
+  const layering = policy.layering;
+  if (!layering || typeof layering !== 'object' || Array.isArray(layering)) {
+    issues.push('system-ui-policy.json.layering must be an object');
+  } else {
+    for (const layer of ['backgroundLayer', 'foregroundLayer']) {
+      if (typeof layering[layer] !== 'string' || layering[layer].length === 0) {
+        issues.push(`layering.${layer} is required`);
+      }
+    }
+  }
+  const deviation = policy.deviation;
+  const hasDeviation = deviation && typeof deviation === 'object' && !Array.isArray(deviation) &&
+    typeof deviation.reason === 'string' && deviation.reason.length > 0;
+  if (typeof D === 'boolean' && typeof A === 'boolean' && D !== A) {
+    const allowedBasis = A ? ['user-required'] : ['degraded', 'not-required'];
+    if (!allowedBasis.includes(policy.immersiveBasis)) {
+      issues.push(`A≠D requires immersiveBasis=${allowedBasis.join('|')}`);
+    }
+    if (!hasDeviation) {
+      issues.push('A≠D requires a deviation record with a non-empty reason');
+    }
+  }
+  // Clamping the foreground to the runtime inset is a legitimate but visible
+  // deviation from the design: A=1 must say whether a floor was applied, and a
+  // floor without a reason is the silent version of the old "= R_bottom" bug.
+  if (A === true && typeof policy.foregroundClamped !== 'boolean') {
+    issues.push('A=1 requires foregroundClamped to be a boolean');
+  }
+  if (policy.foregroundClamped === true && !hasDeviation) {
+    issues.push('foregroundClamped=true requires a deviation record');
+  }
+  // Immersive pages put the status bar over their own background, and the content
+  // colour is a window-wide setting shared by every page in the app. Without a
+  // recorded choice the model inherits whatever an earlier page wrote; that is how
+  // three light pages ended up with white icons on white.
+  if (A === true) {
+    const appearance = policy.systemBarAppearance;
+    if (!appearance || typeof appearance !== 'object' || Array.isArray(appearance)) {
+      issues.push('A=1 requires systemBarAppearance { statusBarIcons, derivedFrom }');
+    } else {
+      if (!SYSTEM_BAR_ICONS.has(appearance.statusBarIcons)) {
+        issues.push(`systemBarAppearance.statusBarIcons must be one of ${[...SYSTEM_BAR_ICONS].join('/')}`);
+      }
+      if (!SYSTEM_BAR_ICON_SOURCES.has(appearance.derivedFrom)) {
+        issues.push(`systemBarAppearance.derivedFrom must be one of ${[...SYSTEM_BAR_ICON_SOURCES].join('/')}`);
+      }
+    }
+    // Where the bottom inset is applied cannot be recovered from the rendered
+    // page afterwards, so the canvas must state its bottom form up front.
+    if (!BOTTOM_FORMS.has(policy.bottomForm)) {
+      issues.push(`A=1 requires bottomForm: one of ${[...BOTTOM_FORMS].join('/')}`);
+    }
+  }
+  // T4 is the single case where the canvas says "no system bars drawn" and the
+  // window is immersive anyway. immersiveRequired carries a default, so the field's
+  // value cannot stand in for the user: only an explicit answer unlocks T4.
+  if (D === false && A === true) {
+    const clarification = readJsonIfExistsQuietly(join(runDir, 'requirement-clarification.json'));
+    if (clarification?.systemUiPreference?.userOverrides?.immersiveRequired !== true) {
+      issues.push('D=0 with A=1 (T4) requires an explicit user answer: ' +
+        'requirement-clarification.systemUiPreference.userOverrides.immersiveRequired must be true');
+    }
+  }
+  // A=0 must not ship a window-level immersion call. The contradiction is
+  // provable from the stage 1 integration snapshot without scanning the project;
+  // when the recorded file is absent the check stays silent instead of failing.
+  if (A === false) {
+    const snapshot = readJsonIfExistsQuietly(join(runDir, 'inputs-manifest.json'))
+      ?.integrationSnapshot;
+    const projectRoot = typeof snapshot?.projectRootPath === 'string' ? snapshot.projectRootPath : undefined;
+    const entryFile = typeof snapshot?.entryAbilityFile === 'string' ? snapshot.entryAbilityFile : undefined;
+    if (projectRoot && entryFile) {
+      const entryPath = isAbsolute(projectRoot) ? join(projectRoot, entryFile) : resolve(runDir, projectRoot, entryFile);
+      if (existsSync(entryPath) && statSync(entryPath).isFile()) {
+        const source = readFileSync(entryPath, 'utf8');
+        if (/setWindowLayoutFullScreen\s*\(\s*true\s*\)/.test(source)) {
+          issues.push('windowImmersive is false but EntryAbility calls setWindowLayoutFullScreen(true)');
+        }
+      }
+    }
+  }
+  return issues;
+}
+
 // Stage 2 run-index validation scenarios, derived from persisted state and the
 // stage 2 gate — never from caller-provided stage numbers or file timestamps.
 //   pre-commit: stage 2 not completed and no valid passed gate; the current-run
@@ -1812,6 +1970,11 @@ function pageStage2ConfirmationFiles(catalog) {
   if (catalog.designSource === 'mastergo') return MASTERGO_CONFIRMATION_FILES;
   if (catalog.designSource === 'others-html') return OTHERS_HTML_STAGE2_CONFIRMATION_FILES;
   if (catalog.designSource === 'others-visual') return OTHERS_VISUAL_STAGE2_CONFIRMATION_FILES;
+  // Figma freezes the D/A product with the design artifacts: the decision must
+  // survive the confirmation instead of being rewritable afterwards.
+  if (catalog.designSource === 'figma') {
+    return [...PAGE_STAGE2_CONFIRMATION_FILES, ['systemUiPolicy', 'system-ui-policy.json']];
+  }
   return [
     ...PAGE_STAGE2_CONFIRMATION_FILES,
     ...(catalog.designSource === 'lanhu' ? [
@@ -5885,6 +6048,7 @@ function collectStageEvidenceIssues(runDir, catalog, stage, ctx = {}) {
   if (designSource === 'figma' && stage === 2) {
     issues.push(...collectComponentRecognitionEvidenceIssues(runDir));
     issues.push(...collectPageRegistrationEvidenceIssues(runDir, ctx));
+    issues.push(...collectSystemUiPolicyIssues(runDir, 'figma'));
   }
   if (designSource === 'mastergo' && stage === 1) {
     issues.push(...collectMasterGoInputIssues(runDir));
@@ -6959,6 +7123,9 @@ if (mode === 'confirm') {
       evidenceIssues.push(...collectMasterGoStage2Issues(runDir, { proposal: true, variant: catalog.variant }));
     }
     if (catalog.designSource === 'lanhu') evidenceIssues.push(...collectLanhuConfirmationIssues(runDir));
+    // The D/A product is frozen into the same snapshot as the design artifacts,
+    // so a run cannot confirm a plan whose system-bar decision is still missing.
+    if (catalog.designSource === 'figma') evidenceIssues.push(...collectSystemUiPolicyIssues(runDir, 'figma'));
     if (evidenceIssues.length > 0) {
       fail(`cannot request confirmation: ${evidenceIssues.join('; ')}`);
     }
