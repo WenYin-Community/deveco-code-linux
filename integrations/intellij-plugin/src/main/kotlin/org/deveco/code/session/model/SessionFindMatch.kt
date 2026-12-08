@@ -3,7 +3,6 @@ package org.deveco.code.session.model
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.MessageGroup
 import org.deveco.code.session.model.conversation.displayPath
-import org.deveco.code.session.model.conversation.kind
 import org.deveco.code.MyMessageBundle
 
 internal data class SessionFindMatch(
@@ -156,7 +155,7 @@ internal fun buildSnippet(text: String, offset: Int, needle: String): String {
 private fun findResultTitle(item: ConversationItem): String = when (item) {
     is ConversationItem.Assistant.ToolItem -> {
         val path = item.displayPath()?.replace('\\', '/')?.substringAfterLast('/').orEmpty()
-        item.native.title.ifBlank { item.kind()?.name?.lowercase().orEmpty() } +
+        item.native.title.ifBlank { MyMessageBundle.message("session.tool.call") } +
             if (path.isEmpty()) "" else " · $path"
     }
     is ConversationItem.System -> item.title.ifBlank { MyMessageBundle.message("session.find.role.system") }

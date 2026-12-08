@@ -771,7 +771,9 @@ internal class AcpClientConnection(
         val key = "$sid:${update.toolCallId.value}"
         when (update.status) {
             ToolCallStatus.PENDING, ToolCallStatus.IN_PROGRESS ->
-                if (update.kind == ToolKind.THINK) pendingSubagentCalls.add(key)
+                if (AcpToolInputParser.toolNameFromMeta(update._meta).equals("task", ignoreCase = true)) {
+                    pendingSubagentCalls.add(key)
+                }
             else -> pendingSubagentCalls.remove(key)
         }
     }

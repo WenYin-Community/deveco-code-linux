@@ -13,7 +13,6 @@ import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.SystemRole
 import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.groupMessages
-import org.deveco.code.session.model.conversation.kind
 import org.deveco.code.session.model.conversation.locations
 import org.deveco.code.session.model.conversation.name
 import org.deveco.code.session.model.conversation.rawInput
@@ -720,7 +719,7 @@ internal class SessionSnapshotTest {
         val tool = rendered.filterIsInstance<ToolItem>().single()
         assertEquals("tool-call-1", tool.id)
         assertEquals(ToolCallStatus.FAILED, tool.status())
-        assertEquals(ToolKind.EDIT, tool.kind())
+        assertNull(tool.native.kind)
         assertEquals("compile failed", tool.text)
         assertEquals("/workspace/Main.ets", tool.locations().single().path)
     }

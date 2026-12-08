@@ -11,8 +11,8 @@ import org.deveco.code.session.ui.messages.CompactionDividerItem
 import org.deveco.code.session.ui.messages.CreditExhaustedItem
 import org.deveco.code.session.ui.messages.SystemItem
 import org.deveco.code.session.ui.messages.ThoughtItem
-import org.deveco.code.session.ui.messages.ToolItem
 import org.deveco.code.session.ui.messages.UserMessage
+import org.deveco.code.session.ui.messages.tool.ToolMessageItem
 
 @Composable
 internal fun SessionMessageItem(
@@ -63,16 +63,15 @@ internal fun SessionMessageItem(
             )
 
         is ConversationItem.Assistant.ToolItem ->
-            ToolItem(
+            ToolMessageItem(
                 item = item,
                 card = card,
                 muted = muted,
                 expandedTools = expandedTools,
                 preserveScroll = preserveScroll,
                 onOpenFile = onOpenFile,
-                children = children.mapNotNull { it as? ConversationItem.Assistant.ToolItem },
                 isChild = isChild,
-                onOpenSubagentDetails = onOpenSubagentDetails,
+                onOpenSubagentDetails = onOpenSubagentDetails?.let { open -> { open(item) } },
                 onOpenUrl = onOpenUrl,
             )
 

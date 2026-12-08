@@ -159,7 +159,6 @@ internal class ConversationThreadTest {
                         kind = ToolKind.THINK,
                         status = ToolCallStatus.IN_PROGRESS,
                     ),
-                    description = null,
                 ),
             ),
         )
@@ -384,7 +383,7 @@ internal class ConversationThreadTest {
     }
 
     @Test
-    fun `read tool conversion replaces only the target item position`() {
+    fun `tool updates keep the initial item subtype`() {
         val thread = ConversationThread("session-1")
         val generic = ConversationItem.tool(
             ToolItemTestFactory.create(
@@ -406,13 +405,13 @@ internal class ConversationThreadTest {
                 locations = listOf(
                     com.agentclientprotocol.model.ToolCallLocation(path = "/project/Main.kt"),
                 ),
-                _meta = JsonObject(mapOf("tool_name" to JsonPrimitive("read"))),
+                _meta = JsonObject(mapOf("toolName" to JsonPrimitive("read"))),
             ),
         )
 
         assertSame(activityBefore, thread.activities.single())
         assertEquals(1, activityBefore.items.size)
-        assertTrue(activityBefore.items.single() is ConversationItem.Assistant.ToolItem.Read)
+        assertTrue(activityBefore.items.single() is ConversationItem.Assistant.ToolItem.Generic)
         assertEquals(generic.id, activityBefore.items.single().id)
     }
 
@@ -524,6 +523,7 @@ internal class ConversationThreadTest {
             ConversationItem.tool(
                 ToolItemTestFactory.create(
                     id = "call-1",
+                    name = "edit",
                     title = "Edit",
                     kind = ToolKind.EDIT,
                     status = ToolCallStatus.IN_PROGRESS,

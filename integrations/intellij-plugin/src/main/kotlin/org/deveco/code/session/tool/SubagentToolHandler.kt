@@ -3,7 +3,6 @@ package org.deveco.code.session.tool
 import com.agentclientprotocol.model.ContentBlock
 import com.agentclientprotocol.model.ToolCallContent
 import com.agentclientprotocol.model.ToolCallStatus
-import com.agentclientprotocol.model.ToolKind
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
@@ -18,7 +17,6 @@ import org.deveco.code.session.model.conversation.TOOL_BUS_TOPIC
 import org.deveco.code.session.model.conversation.ToolBusEvent
 import org.deveco.code.session.model.conversation.ToolBusListener
 import org.deveco.code.session.model.conversation.ToolItem
-import org.deveco.code.session.model.conversation.kind
 import org.deveco.code.session.model.conversation.publishToolBusEvent
 import org.deveco.code.session.model.conversation.rawOutput
 import org.deveco.code.session.model.conversation.status
@@ -55,10 +53,9 @@ internal class SubagentToolHandler(
 
     fun reconcileActiveCards() {
         val stale = chatSession.conversation.items()
-            .filterIsInstance<ToolItem>()
+            .filterIsInstance<ConversationItem.Assistant.ToolItem.Subagent>()
             .filter {
-                it.kind() == ToolKind.THINK &&
-                    !it.backgroundMerged &&
+                !it.backgroundMerged &&
                     (it.status() == ToolCallStatus.PENDING || it.status() == ToolCallStatus.IN_PROGRESS)
             }
             .mapNotNull { AcpToolInputParser.backgroundJobId(it.rawOutput()) }
@@ -127,8 +124,8 @@ internal fun mergeBackgroundCardInto(
     now: Long = System.currentTimeMillis(),
 ): Int? {
     val matches = items.indices.filter {
-        val item = items[it] as? ToolItem
-        item?.kind() == ToolKind.THINK && AcpToolInputParser.backgroundJobId(item.rawOutput()) == id
+        val item = items[it] as? ConversationItem.Assistant.ToolItem.Subagent
+        item != null && AcpToolInputParser.backgroundJobId(item.rawOutput()) == id
     }
     val index = matches.firstOrNull {
         val item = items[it] as? ToolItem

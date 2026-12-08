@@ -37,9 +37,9 @@ internal object AcpToolInputParser {
             "<(task_result|task_error)>([\\s\\S]*?)</\\3>\\s*</task>$",
     )
 
-    /** Tool name from ACP `_meta.tool_name`, the metadata key the backend fills. */
+    /** Tool name from ACP `_meta.toolName`, the metadata key the backend fills. */
     fun toolNameFromMeta(meta: JsonElement?): String? = (meta as? JsonObject)
-        ?.get("tool_name")
+        ?.get("toolName")
         ?.let { (it as? JsonPrimitive)?.contentOrNull }
         ?.takeIf { it.isNotBlank() }
 
@@ -89,24 +89,6 @@ internal object AcpToolInputParser {
         if (content == null) return false
         return listOf("old_text", "before", "old_string", "oldString", "previous", "old")
             .all { values.asString(it) == null }
-    }
-
-    /**
-     * IDE MCP file mutations (`ide_replace_text_in_file`,
-     * `ide_create_new_file`) carry `pathInProject` plus either a text
-     * replacement pair or a whole-file body. The backend reports their kind as
-     * `other`, so the shape is the only reliable live signal.
-     */
-    fun isIdeFileEdit(rawInput: Any?): Boolean {
-        val values = when (rawInput) {
-            is JsonObject -> rawInput
-            is Map<*, *> -> rawInput
-            else -> return false
-        }
-        if (values.asString("pathInProject") == null) return false
-        val replacement = values.asString("oldText") != null && values.asString("newText") != null
-        val body = listOf("content", "text", "file_text").any { values.asString(it) != null }
-        return replacement || body
     }
 
     /**

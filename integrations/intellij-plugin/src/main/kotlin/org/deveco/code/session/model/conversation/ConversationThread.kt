@@ -22,7 +22,6 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import com.agentclientprotocol.model.SessionUpdate
 import com.agentclientprotocol.model.ToolCallStatus
-import com.agentclientprotocol.model.ToolKind
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.AcpToolInputParser
 import org.deveco.code.acp.DevEcoHttpApi
@@ -837,7 +836,7 @@ internal class ConversationThread(
         subagentOutcomes[childSessionId] = true
         inTransaction {
             val card = items().firstOrNull {
-                it.toolCall()?.kind() == ToolKind.THINK && childSessionIdOf(it) == childSessionId
+                it.toolCall() is ConversationItem.Assistant.ToolItem.Subagent && childSessionIdOf(it) == childSessionId
             } ?: return@inTransaction
             if ((card.toolCall() ?: return@inTransaction).status() != ToolCallStatus.COMPLETED) return@inTransaction
             mutateMessage(card.id) { item ->

@@ -39,7 +39,6 @@ import org.deveco.code.session.model.conversation.ToolChange
 import org.deveco.code.session.model.conversation.collectTurnAgentText
 import org.deveco.code.session.model.conversation.isTodoTool
 import org.deveco.code.session.model.conversation.isTurnBoundary
-import org.deveco.code.session.model.conversation.kind
 import org.deveco.code.session.model.conversation.locations
 import org.deveco.code.session.model.conversation.newTurnBoundary
 import org.deveco.code.session.model.conversation.rawInput
@@ -1273,7 +1272,9 @@ internal class SessionController(
         val previous = change.previous
         val tool = item.toolCall()
         val previousTool = previous
-        val childSessionId = if ((tool?.kind() ?: previousTool?.kind()) == ToolKind.THINK) {
+        val subagentTool = tool is ConversationItem.Assistant.ToolItem.Subagent ||
+            previousTool is ConversationItem.Assistant.ToolItem.Subagent
+        val childSessionId = if (subagentTool) {
             AcpToolInputParser.childSessionId(tool?.rawOutput())
                 ?: AcpToolInputParser.parseTaskWrapper(item.text)?.id
                 ?: AcpToolInputParser.childSessionId(previousTool?.rawOutput())
@@ -1304,7 +1305,7 @@ internal class SessionController(
         if (!sessionLoading &&
             item.status() == ToolCallStatus.COMPLETED &&
             previous?.status() != ToolCallStatus.COMPLETED &&
-            item.kind() == ToolKind.EXECUTE
+            tool is ConversationItem.Assistant.ToolItem.Shell
         ) {
             SaveAndSyncHandler.getInstance().scheduleRefresh()
         }
@@ -1431,7 +1432,11 @@ internal class SessionController(
      */
     private fun reconcileMissingChildSessions() {
         val items = conversationThread.items()
-        if (items.none { it.toolCall()?.kind() == ToolKind.THINK && conversationThread.childSessionIdOf(it) == null }) return
+        if (items.none {
+                it.toolCall() is ConversationItem.Assistant.ToolItem.Subagent &&
+                    conversationThread.childSessionIdOf(it) == null
+            }
+        ) return
         ApplicationManager.getApplication().executeOnPooledThread {
             if (disposed || detached || project.isDisposed) return@executeOnPooledThread
             val children = runCatching { service.sessionChildren(sessionId) }
@@ -1441,7 +1446,8 @@ internal class SessionController(
             enqueueSessionUiUpdate {
                 val current = conversationThread.items()
                 val missing = current.filter {
-                    it.toolCall()?.kind() == ToolKind.THINK && conversationThread.childSessionIdOf(it) == null
+                    it.toolCall() is ConversationItem.Assistant.ToolItem.Subagent &&
+                        conversationThread.childSessionIdOf(it) == null
                 }
                 if (missing.isEmpty()) return@enqueueSessionUiUpdate
                 val claimed = current.mapNotNullTo(mutableSetOf()) { conversationThread.childSessionIdOf(it) }

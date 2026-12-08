@@ -60,7 +60,6 @@ internal class SubagentStoreTest {
                                 mapOf("metadata" to JsonObject(mapOf("sessionId" to JsonPrimitive("ses-child")))),
                             ),
                         ),
-                        description = null,
                         createdAt = 1_000,
                     ),
                 ),

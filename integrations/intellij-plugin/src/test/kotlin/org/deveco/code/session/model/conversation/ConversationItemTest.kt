@@ -57,7 +57,7 @@ internal class ConversationItemTest {
                 kind = ToolKind.SEARCH,
                 status = ToolCallStatus.IN_PROGRESS,
                 _meta = kotlinx.serialization.json.JsonObject(
-                    mapOf("tool_name" to kotlinx.serialization.json.JsonPrimitive("grep")),
+                    mapOf("toolName" to kotlinx.serialization.json.JsonPrimitive("grep")),
                 ),
             ),
         )
@@ -129,13 +129,11 @@ internal class ConversationItemTest {
                 kind = ToolKind.THINK,
                 status = ToolCallStatus.COMPLETED,
             ),
-            description = "Inspect code",
         )
         val terminal = ConversationItem.Assistant.ToolItem.Subagent(
             native = first.native.copy(
                 content = listOf(ToolCallContent.Content(ContentBlock.Text("done"))),
             ),
-            description = "Inspect code",
         )
 
         val item = mergeConversationToolItem(first, terminal, backgroundMerged = true)

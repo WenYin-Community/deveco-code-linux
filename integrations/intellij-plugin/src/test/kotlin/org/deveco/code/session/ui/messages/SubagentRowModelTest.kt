@@ -29,7 +29,6 @@ internal class SubagentRowModelTest {
             rawInput = null,
             rawOutput = null,
         ),
-        description = null,
         createdAt = createdAt,
         completedAt = completedAt,
     )

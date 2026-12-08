@@ -31,12 +31,16 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.agentclientprotocol.model.ToolCallStatus
 import kotlinx.coroutines.delay
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import org.deveco.code.DevEcoIcons
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.MessageGroup
 import org.deveco.code.session.model.conversation.ToolItem
+import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.status
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Icon
@@ -120,7 +124,13 @@ internal fun rememberSecondTicker(active: Boolean): Long {
 
 /** Task description of a THINK card, else its text (mirrors the details tab title). */
 internal fun subagentCardTitle(item: ConversationItem): String =
-    (item as? ToolItem)?.displayTitle()?.takeIf { it.isNotBlank() }
+    (item as? ToolItem)
+        ?.rawInput()
+        ?.let { it as? JsonObject }
+        ?.get("description")
+        ?.jsonPrimitive
+        ?.contentOrNull
+        ?.takeIf { it.isNotBlank() }
         ?: item.text.takeIf { it.isNotBlank() }
         ?: MyMessageBundle.message("session.tool.call")
 

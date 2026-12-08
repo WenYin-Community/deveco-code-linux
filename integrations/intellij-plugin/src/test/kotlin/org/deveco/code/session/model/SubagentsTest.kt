@@ -33,7 +33,6 @@ internal class SubagentsTest {
                     rawInput = null,
                     rawOutput = rawOutput,
                 ),
-                description = null,
                 createdAt = 1_000,
             ),
         )

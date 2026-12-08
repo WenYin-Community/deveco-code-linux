@@ -39,7 +39,6 @@ import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.displayLocation
 import org.deveco.code.session.model.conversation.displayPath
-import org.deveco.code.session.model.conversation.kind
 import org.deveco.code.session.model.parseSessionLink
 import org.deveco.code.session.model.prompt.PromptDraft
 import org.deveco.code.session.panel.ExtensionPanel
@@ -797,6 +796,18 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
     }
 
     private fun restoreFilePreview() {
+        val application = ApplicationManager.getApplication()
+        if (!application.isDispatchThread) {
+            application.invokeLater {
+                if (!disposed) restoreFilePreview()
+            }
+            return
+        }
+        restoreFilePreviewOnEdt()
+    }
+
+    private fun restoreFilePreviewOnEdt() {
+        ApplicationManager.getApplication().assertIsDispatchThread()
         val state = restoredViewState
         // R2: a session that had the panel open restores its tabs verbatim.
         val panel = state?.panel
@@ -888,6 +899,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
 
     /** The splitter hosts either the panel or the single preview, never both. */
     private fun showSecondComponent(target: JPanel) {
+        ApplicationManager.getApplication().assertIsDispatchThread()
         if (splitter.secondComponent === target) return
         splitter.secondComponent = target
     }

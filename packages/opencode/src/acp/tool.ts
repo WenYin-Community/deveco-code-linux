@@ -135,6 +135,7 @@ export function pendingToolCall(input: {
     status: "pending",
     locations: toLocations(input.toolName, input.state.input, input.cwd),
     rawInput: rawInput(input.toolName, input.state.input, input.cwd),
+    _meta: toolMeta(input.toolName),
   }
 }
 
@@ -164,6 +165,7 @@ export function runningToolUpdate(input: {
     title: toolTitle(input.toolName, input.state.input, input.state.title),
     locations: toLocations(input.toolName, input.state.input, input.cwd),
     rawInput: rawInput(input.toolName, input.state.input, input.cwd),
+    _meta: toolMeta(input.toolName),
     ...(content ? { content } : {}),
     ...runningRawOutput(input.toolName, input.state),
   }
@@ -192,6 +194,7 @@ export function duplicateRunningToolUpdate(input: {
     title: toolTitle(input.toolName, input.state.input, input.state.title),
     locations: toLocations(input.toolName, input.state.input, input.cwd),
     rawInput: rawInput(input.toolName, input.state.input, input.cwd),
+    _meta: toolMeta(input.toolName),
   }
 }
 
@@ -209,6 +212,7 @@ export function completedToolUpdate(input: {
     locations: toLocations(input.toolName, input.state.input, input.cwd),
     content: completedToolContent(input.toolName, input.state),
     rawInput: rawInput(input.toolName, input.state.input, input.cwd),
+    _meta: toolMeta(input.toolName),
     rawOutput: completedToolRawOutput(input.state),
   }
 }
@@ -226,6 +230,7 @@ export function errorToolUpdate(input: {
     title: toolTitle(input.toolName, input.state.input, undefined),
     locations: toLocations(input.toolName, input.state.input, input.cwd),
     rawInput: rawInput(input.toolName, input.state.input, input.cwd),
+    _meta: toolMeta(input.toolName),
     content: [
       {
         type: "content",
@@ -273,6 +278,10 @@ export function extractImageAttachments(attachments: ReadonlyArray<ToolAttachmen
 export function shellOutputSnapshot(state: { readonly metadata?: unknown }) {
   if (!state.metadata || typeof state.metadata !== "object") return undefined
   return stringValue((state.metadata as Record<string, unknown>).output)
+}
+
+function toolMeta(toolName: string): Record<string, unknown> {
+  return { toolName }
 }
 
 // For shell tools, surface the actual command as the title so it stays visible

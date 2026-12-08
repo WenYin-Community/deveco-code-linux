@@ -40,7 +40,6 @@ internal class SubagentSettleStampTest {
                 ),
             ),
         ),
-        description = null,
         createdAt = createdAt,
     )
 

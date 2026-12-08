@@ -13,7 +13,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.deveco.code.session.tool.ToolEditTracker
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -33,7 +32,7 @@ internal class ToolItemTest {
         assertSame(native, item.native)
         assertEquals("call-1", item.callId())
         assertEquals("read", item.native.title)
-        assertEquals(ToolKind.READ, item.kind())
+        assertEquals(ToolKind.READ, item.native.kind)
         assertEquals(ToolCallStatus.PENDING, item.status())
         assertEquals("/project/Main.kt", ((item.rawInput() as JsonObject)["filePath"] as JsonPrimitive).content)
     }
@@ -46,15 +45,11 @@ internal class ToolItemTest {
                 title = "read",
                 status = ToolCallStatus.COMPLETED,
                 locations = listOf(ToolCallLocation(path = "/project/Main.kt")),
-                _meta = JsonObject(mapOf("tool_name" to JsonPrimitive("read"))),
+                _meta = JsonObject(mapOf("toolName" to JsonPrimitive("read"))),
             ),
         )
 
         assertTrue(item is ConversationItem.Assistant.ToolItem.Read)
-        assertEquals(
-            "/project/Main.kt",
-            (item as ConversationItem.Assistant.ToolItem.Read).primaryPath,
-        )
     }
 
     @Test
@@ -66,7 +61,7 @@ internal class ToolItemTest {
                 kind = ToolKind.READ,
                 status = ToolCallStatus.COMPLETED,
                 locations = listOf(ToolCallLocation(path = "/project/Main.kt")),
-                _meta = JsonObject(mapOf("tool_name" to JsonPrimitive("glob"))),
+                _meta = JsonObject(mapOf("toolName" to JsonPrimitive("glob"))),
             ),
         )
 
@@ -74,7 +69,43 @@ internal class ToolItemTest {
     }
 
     @Test
-    fun `task title prefers model authored description over synthetic kind`() {
+    fun `todo detection prefers exact tool name`() {
+        val todo = toolItemFrom(
+            SessionUpdate.ToolCall(
+                toolCallId = ToolCallId("todo"),
+                title = "Checklist updated",
+                status = ToolCallStatus.COMPLETED,
+                _meta = JsonObject(mapOf("toolName" to JsonPrimitive("todowrite"))),
+            ),
+        )
+        val unrelated = toolItemFrom(
+            SessionUpdate.ToolCall(
+                toolCallId = ToolCallId("other"),
+                title = "todo notes",
+                status = ToolCallStatus.COMPLETED,
+                _meta = JsonObject(mapOf("toolName" to JsonPrimitive("custom_tool"))),
+            ),
+        )
+
+        assertTrue(isTodoTool(todo))
+        assertTrue(!isTodoTool(unrelated))
+    }
+
+    @Test
+    fun `todo title remains a legacy fallback without tool name`() {
+        val legacy = toolItemFrom(
+            SessionUpdate.ToolCall(
+                toolCallId = ToolCallId("legacy-todo"),
+                title = "3 todos",
+                status = ToolCallStatus.COMPLETED,
+            ),
+        )
+
+        assertTrue(isTodoTool(legacy))
+    }
+
+    @Test
+    fun `task description remains raw input data`() {
         val item = ConversationItem.Assistant.ToolItem.Subagent(
             native = SessionUpdate.ToolCall(
                 toolCallId = ToolCallId("call-1"),
@@ -84,12 +115,14 @@ internal class ToolItemTest {
                 rawInput = JsonObject(
                     mapOf("description" to JsonPrimitive("Analyze crash logs")),
                 ),
-                _meta = JsonObject(mapOf("tool_name" to JsonPrimitive("task"))),
+                _meta = JsonObject(mapOf("toolName" to JsonPrimitive("task"))),
             ),
-            description = "Analyze crash logs",
         )
 
-        assertEquals("Analyze crash logs", item.displayTitle())
+        assertEquals(
+            "Analyze crash logs",
+            ((item.rawInput() as JsonObject)["description"] as JsonPrimitive).content,
+        )
     }
 
     @Test
@@ -100,7 +133,7 @@ internal class ToolItemTest {
                 title = "Search project",
                 kind = ToolKind.SEARCH,
                 status = ToolCallStatus.IN_PROGRESS,
-                _meta = JsonObject(mapOf("tool_name" to JsonPrimitive("grep"))),
+                _meta = JsonObject(mapOf("toolName" to JsonPrimitive("grep"))),
             ),
         )
         previous.toggleExpanded()
@@ -113,19 +146,19 @@ internal class ToolItemTest {
 
         assertSame(previous, merged)
         assertTrue(merged.expanded)
-        assertEquals("Search project", merged.displayTitle())
+        assertEquals("Search project", merged.native.title)
         assertEquals(ToolCallStatus.COMPLETED, merged.status())
     }
 
     @Test
-    fun `synthetic update title does not replace the previous human title`() {
+    fun `ACP kind word in an update title is treated as normal content`() {
         val previous = ConversationItem.Assistant.ToolItem.Generic(
             native = SessionUpdate.ToolCall(
                 toolCallId = ToolCallId("call-1"),
                 title = "Search project",
                 kind = ToolKind.SEARCH,
                 status = ToolCallStatus.IN_PROGRESS,
-                _meta = JsonObject(mapOf("tool_name" to JsonPrimitive("grep"))),
+                _meta = JsonObject(mapOf("toolName" to JsonPrimitive("grep"))),
             ),
         )
         val update = SessionUpdate.ToolCallUpdate(
@@ -137,23 +170,22 @@ internal class ToolItemTest {
 
         val merged = reduceConversationToolItem(previous, update)
 
-        assertEquals("Search project", merged.displayTitle())
+        assertEquals("search", merged.native.title)
     }
 
     @Test
-    fun `tool kind is never used as a display title`() {
+    fun `native title remains unchanged when it repeats the tool name`() {
         val item = ConversationItem.Assistant.ToolItem.Subagent(
             native = SessionUpdate.ToolCall(
                 toolCallId = ToolCallId("call-1"),
-                title = "think",
+                title = "task",
                 kind = ToolKind.THINK,
                 status = ToolCallStatus.IN_PROGRESS,
-                _meta = JsonObject(mapOf("tool_name" to JsonPrimitive("task"))),
+                _meta = JsonObject(mapOf("toolName" to JsonPrimitive("task"))),
             ),
-            description = null,
         )
 
-        assertEquals("task", item.displayTitle())
+        assertEquals("task", item.native.title)
     }
 
     @Test
@@ -165,7 +197,7 @@ internal class ToolItemTest {
                 kind = ToolKind.SEARCH,
                 status = ToolCallStatus.IN_PROGRESS,
                 rawInput = JsonObject(mapOf("query" to JsonPrimitive("needle"))),
-                _meta = JsonObject(mapOf("tool_name" to JsonPrimitive("grep"))),
+                _meta = JsonObject(mapOf("toolName" to JsonPrimitive("grep"))),
             ),
         )
         val update = SessionUpdate.ToolCallUpdate(
@@ -179,7 +211,7 @@ internal class ToolItemTest {
         val merged = reduceConversationToolItem(previous, update)
 
         assertEquals("Search project", merged.native.title)
-        assertEquals(ToolKind.SEARCH, merged.kind())
+        assertEquals(ToolKind.SEARCH, merged.native.kind)
         assertEquals(ToolCallStatus.COMPLETED, merged.status())
         assertEquals("result", merged.outputText)
         assertEquals("needle", ((merged.rawInput() as JsonObject)["query"] as JsonPrimitive).content)
@@ -196,9 +228,8 @@ internal class ToolItemTest {
                 kind = ToolKind.THINK,
                 status = ToolCallStatus.IN_PROGRESS,
                 rawInput = JsonObject(mapOf("description" to JsonPrimitive("Inspect tests"))),
-                _meta = JsonObject(mapOf("tool_name" to JsonPrimitive("task"))),
+                _meta = JsonObject(mapOf("toolName" to JsonPrimitive("task"))),
             ),
-            description = "Inspect tests",
         )
         val receipt = """
             <task id="child-1" state="running"><task_result>started</task_result></task>
@@ -222,7 +253,10 @@ internal class ToolItemTest {
 
         val merged = reduceConversationToolItem(previous, update) as ConversationItem.Assistant.ToolItem.Subagent
 
-        assertEquals("Inspect tests", merged.displayTitle())
+        assertEquals(
+            "Inspect tests",
+            ((merged.rawInput() as JsonObject)["description"] as JsonPrimitive).content,
+        )
         assertEquals(ToolCallStatus.IN_PROGRESS, merged.status())
         assertEquals("child-1", merged.backgroundJobId())
         assertEquals("parent-1", merged.backgroundParentId())
@@ -262,7 +296,7 @@ internal class ToolItemTest {
     }
 
     @Test
-    fun `tool reducer replaces subtype when tool name changes to read`() {
+    fun `tool reducer updates the existing subtype instance in place`() {
         val previous = ConversationItem.Assistant.ToolItem.Generic(
             native = SessionUpdate.ToolCall(
                 toolCallId = ToolCallId("call-1"),
@@ -278,15 +312,15 @@ internal class ToolItemTest {
             kind = ToolKind.READ,
             status = ToolCallStatus.COMPLETED,
             locations = listOf(ToolCallLocation(path = "/project/Main.kt")),
-            _meta = JsonObject(mapOf("tool_name" to JsonPrimitive("read"))),
+            _meta = JsonObject(mapOf("toolName" to JsonPrimitive("read"))),
         )
 
         val reduced = reduceConversationToolItem(previous, update)
 
-        assertNotSame(previous, reduced)
-        assertTrue(reduced is ConversationItem.Assistant.ToolItem.Read)
+        assertSame(previous, reduced)
+        assertTrue(reduced is ConversationItem.Assistant.ToolItem.Generic)
         assertEquals(previous.id, reduced.id)
         assertTrue(reduced.expanded)
-        assertEquals("/project/Main.kt", (reduced as ConversationItem.Assistant.ToolItem.Read).primaryPath)
+        assertEquals(ToolCallStatus.COMPLETED, reduced.status())
     }
 }

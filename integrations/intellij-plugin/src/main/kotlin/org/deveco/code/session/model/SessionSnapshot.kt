@@ -1,7 +1,6 @@
 package org.deveco.code.session.model
 
 import com.agentclientprotocol.model.ToolCallStatus
-import com.agentclientprotocol.model.ToolKind
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -18,6 +17,7 @@ import org.deveco.code.session.model.conversation.isTodoTool
 import org.deveco.code.session.model.conversation.locations
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.rawOutput
+import org.deveco.code.session.model.conversation.toolItemFrom
 import org.deveco.code.session.model.prompt.PromptAudience
 import org.deveco.code.session.model.prompt.PromptDraft
 import org.deveco.code.session.model.prompt.PromptPart
@@ -634,20 +634,18 @@ private fun renderToolPart(
     // restarts there is no live item, but the task input survives error states
     // and its description is the title's original source.
     val title = state.str("title")
-        ?: (previous as? ToolItem)?.displayTitle()?.takeIf {
+        ?: (previous as? ToolItem)?.native?.title?.takeIf {
             it.isNotBlank() && !it.equals(toolName, ignoreCase = true)
         }
         ?: state.obj("input")?.str("description")?.takeIf { it.isNotBlank() }
         ?: toolName.takeIf { it.isNotBlank() }
         ?: MyMessageBundle.message("session.tool.call")
-    val kind = toolKind(toolName)
     val path = AcpToolInputParser.readOutputPath(state)
         ?: AcpToolInputParser.readPath(input)
         ?: previous?.toolCall()?.let(::previousToolPath)
     val native = com.agentclientprotocol.model.SessionUpdate.ToolCall(
         toolCallId = com.agentclientprotocol.model.ToolCallId(callID),
         title = title,
-        kind = kind,
         status = incomingStatus,
         content = listOf(
             com.agentclientprotocol.model.ToolCallContent.Content(
@@ -658,27 +656,24 @@ private fun renderToolPart(
         rawInput = input,
         rawOutput = state,
         _meta = toolName.takeIf { it.isNotBlank() }?.let {
-            JsonObject(mapOf("tool_name" to JsonPrimitive(it)))
+            JsonObject(mapOf("toolName" to JsonPrimitive(it)))
         },
     )
-    return when (kind) {
-        ToolKind.EDIT, ToolKind.DELETE -> ConversationItem.Assistant.ToolItem.FileMutation(
-            native = native,
-            createdAt = state.long("time", "start") ?: 0L,
-            completedAt = state.long("time", "end") ?: 0L,
-            backgroundMerged = (previous as? ConversationItem.Assistant.ToolItem)?.backgroundMerged == true,
-        ).apply {
-            setFileEdits(
-                (previous as? ConversationItem.Assistant.ToolItem.FileMutation)?.fileEdits.orEmpty(),
-            )
+    return toolItemFrom(
+        native = native,
+        createdAt = state.long("time", "start") ?: 0L,
+        completedAt = state.long("time", "end") ?: 0L,
+        backgroundMerged = (previous as? ConversationItem.Assistant.ToolItem)?.backgroundMerged == true,
+    ).let { item ->
+        if (item is ConversationItem.Assistant.ToolItem.FileMutation) {
+            item.apply {
+                setFileEdits(
+                    (previous as? ConversationItem.Assistant.ToolItem.FileMutation)?.fileEdits.orEmpty(),
+                )
+            }
+        } else {
+            item
         }
-
-        else -> ConversationItem.Assistant.ToolItem.Generic(
-            native = native,
-            createdAt = state.long("time", "start") ?: 0L,
-            completedAt = state.long("time", "end") ?: 0L,
-            backgroundMerged = (previous as? ConversationItem.Assistant.ToolItem)?.backgroundMerged == true,
-        )
     }.also { origins[it.id] = sourceMessageId }
 }
 
@@ -807,29 +802,6 @@ private fun canonicalErrorSources(items: List<ConversationItem>, origins: Map<St
         }
     }
     return sources
-}
-
-internal fun toolKind(name: String): ToolKind = when (name.lowercase()) {
-    "bash", "shell" -> ToolKind.EXECUTE
-
-    "webfetch" -> ToolKind.FETCH
-
-    "edit", "apply_patch", "patch", "write",
-    "ide_replace_text_in_file", "replace_text_in_file",
-    "ide_create_new_file", "create_new_file",
-    -> ToolKind.EDIT
-
-    "grep", "glob", "context", "context7_resolve_library_id", "context7_get_library_docs" -> ToolKind.SEARCH
-
-    "read" -> ToolKind.READ
-
-    "task" -> ToolKind.THINK
-
-    "move", "rename" -> ToolKind.MOVE
-
-    "delete", "remove", "ide_delete_file", "delete_file" -> ToolKind.DELETE
-
-    else -> ToolKind.OTHER
 }
 
 private fun JsonObject.str(key: String): String? = this[key]

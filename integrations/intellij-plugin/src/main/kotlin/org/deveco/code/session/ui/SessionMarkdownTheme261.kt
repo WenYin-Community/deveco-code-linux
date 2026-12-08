@@ -363,7 +363,10 @@ private class SafeOrderedListMarkdownBlockRenderer(
                 }
             }
         }
-        Tooltip(tooltip = { hoveredTarget?.let { Text(it, fontSize = 11.sp) } }) {
+        Tooltip(
+            tooltip = { hoveredTarget?.let { Text(it, fontSize = 11.sp) } },
+            enabled = hoveredTarget != null,
+        ) {
             super.RenderParagraph(
                 block,
                 styling,

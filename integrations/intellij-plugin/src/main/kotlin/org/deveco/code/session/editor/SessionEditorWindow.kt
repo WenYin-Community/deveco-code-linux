@@ -123,6 +123,9 @@ internal fun revealChatTab(project: Project, file: SessionVirtualFile, editor: F
         Logger.getInstance("SessionEditorWindow").warn("chat-tab: no window for the chat editor, leaving the tab as is")
         return
     }
+    // A background session switch re-binds the already-selected single chat tab. Reopening that
+    // tab mutates EditorTabs while it is painting and has triggered "No such child" EDT errors.
+    if (!focusEditor && file in FileEditorManager.getInstance(project).selectedFiles) return
     // waitForCompositeOpen = false for the same reason as placeChatTabFirst: revealing an
     // editor whose composite is still applying must not park the EDT in the blocking pump.
     window.manager.openFile(

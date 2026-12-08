@@ -206,7 +206,6 @@ internal fun transcriptToChatItems(entries: List<DevEcoHttpApi.TranscriptEntry>)
                     SessionUpdate.ToolCall(
                         toolCallId = ToolCallId(entry.id),
                         title = tool.title?.takeIf { it.isNotBlank() } ?: tool.name,
-                        kind = toolKind(tool.name),
                         status = status,
                         content = listOf(
                             ToolCallContent.Content(ContentBlock.Text(tool.output.orEmpty())),
@@ -214,7 +213,7 @@ internal fun transcriptToChatItems(entries: List<DevEcoHttpApi.TranscriptEntry>)
                         locations = emptyList(),
                         rawInput = parseJsonMapToJson(tool.input),
                         rawOutput = null,
-                        _meta = JsonObject(mapOf("tool_name" to JsonPrimitive(tool.name))),
+                        _meta = JsonObject(mapOf("toolName" to JsonPrimitive(tool.name))),
                     ),
                     createdAt = entry.createdAt,
                     completedAt = entry.completedAt,

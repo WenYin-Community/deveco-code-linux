@@ -210,8 +210,6 @@ internal sealed interface ConversationItem {
             override val id: String = "tool-${native.toolCallId.value}"
             override val text: String get() = outputText
 
-            open fun displayTitle(): String? = conversationToolDisplayTitle(native)
-
             internal fun setEnvelope(
                 createdAt: Long = this.createdAt,
                 completedAt: Long = this.completedAt,
@@ -232,6 +230,14 @@ internal sealed interface ConversationItem {
 
             @Stable
             class Generic(
+                native: SessionUpdate.ToolCall,
+                createdAt: Long = java.lang.System.currentTimeMillis(),
+                completedAt: Long = 0,
+                backgroundMerged: Boolean = false,
+            ) : ToolItem(native, createdAt, completedAt, backgroundMerged)
+
+            @Stable
+            class Shell(
                 native: SessionUpdate.ToolCall,
                 createdAt: Long = java.lang.System.currentTimeMillis(),
                 completedAt: Long = 0,
@@ -284,16 +290,10 @@ internal sealed interface ConversationItem {
             @Stable
             class Subagent(
                 native: SessionUpdate.ToolCall,
-                description: String?,
                 createdAt: Long = java.lang.System.currentTimeMillis(),
                 completedAt: Long = 0,
                 backgroundMerged: Boolean = false,
             ) : ToolItem(native, createdAt, completedAt, backgroundMerged) {
-                var description: String? by mutableStateOf(description)
-                    internal set
-
-                override fun displayTitle(): String? = description ?: super.displayTitle()
-
                 fun backgroundJobId(): String? = AcpToolInputParser.backgroundJobId(native.rawOutput)
 
                 fun backgroundParentId(): String? = AcpToolInputParser.backgroundParentId(native.rawOutput)
@@ -397,6 +397,24 @@ internal enum class SystemRole {
     TURN_BOUNDARY,
     COMPACTION_DIVIDER,
 }
+
+/**
+ * A visible USER bubble or an invisible turn marker delimits one logical turn.
+ * Hidden model-facing USER notifications are not turn boundaries.
+ */
+internal fun isTurnBoundary(item: ConversationItem): Boolean = when (item) {
+    is ConversationItem.User -> !item.internalOnly
+    is ConversationItem.System -> item.turnBoundary
+    is ConversationItem.Assistant -> false
+}
+
+internal fun newTurnBoundary(id: String) = ConversationItem.system(
+    id = id,
+    title = "",
+    text = "",
+    internalOnly = true,
+    role = SystemRole.TURN_BOUNDARY,
+)
 
 internal sealed interface AssistantContentState {
     data object Streaming : AssistantContentState

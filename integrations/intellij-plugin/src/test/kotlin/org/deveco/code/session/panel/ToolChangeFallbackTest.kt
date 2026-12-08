@@ -6,6 +6,7 @@ import com.agentclientprotocol.model.ToolCallLocation
 import com.agentclientprotocol.model.ToolKind
 import kotlinx.serialization.json.JsonArrayBuilder
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -135,6 +136,91 @@ internal class ToolChangeFallbackTest {
         assertEquals(0, entry.deletions)
         assertEquals("", entry.beforeText)
         assertEquals(body, entry.afterText)
+    }
+
+    @Test
+    fun `a complete zero zero write tracker stays zero`() {
+        val body = (1..15).joinToString("\n", postfix = "\n") { "line $it" }
+        val card = editCard(
+            path = "entry/Index.ets",
+            rawInput = buildJsonObject {
+                put("filePath", "entry/Index.ets")
+                put("content", body)
+            },
+            rawOutput = null,
+            createdAt = 100L,
+            toolKind = ToolKind.EDIT,
+            fileEdits = listOf(
+                ToolEditTracker.FileEdit(
+                    path = "entry/Index.ets",
+                    additions = 0,
+                    deletions = 0,
+                    beforeText = body,
+                    afterText = body,
+                ),
+            ),
+        )
+
+        val entry = toolChangeEntriesForItem(card).single()
+
+        assertEquals(0, entry.additions)
+        assertEquals(0, entry.deletions)
+    }
+
+    @Test
+    fun `an incomplete zero zero write tracker falls back to content`() {
+        val body = (1..15).joinToString("\n", postfix = "\n") { "line $it" }
+        val card = editCard(
+            path = "entry/Index.ets",
+            rawInput = buildJsonObject {
+                put("filePath", "entry/Index.ets")
+                put("content", body)
+            },
+            rawOutput = null,
+            createdAt = 100L,
+            toolKind = ToolKind.EDIT,
+            fileEdits = listOf(
+                ToolEditTracker.FileEdit(
+                    path = "entry/Index.ets",
+                    additions = 0,
+                    deletions = 0,
+                ),
+            ),
+        )
+
+        val entry = toolChangeEntriesForItem(card).single()
+
+        assertEquals(15, entry.additions)
+        assertEquals(0, entry.deletions)
+    }
+
+    @Test
+    fun `trusted complete tracker text remains authoritative for counts`() {
+        val before = "a\nb\nc\n"
+        val after = "a\nB\nc\nd\n"
+        val card = editCard(
+            path = "entry/Index.ets",
+            rawInput = buildJsonObject {
+                put("filePath", "entry/Index.ets")
+                put("content", "unrelated write fallback")
+            },
+            rawOutput = null,
+            createdAt = 100L,
+            fileEdits = listOf(
+                ToolEditTracker.FileEdit(
+                    path = "entry/Index.ets",
+                    additions = 0,
+                    deletions = 0,
+                    beforeText = before,
+                    afterText = after,
+                ),
+            ),
+        )
+
+        val entry = toolChangeEntriesForItem(card).single()
+
+        assertEquals(2, entry.additions)
+        assertEquals(1, entry.deletions)
     }
 
     @Test
@@ -457,6 +543,7 @@ internal class ToolChangeFallbackTest {
         createdAt: Long,
         id: String = "tool-1",
         toolKind: ToolKind = ToolKind.EDIT,
+        toolName: String = if ("content" in rawInput || "text" in rawInput || "file_text" in rawInput) "write" else "edit",
         fileEdits: List<ToolEditTracker.FileEdit> = emptyList(),
     ) = ConversationItem.Assistant.ToolItem.FileMutation(
         native = SessionUpdate.ToolCall(
@@ -466,6 +553,7 @@ internal class ToolChangeFallbackTest {
             locations = listOf(ToolCallLocation(path = path)),
             rawInput = rawInput,
             rawOutput = rawOutput,
+            _meta = JsonObject(mapOf("toolName" to JsonPrimitive(toolName))),
         ),
         createdAt = createdAt,
     ).apply { setFileEdits(fileEdits) }

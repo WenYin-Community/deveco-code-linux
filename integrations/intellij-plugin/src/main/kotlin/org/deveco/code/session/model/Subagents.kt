@@ -1,11 +1,9 @@
 package org.deveco.code.session.model
 
-import com.agentclientprotocol.model.ToolKind
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.AcpToolInputParser
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.ConversationThread
-import org.deveco.code.session.model.conversation.kind
 import org.deveco.code.session.ui.messages.SubagentState
 import org.deveco.code.session.ui.messages.subagentCardTitle
 import org.deveco.code.session.ui.messages.subagentStateOf
@@ -21,7 +19,7 @@ import org.deveco.code.session.ui.messages.subagentStateOf
 
 /** All THINK cards of the owner, in stream order. */
 internal fun ConversationThread.subagentListItems(): List<ConversationItem> =
-    items().filter { it.toolCall()?.kind() == ToolKind.THINK }
+    items().filter { it.toolCall() is ConversationItem.Assistant.ToolItem.Subagent }
 
 /** Child session id from raw output, task wrapper, or the dispatch side table. */
 internal fun ConversationThread.subagentChildId(item: ConversationItem): String? = childSessionIdOf(item)

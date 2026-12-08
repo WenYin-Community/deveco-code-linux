@@ -1,7 +1,6 @@
 package org.deveco.code.session.tool
 
 import com.agentclientprotocol.model.ToolCallStatus
-import com.agentclientprotocol.model.ToolKind
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
@@ -22,8 +21,8 @@ import org.deveco.code.session.model.conversation.ToolBusListener
 import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.callId
 import org.deveco.code.session.model.conversation.content
+import org.deveco.code.session.model.conversation.isFileEdit
 import org.deveco.code.session.model.conversation.isTodoTool
-import org.deveco.code.session.model.conversation.kind
 import org.deveco.code.session.model.conversation.locations
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.status
@@ -300,10 +299,10 @@ private fun tryInferTodoCompletion(tool: ToolItem, state: TodoDockInference): In
         if (matched != null) return matched
     }
 
-    val completedToolKind = tool.kind()
     val shellKeywords = listOf("build", "run", "check", "lint", "test", "compile")
-    if (completedToolKind == ToolKind.EXECUTE) {
-        val completedToolTitle = tool.displayTitle().orEmpty()
+    val shellTool = tool is ConversationItem.Assistant.ToolItem.Shell
+    if (shellTool) {
+        val completedToolTitle = tool.native.title
         val commandText = completedToolTitle.lowercase()
         val matched = candidates.firstOrNull { idx ->
             val todoContent = baseline[idx].content.lowercase()
@@ -312,8 +311,8 @@ private fun tryInferTodoCompletion(tool: ToolItem, state: TodoDockInference): In
         if (matched != null) return matched
     }
 
-    if (completedToolKind == ToolKind.EDIT || completedToolKind == ToolKind.DELETE) {
-        val completedToolTitle = tool.displayTitle().orEmpty()
+    if (tool.isFileEdit()) {
+        val completedToolTitle = tool.native.title
         val titleLower = completedToolTitle.lowercase()
         val matched = candidates.firstOrNull { idx ->
             val todoContent = baseline[idx].content.lowercase()

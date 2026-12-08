@@ -185,8 +185,8 @@ internal class MessageGroupTest {
             listOf(
                 thought("t1"),
                 tool("read-1"),
-                tool("task-1", ToolKind.THINK),
-                tool("task-2", ToolKind.THINK),
+                tool("task-1", ToolKind.THINK, name = "task"),
+                tool("task-2", ToolKind.THINK, name = "task"),
             ),
         )
 
@@ -197,9 +197,9 @@ internal class MessageGroupTest {
     fun `interleaved subagent and read calls keep stream order`() {
         val groups = groupMessages(
             listOf(
-                tool("task-1", ToolKind.THINK),
+                tool("task-1", ToolKind.THINK, name = "task"),
                 tool("read-1"),
-                tool("task-2", ToolKind.THINK),
+                tool("task-2", ToolKind.THINK, name = "task"),
             ),
         )
 
@@ -234,7 +234,7 @@ internal class MessageGroupTest {
     }
 
     @Test
-    fun `file-list runs with paths still merge into one group`() {
+    fun `file-list runs with paths still keep their own groups`() {
         val groups = groupMessages(
             listOf(
                 fileTool("read-1", "entry/src/main/ets/pages/Index.ets", name = "read"),
@@ -242,11 +242,11 @@ internal class MessageGroupTest {
             ),
         )
 
-        assertEquals("TOOL:read-1[TOOL:read-2]", roles(groups))
+        assertEquals("TOOL:read-1[], TOOL:read-2[]", roles(groups))
     }
 
     @Test
-    fun `same-kind file mutations merge across tool names`() {
+    fun `file mutations keep their own groups across tool names`() {
         val groups = groupMessages(
             listOf(
                 fileTool("edit-1", "entry/src/main/ets/pages/Index.ets", ToolKind.EDIT, name = "edit"),
@@ -255,7 +255,7 @@ internal class MessageGroupTest {
             ),
         )
 
-        assertEquals("TOOL:edit-1[TOOL:write-1, TOOL:write-2]", roles(groups))
+        assertEquals("TOOL:edit-1[], TOOL:write-1[], TOOL:write-2[]", roles(groups))
     }
 
     @Test
@@ -273,7 +273,7 @@ internal class MessageGroupTest {
     }
 
     @Test
-    fun `same-kind search calls with file paths merge`() {
+    fun `same-kind search calls with file paths keep their own groups`() {
         val groups = groupMessages(
             listOf(
                 fileTool("glob-1", "entry/src/Index.ets", ToolKind.SEARCH, name = "glob"),
@@ -281,7 +281,7 @@ internal class MessageGroupTest {
             ),
         )
 
-        assertEquals("TOOL:glob-1[TOOL:glob-2]", roles(groups))
+        assertEquals("TOOL:glob-1[], TOOL:glob-2[]", roles(groups))
     }
 
     @Test
@@ -298,7 +298,7 @@ internal class MessageGroupTest {
     }
 
     @Test
-    fun `same-kind other tools with file paths merge`() {
+    fun `same-kind other tools with file paths keep their own groups`() {
         val groups = groupMessages(
             listOf(
                 agent("a1"),
@@ -309,13 +309,13 @@ internal class MessageGroupTest {
         )
 
         assertEquals(
-            "AGENT:a1[], TOOL:ide-search-symbol[TOOL:ide-open-file, TOOL:ide-read-file]",
+            "AGENT:a1[], TOOL:ide-search-symbol[], TOOL:ide-open-file[], TOOL:ide-read-file[]",
             roles(groups),
         )
     }
 
     @Test
-    fun `same-kind other tools without a narration parent merge`() {
+    fun `same-kind other tools without a narration parent keep their own groups`() {
         val groups = groupMessages(
             listOf(
                 tool("ide-list-tree", ToolKind.OTHER),
@@ -323,11 +323,11 @@ internal class MessageGroupTest {
             ),
         )
 
-        assertEquals("TOOL:ide-list-tree[TOOL:ide-open-file]", roles(groups))
+        assertEquals("TOOL:ide-list-tree[], TOOL:ide-open-file[]", roles(groups))
     }
 
     @Test
-    fun `consecutive unknown-kind file tools merge`() {
+    fun `consecutive unknown-kind file tools keep their own groups`() {
         val groups = groupMessages(
             listOf(
                 fileTool("unknown-1", "entry/src/main/ets/pages/Index.ets", kind = null),
@@ -335,7 +335,7 @@ internal class MessageGroupTest {
             ),
         )
 
-        assertEquals("TOOL:unknown-1[TOOL:unknown-2]", roles(groups))
+        assertEquals("TOOL:unknown-1[], TOOL:unknown-2[]", roles(groups))
     }
 
     @Test

@@ -67,9 +67,7 @@ import org.deveco.code.session.model.conversation.ConversationThread
 import org.deveco.code.session.model.conversation.MessageGroup
 import org.deveco.code.session.model.conversation.ToolItem as ConversationToolItem
 import org.deveco.code.session.model.conversation.TurnTerminalStatus
-import org.deveco.code.session.model.conversation.kind
 import org.deveco.code.session.model.conversation.groupMessages
-import org.deveco.code.session.model.conversation.status
 import org.deveco.code.session.ui.messages.SubagentAvatar
 import org.deveco.code.session.ui.messages.SubagentState
 import org.deveco.code.session.ui.messages.SubagentStateTexts
@@ -652,16 +650,7 @@ private fun TranscriptGroup(
 ) {
     val editorBackground = com.intellij.openapi.editor.colors.EditorColorsManager.getInstance()
         .globalScheme.defaultBackground.toComposeColor()
-    val parentTool = group.parent as? ConversationToolItem
-    val mergedChildren = if (parentTool != null) {
-        group.children.filter { child ->
-            val childTool = child as? ConversationToolItem
-            childTool?.kind() != null &&
-                (parentTool.kind() == null || childTool.kind() == parentTool.kind())
-        }
-    } else {
-        emptyList()
-    }
+    val mergedChildren = emptyList<ConversationItem>()
     // Reasoning children never render as separate rows: the parent row already
     // carries the merged text via textOverride, so listing them again would
     // duplicate every line when the group is expanded (same rule as the main list).

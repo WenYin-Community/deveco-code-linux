@@ -236,84 +236,121 @@ internal fun toolChangeEntries(
     val merged = LinkedHashMap<String, FileAccumulator>()
     cards.asSequence()
         .filterIsInstance<ToolItem>()
-        .filter { it.isFileEdit() }
-        .filter { it.status() == null || it.status() == ToolCallStatus.COMPLETED }
         .sortedBy { it.createdAt }
         .forEach { card ->
-            val counts = card.displayFileEdits().associateBy { it.path }
-            val patches = toolPatches(card.rawOutput())
-            val types = AcpToolInputParser.patchedFileTypes(card.rawOutput())
-            val existedBefore = AcpToolInputParser.wroteExistingFile(card.rawOutput())
-            // The write tool reports no patch and no counts, only the body it
-            // wrote. That body is the after side; a created file's before side
-            // is empty, so both the diff and +N come out real instead of 0/0.
-            val writtenBody = writtenContent(card)
-            val paths = LinkedHashSet<String>().apply {
-                addAll(patches.keys)
-                addAll(types.keys)
-                addAll(counts.keys)
-                card.displayPath()?.takeIf { it.isNotBlank() }?.let(::add)
-            }
-            paths.forEach { path ->
-                val patch = patches[path]
-                val parsed = DevEcoHttpApi.patchTexts(patch?.str("patch"))
-                val status = statusOf(card, types[path], existedBefore, parsed.first)
-                val edit = counts[path]
-                // A tracker snapshot is the only source that represents the
-                // complete file on both sides. `patchTexts` reconstructs just a
-                // hunk, so it remains display-only and is never marked as a
-                // complete undo snapshot.
-                val before = edit?.beforeText
-                    ?: parsed.first
-                    ?: if (writtenBody != null && status == ChangeStatus.ADDED) "" else null
-                val after = edit?.afterText ?: parsed.second ?: writtenBody
-                val fullBefore = edit?.beforeText != null ||
-                    (writtenBody != null && status == ChangeStatus.ADDED && before == "")
-                val fullAfter = edit?.afterText != null ||
-                    (writtenBody != null && after == writtenBody)
-                // Counts, in order of authority:
-                // 1. diffing the two sides we actually hold — exact, and the same
-                //    source the diff view renders;
-                // 2. the unified diff an edit tool carries in `metadata.diff`
-                //    (a write carries none, an edit always does);
-                // 3. the protocol's filediff numbers;
-                // 4. the tracker's per-tool counts — for a write it could not diff
-                //    these are 0/0, which is only honest when the body really did
-                //    not change, so they are the last resort;
-                // 5. -1 (unknown), never a fabricated 0.
-                val fromText = if (before != null && after != null) {
-                    ToolEditTracker.diffLineCounts(before, after)
-                } else {
-                    null
-                }
-                val fromDiff = unifiedDiffCounts(card, path)
-                val fromProtocol = patch?.let { intArrayOf(it.int("additions") ?: -1, it.int("deletions") ?: -1) }
-                // Replayed write cards keep their content in rawInput but often
-                // lose the tracker snapshot. Use the same input-based count the
-                // tool row already renders as a repair-only last resort.
-                val fromInput = if (recoverApproximateCounts) {
-                    AcpToolInputParser.computeLineDiff(card.rawInput())?.let {
-                        intArrayOf(it.added, it.removed)
-                    }
-                } else {
-                    null
-                }
-                val fromTracker = intArrayOf(edit?.additions ?: -1, edit?.deletions ?: -1)
-                val countPair = listOfNotNull(fromText, fromDiff, fromProtocol, fromInput, fromTracker)
-                    .firstOrNull { it[0] >= 0 && it[1] >= 0 }
-                    ?: intArrayOf(-1, -1)
-                merged.getOrPut(path) { FileAccumulator(path) }.add(
-                    status = status,
-                    additions = countPair[0],
-                    deletions = countPair[1],
-                    before = before,
-                    after = after,
-                    fullBefore = fullBefore,
-                    fullAfter = fullAfter,
+            analyzeToolItem(card, recoverApproximateCounts).forEach { analysis ->
+                merged.getOrPut(analysis.path) { FileAccumulator(analysis.path) }.add(
+                    status = analysis.status,
+                    additions = analysis.additions,
+                    deletions = analysis.deletions,
+                    before = analysis.before,
+                    after = analysis.after,
+                    fullBefore = analysis.fullBefore,
+                    fullAfter = analysis.fullAfter,
                 )
             }
         }
     return merged.values.map { it.toEntry() }.sortedBy { it.path }
+}
+
+/**
+ * Parses the change data carried by exactly one tool item. This is the shared
+ * source for a standalone edit card and for Turn Change's cross-item merge.
+ */
+internal fun toolChangeEntriesForItem(
+    card: ToolItem,
+    recoverApproximateCounts: Boolean = true,
+): List<ChangeEntry> = analyzeToolItem(card, recoverApproximateCounts).map { analysis ->
+    ChangeEntry(
+        path = analysis.path,
+        status = analysis.status,
+        additions = analysis.additions,
+        deletions = analysis.deletions,
+        beforeText = analysis.before,
+        afterText = analysis.after,
+        hasFullSnapshot = analysis.fullBefore && analysis.fullAfter,
+    )
+}
+
+private data class ToolItemChange(
+    val path: String,
+    val status: ChangeStatus,
+    val additions: Int,
+    val deletions: Int,
+    val before: String?,
+    val after: String?,
+    val fullBefore: Boolean,
+    val fullAfter: Boolean,
+)
+
+private fun analyzeToolItem(
+    card: ToolItem,
+    recoverApproximateCounts: Boolean,
+): List<ToolItemChange> {
+    if (!card.isFileEdit()) return emptyList()
+    if (card.status() != null && card.status() != ToolCallStatus.COMPLETED) return emptyList()
+
+    val counts = card.displayFileEdits().associateBy { it.path }
+    val patches = toolPatches(card.rawOutput())
+    val types = AcpToolInputParser.patchedFileTypes(card.rawOutput())
+    val existedBefore = AcpToolInputParser.wroteExistingFile(card.rawOutput())
+    val writtenBody = writtenContent(card)
+    val paths = LinkedHashSet<String>().apply {
+        addAll(patches.keys)
+        addAll(types.keys)
+        addAll(counts.keys)
+        card.displayPath()?.takeIf { it.isNotBlank() }?.let(::add)
+    }
+    return paths.map { path ->
+        val patch = patches[path]
+        val parsed = DevEcoHttpApi.patchTexts(patch?.str("patch"))
+        val status = statusOf(card, types[path], existedBefore, parsed.first)
+        val edit = counts[path]
+        val before = edit?.beforeText
+            ?: parsed.first
+            ?: if (writtenBody != null && status == ChangeStatus.ADDED) "" else null
+        val after = edit?.afterText ?: parsed.second ?: writtenBody
+        val fullBefore = edit?.beforeText != null ||
+            (writtenBody != null && status == ChangeStatus.ADDED && before == "")
+        val fullAfter = edit?.afterText != null || (writtenBody != null && after == writtenBody)
+
+        val fromText = if (before != null && after != null) {
+            ToolEditTracker.diffLineCounts(before, after).let { intArrayOf(it[0], it[1]) }
+        } else {
+            null
+        }
+        val hasCompleteTrackerText = edit?.beforeText != null && edit.afterText != null
+        val suspiciousTrackerZero = writtenBody != null &&
+            !hasCompleteTrackerText &&
+            edit?.additions == 0 &&
+            edit.deletions == 0
+        val trustedTextCounts = fromText?.takeUnless {
+            suspiciousTrackerZero && it[0] == 0 && it[1] == 0
+        }
+        val fromDiff = unifiedDiffCounts(card, path)
+        val fromProtocol = patch?.let { intArrayOf(it.int("additions") ?: -1, it.int("deletions") ?: -1) }
+        val fromInput = if (recoverApproximateCounts || suspiciousTrackerZero) {
+            AcpToolInputParser.computeLineDiff(card.rawInput())?.let {
+                intArrayOf(it.added, it.removed)
+            }
+        } else {
+            null
+        }
+        val fromTracker = intArrayOf(edit?.additions ?: -1, edit?.deletions ?: -1)
+        val countPair = listOfNotNull(trustedTextCounts, fromDiff, fromProtocol, fromInput, fromTracker)
+            .firstOrNull { it[0] >= 0 && it[1] >= 0 }
+            ?: intArrayOf(-1, -1)
+        ToolItemChange(
+            path = path,
+            status = status,
+            additions = countPair[0],
+            deletions = countPair[1],
+            before = before,
+            after = after,
+            fullBefore = fullBefore,
+            fullAfter = fullAfter,
+        )
+    }
 }
 
 /**

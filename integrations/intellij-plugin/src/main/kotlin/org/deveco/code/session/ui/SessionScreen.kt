@@ -64,7 +64,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.intellij.openapi.project.Project
 import com.intellij.ui.JBColor
-import com.agentclientprotocol.model.ToolKind
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -86,7 +85,6 @@ import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.TurnFooterAnchors
 import org.deveco.code.session.model.conversation.groupMessages
 import org.deveco.code.session.model.conversation.isTodoTool
-import org.deveco.code.session.model.conversation.kind
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.status
 import org.deveco.code.session.model.conversation.turnFooterAnchors
@@ -931,9 +929,11 @@ private fun MessageList(
                 if (allSubagentsSettled(current.map(ownerThread::subagentDisplayState))) {
                     current = mutableListOf()
                 }
-            } else if (group.parent.toolCall()?.kind() == ToolKind.THINK) {
+            } else if (group.parent.toolCall() is ConversationItem.Assistant.ToolItem.Subagent) {
                 current += group.parent
-                current += group.children.filter { it.toolCall()?.kind() == ToolKind.THINK }
+                current += group.children.filter {
+                    it.toolCall() is ConversationItem.Assistant.ToolItem.Subagent
+                }
             }
             val footerAgent = anchors.agentByAnchorId[group.parent.id]?.let { agentId ->
                 anchorItemsById[agentId]
@@ -991,17 +991,8 @@ private fun MessageList(
             val isNode = group.parent is ConversationItem.Assistant.Thought ||
                 group.parent is ToolItem ||
                 group.parent is ConversationItem.Assistant.Text
-            // Children that are merged into parent (same toolKind TOOLs) should not render separately
-            val parentTool = group.parent as? ToolItem
-            val mergedChildren = if (parentTool != null) {
-                group.children.filter { child ->
-                    val childTool = child as? ToolItem
-                    childTool?.kind() != null &&
-                        (parentTool.kind() == null || childTool.kind() == parentTool.kind())
-                }
-            } else {
-                emptyList()
-            }
+            // Tool calls are never merged into a parent card.
+            val mergedChildren = emptyList<ConversationItem>()
             val separateChildren = if (group.parent is ConversationItem.Assistant.Thought) {
                 emptyList()
             } else {
@@ -1032,8 +1023,10 @@ private fun MessageList(
             val showsChildren = isParentExpanded && separateChildren.isNotEmpty()
             // A run of consecutive subagent calls arrives as one THINK group with
             // THINK children; render it as the collapsible coordinated block.
-            val subagentMembers = if (group.parent.toolCall()?.kind() == ToolKind.THINK) {
-                listOf(group.parent) + group.children.filter { it.toolCall()?.kind() == ToolKind.THINK }
+            val subagentMembers = if (group.parent.toolCall() is ConversationItem.Assistant.ToolItem.Subagent) {
+                listOf(group.parent) + group.children.filter {
+                    it.toolCall() is ConversationItem.Assistant.ToolItem.Subagent
+                }
             } else {
                 emptyList()
             }
