@@ -30,7 +30,7 @@ permissions:
 jobs:
   build:
     name: build-intellij-plugin
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, deveco_swr]
     env:
       DEVECO_CHANNEL: ${{ inputs.channel }}
       NODEJS_ORG_MIRROR: https://npmmirror.com/mirrors/node
