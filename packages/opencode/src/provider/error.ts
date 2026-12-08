@@ -138,6 +138,25 @@ const CODE_MESSAGES: Record<string, { type: "context_overflow" | "api_error"; me
   server_error: { type: "api_error", message: "Server error.", isRetryable: true, fromBody: true },
 }
 
+// The DevEco gateway reports context overflow as an SSE error whose `type` is
+// `OverLimitRequestBody` and whose `code` is "400", so `CODE_MESSAGES` (keyed by
+// code) never matches. Match the type directly here; the localized text shapes
+// are handled by `textOverflowStreamError` once the known codes miss.
+function overflowStreamError(body: StreamErrorBody, responseBody: string): ParsedStreamError | undefined {
+  if (body.error?.type !== "OverLimitRequestBody") return undefined
+  const message = typeof body.error?.message === "string" ? body.error.message : ""
+  return { type: "context_overflow", message: message || "Input exceeds context window of this model", responseBody }
+}
+
+// Gateways that drop the type still emit the localized limit text, and the
+// original English detail may only survive in the body. Runs after the known
+// codes so an echoed message cannot hijack an unrelated error.
+function textOverflowStreamError(body: StreamErrorBody, responseBody: string): ParsedStreamError | undefined {
+  const message = typeof body.error?.message === "string" ? body.error.message : ""
+  if (!isContextOverflow(message) && !isContextOverflow(responseBody)) return undefined
+  return { type: "context_overflow", message: message || "Input exceeds context window of this model", responseBody }
+}
+
 function codeStreamError(code: unknown, body: StreamErrorBody, responseBody: string): ParsedStreamError | undefined {
   const preset = typeof code === "string" ? CODE_MESSAGES[code] : undefined
   if (!preset) return undefined
@@ -153,15 +172,25 @@ function codeStreamError(code: unknown, body: StreamErrorBody, responseBody: str
 
 export function parseStreamError(input: unknown): ParsedStreamError | undefined {
   const raw = json(input)
+  if (!raw) {
+    if (typeof input === "string" && isContextOverflow(input)) {
+      return { type: "context_overflow", message: input, responseBody: input }
+    }
+    return
+  }
   const body = typeof raw?.message === "string" ? (json(raw.message) ?? raw) : raw
   if (!body) return
 
   const responseBody = JSON.stringify(body)
   if (body.type !== "error") return
+  const overflow = overflowStreamError(body, responseBody)
+  if (overflow) return overflow
   const credit = creditStreamError(body)
   if (credit) return credit
+  const coded = codeStreamError(body.error?.code, body, responseBody)
+  if (coded) return coded
 
-  return codeStreamError(body.error?.code, body, responseBody)
+  return textOverflowStreamError(body, responseBody)
 }
 
 export type ParsedAPICallError =
@@ -183,7 +212,13 @@ export type ParsedAPICallError =
 export function parseAPICallError(input: { providerID: ProviderV2.ID; error: APICallError }): ParsedAPICallError {
   const m = message(input.providerID, input.error)
   const body = json(input.error.responseBody)
-  if (isContextOverflow(m) || input.error.statusCode === 413 || body?.error?.code === "context_length_exceeded") {
+  if (
+    isContextOverflow(m) ||
+    input.error.statusCode === 413 ||
+    body?.error?.code === "context_length_exceeded" ||
+    body?.error?.type === "OverLimitRequestBody" ||
+    isContextOverflow(input.error.responseBody ?? "")
+  ) {
     return {
       type: "context_overflow",
       message: m,

@@ -1,4 +1,4 @@
-import { FinishReason, LLMEvent, ProviderMetadata, ToolResultValue } from "@opencode-ai/llm"
+import { FinishReason, LLMEvent, ProviderMetadata, ToolResultValue, isContextOverflow } from "@opencode-ai/llm"
 import { Effect, Schema } from "effect"
 import { type streamText } from "ai"
 import { errorMessage } from "@/util/error"
@@ -24,6 +24,7 @@ export function adapterState() {
     toolNames: new Map<string, string>(),
     copilotTotalNanoAiu: undefined as number | undefined,
     creditError: undefined as unknown,
+    overflowError: undefined as unknown,
   }
 }
 
@@ -64,6 +65,17 @@ function creditStreamError(value: unknown) {
   ) {
     return undefined
   }
+  return { type: "error", error }
+}
+
+// The DevEco gateway keeps the structured context-overflow error in a raw chunk,
+// then fails the stream with only its bare message. Capture the structure so the
+// downstream error classifier can trigger auto-compaction instead of an UnknownError.
+function overflowStreamError(value: unknown) {
+  if (!value || typeof value !== "object") return undefined
+  const raw = value as { error?: unknown }
+  const error = raw.error && typeof raw.error === "object" ? raw.error : value
+  if (String((error as { type?: unknown }).type) !== "OverLimitRequestBody") return undefined
   return { type: "error", error }
 }
 
@@ -430,10 +442,19 @@ function rawEffect(
   state: ReturnType<typeof adapterState>,
   event: EventOf<"raw">,
 ): Effect.Effect<ReadonlyArray<LLMEvent>, unknown> {
-  return Effect.sync(() => {
+  return Effect.gen(function* () {
     state.copilotTotalNanoAiu = copilotTotalNanoAiu(event.rawValue) ?? state.copilotTotalNanoAiu
     const error = creditStreamError(event.rawValue)
     if (error) state.creditError = error
+    const overflow = overflowStreamError(event.rawValue)
+    if (overflow) {
+      state.overflowError = overflow
+      yield* Effect.logInfo("context overflow raw chunk captured", {
+        type: "OverLimitRequestBody",
+        hasOriginalMessage:
+          typeof (overflow.error as { param?: { originalMessage?: unknown } }).param?.originalMessage === "string",
+      })
+    }
     return []
   })
 }
@@ -446,18 +467,50 @@ function deferredCreditError(state: ReturnType<typeof adapterState>, message: un
   return matched ? raw : undefined
 }
 
+/** Same deferral as credit errors: the structured overflow arrives in a raw chunk, the stream then fails with its message. */
+function deferredOverflowError(state: ReturnType<typeof adapterState>, message: unknown) {
+  if (!state.overflowError || typeof message !== "string") return undefined
+  const raw = overflowStreamError(state.overflowError)
+  const matched = raw?.error && typeof raw.error === "object" && (raw.error as { message?: unknown }).message === message
+  return matched ? raw : undefined
+}
+
 // The error event carries either a credit failure (surfaced immediately or
 // deferred from an earlier raw chunk) or a plain provider error.
 function streamErrorEffect(
   state: ReturnType<typeof adapterState>,
   event: Extract<AISDKEvent, { type: "error" }>,
 ): Effect.Effect<ReadonlyArray<LLMEvent>, unknown> {
-  return Effect.suspend(() => {
+  return Effect.gen(function* () {
+    const overflow = overflowStreamError(event.error)
+    if (overflow) {
+      yield* Effect.logInfo("context overflow classified", { source: "error-event" })
+      yield* Effect.fail(overflow)
+      return []
+    }
+    const deferredOverflow = deferredOverflowError(state, event.error)
+    if (deferredOverflow) {
+      yield* Effect.logInfo("context overflow classified", { source: "raw-deferred" })
+      yield* Effect.fail(deferredOverflow)
+      return []
+    }
     const credit = creditStreamError(event.error)
-    if (credit) return Effect.fail(credit)
+    if (credit) {
+      yield* Effect.fail(credit)
+      return []
+    }
     const deferred = deferredCreditError(state, event.error)
-    if (deferred) return Effect.fail(deferred)
-    return Effect.fail(event.error)
+    if (deferred) {
+      yield* Effect.fail(deferred)
+      return []
+    }
+    if (typeof event.error === "string" && isContextOverflow(event.error)) {
+      yield* Effect.logWarning("context overflow from message only (no structured raw chunk)", {
+        message: event.error,
+      })
+    }
+    yield* Effect.fail(event.error)
+    return []
   })
 }
 

@@ -21,6 +21,10 @@ const patterns = [
   /prompt too long; exceeded (?:max )?context length/i,
   /too large for model with \d+ maximum context length/i,
   /model_context_window_exceeded/i,
+  // DevEco gateway messages are localized, so match the full observed sentence
+  // instead of a generic phrase that could appear in an echoed body.
+  /当前对话达到上下文容量上限/,
+  /this conversation has reached its limit[.\s]*try again later or start a new chat/i,
 ]
 
 export const isContextOverflow = (message: string) =>
