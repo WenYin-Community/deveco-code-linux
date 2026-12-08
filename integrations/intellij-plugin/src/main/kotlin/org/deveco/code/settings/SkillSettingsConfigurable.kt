@@ -423,9 +423,12 @@ class SkillSettingsConfigurable(private val project: com.intellij.openapi.projec
     }
 
     private inner class SkillTableModel(val type: SkillType) : AbstractTableModel() {
-        var items: List<SkillEntry> = emptyList()
+        private var itemsBacking: List<SkillEntry> = emptyList()
+
+        var items: List<SkillEntry>
+            get() = itemsBacking
             set(value) {
-                field = value
+                itemsBacking = value
                 fireTableDataChanged()
             }
 
@@ -454,21 +457,22 @@ class SkillSettingsConfigurable(private val project: com.intellij.openapi.projec
                 if (idx >= 0) {
                     currentSkills[idx] = currentSkills[idx].copy(enabled = value)
                 }
-                items = items.mapIndexed { i, e -> if (i == row) e.copy(enabled = value) else e }
+                // Bypass the items setter: it fires fireTableDataChanged, a full
+                // reset that repaints the table and clears the selection per toggle.
+                itemsBacking = itemsBacking.mapIndexed { i, e -> if (i == row) e.copy(enabled = value) else e }
                 fireTableRowsUpdated(row, row)
             }
         }
     }
 
+    // A plain centered JCheckBox renders pixel-identically to the default
+    // Boolean editor, so toggling never moves the checkbox.
     private class CheckboxRenderer :
-        JPanel(BorderLayout()),
+        javax.swing.JCheckBox(),
         TableCellRenderer {
-        private val cb = javax.swing.JCheckBox().apply { isOpaque = false }
-
         init {
             isOpaque = true
-            border = EmptyBorder(0, 8, 0, 0)
-            add(cb, BorderLayout.EAST)
+            horizontalAlignment = javax.swing.SwingConstants.CENTER
         }
 
         override fun getTableCellRendererComponent(
@@ -479,9 +483,9 @@ class SkillSettingsConfigurable(private val project: com.intellij.openapi.projec
             row: Int,
             column: Int,
         ): Component {
-            cb.isSelected = value as? Boolean ?: false
+            // The isSelected parameter shadows the property; qualify explicitly.
+            this.isSelected = value as? Boolean ?: false
             background = rowBackground(table, row, isSelected)
-            cb.background = background
             return this
         }
     }
