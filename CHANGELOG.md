@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-12-08 (Linux x64)
+
+### DevEco Code Linux
+
+#### 新特性
+
+- 同步上游 composer 会话与控件优化，支持拖拽文件到输入区
+- 用量展示改为 credit 余额 UI，未登录时也可收集匿名 analytics
+- IntelliJ 插件：子代理独立面板、ACP 工具按名称渲染、通知兼容层
+
+#### 缺陷修复
+
+- DevEco 上下文溢出时自动 compact，避免请求失败
+- 修复 ACP 失败原因展示、CEF 宿主释放与 IDE MCP 会话白名单工具名
+
 ## 2026-11-29 (Linux x64)
 
 ### DevEco Code Linux
