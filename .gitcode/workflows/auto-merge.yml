@@ -26,7 +26,7 @@ stages:
     jobs:
       auto-merge:
         name: 检查并合入 PR
-        runs-on: ubuntu-latest
+        runs-on: [self-hosted, slave=slave_0]
         env:
           GITCODE_API: https://atomgit.com/api/v5
           GITCODE_REPO: ${{ atomgit.repository }}

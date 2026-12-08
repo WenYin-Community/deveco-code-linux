@@ -11,7 +11,7 @@ permissions:
 jobs:
   release:
     name: build-and-publish
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, slave=slave_0]
     env:
       DEVECO_SCOPE: ${{ vars.DEVECO_SCOPE || 'deveco-test' }}
       DEVECO_CHANNEL: ${{ vars.DEVECO_CHANNEL || 'test' }}

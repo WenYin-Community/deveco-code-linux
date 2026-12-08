@@ -18,7 +18,7 @@ stages:
     jobs:
       forward:
         name: route-ai-command
-        runs-on: ubuntu-latest
+        runs-on: [self-hosted, slave=slave_0]
         env:
           MULTICA_WEBHOOK: ${{ secrets.MULTICA_WEBHOOK_URL }}
           REPO: ${{ atomgit.repository }}

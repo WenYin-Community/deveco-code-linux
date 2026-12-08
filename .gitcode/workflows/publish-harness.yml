@@ -39,7 +39,7 @@ permissions:
 jobs:
   release:
     name: harness-build-and-publish
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, slave=slave_0]
     env:
       GITCODE_OWNER: openharmony-sig
       GITCODE_REPO: deveco_harness

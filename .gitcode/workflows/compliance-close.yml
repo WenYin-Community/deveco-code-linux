@@ -17,7 +17,7 @@ stages:
     jobs:
       close-non-compliant:
         name: 关闭超时 Issue 和 PR
-        runs-on: ubuntu-latest
+        runs-on: [self-hosted, slave=slave_0]
         env:
           GITCODE_API: https://atomgit.com/api/v5
           GITCODE_REPO: ${{ atomgit.repository }}

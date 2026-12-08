@@ -15,7 +15,7 @@ permissions:
 jobs:
   release:
     name: daily-build-and-publish
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, slave=slave_0]
     env:
       DEVECO_SCOPE: ${{ inputs.scope || 'deveco-test' }}
       DEVECO_CHANNEL: daily

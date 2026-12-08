@@ -26,7 +26,7 @@ stages:
     jobs:
       check-duplicates:
         name: 合规检查与查重
-        runs-on: ubuntu-latest
+        runs-on: [self-hosted, slave=slave_0]
         env:
           GITCODE_API: https://atomgit.com/api/v5
           GITCODE_REPO: ${{ atomgit.repository }}
@@ -247,7 +247,7 @@ stages:
     jobs:
       recheck-compliance:
         name: 复查已编辑的不合规 Issue
-        runs-on: ubuntu-latest
+        runs-on: [self-hosted, slave=slave_0]
         env:
           GITCODE_API: https://atomgit.com/api/v5
           GITCODE_REPO: ${{ atomgit.repository }}
