@@ -679,7 +679,13 @@ internal class ToolChangeFallbackTest {
         createdAt: Long,
         id: String = "tool-1",
         toolKind: ToolKind = ToolKind.EDIT,
-        toolName: String = if ("content" in rawInput || "text" in rawInput || "file_text" in rawInput) "write" else "edit",
+        toolName: String = if ("content" in rawInput || "text" in rawInput ||
+            "file_text" in rawInput
+        ) {
+            "write"
+        } else {
+            "edit"
+        },
         fileEdits: List<ToolEditTracker.FileEdit> = emptyList(),
     ) = ConversationItem.Assistant.ToolItem.FileMutation(
         native = SessionUpdate.ToolCall(

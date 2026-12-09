@@ -44,6 +44,7 @@ class ToolEditTrackerTest {
             kind = kind,
             content = content.orEmpty(),
             locations = locations.orEmpty(),
+            _meta = JsonObject(mapOf("toolName" to JsonPrimitive(kind.name.lowercase()))),
             rawInput = (rawInput as? Map<*, *>)?.entries?.associate { (key, value) ->
                 key.toString() to JsonPrimitive(value?.toString())
             }?.let(::JsonObject),

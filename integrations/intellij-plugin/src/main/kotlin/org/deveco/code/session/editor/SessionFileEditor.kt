@@ -59,13 +59,13 @@ import org.deveco.code.session.panel.routePanelView
 import org.deveco.code.session.ui.LocalOpenChatSession
 import org.deveco.code.session.ui.SessionLinkOpener
 import org.deveco.code.session.ui.SessionScreen
+import org.deveco.code.session.ui.composer.ComposerDropHandle
 import org.deveco.code.session.ui.composer.LocalMentionExternalItems
 import org.deveco.code.session.ui.composer.LocalOpenMentionReference
 import org.deveco.code.session.ui.composer.MentionKind
-import org.deveco.code.session.ui.composer.panelMentionItems
-import org.deveco.code.session.ui.composer.ComposerDropHandle
 import org.deveco.code.session.ui.composer.detachComposerFileDrop
 import org.deveco.code.session.ui.composer.installComposerFileDrop
+import org.deveco.code.session.ui.composer.panelMentionItems
 import org.deveco.code.session.ui.messages.LocalPreviewedFilePath
 import org.deveco.code.sessions.DevEcoSessions
 import org.deveco.code.util.fileNameFromPath
@@ -343,7 +343,9 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                                 AttentionNavigation.open(project, reference, title.ifBlank { null })
                             }
                         }
+
                         MentionKind.WEB -> if (reference.isNotBlank()) openWebReference(reference)
+
                         MentionKind.TERMINAL -> updatePanel { state ->
                             val tab = state.tabs.firstOrNull {
                                 it.type == PanelTabType.TERMINAL &&
@@ -355,6 +357,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                                 PanelStateMachine.openView(state, PanelTabType.TERMINAL, ::newPanelId)
                             }
                         }
+
                         MentionKind.SUBAGENT -> updatePanel { state ->
                             val target = reference.ifBlank {
                                 state.tabs
@@ -368,6 +371,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                             }
                             routePanelView(state, PanelTabType.SUBAGENTS, target.ifBlank { null }, ::newPanelId)
                         }
+
                         else -> Unit
                     }
                 },

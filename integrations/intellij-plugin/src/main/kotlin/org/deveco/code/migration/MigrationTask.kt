@@ -69,20 +69,24 @@ class MigrationTask(
 
     fun runInBackground() {
         ApplicationManager.getApplication().executeOnPooledThread {
-            run()
+            run(::executeMigration)
         }
     }
 
-    private fun run() {
+    internal fun runInBackground(execute: () -> MigrationReport) {
+        ApplicationManager.getApplication().executeOnPooledThread {
+            run(execute)
+        }
+    }
+
+    private fun run(execute: () -> MigrationReport) {
         val report = try {
-            executeMigration()
+            execute()
         } catch (e: FlockKit.LockTimeoutException) {
-            MigrationNotifier.notifyError(project, MyMessageBundle.message("migration.error.lock.timeout"))
-            finishAborted()
+            finishAbortedWithNotification(MyMessageBundle.message("migration.error.lock.timeout"))
             return
         } catch (e: Exception) {
-            MigrationNotifier.notifyError(project, e.message ?: e.javaClass.simpleName)
-            finishAborted()
+            finishAbortedWithNotification(e.message ?: e.javaClass.simpleName)
             return
         } catch (t: Throwable) {
             // Error (e.g. NoClassDefFoundError during plugin hot-reload) must
@@ -90,8 +94,7 @@ class MigrationTask(
             // bar would be stuck in "migrating" until the next recomposition
             // (review ℹ️8). Log, notify, and release the migrating state.
             LOG.error("codegenie migration run died with Error", t)
-            MigrationNotifier.notifyError(project, t.message ?: t.javaClass.simpleName)
-            finishAborted()
+            finishAbortedWithNotification(t.message ?: t.javaClass.simpleName)
             return
         }
 
@@ -142,7 +145,9 @@ class MigrationTask(
      * otherwise the only place arming removal) — and release the prompt bar's
      * migrating state.
      */
-    private fun finishAborted() {
+    private fun finishAbortedWithNotification(detail: String) {
+        runCatching { MigrationNotifier.notifyError(project, detail) }
+            .onFailure { LOG.warn("Failed to show migration error notification", it) }
         MigrationStatusBar.clearNow()
         onFinished(null)
     }

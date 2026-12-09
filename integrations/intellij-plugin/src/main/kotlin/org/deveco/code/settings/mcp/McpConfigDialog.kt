@@ -21,8 +21,8 @@ import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.AcpClientService
 import java.awt.BorderLayout
 import java.awt.Color
-import java.awt.Dimension
 import java.awt.Cursor
+import java.awt.Dimension
 import java.awt.datatransfer.StringSelection
 import javax.swing.Icon
 import javax.swing.JButton

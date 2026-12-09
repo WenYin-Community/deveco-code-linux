@@ -55,6 +55,8 @@ val cliTarget = explicitCliTarget ?: defaultCliTarget
     // configure non-package tasks and the outer aggregate build. Packaging
     // entry points without an explicit target are redirected below.
     ?: "darwin-arm64"
+val bundledCliStateTrackingReason =
+    "Bundled CLI filenames from third-party packages are not portable across runner filesystems"
 require(cliTarget in setOf("darwin-arm64", "darwin-x64", "win32-x64", "win32-x64-baseline")) {
     "Unsupported CLI target: $cliTarget"
 }
@@ -308,6 +310,7 @@ tasks.register<BuildLocalCliTask>("bundleLocalCli") {
     targetPlatform.set(cliTarget)
     cliResourceDir.set(layout.buildDirectory.dir("generated-resources/cli"))
     outputs.upToDateWhen { false }
+    doNotTrackState(bundledCliStateTrackingReason)
 }
 
 tasks.matching { it.name in setOf("spotlessKotlin", "spotlessJava", "spotlessXml", "spotlessJson") }.configureEach {
@@ -378,6 +381,7 @@ tasks.matching { it.name == "processResources" }.configureEach { dependsOn(verif
 val nativePrebuiltDir = layout.projectDirectory.dir("../../native/notify/prebuilt")
 
 tasks.named<ProcessResources>("processResources") {
+    doNotTrackState(bundledCliStateTrackingReason)
     // Capture plain files instead of the build script in the configuration-cache action.
     val licensingFiles = repositoryLicenseFiles
     inputs.files(licensingFiles)
@@ -397,6 +401,10 @@ tasks.named<ProcessResources>("processResources") {
         include(repositoryLicensePaths)
         into("META-INF/deveco")
     }
+}
+
+tasks.named<Jar>("jar") {
+    doNotTrackState(bundledCliStateTrackingReason)
 }
 
 // Ship the notification shims both ways: loose files beside the plugin jars

@@ -42,8 +42,7 @@ internal fun collectTurnAgentText(messages: List<ConversationItem>, item: Conver
         .ifEmpty { item.text }
 }
 
-private fun ConversationItem.textOutput(): ConversationItem.Assistant.Text? =
-    this as? ConversationItem.Assistant.Text
+private fun ConversationItem.textOutput(): ConversationItem.Assistant.Text? = this as? ConversationItem.Assistant.Text
 
 internal data class TurnFooterAnchors(
     val agentByAnchorId: Map<String, String>,

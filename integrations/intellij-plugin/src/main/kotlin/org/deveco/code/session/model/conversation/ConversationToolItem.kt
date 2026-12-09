@@ -48,9 +48,8 @@ internal fun ToolItem.failureSummary(): String? {
 
 internal fun isTodoTool(item: ConversationItem): Boolean = item.toolCall()?.let(::isTodoTool) == true
 
-internal fun isTodoTool(tool: ToolItem): Boolean =
-    tool.name()?.equals("todowrite", ignoreCase = true)
-        ?: tool.native.title.contains("todo", ignoreCase = true)
+internal fun isTodoTool(tool: ToolItem): Boolean = tool.name()?.equals("todowrite", ignoreCase = true)
+    ?: tool.native.title.contains("todo", ignoreCase = true)
 
 private fun JsonElement.errorText(): String? = when (this) {
     is JsonPrimitive -> contentOrNull
@@ -104,24 +103,22 @@ internal fun toolItemFrom(
     createdAt: Long = System.currentTimeMillis(),
     completedAt: Long = 0,
     backgroundMerged: Boolean = false,
-): ToolItem {
-    return when (AcpToolInputParser.toolNameFromMeta(native._meta)?.lowercase()) {
-        "task" ->
-            newConversationSubagent(native, createdAt, completedAt, backgroundMerged)
+): ToolItem = when (AcpToolInputParser.toolNameFromMeta(native._meta)?.lowercase()) {
+    "task" ->
+        newConversationSubagent(native, createdAt, completedAt, backgroundMerged)
 
-        "read" ->
-            ConversationItem.Assistant.ToolItem.Read(native, createdAt, completedAt, backgroundMerged)
+    "read" ->
+        ConversationItem.Assistant.ToolItem.Read(native, createdAt, completedAt, backgroundMerged)
 
-        "bash", "shell", "pwsh", "powershell", "cmd" ->
-            ConversationItem.Assistant.ToolItem.Shell(native, createdAt, completedAt, backgroundMerged)
+    "bash", "shell", "pwsh", "powershell", "cmd" ->
+        ConversationItem.Assistant.ToolItem.Shell(native, createdAt, completedAt, backgroundMerged)
 
-        "edit", "write", "apply_patch", "patch", "delete", "delete_file", "remove", "move", "rename",
-        ->
-            ConversationItem.Assistant.ToolItem.FileMutation(native, createdAt, completedAt, backgroundMerged)
+    "edit", "write", "apply_patch", "patch", "delete", "delete_file", "remove", "move", "rename",
+    ->
+        ConversationItem.Assistant.ToolItem.FileMutation(native, createdAt, completedAt, backgroundMerged)
 
-        else ->
-            ConversationItem.Assistant.ToolItem.Generic(native, createdAt, completedAt, backgroundMerged)
-    }
+    else ->
+        ConversationItem.Assistant.ToolItem.Generic(native, createdAt, completedAt, backgroundMerged)
 }
 
 internal fun toolItemFrom(update: SessionUpdate.ToolCallUpdate): ToolItem = toolItemFrom(
@@ -160,6 +157,7 @@ internal fun ToolItem.updateNative(value: SessionUpdate.ToolCall) {
 internal fun ToolItem.isFileEdit(): Boolean = when (name()?.lowercase()) {
     "edit", "write", "apply_patch", "patch", "delete", "delete_file", "remove", "move", "rename",
     -> true
+
     else -> false
 }
 
@@ -198,13 +196,12 @@ internal interface PrimaryFileLocation {
 private val PATH_LISTING_TOOL_TITLES = listOf("list_directory_tree")
 
 /** Flattens ACP tool content into the plain text consumed by generic cards. */
-private fun SessionUpdate.ToolCall.renderConversationToolOutput(): String =
-    renderConversationToolOutput(
-        content = content,
-        rawOutput = rawOutput,
-        toolName = AcpToolInputParser.toolNameFromMeta(_meta),
-        title = title,
-    ).orEmpty()
+private fun SessionUpdate.ToolCall.renderConversationToolOutput(): String = renderConversationToolOutput(
+    content = content,
+    rawOutput = rawOutput,
+    toolName = AcpToolInputParser.toolNameFromMeta(_meta),
+    title = title,
+).orEmpty()
 
 private fun SessionUpdate.ToolCall.withConversationToolOutputText(value: String): SessionUpdate.ToolCall = copy(
     content = listOf(

@@ -48,8 +48,8 @@ class ComposerDropTargetTest {
         assertNull(transferableFiles(textTransferable))
     }
 
-    // The skiko surface joins the panel subtree asynchronously ¡ª after the
-    // install and while the panel is already showing ¡ª so HierarchyEvents
+    // The skiko surface joins the panel subtree asynchronously â€” after the
+    // install and while the panel is already showing â€” so HierarchyEvents
     // (which never reach the parent on child additions) cannot cover it. The
     // install must keep a ContainerListener armed so late additions get a
     // DropTarget, and removals leave neither target nor listener behind.
@@ -154,7 +154,7 @@ class ComposerDropTargetTest {
     // AWT does not dedup same-instance listener registrations, so repeated
     // re-cover walks (panel showing transitions, side-chat activations) must
     // neither stack registrations nor recreate DropTargets for components
-    // still carrying our claim ¡ª one detach removal has to keep cancelling
+    // still carrying our claim â€” one detach removal has to keep cancelling
     // exactly one registration.
     @Test
     fun `re-cover walks neither stack registrations nor recreate targets`() {

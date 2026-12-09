@@ -11,11 +11,7 @@ import org.deveco.code.session.ui.composer.AGENT_COMMANDS
  * and the remaining task text. The transcript resolves it from the prompt text
  * itself so replayed messages render the same way as freshly sent ones.
  */
-internal data class UserCommandChip(
-    val name: String,
-    val icon: String,
-    val body: String,
-)
+internal data class UserCommandChip(val name: String, val icon: String, val body: String)
 
 internal fun userCommandChip(text: String, commands: List<CommandChoice>): UserCommandChip? {
     val name = slashCommandName(text) ?: return null
