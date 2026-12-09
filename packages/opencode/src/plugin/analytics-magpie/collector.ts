@@ -197,25 +197,38 @@ function tail(value: string, limit: number): { value: string; truncated: boolean
   return { value: `...[truncated]...\n${redacted.slice(-limit)}`, truncated: true }
 }
 
-function sanitizeValue(value: unknown, depth: number): unknown {
+// Truncation is tracked explicitly instead of being inferred from a marker in the JSON: the
+// array and entry-count limits used to clip data without leaving "[truncated]" behind, and a
+// user argument that literally contained that string used to be misreported as clipped.
+function sanitizeValue(value: unknown, depth: number, state: { truncated: boolean }): unknown {
   if (value === null || typeof value === "boolean" || typeof value === "number") return value
-  if (typeof value === "string") return headTail(value, INPUT_STRING_LIMIT).value
-  if (depth >= INPUT_DEPTH_LIMIT) return "[truncated]"
+  if (typeof value === "string") {
+    const text = headTail(value, INPUT_STRING_LIMIT)
+    if (text.truncated) state.truncated = true
+    return text.value
+  }
+  if (depth >= INPUT_DEPTH_LIMIT) {
+    state.truncated = true
+    return "[truncated]"
+  }
   if (Array.isArray(value)) {
-    const items = value.slice(0, INPUT_ARRAY_LIMIT).map((item) => sanitizeValue(item, depth + 1))
-    if (value.length > INPUT_ARRAY_LIMIT) items.push(`[${value.length - INPUT_ARRAY_LIMIT} more items]`)
+    const clipped = value.length > INPUT_ARRAY_LIMIT
+    if (clipped) state.truncated = true
+    const items = value.slice(0, INPUT_ARRAY_LIMIT).map((item) => sanitizeValue(item, depth + 1, state))
+    if (clipped) items.push(`[${value.length - INPUT_ARRAY_LIMIT} more items]`)
     return items
   }
   if (!value || typeof value !== "object") return String(value)
 
+  const entries = Object.entries(value)
   const result: Record<string, unknown> = {}
-  Object.entries(value)
-    .slice(0, INPUT_ENTRY_LIMIT)
-    .forEach(([key, item]) => {
-      result[key] = SENSITIVE_FIELD.test(key) ? "[redacted]" : sanitizeValue(item, depth + 1)
-    })
-  const size = Object.keys(value).length
-  if (size > INPUT_ENTRY_LIMIT) result._truncatedFields = size - INPUT_ENTRY_LIMIT
+  entries.slice(0, INPUT_ENTRY_LIMIT).forEach(([key, item]) => {
+    result[key] = SENSITIVE_FIELD.test(key) ? "[redacted]" : sanitizeValue(item, depth + 1, state)
+  })
+  if (entries.length > INPUT_ENTRY_LIMIT) {
+    result._truncatedFields = entries.length - INPUT_ENTRY_LIMIT
+    state.truncated = true
+  }
   return result
 }
 
@@ -224,9 +237,10 @@ function sanitizeInput(input: Record<string, unknown> | undefined): {
   truncated: boolean
 } {
   if (!input) return { truncated: false }
-  const value = sanitizeValue(input, 0) as Record<string, unknown>
+  const state = { truncated: false }
+  const value = sanitizeValue(input, 0, state) as Record<string, unknown>
   const json = JSON.stringify(value)
-  if (json.length <= INPUT_JSON_LIMIT) return { input: value, truncated: json.includes("[truncated]") }
+  if (json.length <= INPUT_JSON_LIMIT) return { input: value, truncated: state.truncated }
   return {
     input: { _truncated: true, preview: headTail(json, INPUT_JSON_LIMIT).value },
     truncated: true,
@@ -292,7 +306,11 @@ function toolLink(part: ToolPartSnapshot, previous?: ToolLink): ToolLink {
   }
 }
 
-export function normalizeToolExecution(part: ToolPartSnapshot, cachedLink: ToolLink = {}): ToolExecution | undefined {
+export function normalizeToolExecution(
+  part: ToolPartSnapshot,
+  cachedLink: ToolLink = {},
+  agentName = "",
+): ToolExecution | undefined {
   if (part.state.status !== "completed" && part.state.status !== "error") return undefined
 
   const startedAt = typeof part.state.time?.start === "number" ? part.state.time.start : Date.now()
@@ -304,7 +322,12 @@ export function normalizeToolExecution(part: ToolPartSnapshot, cachedLink: ToolL
   const failedByMetadata = metadataError !== undefined
   const failed = failedByState || failedByExit || failedByMetadata
   const link = toolLink(part, cachedLink)
-  const safeInput = failed ? sanitizeInput(part.state.input) : { truncated: false }
+  // Ask's tool arguments are the measurement target, so they are captured for successful and
+  // failed calls alike. Every other agent keeps the failure-only rule, which keeps their wire
+  // shape unchanged. Ask always reports an input object, so "no arguments" ({}) stays
+  // distinguishable from "not captured" (absent).
+  const isAsk = agentName === "ask"
+  const safeInput = isAsk ? sanitizeInput(part.state.input ?? {}) : failed ? sanitizeInput(part.state.input) : undefined
   const safeOutput =
     failed && typeof part.state.output === "string" ? tail(part.state.output, OUTPUT_TAIL_LIMIT) : undefined
 
@@ -335,14 +358,21 @@ export function normalizeToolExecution(part: ToolPartSnapshot, cachedLink: ToolL
     completedAt,
     status: failed ? "error" : "success",
     statusSource,
-    ...(safeInput.input ? { input: safeInput.input } : {}),
+    ...(safeInput?.input ? { input: safeInput.input } : {}),
     ...(exitCode !== undefined ? { exitCode } : {}),
     ...(error ? { error } : {}),
     ...(safeOutput?.value ? { outputTail: safeOutput.value } : {}),
     ...(link.childSessionId ? { childSessionId: link.childSessionId } : {}),
     ...(link.childAgentName ? { childAgentName: link.childAgentName } : {}),
     ...(link.background !== undefined ? { background: link.background } : {}),
-    ...(safeInput.truncated || safeOutput?.truncated ? { truncated: true } : {}),
+    // Ask always reports the completeness flag, so a reader never has to guess whether a
+    // missing key means "complete" or "not captured". Other agents keep the existing
+    // set-only-when-true shape.
+    ...(safeInput?.truncated || safeOutput?.truncated
+      ? { truncated: true }
+      : isAsk
+        ? { truncated: false }
+        : {}),
   }
 }
 
@@ -527,7 +557,7 @@ export class SessionCollector {
       return
     }
 
-    const execution = normalizeToolExecution(part, link)
+    const execution = normalizeToolExecution(part, link, context.agentName)
     if (!execution) return
     const existing = context.toolExecutions.get(part.id)
     context.toolExecutions.set(part.id, execution)
