@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.sp
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.ToolFileLocation
+import org.deveco.code.session.panel.DiffCounts
 import org.deveco.code.session.ui.messages.FileTreeParser
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Text
@@ -35,6 +36,7 @@ internal fun SingleFileMutationCard(
     onOpenFile: (ToolFileLocation) -> Unit,
 ) {
     val (runningKey, ranKey) = model.verbKeys
+    val fileEdit = model.rows.singleOrNull()
     SingleFileToolCard(
         callId = model.callId,
         state = model.state,
@@ -44,6 +46,8 @@ internal fun SingleFileMutationCard(
         failureSummary = model.failureSummary,
         location = model.location,
         onOpenFile = onOpenFile,
+        additions = fileEdit?.additions,
+        deletions = fileEdit?.deletions,
     )
 }
 
@@ -57,6 +61,8 @@ internal fun SingleFileToolCard(
     failureSummary: String?,
     location: ToolFileLocation?,
     onOpenFile: (ToolFileLocation) -> Unit,
+    additions: Int? = null,
+    deletions: Int? = null,
 ) {
     Row(
         Modifier
@@ -78,6 +84,14 @@ internal fun SingleFileToolCard(
                 filePath = location.path,
                 onClick = { onOpenFile(location) },
                 modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+        if (additions != null && deletions != null && additions >= 0 && deletions >= 0) {
+            Spacer(Modifier.width(6.dp))
+            DiffCounts(
+                additions = additions,
+                deletions = deletions,
+                fontSize = DevEcoTheme.toolLabelSize.sp,
             )
         }
         if (failureSummary != null) {
