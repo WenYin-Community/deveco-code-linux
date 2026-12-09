@@ -29,6 +29,7 @@ export class Service extends ConfigService.Service<Service>()("@opencode/Runtime
   disableExternalSkills: bool("DEVECO_DISABLE_EXTERNAL_SKILLS"),
   disableLspDownload: bool("DEVECO_DISABLE_LSP_DOWNLOAD"),
   disableMemory: bool("DEVECO_DISABLE_MEMORY"),
+  disableMcpGuide: bool("DEVECO_DISABLE_MCP_GUIDE"),
   disableClaudeCodePrompt: Config.all({
     broad: boolTrue("DEVECO_DISABLE_CLAUDE_CODE"),
     direct: boolTrue("DEVECO_DISABLE_CLAUDE_CODE_PROMPT"),
