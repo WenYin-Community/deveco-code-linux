@@ -10,6 +10,7 @@ import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.util.concurrency.AppExecutorUtil
+import org.deveco.code.migration.VersionInheritance
 import org.deveco.code.util.devecoStorageRoot
 import java.io.IOException
 import java.net.InetAddress
@@ -276,6 +277,18 @@ class SharedAcpBackend : Disposable {
     }
 
     private fun connectLocked(): AcpClientConnection? {
+        // Inheritance gate: the FIRST backend spawn of an IDE version must never
+        // open a storage root that cross-version inheritance is still populating —
+        // the CLI opens the channel-tagged session DB (deveco-stable.db on the
+        // stable release channel) and runs forward migrations the moment it
+        // starts. null = target state uncertain (another IDE window still
+        // settling, or a mid-move failure): fail this attempt cleanly; the next
+        // connect re-runs ensureDone and typically proceeds.
+        if (VersionInheritance.ensureDone() == null) {
+            connectionState = ConnectionState.FAILED
+            statusText = "DevEco Code data inheritance in progress"
+            return null
+        }
         val originalCl = Thread.currentThread().contextClassLoader
         connectionState = ConnectionState.CONNECTING
         statusText = "Connecting to DevEco Code…"

@@ -63,6 +63,9 @@
     <fileEditorProvider implementation="org.deveco.code.session.editor.SessionFileEditorProvider" />
     <fileIconProvider implementation="org.deveco.code.session.editor.SessionFileIconProvider" />
     <notificationGroup id="DevEco Code Migration" displayType="BALLOON" />
+    <!-- Settles cross-IDE-version data inheritance at first project open,
+         before the chat panel needs the backend (backstop: connectLocked). -->
+    <postStartupActivity implementation="org.deveco.code.migration.VersionInheritanceStartup" />
     <postStartupActivity implementation="org.deveco.code.action.NewSessionToolbarRegistrar" />
     <!-- Backstop only; the preload itself normally starts at app creation. -->
     <postStartupActivity implementation="org.deveco.code.toolwindow.ToolWindowPreloadRegistrar" />
