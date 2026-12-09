@@ -36,6 +36,22 @@ stages:
             with:
               fetch-depth: 0
               ref: ${{ atomgit.sha }}
+          - name: 合并目标分支以验证最终树
+            env:
+              HEAD_SHA: ${{ atomgit.sha }}
+              BASE_REF: ${{ atomgit.event.pull_request.base.ref || atomgit.base_ref }}
+            run: |
+              set -euo pipefail
+              if [ "${ATOMGIT_EVENT_NAME:-}" != "pull_request" ]; then
+                exit 0
+              fi
+              git config user.name "intellij-plugin-gate"
+              git config user.email "intellij-plugin-gate@localhost"
+              git fetch --no-tags https://gitcode.com/openharmony-sig/deveco-code.git \
+                "refs/heads/$BASE_REF"
+              # 验证 rebase/合并后的实际代码树，而不是仅验证 PR 的 head。
+              git switch --detach FETCH_HEAD
+              git merge --no-ff --no-edit "$HEAD_SHA"
           - name: 设置 JDK 21
             uses: setup-jdk
             with:
