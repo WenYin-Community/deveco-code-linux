@@ -1,5 +1,7 @@
 package org.deveco.code.session.ui.messages
 
+import org.deveco.code.session.model.SessionLinkTarget
+import org.deveco.code.session.model.parseSessionLink
 import org.jetbrains.jewel.markdown.InlineMarkdown
 import org.jetbrains.jewel.markdown.MarkdownBlock
 import org.jetbrains.jewel.markdown.processing.MarkdownProcessor
@@ -75,5 +77,37 @@ class FileReferenceLinksTest {
 
         assertEquals("src/Main.kt:42", link.destination)
         assertEquals(listOf(InlineMarkdown.Code("src/Main.kt:42")), link.inlineContent)
+    }
+
+    @Test
+    fun `linkified windows paths survive markdown parsing and link classification`() {
+        val blocks = MarkdownProcessor().processMarkdownDocument(
+            linkifyFileReferences("Open `D:\\repo\\entry\\Main.ets:42`."),
+        )
+        val link = (blocks.single() as MarkdownBlock.Paragraph)
+            .inlineContent
+            .filterIsInstance<InlineMarkdown.Link>()
+            .single()
+
+        assertEquals(
+            SessionLinkTarget.File("D:\\repo\\entry\\Main.ets", 42, 42),
+            parseSessionLink(link.destination),
+        )
+    }
+
+    @Test
+    fun `linkified relative backslash paths survive markdown parsing and link classification`() {
+        val blocks = MarkdownProcessor().processMarkdownDocument(
+            linkifyFileReferences("See `entry\\src\\main\\ets\\model\\GomokuEngine.ets`."),
+        )
+        val link = (blocks.single() as MarkdownBlock.Paragraph)
+            .inlineContent
+            .filterIsInstance<InlineMarkdown.Link>()
+            .single()
+
+        assertEquals(
+            SessionLinkTarget.File("entry\\src\\main\\ets\\model\\GomokuEngine.ets"),
+            parseSessionLink(link.destination),
+        )
     }
 }

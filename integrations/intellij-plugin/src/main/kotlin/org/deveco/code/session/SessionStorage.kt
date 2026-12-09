@@ -680,6 +680,9 @@ private data class StoredTurnChange(
     val beforeText: String? = null,
     val afterText: String? = null,
     val hasFullSnapshot: Boolean? = null,
+    val beforeExists: Boolean? = null,
+    val afterExists: Boolean? = null,
+    val isMove: Boolean? = null,
 )
 
 private fun ChangeEntry.toStored() = StoredTurnChange(
@@ -690,6 +693,9 @@ private fun ChangeEntry.toStored() = StoredTurnChange(
     beforeText = beforeText,
     afterText = afterText,
     hasFullSnapshot = hasFullSnapshot,
+    beforeExists = beforeExists,
+    afterExists = afterExists,
+    isMove = isMove,
 )
 
 private fun StoredTurnChange.toChangeEntry(): ChangeEntry? {
@@ -702,5 +708,8 @@ private fun StoredTurnChange.toChangeEntry(): ChangeEntry? {
         beforeText = beforeText,
         afterText = afterText,
         hasFullSnapshot = hasFullSnapshot == true,
+        beforeExists = beforeExists,
+        afterExists = afterExists,
+        isMove = isMove == true,
     )
 }

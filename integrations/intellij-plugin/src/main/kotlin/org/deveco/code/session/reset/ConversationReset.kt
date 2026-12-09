@@ -8,6 +8,7 @@ internal class ConversationReset(
     private val cancelPermissionRequests: () -> Unit,
     private val cancelElicitationQuestions: () -> Unit,
     private val clearTokenUsage: () -> Unit,
+    private val clearEditTracker: () -> Unit,
     private val stopPromptWatchdog: () -> Unit,
     private val resetConversationLoader: () -> Unit,
     private val resetSessionStatus: () -> Unit,
@@ -18,6 +19,7 @@ internal class ConversationReset(
         cancelElicitationQuestions()
         chatSession.clearDraftState()
         clearTokenUsage()
+        clearEditTracker()
         stopPromptWatchdog()
         resetConversationLoader()
         resetSessionStatus()

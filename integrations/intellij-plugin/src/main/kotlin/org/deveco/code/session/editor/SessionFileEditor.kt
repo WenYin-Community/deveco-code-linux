@@ -54,6 +54,7 @@ import org.deveco.code.session.panel.PanelStateMachine
 import org.deveco.code.session.panel.PanelTabHosts
 import org.deveco.code.session.panel.PanelTabType
 import org.deveco.code.session.panel.SideChatControllers
+import org.deveco.code.session.panel.resolvePanelPreviewPath
 import org.deveco.code.session.panel.routePanelView
 import org.deveco.code.session.ui.LocalOpenChatSession
 import org.deveco.code.session.ui.SessionLinkOpener
@@ -924,12 +925,19 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
             is SessionLinkTarget.Mail -> SessionLinkOpener.mail(target.url)
 
             is SessionLinkTarget.File -> {
-                val line = target.line ?: 1
-                controller.openFileAtLine(
-                    target.path,
-                    (line - 1).coerceAtLeast(0),
-                    target.endLine?.minus(1),
-                )
+                val path = resolvePanelPreviewPath(project.basePath, target.path)
+                val limit = target.endLine?.let { end ->
+                    target.line?.let { start -> (end - start + 1).coerceAtLeast(1) }
+                }
+                updatePanel { state ->
+                    PanelStateMachine.previewProjectFile(
+                        state,
+                        path,
+                        ::newPanelId,
+                        line = target.line,
+                        limit = limit,
+                    )
+                }
             }
 
             null -> Unit

@@ -112,6 +112,49 @@ it.instance(
 )
 
 it.instance(
+  "missing after side is conservatively treated as a conflict",
+  withTrackedSnapshot(({ tmp, snapshot, before }) =>
+    Effect.gen(function* () {
+      yield* write(`${tmp.path}/a.txt`, "AFTER")
+      const patch = yield* snapshot.patch(before)
+      expect(yield* snapshot.conflicts([patch])).toContain(fwd(tmp.path, "a.txt"))
+    }),
+  ),
+  { git: true },
+)
+
+it.instance(
+  "conflicts detect a manual edit against the recorded after side",
+  withTrackedSnapshot(({ tmp, snapshot, before }) =>
+    Effect.gen(function* () {
+      yield* write(`${tmp.path}/a.txt`, "AFTER")
+      const patch = yield* snapshot.patch(before)
+      const after = yield* snapshot.track()
+      yield* write(`${tmp.path}/a.txt`, "MANUAL")
+      expect(yield* snapshot.conflicts([{ ...patch, after: after! }])).toContain(fwd(tmp.path, "a.txt"))
+    }),
+  ),
+  { git: true },
+)
+
+it.instance(
+  "conflicts compare a multi-file tree in one pass and only report modified files",
+  withTrackedSnapshot(({ tmp, snapshot, before }) =>
+    Effect.gen(function* () {
+      yield* write(`${tmp.path}/a.txt`, "AFTER-A")
+      yield* write(`${tmp.path}/b.txt`, "AFTER-B")
+      const patch = yield* snapshot.patch(before)
+      const after = yield* snapshot.track()
+      yield* write(`${tmp.path}/b.txt`, "MANUAL-B")
+      const conflicts = yield* snapshot.conflicts([{ ...patch, after: after! }])
+      expect(conflicts).toContain(fwd(tmp.path, "b.txt"))
+      expect(conflicts).not.toContain(fwd(tmp.path, "a.txt"))
+    }),
+  ),
+  { git: true },
+)
+
+it.instance(
   "revert should remove new files",
   withTrackedSnapshot(({ tmp, snapshot, before }) =>
     Effect.gen(function* () {

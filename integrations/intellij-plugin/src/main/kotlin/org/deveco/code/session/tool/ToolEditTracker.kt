@@ -15,8 +15,8 @@ import org.deveco.code.session.model.conversation.isFileEdit
 import org.deveco.code.session.model.conversation.locations
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.rawOutput
-import java.nio.charset.StandardCharsets
-import java.nio.file.Files
+import org.deveco.code.util.TextFileSnapshot
+import org.deveco.code.util.readTextFileSnapshot
 import java.nio.file.Path
 import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
@@ -46,22 +46,37 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
         val deletions: Int,
         val beforeText: String? = null,
         val afterText: String? = null,
+        val beforeExists: Boolean? = null,
+        val afterExists: Boolean? = null,
+        val isMove: Boolean = false,
     ) {
-        val hasFullText: Boolean get() = beforeText != null && afterText != null
+        val hasFullText: Boolean
+            get() {
+                val before = beforeExists ?: return false
+                val after = afterExists ?: return false
+                return (!before || beforeText != null) && (!after || afterText != null)
+            }
     }
 
-    private data class Snapshot(val path: Path?, val displayPath: String, val text: String?)
+    private data class Snapshot(
+        val path: Path?,
+        val displayPath: String,
+        /** Null when the pre-write existence could not be determined. */
+        val exists: Boolean?,
+        val text: String?,
+    )
 
     private val snapshots = ConcurrentHashMap<String, MutableMap<String, Snapshot>>()
 
     fun parseEdits(tool: ConversationItem.Assistant.ToolItem.FileMutation): List<FileEdit> {
         val edits = LinkedHashMap<String, IntArray>()
+        val moves = LinkedHashSet<String>()
         val content = tool.content()
         val rawInput = tool.rawInput()
         val rawOutput = tool.rawOutput()
         val locations = tool.locations()
 
-        parseMetadataFileEdits(rawOutput, edits)
+        parseMetadataFileEdits(rawOutput, edits, moves)
 
         if (edits.isEmpty()) {
             for (block in content) {
@@ -89,7 +104,7 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
             }
         }
         if (edits.isEmpty() && tool.isFileEdit()) {
-            parsePatchEdits(rawInput.str("patchText"), edits)
+            parsePatchEdits(rawInput.str("patchText"), edits, moves)
         }
         if (edits.isEmpty() && tool.isFileEdit()) {
             for (loc in locations) {
@@ -97,7 +112,7 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
                 edits.putIfAbsent(p, intArrayOf(0, 0))
             }
         }
-        return edits.map { (p, c) -> FileEdit(p, c[0], c[1]) }
+        return edits.map { (p, c) -> FileEdit(p, c[0], c[1], isMove = p in moves) }
     }
 
     fun capture(tool: ConversationItem.Assistant.ToolItem.FileMutation, edits: List<FileEdit>) {
@@ -108,7 +123,8 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
             ConcurrentHashMap<String, Snapshot>().apply {
                 for (edit in edits) {
                     val resolved = resolvePath(edit.path)
-                    put(edit.path, Snapshot(resolved, edit.path, readText(resolved)))
+                    val file = readFile(resolved)
+                    put(edit.path, Snapshot(resolved, edit.path, file?.exists, file?.text))
                 }
             }
         }
@@ -138,21 +154,29 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
         val resolved = ArrayList<FileEdit>()
         for ((_, snap) in snaps) {
             val edit = byPath.remove(snap.displayPath)
-            val current = readText(snap.path)
-            val counts = if (protocolPrecise && edit != null) {
-                intArrayOf(edit.additions, edit.deletions)
-            } else if (snap.text == null || current == null) {
-                if (edit == null) intArrayOf(-1, -1) else intArrayOf(edit.additions, edit.deletions)
-            } else {
-                diffLineCounts(snap.text, current)
+            val current = readFile(snap.path)
+            val beforeText = if (snap.exists == true) snap.text else null
+            val afterText = if (current?.exists == true) current.text else null
+            // A missing side is known content (""), while an unreadable or
+            // binary side is unknown. Never collapse those two into "deleted".
+            val beforeKnown = snap.exists != null && (snap.exists == false || snap.text != null)
+            val afterKnown = current != null && (current.exists == false || current.text != null)
+            val counts = when {
+                protocolPrecise && edit != null -> intArrayOf(edit.additions, edit.deletions)
+                beforeKnown && afterKnown -> diffLineCounts(beforeText.orEmpty(), afterText.orEmpty())
+                edit != null -> intArrayOf(edit.additions, edit.deletions)
+                else -> intArrayOf(-1, -1)
             }
             resolved.add(
                 FileEdit(
                     path = snap.displayPath,
                     additions = counts[0],
                     deletions = counts[1],
-                    beforeText = snap.text,
-                    afterText = current,
+                    beforeText = beforeText,
+                    afterText = afterText,
+                    beforeExists = snap.exists,
+                    afterExists = current?.exists,
+                    isMove = edit?.isMove == true,
                 ),
             )
         }
@@ -162,6 +186,10 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
 
     fun discard(tool: ConversationItem.Assistant.ToolItem.FileMutation) {
         snapshots.remove(snapshotKey(tool.callId()))
+    }
+
+    fun clear() {
+        snapshots.clear()
     }
 
     private fun protocolCountsPrecise(tool: ConversationItem.Assistant.ToolItem.FileMutation): Boolean {
@@ -193,28 +221,29 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
         null
     }
 
-    private fun readText(path: Path?): String? {
-        if (path == null || Files.isDirectory(path)) return null
-        return try {
-            if (!Files.exists(path)) {
-                ""
-            } else if (Files.size(path) > MAX_SNAPSHOT_BYTES) {
-                null
-            } else {
-                Files.readString(path, StandardCharsets.UTF_8)
-            }
-        } catch (_: Exception) {
-            null
-        }
+    private data class TextFile(val exists: Boolean, val text: String?)
+
+    private fun readFile(path: Path?): TextFile? = when (val snapshot = readTextFileSnapshot(path)) {
+        TextFileSnapshot.Missing -> TextFile(false, null)
+        is TextFileSnapshot.Text -> TextFile(true, snapshot.value)
+        TextFileSnapshot.BinaryOrOversized -> TextFile(true, null)
+        TextFileSnapshot.Unreadable -> null
     }
 
-    private fun parseMetadataFileEdits(rawOutput: JsonElement?, edits: LinkedHashMap<String, IntArray>) {
+    private fun parseMetadataFileEdits(
+        rawOutput: JsonElement?,
+        edits: LinkedHashMap<String, IntArray>,
+        moves: MutableSet<String>,
+    ) {
         val metadata = rawOutput.field("metadata")
         val files = metadata.array("files")
         if (files != null) {
             for (item in files) {
                 val file = item.obj() ?: continue
-                val p = firstNonBlank(file.str("movePath"), file.str("filePath"), file.str("file")) ?: continue
+                val movePath = file.str("movePath")
+                val filePath = firstNonBlank(file.str("filePath"), file.str("file"))
+                val p = firstNonBlank(movePath, filePath) ?: continue
+                if (movePath != null && filePath != null && movePath != filePath) moves += p
                 val additions = file.int("additions") ?: continue
                 val deletions = file.int("deletions") ?: continue
                 mergeEdit(edits, p, intArrayOf(additions, deletions))
@@ -229,7 +258,11 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
         }
     }
 
-    private fun parsePatchEdits(patchText: String?, edits: LinkedHashMap<String, IntArray>) {
+    private fun parsePatchEdits(
+        patchText: String?,
+        edits: LinkedHashMap<String, IntArray>,
+        moves: MutableSet<String>,
+    ) {
         if (patchText.isNullOrBlank()) return
         var currentPath: String? = null
         for (line in patchText.split("\\R".toRegex())) {
@@ -248,6 +281,7 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
                     val moved = line.substring(line.indexOf(':') + 1).trim()
                     val counts = edits.remove(currentPath)
                     if (counts != null) mergeEdit(edits, moved, counts)
+                    if (currentPath != moved) moves += moved
                     currentPath = moved
                 }
 
@@ -291,7 +325,6 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
     private fun JsonElement?.str(): String? = (this as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
 
     companion object {
-        private const val MAX_SNAPSHOT_BYTES = 2_000_000L
         private const val MAX_LCS_COMPARISONS = 2_000_000L
 
         internal fun diffLineCounts(oldText: String?, newText: String?): IntArray {

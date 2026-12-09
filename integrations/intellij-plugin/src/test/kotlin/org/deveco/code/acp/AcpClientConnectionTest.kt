@@ -37,7 +37,7 @@ class AcpClientConnectionTest {
     fun promptOnUnloadedSessionReportsErrorViaCallback() {
         val errors = mutableListOf<Throwable?>()
 
-        newConnection().prompt("sess-1", "hello") { error, _ -> errors.add(error) }
+        newConnection().prompt("sess-1", "hello", onDone = { error, _ -> errors.add(error) })
 
         assertEquals(1, errors.size)
         val error = errors.single()
@@ -49,7 +49,11 @@ class AcpClientConnectionTest {
     fun promptWithBlocksOnUnloadedSessionReportsErrorViaCallback() {
         val errors = mutableListOf<Throwable?>()
 
-        newConnection().prompt("sess-1", listOf(ContentBlock.Text("hello"))) { error, _ -> errors.add(error) }
+        newConnection().prompt(
+            "sess-1",
+            listOf(ContentBlock.Text("hello")),
+            onDone = { error, _ -> errors.add(error) },
+        )
 
         assertEquals(1, errors.size)
         val error = errors.single()

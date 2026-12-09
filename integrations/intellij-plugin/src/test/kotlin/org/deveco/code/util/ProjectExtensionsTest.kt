@@ -17,6 +17,8 @@ class ProjectExtensionsTest : LightPlatformTestCase() {
 
     private class QuietThrowable : Throwable()
 
+    private class QuietCauseThrowable(cause: Throwable) : Throwable(cause)
+
     fun testStorageAndConfigRootsLiveUnderTheIdeSystemDir() {
         val systemDir = Path.of(PathManager.getSystemPath()).toAbsolutePath().normalize()
         assertTrue(devecoStorageRoot.startsWith(systemDir))
@@ -29,6 +31,21 @@ class ProjectExtensionsTest : LightPlatformTestCase() {
 
     fun testErrorMessageFallsBackToTheSimpleClassName() {
         assertEquals("QuietThrowable", errorMessage(QuietThrowable()))
+    }
+
+    fun testErrorMessageUnwrapsReflectiveWrapper() {
+        val message = "Save the file before changing it"
+        val failure = java.lang.reflect.InvocationTargetException(IllegalStateException(message))
+
+        assertEquals(message, errorMessage(failure))
+    }
+
+    fun testErrorMessageHandlesCauseCycles() {
+        val first = QuietThrowable()
+        val second = QuietCauseThrowable(first)
+        first.initCause(second)
+
+        assertEquals("QuietThrowable", errorMessage(first))
     }
 
     fun testRunInEdtExecutesTheActionLater() {

@@ -1,6 +1,8 @@
 package org.deveco.code.session.model
 
 import java.net.URI
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
 
 internal sealed interface SessionLinkTarget {
     data class Http(val url: String) : SessionLinkTarget
@@ -25,20 +27,33 @@ internal fun parseSessionLink(raw: String): SessionLinkTarget? {
     val text = raw.trim().removeSurrounding("<", ">").trim()
     if (text.isEmpty()) return null
 
-    val scheme = URI_SCHEME.find(text)?.groupValues?.get(1)?.lowercase()
-    if (scheme != null && !WINDOWS_PATH.containsMatchIn(text)) {
-        return when (scheme) {
-            "http", "https" -> httpTarget(text)
+    if (!WINDOWS_PATH.containsMatchIn(text)) {
+        val scheme = URI_SCHEME.find(text)?.groupValues?.get(1)?.lowercase()
+        // A single-letter "scheme" followed by an encoded separator is a
+        // percent-encoded Windows drive (D:%5C...), not a protocol.
+        val encodedDrive = scheme?.length == 1 && text.drop(2).startsWith("%5C", ignoreCase = true)
+        if (scheme != null && !encodedDrive) {
+            return when (scheme) {
+                "http", "https" -> httpTarget(text)
 
-            // Keep the scheme: Desktop.mail / the OS handler require an absolute
-            // mailto URI, and dropping it made every mail link silently fail.
-            "mailto" -> text.takeIf { it.substringAfter(':', "").isNotBlank() }?.let(SessionLinkTarget::Mail)
+                // Keep the scheme: Desktop.mail / the OS handler require an absolute
+                // mailto URI, and dropping it made every mail link silently fail.
+                "mailto" -> text.takeIf { it.substringAfter(':', "").isNotBlank() }?.let(SessionLinkTarget::Mail)
 
-            else -> null
+                else -> null
+            }
         }
     }
 
-    val (pathWithoutHash, hashLine, hashEndLine) = splitHashLine(text)
+    // Local candidates arrive percent-encoded from linkifyFileReferences
+    // (`\` -> %5C). Decode once, then re-check: only a revealed Windows drive
+    // path may continue; any other decoded scheme stays rejected so encoded
+    // `javascript%3A` / `file%3A` cannot bypass the policy above.
+    val decoded = decodeLocalLinkPath(text)
+    val decodedScheme = URI_SCHEME.find(decoded)?.groupValues?.get(1)?.lowercase()
+    if (decodedScheme != null && !WINDOWS_PATH.containsMatchIn(decoded)) return null
+
+    val (pathWithoutHash, hashLine, hashEndLine) = splitHashLine(decoded)
     val colon = COLON_LINE.find(pathWithoutHash)
     val path = colon?.let { pathWithoutHash.removeRange(it.range) } ?: pathWithoutHash
     val line = hashLine ?: colon?.groupValues?.get(1)?.toIntOrNull()
@@ -50,6 +65,13 @@ internal fun parseSessionLink(raw: String): SessionLinkTarget? {
         endLine = endLine?.takeIf { it > 0 },
     )
 }
+
+// Shared with MarkdownLinks preview resolution. `+` is protected so literal
+// plus signs in file names survive; invalid %NN sequences fall back to the
+// original value instead of failing the whole link.
+internal fun decodeLocalLinkPath(value: String): String = runCatching {
+    URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8)
+}.getOrDefault(value)
 
 private fun httpTarget(url: String): SessionLinkTarget.Http? {
     val uri = runCatching { URI(url) }.getOrNull() ?: return null

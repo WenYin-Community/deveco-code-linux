@@ -255,13 +255,43 @@ describe("instance HttpApi", () => {
       expect(yield* paths.json).toMatchObject({ directory: dir, worktree: dir })
 
       expect(vcs.status).toBe(200)
-      expect(yield* vcs.json).toMatchObject({ branch: expect.any(String) })
+      expect(yield* vcs.json).toMatchObject({ isGit: true, detached: false, branch: expect.any(String) })
 
       expect(diff.status).toBe(200)
       expect(yield* diff.json).toContainEqual(
         expect.objectContaining({ file: "changed.txt", additions: 1, status: "added" }),
       )
     }),
+  )
+
+  it.live("committed range includes the repository root commit", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped()
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const run = (command: string[]) => Effect.promise(() => $`git ${command}`.cwd(dir).quiet())
+
+      // No fixture commit: HEAD~1 must not exist, so this exercises the
+      // empty-tree fallback used by the first commit.
+      yield* run(["init"])
+      yield* run(["config", "user.email", "test@opencode.test"])
+      yield* run(["config", "user.name", "Test"])
+      yield* fs.writeFileString(path.join(dir, "root.txt"), "root\n")
+      yield* run(["add", "root.txt"])
+      yield* run(["commit", "-m", "root"])
+
+      const response = yield* HttpClientRequest.get(InstancePaths.vcsDiff).pipe(
+        HttpClientRequest.setUrlParam("mode", "committed"),
+        directoryHeader(dir),
+        HttpClient.execute,
+      )
+      expect(response.status).toBe(200)
+
+      const rows = (yield* response.json) as { file: string; status: string; additions: number }[]
+      expect(rows.map((item) => item.file)).toEqual(["root.txt"])
+      expect(rows[0]).toMatchObject({ status: "added", additions: 1 })
+    }),
+    20_000,
   )
 
   it.live("separates staged, unstaged and committed ranges", () =>
@@ -300,5 +330,6 @@ describe("instance HttpApi", () => {
       expect(files(unstaged)).toEqual(["committed.txt", "unstaged.txt"])
       expect(files(committed)).toEqual(["committed.txt"])
     }),
+    20_000,
   )
 })

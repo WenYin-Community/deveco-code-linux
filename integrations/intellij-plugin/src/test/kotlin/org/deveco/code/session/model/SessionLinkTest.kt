@@ -53,4 +53,60 @@ internal class SessionLinkTest {
         assertNull(parseSessionLink("vscode://file/C:/secret.txt"))
         assertNull(parseSessionLink(""))
     }
+
+    @Test
+    fun `percent encoded windows paths decode to file targets`() {
+        assertEquals(
+            SessionLinkTarget.File("D:\\HarmonyOS\\Gomoku\\entry\\src\\main\\ets\\model\\GomokuEngine.ets"),
+            parseSessionLink("D:%5CHarmonyOS%5CGomoku%5Centry%5Csrc%5Cmain%5Cets%5Cmodel%5CGomokuEngine.ets"),
+        )
+        assertEquals(
+            SessionLinkTarget.File("entry\\src\\Main.ets", 42, 42),
+            parseSessionLink("entry%5Csrc%5CMain.ets:42"),
+        )
+        assertEquals(
+            SessionLinkTarget.File("D:\\repo\\Main.ets", 7, 9),
+            parseSessionLink("D:%5Crepo%5CMain.ets#L7-L9"),
+        )
+    }
+
+    @Test
+    fun `percent encoded spaces decode once and plus stays literal`() {
+        assertEquals(
+            SessionLinkTarget.File("entry/src/My File.ets"),
+            parseSessionLink("entry/src/My%20File.ets"),
+        )
+        assertEquals(
+            SessionLinkTarget.File("src/a+b.ets"),
+            parseSessionLink("src/a+b.ets"),
+        )
+        assertEquals(
+            SessionLinkTarget.File("src/100%20off.ets"),
+            parseSessionLink("src/100%2520off.ets"),
+        )
+        assertEquals(
+            SessionLinkTarget.File("src/broken%zz.ets"),
+            parseSessionLink("src/broken%zz.ets"),
+        )
+    }
+
+    @Test
+    fun `encoded schemes cannot bypass the scheme policy`() {
+        assertNull(parseSessionLink("javascript%3Aalert(1)"))
+        assertNull(parseSessionLink("file%3A%2F%2F%2FC%3A%2Fsecret.txt"))
+        assertNull(parseSessionLink("https%3A%2F%2Fexample.com"))
+        assertNull(parseSessionLink("vscode%3A%2F%2Ffile%2FC%3A%2Fsecret.txt"))
+    }
+
+    @Test
+    fun `external urls keep their original encoding`() {
+        assertEquals(
+            SessionLinkTarget.Http("https://example.com/a%20b?q=x+y&lang=%E4%B8%AD%E6%96%87"),
+            parseSessionLink("https://example.com/a%20b?q=x+y&lang=%E4%B8%AD%E6%96%87"),
+        )
+        assertEquals(
+            SessionLinkTarget.Mail("mailto:dev@example.com?subject=a%20b+c"),
+            parseSessionLink("mailto:dev@example.com?subject=a%20b+c"),
+        )
+    }
 }

@@ -9,6 +9,12 @@ import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.roots.ProjectFileIndex
+import com.intellij.openapi.vcs.BranchChangeListener
+import com.intellij.openapi.vcs.changes.ChangeListListener
+import com.intellij.openapi.vfs.VirtualFileAdapter
+import com.intellij.openapi.vfs.VirtualFileEvent
+import com.intellij.openapi.vfs.VirtualFileManager
 import org.deveco.code.acp.AcpClientService
 import org.deveco.code.acp.AcpSessionUpdate
 import org.deveco.code.acp.AcpToolInputParser
@@ -74,6 +80,14 @@ internal class PanelDataStore(
     var vcsAvailable by mutableStateOf<Boolean?>(null)
         private set
 
+    /** Branch/default-branch identity; null until the probe succeeds. */
+    var vcsInfo by mutableStateOf<DevEcoHttpApi.VcsInfo?>(null)
+        private set
+
+    /** True when `/vcs` itself failed; distinct from "not a git worktree". */
+    var vcsProbeFailed by mutableStateOf(false)
+        private set
+
     /**
      * File changes introduced by the most recently completed turn. Kept here —
      * not in the conversation renderer — so the turn card and the changes tab
@@ -101,6 +115,7 @@ internal class PanelDataStore(
     // A refresh asked for while one is in flight must not be dropped: the
     // debounce fires again once the current read lands (§9.2).
     private val diffPending = AtomicBoolean(false)
+    private val vcsProbePending = AtomicBoolean(false)
     private val turnInFlight = AtomicBoolean(false)
     private val turnPending = AtomicBoolean(false)
     private val turnChangePersistGeneration = AtomicLong(0)
@@ -128,8 +143,50 @@ internal class PanelDataStore(
             onEdt { if (!disposed) turnDebounce.restart() }
         }
     }
-    private val turnChangesUndoListener: (Int) -> Unit = { ordinal ->
-        onEdt { if (!disposed) markTurnChangesUndone(ordinal) }
+    private val turnChangesStorageListener: () -> Unit = {
+        if (!disposed) reloadTurnChangesFromStorage()
+    }
+    private val projectRoot = project.basePath?.replace('\\', '/')?.trimEnd('/')
+
+    // IDE-side VCS changes (stage/unstage/commit/branch) and raw VFS changes
+    // (manual edits, .git/index, .git/HEAD) both invalidate the selected range.
+    // The debounce keeps a bulk operation from issuing one request per file.
+    private val vfsListener = object : VirtualFileAdapter() {
+        override fun contentsChanged(event: VirtualFileEvent) {
+            noteVfsChange(event)
+        }
+
+        override fun fileCreated(event: VirtualFileEvent) {
+            noteVfsChange(event)
+        }
+
+        override fun fileDeleted(event: VirtualFileEvent) {
+            noteVfsChange(event)
+        }
+    }
+
+    // IDE branch switches do not necessarily surface as a VFS event for the
+    // project root, so read the branch identity from the backend as well.
+    private val branchChangeListener = object : BranchChangeListener {
+        override fun branchWillChange(branchName: String) {}
+
+        override fun branchHasChanged(branchName: String) {
+            refreshVcsInfo()
+            scheduleRefresh()
+        }
+    }
+    private val changeListListener = object : ChangeListListener {
+        override fun changeListUpdateDone() {
+            scheduleRefresh()
+        }
+
+        override fun changedFileStatusChanged() {
+            scheduleRefresh()
+        }
+
+        override fun unchangedFileStatusChanged() {
+            scheduleRefresh()
+        }
     }
 
     init {
@@ -137,7 +194,18 @@ internal class PanelDataStore(
         service.addSessionListener(sessionListener)
         service.addOnRunningChanged(runningListener)
         service.addOnSessionDone(doneListener)
-        controller.addTurnChangesUndoListener(turnChangesUndoListener)
+        controller.addTurnChangesStorageListener(turnChangesStorageListener)
+        runCatching {
+            project.messageBus.connect(this).subscribe(ChangeListListener.TOPIC, changeListListener)
+        }.onFailure { log.debug("panel: VCS change-list listener unavailable", it) }
+        runCatching {
+            project.messageBus
+                .connect(this)
+                .subscribe(BranchChangeListener.VCS_BRANCH_CHANGED, branchChangeListener)
+        }.onFailure { log.debug("panel: branch-change listener unavailable", it) }
+        runCatching {
+            VirtualFileManager.getInstance().addVirtualFileListener(vfsListener, this)
+        }.onFailure { log.debug("panel: VFS listener unavailable", it) }
     }
 
     /** First paint of a view; events keep it fresh afterwards. */
@@ -150,26 +218,105 @@ internal class PanelDataStore(
 
     /**
      * One read per store: it decides whether 「未提交 / 未暂存」read the repository
-     * or the session records. Failure keeps [vcsAvailable] null, and the store then
-     * reads the repository anyway — a wrong guess shows an empty list, never a
-     * disabled entry.
+     * or the session records. A transport failure is surfaced as a retryable
+     * error instead of leaving the range spinner running forever.
      */
     private fun probeVcs() {
         if (vcsAvailable != null) return
+        requestVcsInfo()
+    }
+
+    /** Re-reads branch/default-branch after checkout or ref changes. */
+    private fun refreshVcsInfo() {
+        if (disposed) return
+        requestVcsInfo()
+    }
+
+    private fun requestVcsInfo() {
         // One probe at a time: a range switch while it is in flight must not
         // queue a second request.
-        if (!vcsProbeInFlight.compareAndSet(false, true)) return
+        if (!vcsProbeInFlight.compareAndSet(false, true)) {
+            vcsProbePending.set(true)
+            return
+        }
         ApplicationManager.getApplication().executeOnPooledThread {
-            val available = runCatching { service.vcsHasWorktree() }.getOrNull()
+            val info = runCatching { service.vcsInfo() }.getOrNull()
             vcsProbeInFlight.set(false)
-            if (available == null) return@executeOnPooledThread
             onEdt {
                 if (disposed) return@onEdt
-                vcsAvailable = available
-                // A read that was waiting for this answer can run now.
-                if (panelVisible) refreshChanges()
+                val previous = vcsAvailable
+                if (info == null) {
+                    // A background refresh failure must not blank a list that is
+                    // already showing valid data; only the first probe owns the
+                    // retryable error state.
+                    if (previous == null) {
+                        // A range switch during the probe queues a retry. Keep
+                        // the hand-off in the loading state instead of flashing
+                        // an error that the queued retry is about to clear.
+                        val retryQueued = vcsProbePending.get()
+                        vcsProbeFailed = !retryQueued
+                        if (filter.isVcs) {
+                            if (retryQueued) {
+                                changesLoading = true
+                                changesFailed = false
+                            } else {
+                                changesLoading = false
+                                changesFailed = true
+                            }
+                        }
+                    }
+                } else {
+                    vcsInfo = info
+                    vcsAvailable = info.isGit
+                    vcsProbeFailed = false
+                    // A branch-name change is refreshed by the caller; only the
+                    // first answer or a repository-presence change reloads here.
+                    if (panelVisible && (previous == null || previous != info.isGit)) refreshChanges()
+                }
+                if (vcsProbePending.compareAndSet(true, false)) {
+                    requestVcsInfo()
+                }
             }
         }
+    }
+
+    /** Retry after `/vcs` failed; does not reuse the previous failure. */
+    fun retryVcsProbe() {
+        if (disposed) return
+        vcsAvailable = null
+        vcsProbeFailed = false
+        changesFailed = false
+        changesLoading = true
+        diffGeneration.incrementAndGet()
+        requestVcsInfo()
+    }
+
+    private fun noteVfsChange(event: VirtualFileEvent) {
+        val path = event.file.path.replace('\\', '/')
+        val root = projectRoot ?: return
+        if (path != root && !path.startsWith("$root/")) return
+        if (path.contains("/.git/") &&
+            (path.endsWith("/HEAD") || path.contains("/refs/") || path.endsWith("/packed-refs"))
+        ) {
+            refreshVcsInfo()
+        }
+        if (!panelVisible) return
+        // LAST_TURN reads the session's own snapshots. COMMITTED/BRANCH describe
+        // history, not the worktree. STAGED only changes when the index changes.
+        if (filter == ChangesFilter.LAST_TURN ||
+            filter == ChangesFilter.COMMITTED ||
+            filter == ChangesFilter.BRANCH
+        ) {
+            return
+        }
+        val gitIndex = path.endsWith("/.git/index")
+        if (path.contains("/.git/") && !gitIndex) return
+        if (filter == ChangesFilter.STAGED && !gitIndex) return
+        if (!gitIndex) {
+            val fileIndex = ProjectFileIndex.getInstance(project)
+            if (!fileIndex.isInContent(event.file) || fileIndex.isExcluded(event.file)) return
+        }
+        scheduleRefresh()
     }
 
     /** Switches the listed range; clears the previous list so no stale rows stay. */
@@ -181,6 +328,14 @@ internal class PanelDataStore(
         changes = emptyList()
         changesLoaded = false
         changesFailed = false
+        vcsProbeFailed = false
+        // Enter the loading state before the read is queued. A range switch
+        // clears the list first, so leaving this false would let the view paint
+        // the cleared list as a failed read before the new request starts.
+        changesLoading = true
+        // Invalidate an in-flight request immediately. Without this, a result for
+        // the previous range could land after the new range label was painted.
+        diffGeneration.incrementAndGet()
         if (panelVisible) refreshChanges()
         probeVcs()
     }
@@ -206,6 +361,12 @@ internal class PanelDataStore(
         val cards = controller.conversationThread.items().toList()
         if (cards.isEmpty()) return
         val persisted = turnChangesByPromptOrdinal
+        val healthy = persisted.isNotEmpty() && persisted.values.all { snapshot ->
+            snapshot.changes.isNotEmpty() &&
+                !snapshot.needsTurnCountRecovery() &&
+                snapshot.changes.none { it.hasIdenticalSides() }
+        }
+        if (healthy) return
         ApplicationManager.getApplication().executeOnPooledThread {
             val reconstructed = reconstructTurnChangeSnapshots(cards, project.basePath)
             val repaired = LinkedHashMap(
@@ -224,23 +385,9 @@ internal class PanelDataStore(
                 repaired[ordinal] = applyTurnDiffCounts(snapshot, diffs, project.basePath)
             }
             if (repaired == persisted) return@executeOnPooledThread
-            onEdt {
-                if (disposed) return@onEdt
-                // Undo may have landed while the reconstruction was running.
-                // Keep a newly recorded card, but allow an old empty undone
-                // marker to be healed.
-                val current = turnChangesByPromptOrdinal
-                val merged = LinkedHashMap(current)
-                repaired.forEach { (ordinal, snapshot) ->
-                    val live = current[ordinal]
-                    if (live != persisted[ordinal]) return@forEach
-                    if (live?.undone == true && live.changes.isNotEmpty()) return@forEach
-                    merged[ordinal] = snapshot
-                }
-                if (merged == current) return@onEdt
-                turnChangesByPromptOrdinal = merged
-                persistTurnChanges(merged)
-            }
+            // A card recorded or reverted while the reconstruction ran is newer
+            // than this repair; the compare-and-swap keeps it intact.
+            controller.replaceTurnChangesIfUnchanged(persisted, repaired)
         }
     }
 
@@ -259,21 +406,6 @@ internal class PanelDataStore(
     fun setPanelVisible(visible: Boolean) {
         panelVisible = visible
         if (!visible) debounce.stop() else start()
-    }
-
-    /**
-     * One turn's files were rolled back. The card stays visible with its
-     * original file identity, but is marked undone and cannot be submitted
-     * again. 「上一轮」is recomputed from the live files by
-     * [lastChangedTurnChangeEntries], so it never replays the pre-undo diff.
-     */
-    private fun markTurnChangesUndone(ordinal: Int) {
-        if (ordinal < 0) return
-        val existing = turnChangesByPromptOrdinal[ordinal] ?: return
-        val next = turnChangesByPromptOrdinal + (ordinal to existing.copy(undone = true))
-        turnChangesByPromptOrdinal = next
-        persistTurnChanges(next)
-        if (panelVisible) refreshChanges()
     }
 
     fun scheduleRefresh() {
@@ -324,6 +456,11 @@ internal class PanelDataStore(
         // The probe decides which source a worktree range reads; until it lands,
         // wait instead of showing the wrong repository state.
         if (filter.isVcs && vcsAvailable == null) {
+            if (vcsProbeFailed) {
+                changesLoading = false
+                changesFailed = true
+                return
+            }
             changesLoading = true
             probeVcs()
             return
@@ -333,6 +470,10 @@ internal class PanelDataStore(
         // disabled and there is no "initialise a repository" detour.
         if (!diffInFlight.compareAndSet(false, true)) {
             diffPending.set(true)
+            // The queued read will start as soon as the current one lands; keep
+            // the cleared list in the loading state until then.
+            changesLoading = true
+            changesFailed = false
             return
         }
         val request = diffGeneration.incrementAndGet()
@@ -364,19 +505,33 @@ internal class PanelDataStore(
                 emptyList()
             }
             onEdt {
-                changesLoading = false
+                // A result for a previous range must not touch the states owned
+                // by the current range. Check this before clearing `loading`, or
+                // the stale callback briefly turns the new request's loading off.
                 if (request != diffGeneration.get()) return@onEdt
                 if (diffs == null) {
-                    changesFailed = true
+                    if (diffPending.get()) {
+                        // A newer read is queued; stay in the loading state
+                        // instead of surfacing this superseded failure.
+                        changesLoading = true
+                        changesFailed = false
+                    } else {
+                        changesLoading = false
+                        changesFailed = true
+                    }
                     return@onEdt
                 }
+                changesLoading = false
+                changesFailed = false
                 // A non-empty repository read proves the repository exists (covers
                 // a detached HEAD, where /vcs reports no branch).
                 if (selected.isVcs && !fromSession && diffs.isNotEmpty()) vcsAvailable = true
                 applyDiff(diffs, fallback)
             }
             diffInFlight.set(false)
-            if (diffPending.compareAndSet(true, false)) refreshChanges()
+            // Re-enter through the EDT after the callback above: the stale
+            // callback must be processed before the queued read starts.
+            if (diffPending.compareAndSet(true, false)) onEdt { refreshChanges() }
         }
     }
 
@@ -437,6 +592,7 @@ internal class PanelDataStore(
         turnChangesLoading = true
         val cards = controller.conversationThread.items().toList()
         ApplicationManager.getApplication().executeOnPooledThread {
+            val expected = controller.loadTurnChanges()
             // At this point the newest prompt is the turn that just finished.
             val window = turnWindowsNewestFirst(cards, turnActive = false).firstOrNull().orEmpty()
             val entries = toolChangeEntries(window).map { it.copy(path = panelPath(project.basePath, it.path)) }
@@ -447,10 +603,13 @@ internal class PanelDataStore(
                 if (showCard) {
                     val promptOrdinal = cards.count { (it as? ConversationItem.User)?.internalOnly == false } - 1
                     if (promptOrdinal >= 0 && turnChangesByPromptOrdinal[promptOrdinal]?.undone != true) {
-                        turnChangesByPromptOrdinal = turnChangesByPromptOrdinal + (
-                            promptOrdinal to TurnChangeSnapshot(entries, turnChangesFromTools)
-                            )
-                        persistTurnChanges(turnChangesByPromptOrdinal)
+                        val snapshot = TurnChangeSnapshot(entries, turnChangesFromTools)
+                        turnChangesByPromptOrdinal = turnChangesByPromptOrdinal + (promptOrdinal to snapshot)
+                        val generation = turnChangePersistGeneration.get()
+                        ApplicationManager.getApplication().executeOnPooledThread {
+                            if (generation != turnChangePersistGeneration.get()) return@executeOnPooledThread
+                            controller.storeTurnChangeSnapshotIfUnchanged(expected, promptOrdinal, snapshot)
+                        }
                     }
                 }
                 turnInFlight.set(false)
@@ -481,13 +640,20 @@ internal class PanelDataStore(
         }.sortedBy { it.path }
     }
 
-    private fun persistTurnChanges(changes: Map<Int, TurnChangeSnapshot>) {
-        val generation = turnChangePersistGeneration.incrementAndGet()
-        ApplicationManager.getApplication().executeOnPooledThread {
-            if (generation != turnChangePersistGeneration.get()) return@executeOnPooledThread
-            runCatching { SessionStorage.saveTurnChanges(project, sessionId, changes) }
-                .onFailure { log.warn("Failed to persist turn changes for $sessionId", it) }
-        }
+    /**
+     * An edit truncated or restored the persisted snapshots behind this store.
+     * Reload before the next capture persists the whole map, or the removed
+     * turns would come back as phantom undo data.
+     */
+    private fun reloadTurnChangesFromStorage() {
+        if (disposed) return
+        // A capture that started before the edit must not write the old map back
+        // after the controller already truncated it.
+        turnChangePersistGeneration.incrementAndGet()
+        val loaded = runCatching { SessionStorage.loadTurnChanges(project, sessionId) }.getOrNull() ?: return
+        if (loaded == turnChangesByPromptOrdinal) return
+        turnChangesByPromptOrdinal = loaded
+        if (panelVisible) refreshChanges()
     }
 
     // Same dispatch convention as SessionController.updateUi (plain invokeLater,
@@ -506,7 +672,8 @@ internal class PanelDataStore(
         service.removeSessionListener(sessionListener)
         service.removeOnRunningChanged(runningListener)
         service.removeOnSessionDone(doneListener)
-        controller.removeTurnChangesUndoListener(turnChangesUndoListener)
+        controller.removeTurnChangesStorageListener(turnChangesStorageListener)
+        runCatching { VirtualFileManager.getInstance().removeVirtualFileListener(vfsListener) }
     }
 }
 

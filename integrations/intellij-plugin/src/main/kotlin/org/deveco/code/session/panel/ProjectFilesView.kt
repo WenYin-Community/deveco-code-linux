@@ -118,11 +118,19 @@ internal fun ProjectFilesTab(
                         project = project,
                         path = previewPath,
                         // Back closes the preview pane; the tree stays where it is.
-                        onBack = { onTabState { it.copy(previewPath = null) } },
+                        onBack = {
+                            onTabState {
+                                it.copy(previewPath = null, previewLine = null, previewLimit = null)
+                            }
+                        },
                         onOpenInIde = { path -> onOpenFile(ToolFileLocation(path)) },
                         onPreviewPath = { nextPath ->
-                            onTabState { it.copy(previewPath = nextPath) }
+                            onTabState {
+                                it.copy(previewPath = nextPath, previewLine = null, previewLimit = null)
+                            }
                         },
+                        line = tabState.previewLine,
+                        limit = tabState.previewLimit,
                         allowProjectFileSelection = false,
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -146,7 +154,9 @@ internal fun ProjectFilesTab(
             ProjectFilesView(
                 project = project,
                 onPreview = { path ->
-                    onTabState { it.copy(previewPath = path) }
+                    onTabState {
+                        it.copy(previewPath = path, previewLine = null, previewLimit = null)
+                    }
                 },
                 modifier = Modifier.width(with(density) { listPx.toDp() }).fillMaxHeight(),
             )

@@ -288,6 +288,23 @@ internal class PromptDraftTest {
         assertEquals(listOf("b.bin (application/octet-stream)"), draft.unsupportedAttachmentNames())
     }
 
+    @Test
+    fun `detached copy preserves the original edit draft when send consumes context`() {
+        val original = PromptDraft().apply {
+            text = "edited"
+            addFileMention("/tmp/notes.txt")
+            addImageAttachment("/tmp/icon.png", "icon.png", "image/png")
+        }
+
+        val copy = original.detachedCopy()
+        copy.clearContext()
+
+        assertEquals("edited", original.text)
+        assertEquals(2, original.parts.size)
+        assertEquals(listOf("notes.txt"), original.fileReferences.map { it.fileName })
+        assertTrue(copy.parts.isEmpty())
+    }
+
     private fun PromptDraft.addLegacyBlob(path: String, name: String, mimeType: String, base64Content: String) {
         addContextPart(
             PromptPart.Resource.Blob(

@@ -224,6 +224,7 @@ const Revert = Schema.Struct({
   partID: optionalOmitUndefined(PartID),
   snapshot: optionalOmitUndefined(Schema.String),
   diff: optionalOmitUndefined(Schema.String),
+  files: optionalOmitUndefined(Schema.Array(Schema.String)),
 })
 
 const Model = Schema.Struct({

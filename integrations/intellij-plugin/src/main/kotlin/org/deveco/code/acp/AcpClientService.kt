@@ -517,10 +517,20 @@ class AcpClientService(val project: Project) : Disposable {
     internal fun vcsDiff(mode: String): List<DevEcoHttpApi.FileEditDiff>? =
         shared.httpApi()?.vcsDiff(workingDirectory(), mode)
 
-    /** Whether the project resolves to a git worktree; null while unknown. */
-    internal fun vcsHasWorktree(): Boolean? = shared.httpApi()?.vcsHasWorktree(workingDirectory())
-    internal fun sessionMessages(sessionId: String): List<DevEcoHttpApi.SessionMessageTime> =
-        shared.httpApi()?.sessionMessages(sessionId, workingDirectory()).orEmpty()
+    /** Repository identity for the changes range menu; null on transport failure. */
+    internal fun vcsInfo(): DevEcoHttpApi.VcsInfo? = shared.httpApi()?.vcsInfo(workingDirectory())
+
+    internal fun sessionMessagesOrNull(
+        sessionId: String,
+        limit: Int = 0,
+    ): List<DevEcoHttpApi.SessionMessageTime>? =
+        shared.httpApi()?.sessionMessages(sessionId, workingDirectory(), limit)
+
+    internal fun sessionMessages(
+        sessionId: String,
+        limit: Int = 0,
+    ): List<DevEcoHttpApi.SessionMessageTime> =
+        sessionMessagesOrNull(sessionId, limit).orEmpty()
 
     internal fun sessionUsage(messages: List<DevEcoHttpApi.SessionMessageTime>): Pair<Long, Long>? {
         val (used, providerId, modelId) = latestHttpUsage(messages) ?: return null
@@ -560,9 +570,19 @@ class AcpClientService(val project: Project) : Disposable {
     internal fun sessionChildren(parentId: String): List<DevEcoHttpApi.ChildSessionInfo> =
         requireHttpApi().sessionChildren(parentId, workingDirectory())
 
-    internal fun revertMessage(sessionId: String, messageId: String) {
-        requireHttpApi().revertMessage(sessionId, messageId, workingDirectory())
-    }
+    internal fun revertMessage(
+        sessionId: String,
+        messageId: String,
+        skipFiles: Boolean = false,
+        checkConflicts: Boolean = false,
+    ): DevEcoHttpApi.RevertResult =
+        requireHttpApi().revertMessage(
+            sessionId = sessionId,
+            messageId = messageId,
+            directory = workingDirectory(),
+            skipFiles = skipFiles,
+            checkConflicts = checkConflicts,
+        )
 
     internal fun unrevertSession(sessionId: String) {
         requireHttpApi().unrevertSession(sessionId, workingDirectory())
@@ -682,8 +702,8 @@ class AcpClientService(val project: Project) : Disposable {
         return forked.id to forked.inheritedMessages
     }
 
-    internal fun sessionHasRevert(sessionId: String): Boolean =
-        shared.httpApi()?.sessionHasRevert(sessionId, workingDirectory()) == true
+    internal fun sessionHasRevert(sessionId: String): Boolean? =
+        runCatching { shared.httpApi()?.sessionHasRevert(sessionId, workingDirectory()) }.getOrNull()
 
     internal fun sideChatInheritedMessages(sessionId: String): Int? =
         shared.httpApi()?.sideChatInheritedMessages(sessionId, workingDirectory())
@@ -712,9 +732,10 @@ class AcpClientService(val project: Project) : Disposable {
         notifyOutcome: Boolean = true,
         onUserId: (String?) -> Unit = {},
         onDone: (ActivityResult) -> Unit,
+        messageId: String? = null,
     ) {
         promptTracked(sessionId, onDone, notifyOutcome) { connection, done ->
-            connection.prompt(sessionId, text, onUserId, done)
+            connection.prompt(sessionId, text, onUserId, done, messageId)
         }
     }
 
@@ -725,9 +746,10 @@ class AcpClientService(val project: Project) : Disposable {
         notifyOutcome: Boolean = true,
         onUserId: (String?) -> Unit = {},
         onDone: (ActivityResult) -> Unit,
+        messageId: String? = null,
     ) {
         promptTracked(sessionId, onDone, notifyOutcome) { connection, done ->
-            connection.prompt(sessionId, blocks, onUserId, done)
+            connection.prompt(sessionId, blocks, onUserId, done, messageId)
         }
     }
 

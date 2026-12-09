@@ -553,6 +553,17 @@ export function make(input: {
         detected && detected.name !== "compact"
           ? yield* knownSlashCommand(input.sdk, current.cwd, detected)
           : detected
+      // The editor asks for an early acceptance signal by supplying the id it
+      // will use for the resent user message. Compact bypasses a normal user
+      // prompt (it creates a synthetic compaction message), so it keeps the
+      // existing late acknowledgement path.
+      const editMessageId = readEditMessageId(params)
+      if (editMessageId && command?.name !== "compact") {
+        events?.expectAdmission(current.id, editMessageId)
+      }
+      const clearAdmission = editMessageId
+        ? Effect.sync(() => events?.clearAdmission(current.id, editMessageId))
+        : Effect.void
 
       if (!command) {
         const response = yield* request(
@@ -566,6 +577,7 @@ export function make(input: {
                 },
                 ...(variant ? { variant } : {}),
                 parts,
+                ...(editMessageId ? { messageID: editMessageId } : {}),
                 ...(current.sideChat ? { system: SIDE_CHAT_SYSTEM_NOTE } : {}),
                 ...(modeId ? { agent: modeId } : {}),
                 directory: current.cwd,
@@ -573,7 +585,7 @@ export function make(input: {
               { throwOnError: true },
             ),
           "session",
-        )
+        ).pipe(Effect.ensuring(clearAdmission))
         yield* sendUsageUpdate(input.usage, input.sdk, input.connection, current.id, current.cwd)
         return promptResponse(response.info, params.messageId ?? response.info.parentID, !!response.info.error)
       }
@@ -608,6 +620,7 @@ export function make(input: {
               sessionID: current.id,
               command: command.name,
               arguments: command.args,
+              ...(editMessageId ? { messageID: editMessageId } : {}),
               model: `${selected.providerID}/${selected.modelID}`,
               ...(variant ? { variant } : {}),
               ...(modeId ? { agent: modeId } : {}),
@@ -616,7 +629,7 @@ export function make(input: {
             { throwOnError: true },
           ),
         "session",
-      )
+      ).pipe(Effect.ensuring(clearAdmission))
       yield* sendUsageUpdate(input.usage, input.sdk, input.connection, current.id, current.cwd)
       // The SDK types session.command's info as AssistantMessage, but echo-shaped
       // commands (/debug status|clear) resolve to the marker's USER message, which
@@ -917,6 +930,17 @@ function detectSlashCommand(parts: ReturnType<typeof promptContentToParts>) {
   const [name, ...rest] = text.slice(1).split(/\s+/)
   if (!name) return
   return { name, args: rest.join(" ").trim() }
+}
+
+function readEditMessageId(params: PromptRequest) {
+  const meta = params._meta?.deveco
+  const fromMeta =
+    typeof meta === "object" && meta !== null && "editMessageId" in meta
+      ? (meta as { editMessageId?: unknown }).editMessageId
+      : undefined
+  const candidate = typeof params.messageId === "string" ? params.messageId : fromMeta
+  const id = typeof candidate === "string" ? candidate.trim() : ""
+  return id.startsWith("msg") ? id : undefined
 }
 
 function knownSlashCommand(

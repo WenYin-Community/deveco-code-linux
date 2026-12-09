@@ -25,8 +25,11 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import java.io.BufferedWriter
 import java.io.File
 import java.io.OutputStreamWriter
@@ -385,8 +388,9 @@ internal class AcpClientConnection(
         text: String,
         onUserId: (String?) -> Unit = {},
         onDone: (Throwable?, StopReason?) -> Unit,
+        messageId: String? = null,
     ) {
-        startPrompt(sessionId, listOf(ContentBlock.Text(text)), onUserId, onDone)
+        startPrompt(sessionId, listOf(ContentBlock.Text(text)), onUserId, onDone, messageId)
     }
 
     /** Overload of [prompt] for prompts with prebuilt content blocks (attachments). */
@@ -395,8 +399,9 @@ internal class AcpClientConnection(
         blocks: List<ContentBlock>,
         onUserId: (String?) -> Unit = {},
         onDone: (Throwable?, StopReason?) -> Unit,
+        messageId: String? = null,
     ) {
-        startPrompt(sessionId, blocks, onUserId, onDone)
+        startPrompt(sessionId, blocks, onUserId, onDone, messageId)
     }
 
     private fun startPrompt(
@@ -404,6 +409,7 @@ internal class AcpClientConnection(
         blocks: List<ContentBlock>,
         onUserId: (String?) -> Unit,
         onDone: (Throwable?, StopReason?) -> Unit,
+        messageId: String?,
     ) {
         val session = sessions[sessionId]
         if (session == null) {
@@ -413,7 +419,7 @@ internal class AcpClientConnection(
         scope.launch {
             var stopReason: StopReason? = null
             val error = try {
-                runPromptTurn(session, sessionId, blocks, onUserId) { stopReason = it }
+                runPromptTurn(session, sessionId, blocks, onUserId, messageId) { stopReason = it }
             } catch (e: Throwable) {
                 e // includes CancellationException (user cancel, teardown)
             }
@@ -430,6 +436,7 @@ internal class AcpClientConnection(
         sessionId: String,
         blocks: List<ContentBlock>,
         onUserId: (String?) -> Unit,
+        messageId: String?,
         onStopReason: (StopReason) -> Unit,
     ): Throwable? {
         var promptResponse: com.agentclientprotocol.model.PromptResponse? = null
@@ -443,7 +450,14 @@ internal class AcpClientConnection(
         cancelledSessions.remove(sessionId)
         try {
             coroutineScope {
-                val events = session.prompt(blocks).produceIn(this)
+                val meta = messageId?.let {
+                    buildJsonObject {
+                        putJsonObject("deveco") {
+                            put("editMessageId", it)
+                        }
+                    }
+                }
+                val events = session.prompt(blocks, meta).produceIn(this)
                 try {
                     while (true) {
                         val received = withTimeoutOrNull(IDLE_POLL_SLICE_MS) { events.receiveCatching() }

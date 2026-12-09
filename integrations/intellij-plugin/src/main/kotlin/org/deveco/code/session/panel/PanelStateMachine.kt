@@ -210,6 +210,29 @@ internal object PanelStateMachine {
         return if (type == PanelTabType.BROWSER) recordBrowserTab(next, tabId) else next
     }
 
+    /**
+     * File links land in the shared Files tab, exactly like a tree click: the
+     * tab keeps its title and identity while only the preview target changes.
+     */
+    fun previewProjectFile(
+        state: PanelState,
+        path: String,
+        newId: () -> String,
+        line: Int? = null,
+        limit: Int? = null,
+    ): PanelState {
+        val opened = openView(state, PanelTabType.PROJECT_FILES, newId)
+        val tabId = opened.activeTabId ?: return opened
+        return updateTabState(opened, tabId) {
+            it.copy(
+                previewPath = path,
+                previewLine = line,
+                previewLimit = limit,
+                previewSource = null,
+            )
+        }
+    }
+
     /** Search turns into a file tab but remembers that Back must return to the search page. */
     fun previewFile(state: PanelState, tabId: String, path: String): PanelState {
         val index = state.tabs.indexOfFirst { it.id == tabId }
@@ -218,9 +241,15 @@ internal object PanelStateMachine {
         val source = previous.previewSource ?: state.tabs[index].type
         val tabs = state.tabs.toMutableList()
         tabs[index] = tabs[index].copy(title = panelFileName(path))
+        val nextState = previous.copy(
+            previewPath = path,
+            previewLine = null,
+            previewLimit = null,
+            previewSource = source,
+        )
         return state.copy(
             tabs = tabs,
-            tabStates = state.tabStates + (tabId to previous.copy(previewPath = path, previewSource = source)),
+            tabStates = state.tabStates + (tabId to nextState),
         )
     }
 
@@ -231,18 +260,29 @@ internal object PanelStateMachine {
         val source = previous.previewSource ?: state.tabs[index].type
         val tabs = state.tabs.toMutableList()
         tabs[index] = tabs[index].copy(type = source, title = PanelTitles.of(source))
+        val nextState = previous.copy(
+            previewPath = null,
+            previewLine = null,
+            previewLimit = null,
+            previewSource = null,
+        )
         return state.copy(
             tabs = tabs,
-            tabStates = state.tabStates + (tabId to previous.copy(previewPath = null, previewSource = null)),
+            tabStates = state.tabStates + (tabId to nextState),
         )
     }
 
     /** File pickers replace the preview within the same tab, preserving its source and title. */
     fun replacePreviewFile(state: PanelState, tabId: String, path: String): PanelState {
         if (state.tabs.none { it.id == tabId }) return state
+        val nextState = state.tabState(tabId).copy(
+            previewPath = path,
+            previewLine = null,
+            previewLimit = null,
+        )
         return state.copy(
             tabs = state.tabs.map { if (it.id == tabId) it.copy(title = panelFileName(path)) else it },
-            tabStates = state.tabStates + (tabId to state.tabState(tabId).copy(previewPath = path)),
+            tabStates = state.tabStates + (tabId to nextState),
         )
     }
 

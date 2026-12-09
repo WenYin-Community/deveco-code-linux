@@ -246,4 +246,47 @@ class MarkdownChipRendererTest {
         val chip = rendered.getStringAnnotations(CHIP_ANNOTATION_TAG, 0, rendered.text.length).single()
         assertEquals(CHIP_KIND_LINK, chip.item)
     }
+
+    @Test
+    fun `encoded windows paths render as file chips keeping the raw target`() {
+        val destination = "D:%5Crepo%5Centry%5CMain.ets"
+        val rendered = renderer.renderAsAnnotatedString(
+            listOf(InlineMarkdown.Link(destination, null, listOf(InlineMarkdown.Code("D:\\repo\\entry\\Main.ets")))),
+            styling,
+            true,
+        ) { }
+
+        assertTrue(rendered.text.trim().endsWith("Main.ets"))
+        assertTrue(!rendered.text.contains("%5C"))
+        val chip = rendered.getStringAnnotations(CHIP_ANNOTATION_TAG, 0, rendered.text.length).single()
+        assertEquals(CHIP_KIND_FILE, chip.item)
+        val resolved = rendered.getStringAnnotations(CHIP_TARGET_TAG, chip.start, chip.end).single()
+        assertEquals(destination, resolved.item)
+    }
+
+    @Test
+    fun `line suffixes do not break the file chip or leak into its name`() {
+        val rendered = renderer.renderAsAnnotatedString(
+            listOf(InlineMarkdown.Link("src/Main.ets:42", null, listOf(InlineMarkdown.Code("src/Main.ets:42")))),
+            styling,
+            true,
+        ) { }
+
+        assertTrue(rendered.text.trim().endsWith("Main.ets"))
+        assertTrue(!rendered.text.contains(":42"))
+        val chip = rendered.getStringAnnotations(CHIP_ANNOTATION_TAG, 0, rendered.text.length).single()
+        assertEquals(CHIP_KIND_FILE, chip.item)
+    }
+
+    @Test
+    fun `file uri links no longer render as openable file chips`() {
+        val rendered = renderer.renderAsAnnotatedString(
+            listOf(InlineMarkdown.Link("file:///C:/secret.txt", null, listOf(InlineMarkdown.Text("secret")))),
+            styling,
+            true,
+        ) { }
+
+        val chip = rendered.getStringAnnotations(CHIP_ANNOTATION_TAG, 0, rendered.text.length).single()
+        assertEquals(CHIP_KIND_LINK, chip.item)
+    }
 }

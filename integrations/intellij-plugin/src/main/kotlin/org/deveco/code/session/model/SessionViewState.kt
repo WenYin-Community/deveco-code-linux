@@ -27,8 +27,8 @@ internal data class SessionViewState(
     // back to its default, losing a selection that was never exercised by a
     // prompt.
     val selectedModelId: String? = null,
-    // Extension panel (§7.8): memory-only, per session, same lifetime as the
-    // draft. Null means this session never opened the panel, which R1 reads.
+    // Extension panel (§7.8): per session, persisted with the draft. Null means
+    // this session never opened the panel (or predates panel persistence).
     val panel: PanelState? = null,
     val promptBookmarks: Set<String> = emptySet(),
     val viewedTurnIds: Set<String> = emptySet(),

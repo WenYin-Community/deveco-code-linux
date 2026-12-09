@@ -85,6 +85,7 @@ import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.TurnFooterAnchors
 import org.deveco.code.session.model.conversation.groupMessages
 import org.deveco.code.session.model.conversation.isTodoTool
+import org.deveco.code.session.model.conversation.promptAnchorsByGroupId
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.status
 import org.deveco.code.session.model.conversation.turnFooterAnchors
@@ -343,21 +344,7 @@ private fun SessionContent(
         }
         onPromptBookmarksChanged(promptBookmarks)
     }
-    val promptByAnchor = remember(anchorGroups) {
-        val result = mutableMapOf<String, ConversationItem.User>()
-        var current: ConversationItem.User? = null
-        anchorGroups.forEach { group ->
-            when (val parent = group.parent) {
-                is ConversationItem.User -> {
-                    if (!parent.internalOnly) current = parent
-                    current?.let { result[parent.id] = it }
-                }
-                is ConversationItem.System -> if (parent.turnBoundary) current = null
-                else -> current?.let { result[parent.id] = it }
-            }
-        }
-        result
-    }
+    val promptByAnchor = remember(anchorGroups) { promptAnchorsByGroupId(anchorGroups) }
     val promptOrdinalById = remember(groups) {
         var ordinal = 0
         buildMap {
@@ -1298,6 +1285,9 @@ private fun MessageList(
                                 // code block) otherwise leave a blank full-width
                                 // band above the footer actions. A coordination
                                 // summary above keeps its own 20dp breathing room.
+                                // The change card opts into +8dp so its border
+                                // starts on the 12dp node rhythm (4+8); actions-only
+                                // footers keep 4dp and the summary case keeps 20dp.
                                 modifier = Modifier.padding(
                                     top = if (turnSummarySlots.containsKey(groupIndex)) {
                                         20.dp
@@ -1305,6 +1295,11 @@ private fun MessageList(
                                         4.dp
                                     },
                                 ),
+                                changeCardModifier = if (turnSummarySlots.containsKey(groupIndex)) {
+                                    Modifier
+                                } else {
+                                    Modifier.padding(top = 8.dp)
+                                },
                                 turnChanges = changeSnapshot?.changes.orEmpty(),
                                 basePath = projectBasePath,
                                 onFork = promptItem?.let {
@@ -1317,8 +1312,16 @@ private fun MessageList(
                                         controller.undoTurnChanges(it, changeSnapshot?.changes.orEmpty())
                                     }
                                 },
+                                onRedoChanges = promptItem?.takeIf {
+                                    changeSnapshot?.undone == true &&
+                                        !changeSnapshot.changes.isNullOrEmpty()
+                                }?.let {
+                                    { controller.redoTurnChanges(it) }
+                                },
                                 undoInProgress = promptItem?.id?.let(controller.undoingTurnPromptIds::contains) == true,
+                                redoInProgress = promptItem?.id?.let(controller.undoingTurnPromptIds::contains) == true,
                                 turnChangeUndone = changeSnapshot?.undone == true,
+                                turnChangeError = promptItem?.id?.let(controller.turnChangeErrors::get),
                                 onOpenChanges = { path -> onOpenPanelView(PanelTabType.CHANGES, path) },
                                 onOpenUrl = onOpenUrl,
                             )

@@ -291,6 +291,7 @@ internal class SessionUpdateRouterTest {
                     if (it is SessionUpdate.ToolCall) "tool:$id" else "tool-update:$id",
                 )
             },
+            onEditAdmission = { events.add("admission:$it") },
             applyCurrentMode = { events.add("mode:$it") },
             updateConfigOptions = { events.add("config:${it.size}") },
             acceptAvailableCommands = { events.add("commands:${it.availableCommands.size}") },

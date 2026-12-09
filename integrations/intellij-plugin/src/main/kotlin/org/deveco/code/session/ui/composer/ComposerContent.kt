@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldDecorator
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -71,6 +72,7 @@ import org.deveco.code.session.SessionController
 import org.deveco.code.session.media.SendImageOptimizer
 import org.deveco.code.session.media.Thumbnailer
 import org.deveco.code.session.model.FileReference
+import org.deveco.code.session.model.command.EDIT_DISABLED_SLASH_COMMANDS
 import org.deveco.code.session.model.prompt.PromptDraft
 import org.deveco.code.session.model.configuration.ModelCapabilities
 import org.deveco.code.session.model.prompt.Prompt
@@ -129,11 +131,18 @@ internal fun ComposerContent(
     showFooter: Boolean = true,
     compact: Boolean = false,
     dragOverHighlight: Boolean = false,
+    draft: PromptDraft = controller.chatSession.draft,
+    inputStateKey: Any = controller.sessionId,
+    showToolbar: Boolean = true,
+    historyEnabled: Boolean = true,
+    editMode: Boolean = false,
+    footerContent: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier,
     selectedSlashCommand: ComposerSlashCommand? = null,
     onSlashCommandSelected: (ComposerSlashCommand) -> Unit = {},
     onClearSlashCommand: () -> Unit = {},
 ) {
-    val draft = controller.chatSession.draft
+    val pendingPrompt = controller.chatSession.pendingPromptDraft.takeIf { draft === controller.chatSession.draft }
     val imageAttachmentsSupported = ModelCapabilities.supportsImages(controller.selectedModel)
     val acpService = remember(project) { project.getService(AcpClientService::class.java) }
     val attachmentChooserGate = remember(controller.sessionId) { AttachmentFileChooserGate() }
@@ -185,9 +194,9 @@ internal fun ComposerContent(
     // TextFieldValue overload), while every programmatic write goes through
     // setInputText, which places the selection at the end of the new text — exactly
     // like the TUI assigns cursorOffset after insertText.
-    val fieldState = remember(controller.sessionId) { TextFieldState(input) }
-    var mirroredText by remember(controller.sessionId) { mutableStateOf(input) }
-    var lastProgrammatic by remember(controller.sessionId) { mutableStateOf<String?>(null) }
+    val fieldState = remember(inputStateKey) { TextFieldState(input) }
+    var mirroredText by remember(inputStateKey) { mutableStateOf(input) }
+    var lastProgrammatic by remember(inputStateKey) { mutableStateOf<String?>(null) }
     fun setInputText(new: String) {
         lastProgrammatic = new
         fieldState.edit {
@@ -195,7 +204,7 @@ internal fun ComposerContent(
             selection = TextRange(new.length)
         }
     }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(fieldState) {
         snapshotFlow { fieldState.text.toString() }.collect { t ->
             if (t == mirroredText) return@collect
             mirroredText = t
@@ -236,7 +245,7 @@ internal fun ComposerContent(
     // draft that doesn't match the recalled entry occupies the field, so an
     // unsent draft can never be overwritten by recall — and the ↓-past-newest
     // clear only ever restores the empty state navigation started from.
-    var recalledText by remember(controller.sessionId) { mutableStateOf<String?>(null) }
+    var recalledText by remember(inputStateKey) { mutableStateOf<String?>(null) }
     fun recallAllowed(input: String) = input.isEmpty() || input == recalledText
 
     // ChatGPT-style paste: an image on the clipboard becomes an attachment
@@ -292,9 +301,11 @@ internal fun ComposerContent(
         return true
     }
 
-    val slashItems = remember(input, slashDismissed, controller.models, controller.commands) {
+    val slashItems = remember(input, slashDismissed, controller.models, controller.commands, editMode) {
         if (slashDismissed) emptyList()
-        else computeSlashItems(input, controller.models, controller.commands)
+        else computeSlashItems(input, controller.models, controller.commands).filterNot { item ->
+            editMode && item.kind == SlashItemKind.COMMAND && item.payload in EDIT_DISABLED_SLASH_COMMANDS
+        }
     }
 
     // Refresh skill commands from HTTP API when user first types /
@@ -528,7 +539,7 @@ internal fun ComposerContent(
         return true
     }
 
-    Column(Modifier.fillMaxWidth().padding(
+    Column(modifier.fillMaxWidth().padding(
         start = if (compact) 0.dp else 24.dp,
         end = if (compact) 0.dp else 24.dp,
         bottom = if (compact) 0.dp else 6.dp,
@@ -712,7 +723,8 @@ internal fun ComposerContent(
                                 false
                             }
                         }
-                        !mentionVisible && !slashVisible && event.key == Key.DirectionUp && !event.isShiftPressed -> {
+                        historyEnabled && !mentionVisible && !slashVisible &&
+                            event.key == Key.DirectionUp && !event.isShiftPressed -> {
                             // Multi-line input: let the caret move up through earlier lines;
                             // history recall only fires once the caret already sits on the
                             // first line (TUI parity: "if (cursorOffset !== 0) return false").
@@ -727,7 +739,8 @@ internal fun ComposerContent(
                                 true
                             } else false
                         }
-                        !mentionVisible && !slashVisible && event.key == Key.DirectionDown && !event.isShiftPressed -> {
+                        historyEnabled && !mentionVisible && !slashVisible &&
+                            event.key == Key.DirectionDown && !event.isShiftPressed -> {
                             // Mirror of Up: caret moves down through later lines first; the
                             // next-history recall only fires from the last line.
                             val textAfterCaret = fieldState.text.toString()
@@ -824,7 +837,7 @@ internal fun ComposerContent(
                         onPreview = onPreviewImage,
                         onOpenFile = { path -> controller.openFileAtLine(path, 0) },
                     )
-                    if (fileRefs.isNotEmpty() || controller.chatSession.pendingPromptDraft != null) {
+                    if (fileRefs.isNotEmpty() || pendingPrompt != null) {
                         FileReferenceChipRow(
                             fileRefs = fileRefs,
                             onRemove = { fileRef -> draft.removeFileReference(fileRef) },
@@ -833,7 +846,7 @@ internal fun ComposerContent(
                                 controller.openFileAtLine(fileRef.path, line)
                             },
                         ) {
-                            controller.chatSession.pendingPromptDraft?.let { pending ->
+                            pendingPrompt?.let { pending ->
                                 val preview = pending.text.lineSequence().firstOrNull()?.trim()?.take(20)
                                     ?: pending.text.take(20)
                                 PendingPromptChip(
@@ -843,7 +856,7 @@ internal fun ComposerContent(
                             }
                         }
                     }
-                    if (attachments.isNotEmpty() || fileRefs.isNotEmpty() || controller.chatSession.pendingPromptDraft != null) {
+                    if (attachments.isNotEmpty() || fileRefs.isNotEmpty() || pendingPrompt != null) {
                         Spacer(Modifier.height(4.dp))
                     }
                     selectedSlashCommand?.let { command ->
@@ -920,26 +933,31 @@ internal fun ComposerContent(
                     background = background,
                     muted = muted,
                     accent = accent,
+                    isolateSelection = editMode,
                 )
                 val mentionPopupContent: @Composable () -> Unit = {
                     val query = mentionQueryAt(fieldState.text.toString(), fieldState.selection.end)?.text.orEmpty()
                     val items = mentionCatalog[mentionCategory]
-                    MentionPopupContent(
-                        catalog = mentionCatalog,
-                        categories = mentionCategories,
-                        category = mentionCategory,
-                        query = query,
-                        selectedIndex = if (mentionIndex in items.indices) mentionIndex else -1,
-                        background = background,
-                        muted = muted,
-                        accent = accent,
-                        onCategoryChange = {
-                            mentionCategory = it
-                            mentionIndex = 0
-                        },
-                        onSelect = { selectMentionItem(it) },
-                        onHoverIndexChange = { mentionIndex = it },
-                    )
+                    val popupBody: @Composable () -> Unit = {
+                        MentionPopupContent(
+                            catalog = mentionCatalog,
+                            categories = mentionCategories,
+                            category = mentionCategory,
+                            query = query,
+                            selectedIndex = if (mentionIndex in items.indices) mentionIndex else -1,
+                            background = background,
+                            muted = muted,
+                            accent = accent,
+                            onCategoryChange = {
+                                mentionCategory = it
+                                mentionIndex = 0
+                            },
+                            onSelect = { selectMentionItem(it) },
+                            onHoverIndexChange = { mentionIndex = it },
+                        )
+                    }
+                    // Same selection isolation as the slash popup in edit mode.
+                    if (editMode) DisableSelection { popupBody() } else popupBody()
                 }
                 DisposableEffect(
                     mentionVisible,
@@ -972,7 +990,8 @@ internal fun ComposerContent(
                     onDispose { popup.cancel() }
                 }
             }
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if (showToolbar) {
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
                 // Retina windows report roughly 600dp for the main composer.
                 // These breakpoints only collapse once the panel approaches
                 // docked-sidebar widths.
@@ -1097,6 +1116,9 @@ internal fun ComposerContent(
                         }
                     }
                 }
+                }
+            } else {
+                footerContent?.invoke()
             }
         }
 
@@ -1247,22 +1269,28 @@ private fun ComposerPopups(
     background: Color,
     muted: Color,
     accent: Color,
+    isolateSelection: Boolean,
 ) {
     val slashContent = rememberUpdatedState<@Composable () -> Unit>({
-        SlashCommandPopupContent(
-            items = slashItems,
-            pinnedSkills = pinnedSkills,
-            recentKeys = recentSlashKeys,
-            activeSectionLabel = activeSlashSectionLabel,
-            selectedIndex = effectiveSlashIndex,
-            background = background,
-            muted = muted,
-            accent = accent,
-            onSelect = onSlashSelect,
-            onTogglePin = onTogglePin,
-            onSectionChange = onSlashSectionChange,
-            onHoverIndexChange = onSlashHoverIndex,
-        )
+        val popupBody: @Composable () -> Unit = {
+            SlashCommandPopupContent(
+                items = slashItems,
+                pinnedSkills = pinnedSkills,
+                recentKeys = recentSlashKeys,
+                activeSectionLabel = activeSlashSectionLabel,
+                selectedIndex = effectiveSlashIndex,
+                background = background,
+                muted = muted,
+                accent = accent,
+                onSelect = onSlashSelect,
+                onTogglePin = onTogglePin,
+                onSectionChange = onSlashSectionChange,
+                onHoverIndexChange = onSlashHoverIndex,
+            )
+        }
+        // Edit mode keeps the popup outside the parent SelectionContainer so
+        // mouse clicks cannot deadlock selection handling.
+        if (isolateSelection) DisableSelection { popupBody() } else popupBody()
     })
     DisposableEffect(slashVisible, host, anchor, density, background, muted, accent) {
         if (!slashVisible || host == null || anchor.width <= 0f) {

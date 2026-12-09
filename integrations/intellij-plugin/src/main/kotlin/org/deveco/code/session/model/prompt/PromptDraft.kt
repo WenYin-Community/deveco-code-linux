@@ -221,6 +221,18 @@ internal class PromptDraft {
         parts.addAll(other.parts)
     }
 
+    /**
+     * Detached copy used when the original draft must survive a failed send.
+     * [PromptTurn.submit] consumes its draft's context, so an edit preview keeps
+     * the user's inputs while the copy travels through admission and dispatch.
+     */
+    fun detachedCopy(): PromptDraft = PromptDraft().apply {
+        text = this@PromptDraft.text
+        contextBeforeText = this@PromptDraft.contextBeforeText
+        parts.addAll(this@PromptDraft.parts)
+        attachmentThumbnails.putAll(this@PromptDraft.attachmentThumbnails)
+    }
+
     fun snapshot(
         referencePaths: Collection<String> = fileReferences.map { it.path },
         expandedTextSnapshot: String? = null,

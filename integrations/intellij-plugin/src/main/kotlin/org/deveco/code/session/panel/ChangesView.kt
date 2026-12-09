@@ -36,6 +36,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -47,11 +49,19 @@ import androidx.compose.ui.window.PopupProperties
 import com.intellij.diff.DiffContentFactory
 import com.intellij.diff.DiffContext
 import com.intellij.diff.requests.SimpleDiffRequest
+import com.intellij.diff.tools.simple.SimpleDiffChange
+import com.intellij.diff.tools.simple.SimpleDiffChangeUi
+import com.intellij.diff.tools.simple.SimpleDiffModel
 import com.intellij.diff.tools.simple.SimpleDiffViewer
+import com.intellij.diff.util.DiffDrawUtil
+import com.intellij.diff.util.DiffUserDataKeys
+import com.intellij.diff.util.Side
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.editor.colors.EditorColors
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.project.Project
+import com.intellij.ui.JBColor
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.ui.composer.DropdownPositionProvider
@@ -62,7 +72,9 @@ import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.icon.PathIconKey
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
 import java.awt.BorderLayout
+import java.awt.Cursor
 import java.awt.Dimension
+import java.awt.Graphics2D
 import javax.swing.JComponent
 import javax.swing.JPanel
 
@@ -114,26 +126,42 @@ private fun ChangesRangeBar(
                     .fillMaxWidth()
                     .background(if (hovered) DevEcoTheme.hover else panelBackground)
                     .hoverable { hovered = it }
-                    // Never disabled: an unavailable range must stay switchable,
-                    // otherwise the user would be trapped in it.
-                    .clickable { expanded = true }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(tabState.changesFilter.title, color = DevEcoTheme.foreground, fontSize = 12.sp)
-                Spacer(Modifier.width(4.dp))
-                Icon(
-                    key = AllIconsKeys.General.ArrowDown,
-                    contentDescription = null,
-                    modifier = Modifier.size(10.dp),
-                    tint = DevEcoTheme.muted,
-                )
-                Spacer(Modifier.weight(1f))
-                if (store.changesLoading && changes.isEmpty()) {
-                    Text(MyMessageBundle.message("panel.changes.loading"), color = DevEcoTheme.muted, fontSize = 11.sp)
-                } else if (changes.isNotEmpty()) {
-                    DiffCounts(additions, deletions)
+                Row(
+                    Modifier
+                        .weight(1f)
+                        // Never disabled: an unavailable range must stay switchable,
+                        // otherwise the user would be trapped in it.
+                        .clickable { expanded = true }
+                        .padding(start = 10.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(tabState.changesFilter.title, color = DevEcoTheme.foreground, fontSize = 12.sp)
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        key = AllIconsKeys.General.ArrowDown,
+                        contentDescription = null,
+                        modifier = Modifier.size(10.dp),
+                        tint = DevEcoTheme.muted,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    if (store.changesLoading && changes.isEmpty()) {
+                        Text(
+                            MyMessageBundle.message("panel.changes.loading"),
+                            color = DevEcoTheme.muted,
+                            fontSize = 11.sp,
+                        )
+                    } else if (changes.isNotEmpty()) {
+                        DiffCounts(additions, deletions)
+                    }
                 }
+                Spacer(Modifier.width(4.dp))
+                PanelAction(
+                    icon = AllIconsKeys.Actions.Refresh,
+                    tooltip = MyMessageBundle.message("panel.changes.refresh"),
+                ) { store.refreshChanges() }
             }
             if (expanded) {
                 Popup(
@@ -167,7 +195,32 @@ private fun ChangesRangeBar(
                 }
             }
         }
+        VcsRangeContext(store, tabState.changesFilter)
     }
+}
+
+/** Current branch/base for git ranges; non-git projects get an explicit label. */
+@Composable
+private fun VcsRangeContext(store: PanelDataStore, filter: ChangesFilter) {
+    if (!filter.isVcs) return
+    val info = store.vcsInfo ?: return
+    val text = when {
+        !info.isGit -> MyMessageBundle.message("panel.changes.vcs.nonGit")
+        info.branch.isNullOrBlank() -> MyMessageBundle.message("panel.changes.vcs.detached")
+        else -> MyMessageBundle.message(
+            "panel.changes.vcs.context",
+            info.branch,
+            info.defaultBranch ?: MyMessageBundle.message("panel.changes.vcs.unknownBase"),
+        )
+    }
+    Text(
+        text,
+        color = DevEcoTheme.muted,
+        fontSize = 10.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp),
+    )
 }
 
 /**
@@ -229,24 +282,44 @@ private fun ChangesContent(
     onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
 ) {
     val changes = store.changes
+    if (store.filter != tabState.changesFilter) {
+        // The tab state changes before the LaunchedEffect above hands the range
+        // to the store. Keep the hand-off frame in the loading state so neither
+        // stale rows nor a stale failure from the previous range is painted.
+        ChangesLoading()
+        return
+    }
+    if (tabState.changesFilter.isVcs && store.vcsProbeFailed && changes.isEmpty()) {
+        ChangesUnavailable(
+            titleKey = "panel.changes.git.failed",
+            hintKey = "panel.changes.git.failed.hint",
+            onRetry = { store.retryVcsProbe() },
+        )
+        return
+    }
     if (store.changesFailed && changes.isEmpty()) {
-        ChangesUnavailable { store.refreshChanges() }
+        ChangesUnavailable(
+            titleKey = "panel.changes.failed",
+            hintKey = tabState.changesFilter.failedHintKey,
+            onRetry = { store.refreshChanges() },
+        )
         return
     }
     if (changes.isEmpty()) {
-        if (!store.changesLoaded && !store.changesLoading) {
-            // No read has landed yet and none is running: treat it as a failed
-            // read rather than claiming "no changes" (§9.4).
-            ChangesUnavailable { store.refreshChanges() }
-            return
-        }
-        // A range switch clears the list before the new read lands; say "loading"
-        // instead of claiming the new range has no changes.
-        if (store.changesLoading && !store.changesLoaded) {
+        // A range switch clears the list before the new read lands. Until the
+        // selected range produces a result, every intermediate state is
+        // "loading" — never a failed read. Only `changesFailed` (a real request
+        // failure) may replace the spinner with the error state above.
+        if (!store.changesLoaded) {
             ChangesLoading()
             return
         }
-        PanelEmptyState(PanelTabType.CHANGES, "panel.changes.empty", "panel.changes.empty.hint")
+        val nonGit = tabState.changesFilter.isVcs && store.vcsInfo?.isGit == false
+        PanelEmptyState(
+            PanelTabType.CHANGES,
+            if (nonGit) CHANGES_NON_GIT_TITLE_KEY else tabState.changesFilter.emptyTitleKey,
+            if (nonGit) CHANGES_NON_GIT_HINT_KEY else tabState.changesFilter.emptyHintKey,
+        )
         return
     }
     val density = LocalDensity.current
@@ -335,6 +408,8 @@ private fun ChangesSplitPane(
     diffMinPx: Float,
 ) {
     val density = LocalDensity.current
+    var dividerHovered by remember { mutableStateOf(false) }
+    val resizeCursor = remember { PointerIcon(Cursor.getPredefinedCursor(Cursor.W_RESIZE_CURSOR)) }
     val dividerPx = with(density) { 5.dp.toPx() }
     val available = totalPx - dividerPx
     val listPx = (available * tabState.listFraction).coerceIn(minListPx, (available - diffMinPx).coerceAtLeast(minListPx))
@@ -354,6 +429,8 @@ private fun ChangesSplitPane(
             Modifier
                 .width(5.dp)
                 .fillMaxHeight()
+                .pointerHoverIcon(resizeCursor)
+                .hoverable { dividerHovered = it }
                 .draggable(
                     state = rememberDraggableState { delta ->
                         val next = (listPx + delta) / available
@@ -363,7 +440,12 @@ private fun ChangesSplitPane(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            Box(Modifier.width(1.dp).fillMaxHeight().background(DevEcoTheme.lightOverlay.copy(alpha = 0.6f)))
+            Box(
+                Modifier
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .background(DevEcoTheme.lightOverlay.copy(alpha = if (dividerHovered) 1f else 0.6f)),
+            )
         }
         DiffPane(project, selected, Modifier.weight(1f).fillMaxHeight())
     }
@@ -508,7 +590,11 @@ private fun ChangesFilterField(value: String, onValue: (String) -> Unit) {
 
 /** The read failed: never presented as "no changes" (§9.4). */
 @Composable
-private fun ChangesUnavailable(onRetry: () -> Unit) {
+private fun ChangesUnavailable(
+    titleKey: String = "panel.changes.failed",
+    hintKey: String = "panel.changes.failed.hint",
+    onRetry: () -> Unit,
+) {
     Column(
         Modifier.fillMaxSize().padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -516,9 +602,9 @@ private fun ChangesUnavailable(onRetry: () -> Unit) {
     ) {
         TabTypeIcon(PanelTabType.CHANGES, Modifier.size(28.dp), DevEcoTheme.muted.copy(alpha = 0.6f))
         Spacer(Modifier.height(12.dp))
-        Text(MyMessageBundle.message("panel.changes.failed"), color = DevEcoTheme.foreground, fontSize = 13.sp)
+        Text(MyMessageBundle.message(titleKey), color = DevEcoTheme.foreground, fontSize = 13.sp)
         Spacer(Modifier.height(6.dp))
-        Text(MyMessageBundle.message("panel.changes.failed.hint"), color = DevEcoTheme.muted, fontSize = 12.sp)
+        Text(MyMessageBundle.message(hintKey), color = DevEcoTheme.muted, fontSize = 12.sp)
         Spacer(Modifier.height(12.dp))
         PanelTextButton(MyMessageBundle.message("panel.changes.retry"), onClick = onRetry)
     }
@@ -563,7 +649,9 @@ private fun ChangeRow(entry: ChangeEntry, selected: Boolean, onClick: () -> Unit
         verticalAlignment = Alignment.Top,
     ) {
         FileIcon(filePath = entry.path, modifier = Modifier.padding(top = 1.dp).size(16.dp))
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(6.dp))
+        StatusBadge(entry.status)
+        Spacer(Modifier.width(6.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 entry.name,
@@ -584,6 +672,26 @@ private fun ChangeRow(entry: ChangeEntry, selected: Boolean, onClick: () -> Unit
                 )
             }
         }
+    }
+}
+
+/** Compact A/M/D marker; the platform tree's own status colors are not available here. */
+@Composable
+private fun StatusBadge(status: ChangeStatus) {
+    val color = when (status) {
+        ChangeStatus.ADDED -> DevEcoTheme.green
+        ChangeStatus.MODIFIED -> DevEcoTheme.accent
+        ChangeStatus.DELETED -> DevEcoTheme.red
+    }
+    Box(
+        Modifier
+            .padding(top = 2.dp)
+            .size(16.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(color.copy(alpha = 0.14f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(status.badge, color = color, fontSize = 9.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -663,7 +771,12 @@ internal class DiffRequest(private val project: Project, private val entry: Chan
                 factory.create(project, entry.afterText.orEmpty(), fileType),
                 MyMessageBundle.message("panel.changes.before"),
                 MyMessageBundle.message("panel.changes.after"),
-            )
+            ).apply {
+                // This panel is a review surface: read-only contents keep the
+                // platform from adding apply arrows and edit affordances to the
+                // line-number gutter.
+                putUserData(DiffUserDataKeys.FORCE_READ_ONLY, true)
+            }
         }.onFailure { log.warn("panel: diff viewer preparation failed for '${entry.path}'", it) }
     }
 
@@ -675,6 +788,10 @@ internal class DiffRequest(private val project: Project, private val entry: Chan
             val diffViewer = ChromeLessDiffViewer(PanelDiffContext(project), prepared)
             viewer = diffViewer
             diffViewer.init()
+            listOf(diffViewer.editor1, diffViewer.editor2).forEach { editor ->
+                editor.settings.isLineNumbersShown = true
+                editor.setVerticalScrollbarVisible(false)
+            }
             host.removeAll()
             host.add(diffViewer.component, BorderLayout.CENTER)
             mountedHost = host
@@ -718,12 +835,62 @@ private class ChromeLessDiffViewer(
     context: DiffContext,
     request: SimpleDiffRequest,
 ) : SimpleDiffViewer(context, request) {
+    override fun onInit() {
+        setModel(ChromeLessDiffModel(this))
+        super.onInit()
+    }
+
     override fun createTitles(): List<JComponent> = List(2) {
         JPanel().apply {
             isVisible = false
             preferredSize = Dimension(0, 0)
             minimumSize = Dimension(0, 0)
         }
+    }
+
+    /**
+     * Keep change highlighting inside the editors. The platform also fills the
+     * gutter and the editor stripe with the change color; in this narrow panel
+     * that overpowers the centered line-number columns and dims their text.
+     */
+    override fun createUi(change: SimpleDiffChange): SimpleDiffChangeUi =
+        object : SimpleDiffChangeUi(this, change) {
+            override fun createHighlighter(side: Side) {
+                myHighlighters.addAll(
+                    DiffDrawUtil.LineHighlighterBuilder(
+                        myViewer.getEditor(side),
+                        myChange.getStartLine(side),
+                        myChange.getEndLine(side),
+                        myChange.diffType,
+                    )
+                        .withIgnored(myChange.fragment.innerFragments != null)
+                        .withExcludedInEditor(myChange.isSkipped)
+                        .withExcludedInGutter(myChange.isExcluded)
+                        .withHideGutterMarkers(true)
+                        .withHideStripeMarkers(true)
+                        .withAlignedSides(myViewer.needAlignChanges())
+                        .done(),
+                )
+            }
+        }
+}
+
+/**
+ * The platform paints a colored wedge for every change across the central
+ * divider. The editor highlight already communicates the change, while in this
+ * narrow panel the wedge collides with the two line-number columns. Keep a
+ * single separator instead, using the same color as the gutter/content line.
+ */
+private class ChromeLessDiffModel(
+    private val viewer: SimpleDiffViewer,
+) : SimpleDiffModel(viewer) {
+    override fun paintPolygons(g: Graphics2D, divider: JComponent) {
+        val clip = g.clipBounds
+        if (clip.width <= 0 || clip.height <= 0) return
+        g.color = viewer.getEditor(Side.LEFT).colorsScheme
+            .getColor(EditorColors.INDENT_GUIDE_COLOR)
+            ?: JBColor.border()
+        g.fillRect(divider.width / 2, clip.y, 1, clip.height)
     }
 }
 

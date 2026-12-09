@@ -23,6 +23,7 @@ internal class SessionUpdateRouter(
     private val onAgentMessage: (SessionUpdate.AgentMessageChunk) -> Unit,
     private val onTerminalTurnError: (ActivityError) -> Unit,
     private val onUserMessage: (SessionUpdate.UserMessageChunk) -> Unit,
+    private val onEditAdmission: (String) -> Unit,
     private val onThought: (SessionUpdate.AgentThoughtChunk) -> Unit,
     private val onToolCall: (SessionUpdate) -> Unit,
     private val applyCurrentMode: (String) -> Unit,
@@ -44,6 +45,14 @@ internal class SessionUpdateRouter(
     }
 
     private fun route(update: SessionUpdate) {
+        if (update is SessionUpdate.SessionInfoUpdate) {
+            val meta = update._meta as? JsonObject
+            val deveco = meta?.get("deveco") as? JsonObject
+            val admission = (deveco?.get("admission") as? JsonPrimitive)?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+            if (admission != null) onEditAdmission(admission)
+            return
+        }
         // During backend load, historical config, mode, command, and usage
         // updates are applied inline. Message-producing events fall through so
         // replay still populates the conversation.

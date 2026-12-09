@@ -206,39 +206,42 @@ internal fun SystemItem(
                 vertical = DevEcoTheme.systemCardPaddingV.dp,
             ),
     ) {
-        // Title row with icon
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (iconKey != null) {
-                Icon(
-                    key = iconKey,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                    tint = when (state) {
-                        PermissionCardState.REQUEST -> Color.Unspecified
-                        PermissionCardState.WARNING -> DevEcoTheme.warning
+        // Title row with icon. File rollback notices intentionally pass a blank
+        // title and render only their content.
+        if (item.title.isNotBlank()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (iconKey != null) {
+                    Icon(
+                        key = iconKey,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = when (state) {
+                            PermissionCardState.REQUEST -> Color.Unspecified
+                            PermissionCardState.WARNING -> DevEcoTheme.warning
+                            PermissionCardState.SUCCESS -> DevEcoTheme.green
+                            PermissionCardState.DENIED -> DevEcoTheme.warning
+                            PermissionCardState.SYSTEM -> muted
+                        },
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(
+                    item.title,
+                    color = when (state) {
                         PermissionCardState.SUCCESS -> DevEcoTheme.green
                         PermissionCardState.DENIED -> DevEcoTheme.warning
-                        PermissionCardState.SYSTEM -> muted
+                        else -> DevEcoTheme.foreground
                     },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
                 )
-                Spacer(Modifier.width(6.dp))
             }
-            Text(
-                item.title,
-                color = when (state) {
-                    PermissionCardState.SUCCESS -> DevEcoTheme.green
-                    PermissionCardState.DENIED -> DevEcoTheme.warning
-                    else -> DevEcoTheme.foreground
-                },
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-            )
         }
 
         // Detail lines: permission ask targets (path/command/url) and always-allow
         // scope; monospace for asks, prose font for the success scope sentence.
         if (item.text.isNotBlank()) {
-            Spacer(Modifier.height(6.dp))
+            if (item.title.isNotBlank()) Spacer(Modifier.height(6.dp))
             Text(
                 item.text,
                 color = if (state == PermissionCardState.SYSTEM) DevEcoTheme.foreground else muted,

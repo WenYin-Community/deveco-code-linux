@@ -24,6 +24,14 @@ class CommandTemplateTest {
     }
 
     @Test
+    fun `edit disabled commands are recognized only as slash invocations`() {
+        assertTrue(isEditDisabledSlashCommand("/compact"))
+        assertTrue(isEditDisabledSlashCommand("  /new"))
+        assertFalse(isEditDisabledSlashCommand("11@ /compact"))
+        assertFalse(isEditDisabledSlashCommand("/compact-other"))
+    }
+
+    @Test
     fun `slashCommandArgs extracts the remainder`() {
         assertEquals("status", slashCommandArgs("/debug status"))
         assertEquals("clear", slashCommandArgs("/debug  clear"))

@@ -66,4 +66,20 @@ fun Project.resolveVirtualFileWithRefresh(path: String): VirtualFile? {
     }, ModalityState.nonModal())
 }
 
-fun errorMessage(e: Throwable): String = e.message ?: e.javaClass.simpleName
+fun errorMessage(e: Throwable): String {
+    var current = e
+    val seen = java.util.Collections.newSetFromMap(
+        java.util.IdentityHashMap<Throwable, Boolean>(),
+    )
+    while (seen.add(current)) {
+        val cause = current.cause ?: break
+        if (cause === current) break
+        val wrapper = current is java.lang.reflect.InvocationTargetException ||
+            current is java.util.concurrent.ExecutionException ||
+            current is java.util.concurrent.CompletionException
+        val message = current.message
+        if (!wrapper && !message.isNullOrBlank() && message != cause.toString()) break
+        current = cause
+    }
+    return current.message?.takeIf { it.isNotBlank() } ?: current.javaClass.simpleName
+}

@@ -14,11 +14,27 @@ export const RevertInput = Schema.Struct({
   sessionID: SessionID,
   messageID: MessageID,
   partID: Schema.optional(PartID),
+  // Reverts only the conversation boundary and leaves the worktree untouched.
+  // The plugin uses this after the leave-side precheck reports a conflict so a
+  // user edit cannot block resending an edited prompt.
+  skipFiles: Schema.optional(Schema.Boolean),
+  // Plugin opt-in for the manual-edit precheck and file-range recording.
+  // Legacy callers (TUI/app) omit it and keep the whole-tree revert behavior.
+  checkConflicts: Schema.optional(Schema.Boolean),
 })
 export type RevertInput = Schema.Schema.Type<typeof RevertInput>
 
+export class ConflictError extends Schema.TaggedErrorClass<ConflictError>()(
+  "SessionRevertConflictError",
+  {
+    sessionID: SessionID,
+    files: Schema.Array(Schema.String),
+    message: Schema.String,
+  },
+) {}
+
 export interface Interface {
-  readonly revert: (input: RevertInput) => Effect.Effect<Session.Info, Session.BusyError>
+  readonly revert: (input: RevertInput) => Effect.Effect<Session.Info, Session.BusyError | ConflictError>
   readonly unrevert: (input: { sessionID: SessionID }) => Effect.Effect<Session.Info, Session.BusyError>
   readonly cleanup: (session: Session.Info) => Effect.Effect<void>
 }
@@ -67,10 +83,40 @@ export const layer = Layer.effect(
 
       if (!rev) return session
 
-      rev.snapshot = session.revert?.snapshot ?? (yield* snap.track())
-      if (session.revert?.snapshot) yield* snap.restore(session.revert.snapshot)
-      yield* snap.revert(patches)
-      if (rev.snapshot) rev.diff = yield* snap.diff(rev.snapshot)
+      if (!session.revert && input.checkConflicts === true && input.skipFiles !== true) {
+        const conflicts = yield* snap.conflicts(patches)
+        if (conflicts.length) {
+          return yield* new ConflictError({
+            sessionID: input.sessionID,
+            files: conflicts,
+            message: `Refusing to revert files changed after the turn: ${conflicts.join(", ")}`,
+          })
+        }
+      }
+
+      if (input.skipFiles === true) {
+        // Keep the pending revert conversation-only. An empty files array makes
+        // unrevert a no-op for the worktree, while cleanup still removes the
+        // messages after the edited prompt on the next prompt.
+        rev.files = []
+      } else {
+        const files = Array.from(new Set(patches.flatMap((item) => item.files)))
+        rev.snapshot = session.revert?.snapshot ?? (yield* snap.track())
+        // A pending revert is being re-applied from its original tree; keep the
+        // old file range so unrevert still covers everything it restored. Legacy
+        // pending reverts have no range and keep the whole-tree restore path,
+        // and only checkConflicts starts a new range.
+        rev.files = session.revert
+          ? session.revert.files === undefined
+            ? undefined
+            : Array.from(new Set([...session.revert.files, ...files]))
+          : input.checkConflicts === true
+            ? files
+            : undefined
+        if (session.revert?.snapshot) yield* snap.restore(session.revert.snapshot)
+        yield* snap.revert(patches)
+        if (rev.snapshot) rev.diff = yield* snap.diff(rev.snapshot)
+      }
       const index = all.findIndex((msg) => msg.info.id === rev.messageID)
       const range = index < 0 ? [] : all.slice(index)
       const diffs = yield* summary.computeDiff({ messages: range })
@@ -93,7 +139,13 @@ export const layer = Layer.effect(
       yield* state.assertNotBusy(input.sessionID)
       const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
       if (!session.revert) return session
-      if (session.revert.snapshot) yield* snap.restore(session.revert.snapshot)
+      if (session.revert.snapshot && session.revert.files !== undefined) {
+        if (session.revert.files.length) {
+          yield* snap.revert([{ hash: session.revert.snapshot, files: session.revert.files }])
+        }
+      } else if (session.revert.snapshot) {
+        yield* snap.restore(session.revert.snapshot)
+      }
       yield* sessions.clearRevert(input.sessionID)
       return yield* sessions.get(input.sessionID).pipe(Effect.orDie)
     })

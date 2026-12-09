@@ -62,6 +62,9 @@ internal data class ForkedSession(val id: String, val inheritedMessages: Int?)
  * always loopback, so we never inherit the IDE's global HTTP proxy and force
  * HTTP/1.1 to work around DevEco Code 0.1.7's incomplete h2c Upgrade on PATCH.
  */
+/** Structured HTTP 409 for preflight-refused file operations. */
+internal class HttpConflictException(message: String) : IOException(message)
+
 internal class DevEcoHttpApi(baseUrl: String, username: String?, password: String?) {
     private val baseUri: URI = URI.create(if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/")
     private val authorization: String? = password?.takeIf { it.isNotBlank() }?.let {
@@ -147,6 +150,13 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val patch: String? = null,
     )
 
+    data class VcsInfo(
+        val isGit: Boolean,
+        val branch: String?,
+        val defaultBranch: String?,
+        val detached: Boolean,
+    )
+
     data class SessionMessageTime(
         val id: String,
         val role: String,
@@ -173,6 +183,21 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val hasDebugStatePart: Boolean = false,
         val hasTextPart: Boolean = false,
         val parts: List<SessionPart> = emptyList(),
+    )
+
+    data class RevertResult(
+        /** True when the backend actually created the revert boundary. */
+        val applied: Boolean,
+        /** Non-null only when the backend actually captured a file snapshot. */
+        val snapshot: String?,
+        /** Patch files the backend reports for this revert, when available. */
+        val files: List<String> = emptyList(),
+        /**
+         * False for a legacy backend that omitted `files`. In that case
+         * `unrevert` may restore the whole tree, so the plugin must not use it
+         * after compensating the target files itself.
+         */
+        val filesKnown: Boolean = false,
     )
 
     data class SessionPart(val id: String, val messageID: String, val type: String, val data: JsonObject)
@@ -240,13 +265,30 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
      * The backend keeps the revert pending until the next prompt, which is the
      * "revert to this prompt" behavior.
      */
-    fun revertMessage(sessionId: String, messageId: String, directory: String, partId: String? = null) {
+    fun revertMessage(
+        sessionId: String,
+        messageId: String,
+        directory: String,
+        partId: String? = null,
+        skipFiles: Boolean = false,
+        checkConflicts: Boolean = false,
+    ): RevertResult {
         val body = buildJsonObject {
             put("messageID", messageId)
             if (partId != null) put("partID", partId)
+            if (skipFiles) put("skipFiles", true)
+            if (checkConflicts) put("checkConflicts", true)
         }
         val path = "session/${encode(sessionId)}/revert?directory=${encQuery(directory)}"
-        sendJson(path, "POST", body, "message revert")
+        val response = sendJsonForResult(path, "POST", body, "message revert")
+        val parsed = runCatching { Json.parseToJsonElement(response) as? JsonObject }.getOrNull()
+        val revert = parsed?.obj("revert")
+        val snapshot = revert?.str("snapshot")
+        val filesField = revert?.get("files") as? JsonArray
+        val files = filesField
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            .orEmpty()
+        return RevertResult(revert != null, snapshot, files, filesField != null)
     }
 
     fun unrevertSession(sessionId: String, directory: String) {
@@ -325,16 +367,24 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         return parseFileDiffs(response)
     }
 
-    /** True when the project resolves to a git worktree (`/vcs` reports a branch). */
-    fun vcsHasWorktree(directory: String): Boolean? {
+    /**
+     * Repository identity for the changes range menu. The backend reports an
+     * explicit `isGit`, so a detached HEAD is still a git worktree.
+     */
+    fun vcsInfo(directory: String): VcsInfo? {
         val response = runCatching { get("vcs?directory=${encQuery(directory)}") }
             .onFailure { log.debug("vcs info read failed", it) }
             .getOrNull() ?: return null
         val parsed = runCatching { Json.parseToJsonElement(response) }.getOrNull() as? JsonObject ?: return null
-        // A detached HEAD reports no branch although the worktree exists; the
-        // caller only greys the entries out, never hides them, so the trade-off is
-        // a briefly disabled entry rather than a wrong "no changes" list.
-        return !parsed.str("branch").isNullOrBlank()
+        val branch = parsed.str("branch")
+        val defaultBranch = parsed.str("default_branch")
+        // Older backends omitted isGit. Falling back to the branch fields keeps
+        // the panel usable while the user upgrades the bundled CLI.
+        val isGit = parsed["isGit"]?.jsonPrimitive?.booleanOrNull
+            ?: !branch.isNullOrBlank() || !defaultBranch.isNullOrBlank()
+        val detached = parsed["detached"]?.jsonPrimitive?.booleanOrNull
+            ?: (isGit && branch.isNullOrBlank())
+        return VcsInfo(isGit, branch, defaultBranch, detached)
     }
 
     private fun parseFileDiffs(response: String): List<FileEditDiff>? {
@@ -351,8 +401,12 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         }
     }
 
-    fun sessionMessages(sessionId: String, directory: String): List<SessionMessageTime> {
-        val path = "session/${encode(sessionId)}/message?directory=${encQuery(directory)}&limit=0"
+    fun sessionMessages(
+        sessionId: String,
+        directory: String,
+        limit: Int = 0,
+    ): List<SessionMessageTime> {
+        val path = "session/${encode(sessionId)}/message?directory=${encQuery(directory)}&limit=$limit"
         val response = get(path)
         val parsed = Json.parseToJsonElement(response)
         if (parsed !is JsonArray) return emptyList()
@@ -1668,6 +1722,12 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         if (response.statusCode() in 200..299) return
         var detail = response.body()?.trim() ?: ""
         if (detail.length > 500) detail = detail.substring(0, 500) + "…"
+        if (response.statusCode() == 409) {
+            throw HttpConflictException(
+                "DevEco Code $operation reported a conflict" +
+                    (if (detail.isBlank()) "" else ": $detail"),
+            )
+        }
         throw IOException(
             "DevEco Code $operation returned HTTP ${response.statusCode()}" +
                 (if (detail.isBlank()) "" else ": $detail"),
