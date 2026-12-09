@@ -474,12 +474,7 @@ export class SessionCollector {
     }
     // message.updated fires repeatedly per assistant message, so accumulate the
     // delta since the previous snapshot instead of the absolute values.
-    context.inputTokens += execution.inputTokens - (previous?.inputTokens ?? 0)
-    context.outputTokens += execution.outputTokens - (previous?.outputTokens ?? 0)
-    // cacheTokens is tri-state (measured / measured zero / unreported), so an unreported snapshot
-    // must not subtract the previous value: skip it and leave the accumulator untouched.
-    if (execution.cacheTokens !== undefined)
-      context.cacheTokens = (context.cacheTokens ?? 0) + execution.cacheTokens - (previous?.cacheTokens ?? 0)
+    this.accumulateUsage(context, execution, previous)
     context.assistantExecutions.set(input.messageID, execution)
     if (error) context.isSuccess = false
 
@@ -491,6 +486,21 @@ export class SessionCollector {
     if (!parts) return
     this.pendingToolParts.delete(assistant)
     parts.forEach((part) => this.recordToolPart(part))
+  }
+
+  // message.updated fires repeatedly per assistant message, so accumulate the delta since the
+  // previous snapshot instead of the absolute values. cacheTokens is tri-state (measured /
+  // measured zero / unreported), so an unreported snapshot must not subtract the previous value:
+  // skip it and leave the accumulator untouched.
+  private accumulateUsage(
+    context: SessionContext,
+    execution: AssistantExecution,
+    previous: AssistantExecution | undefined,
+  ): void {
+    context.inputTokens += execution.inputTokens - (previous?.inputTokens ?? 0)
+    context.outputTokens += execution.outputTokens - (previous?.outputTokens ?? 0)
+    if (execution.cacheTokens !== undefined)
+      context.cacheTokens = (context.cacheTokens ?? 0) + execution.cacheTokens - (previous?.cacheTokens ?? 0)
   }
 
   recordTextDelta(
@@ -528,23 +538,7 @@ export class SessionCollector {
     const childActive = link.childSessionId ? this.activeTurnBySession.has(link.childSessionId) : false
     if (!sourceActive && !childActive) return
     this.toolLinks.set(key, link)
-
-    if (link.childSessionId) {
-      const parentRef: ParentRef = {
-        sessionId: part.sessionID,
-        assistantMessageId: part.messageID,
-        toolPartId: part.id,
-      }
-      const canonicalParent = this.parentBySession.get(link.childSessionId) ?? part.sessionID
-      const canonicalRef = this.parentRefBySession.get(link.childSessionId) ?? parentRef
-      this.parentBySession.set(link.childSessionId, canonicalParent)
-      this.parentRefBySession.set(link.childSessionId, canonicalRef)
-      this.contexts.forEach((context) => {
-        if (context.sessionID !== link.childSessionId) return
-        context.parentSessionId ??= canonicalParent
-        context.parentRef ??= canonicalRef
-      })
-    }
+    this.registerChildSession(part, link)
 
     const assistant = assistantKey(part.sessionID, part.messageID)
     const turn = this.assistantToTurn.get(assistant)
@@ -563,6 +557,28 @@ export class SessionCollector {
     context.toolExecutions.set(part.id, execution)
     if (!existing) context.toolCounts.set(part.tool, (context.toolCounts.get(part.tool) ?? 0) + 1)
     if (!execution.isSuccess) context.isSuccess = false
+  }
+
+  // Records the child-session hierarchy a `task` tool call establishes. Kept out of
+  // recordToolPart so the tool-entry path stays within the pipeline's nesting limit.
+  private registerChildSession(part: ToolPartSnapshot, link: ToolLink): void {
+    const childSessionId = link.childSessionId
+    if (!childSessionId) return
+    const parentRef: ParentRef = {
+      sessionId: part.sessionID,
+      assistantMessageId: part.messageID,
+      toolPartId: part.id,
+    }
+    const canonicalParent = this.parentBySession.get(childSessionId) ?? part.sessionID
+    const canonicalRef = this.parentRefBySession.get(childSessionId) ?? parentRef
+    this.parentBySession.set(childSessionId, canonicalParent)
+    this.parentRefBySession.set(childSessionId, canonicalRef)
+    Array.from(this.contexts.values())
+      .filter((context) => context.sessionID === childSessionId)
+      .forEach((context) => {
+        context.parentSessionId ??= canonicalParent
+        context.parentRef ??= canonicalRef
+      })
   }
 
   recordFileDiff(sessionID: string, filePath: string, additions: number, deletions: number): void {
