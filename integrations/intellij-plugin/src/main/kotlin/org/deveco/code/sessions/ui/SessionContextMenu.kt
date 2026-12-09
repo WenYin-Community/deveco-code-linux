@@ -83,6 +83,15 @@ internal fun showNativeSessionContextMenu(
                     if (isRunning) actions.onStopAndDelete else actions.onArchive,
                 ),
             )
+            if (!isRunning) {
+                add(
+                    SimpleAction(
+                        MyMessageBundle.message("session.menu.delete"),
+                        AllIcons.General.Delete,
+                        actions.onDelete,
+                    ),
+                )
+            }
         }
         // Batch actions sit below the destructive entries behind a separator,
         // for both empty and regular conversations.

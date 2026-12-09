@@ -54,6 +54,7 @@ import org.deveco.code.sessions.ui.SessionItem
 import org.deveco.code.sessions.ui.SessionListCallbacks
 import org.deveco.code.sessions.ui.SessionsSection
 import org.deveco.code.sessions.ui.SessionsUiState
+import org.deveco.code.sessions.ui.isEmptyConversation
 import org.deveco.code.sessions.ui.showRenameDialog
 import org.deveco.code.util.errorMessage
 import org.deveco.code.util.openProductSettings
@@ -361,12 +362,28 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
                 },
                 onDelete = { session ->
                     SessionStorage.markRead(project, session.sessionId.value)
-                    ops.deleteSession(
-                        session.sessionId.value,
-                        cancelFirst = false,
-                        onStateChange = onStateChange,
-                        onRefresh = onRefresh,
-                    )
+                    // Empty conversations have no content to lose; delete them
+                    // immediately. Named conversations get the same destructive
+                    // confirmation as batch delete.
+                    val confirmed = isEmptyConversation(session.title) || Messages.showDialog(
+                        project,
+                        MyMessageBundle.message("session.delete.confirm"),
+                        MyMessageBundle.message("session.delete.title"),
+                        arrayOf(
+                            MyMessageBundle.message("session.menu.delete"),
+                            MyMessageBundle.message("session.batch.cancel"),
+                        ),
+                        1,
+                        Messages.getErrorIcon(),
+                    ) == 0
+                    if (confirmed) {
+                        ops.deleteSession(
+                            session.sessionId.value,
+                            cancelFirst = false,
+                            onStateChange = onStateChange,
+                            onRefresh = onRefresh,
+                        )
+                    }
                 },
                 onArchive = { session ->
                     val id = session.sessionId.value
