@@ -95,6 +95,7 @@ internal fun SingleFileToolCard(
             )
         }
         if (failureSummary != null) {
+            Spacer(Modifier.width(4.dp))
             FailureSummary(
                 summary = failureSummary,
                 modifier = Modifier.weight(1f),
@@ -111,16 +112,19 @@ private fun FailureSummary(
 ) {
     Tooltip(
         tooltip = {
-            Text(
-                text = summary,
-                color = DevEcoTheme.muted,
-                fontSize = 11.sp,
-            )
+            // The popup renders in a separate layout root; keep its text out of the message SelectionContainer.
+            DisableSelection {
+                Text(
+                    text = summary,
+                    color = DevEcoTheme.muted,
+                    fontSize = 11.sp,
+                )
+            }
         },
         modifier = modifier,
     ) {
         Text(
-            text = " · $summary",
+            text = summary,
             color = DevEcoTheme.muted,
             fontSize = DevEcoTheme.toolLabelSize.sp,
             maxLines = 1,
