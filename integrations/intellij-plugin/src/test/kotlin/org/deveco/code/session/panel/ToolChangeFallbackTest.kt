@@ -149,7 +149,12 @@ internal class ToolChangeFallbackTest {
                 put("filePath", "entry/Index.ets")
                 put("content", body)
             },
-            rawOutput = null,
+            rawOutput = buildJsonObject {
+                putJsonObject("metadata") {
+                    put("filepath", "entry/Index.ets")
+                    put("exists", true)
+                }
+            },
             createdAt = 100L,
             toolKind = ToolKind.EDIT,
             fileEdits = listOf(
@@ -206,7 +211,12 @@ internal class ToolChangeFallbackTest {
                 put("filePath", "entry/Index.ets")
                 put("content", "unrelated write fallback")
             },
-            rawOutput = null,
+            rawOutput = buildJsonObject {
+                putJsonObject("metadata") {
+                    put("filepath", "entry/Index.ets")
+                    put("exists", true)
+                }
+            },
             createdAt = 100L,
             fileEdits = listOf(
                 ToolEditTracker.FileEdit(

@@ -95,7 +95,8 @@ class SessionAttentionService(private val project: Project) : Disposable {
         if (disposed) return
         val sessionTitle = acp.sessionTitle(request.sessionId)
         val plainTitle = normalizeText(
-            sessionTitle ?: SessionStorage.customTitle(project, request.sessionId) ?: MyMessageBundle.message("attention.title"),
+            sessionTitle ?: SessionStorage.customTitle(project, request.sessionId)
+                ?: MyMessageBundle.message("attention.title"),
             TITLE_LIMIT,
         )
         val state = request.event.name.lowercase()

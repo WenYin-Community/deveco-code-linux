@@ -9,15 +9,27 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.serviceContainer.ComponentManagerImpl
 import com.intellij.testFramework.LightPlatformTestCase
 import com.intellij.util.ui.UIUtil
+import org.deveco.code.acp.AcpClientService
+import org.deveco.code.acp.SharedAcpBackend
 
 class SessionCompletionNotifierTest : LightPlatformTestCase() {
 
     override fun setUp() {
         super.setUp()
-        val app = ApplicationManager.getApplication()
+        val app = ApplicationManager.getApplication() as ComponentManagerImpl
         val realManager = app.getService(NotificationGroupManager::class.java)
         val sessionsGroup = NotificationGroup("DevEco Code Sessions", NotificationDisplayType.BALLOON, false)
-        (app as ComponentManagerImpl).replaceServiceInstance(
+        app.replaceServiceInstance(
+            SharedAcpBackend::class.java,
+            SharedAcpBackend(),
+            testRootDisposable,
+        )
+        (getProject() as ComponentManagerImpl).replaceServiceInstance(
+            AcpClientService::class.java,
+            AcpClientService(getProject()),
+            testRootDisposable,
+        )
+        app.replaceServiceInstance(
             NotificationGroupManager::class.java,
             object : NotificationGroupManager {
                 override fun getNotificationGroup(groupId: String): NotificationGroup? = if (groupId ==

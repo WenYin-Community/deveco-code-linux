@@ -158,6 +158,16 @@ internal class ToolCardModelTest {
                     "content" to JsonPrimitive(body),
                 ),
             ),
+            rawOutput = JsonObject(
+                mapOf(
+                    "metadata" to JsonObject(
+                        mapOf(
+                            "filepath" to JsonPrimitive("entry/Index.ets"),
+                            "exists" to JsonPrimitive(true),
+                        ),
+                    ),
+                ),
+            ),
         ) as org.deveco.code.session.model.conversation.ConversationItem.Assistant.ToolItem.FileMutation
         item.setFileEdits(
             listOf(

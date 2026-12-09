@@ -95,7 +95,7 @@ class SessionCompletionNotifier(private val project: Project) : Disposable {
         .sessionTitle(sessionId)
         ?.takeIf { !SessionTitlePolicy.isUntitled(it) }
         ?: SessionStorage.customTitle(project, sessionId)
-        ?.takeIf { !SessionTitlePolicy.isUntitled(it) }
+            ?.takeIf { !SessionTitlePolicy.isUntitled(it) }
         ?: MyMessageBundle.message("session.new.title")
 
     override fun dispose() {

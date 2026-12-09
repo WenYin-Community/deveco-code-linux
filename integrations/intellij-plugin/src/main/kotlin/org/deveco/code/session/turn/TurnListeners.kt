@@ -17,8 +17,7 @@ internal class TurnStatusListener(
     private val context: SessionContext,
     connection: MessageBusConnection,
     private val onSettled: () -> Unit = {},
-) :
-    TurnEventListener {
+) : TurnEventListener {
     init {
         connection.subscribeTurnEvents(this)
     }

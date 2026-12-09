@@ -35,10 +35,8 @@ private fun hasUnsafeLink(base: Path, resolved: Path): Boolean {
  * an empty file is `(true, "")`. Binary, oversized or unreadable files are
  * null and therefore cannot be written back.
  */
-internal fun readTurnChangeFile(path: Path): ChangeFileSide? {
-    return when (val snapshot = readTextFileSnapshot(path)) {
-        TextFileSnapshot.Missing -> ChangeFileSide(false, null)
-        is TextFileSnapshot.Text -> ChangeFileSide(true, snapshot.value)
-        TextFileSnapshot.BinaryOrOversized, TextFileSnapshot.Unreadable -> null
-    }
+internal fun readTurnChangeFile(path: Path): ChangeFileSide? = when (val snapshot = readTextFileSnapshot(path)) {
+    TextFileSnapshot.Missing -> ChangeFileSide(false, null)
+    is TextFileSnapshot.Text -> ChangeFileSide(true, snapshot.value)
+    TextFileSnapshot.BinaryOrOversized, TextFileSnapshot.Unreadable -> null
 }
