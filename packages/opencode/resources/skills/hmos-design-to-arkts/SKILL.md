@@ -26,6 +26,20 @@ description: 处理 Figma、Pixso、MasterGo、蓝湖设计稿，或单页面 HT
 
 预检项：设计来源、目标页面/节点、项目路径、功能描述。设计来源分为 `pixso`、`figma`、`mastergo`、`lanhu`、`others-html` 和 `others-visual`；Pixso 链接、Pixso 选中节点及开发者提供 Pixso DSL 都属于 `pixso`，带 file key 与 `node-id` 的 Figma URL 属于 `figma`；MasterGo 网页链接或客户端选中节点属于 `mastergo`；lanhuapp.com UI 详情/项目链接属于 `lanhu`，由设计稿 ID 定位画板，PRD 不作为 UI 画板；用户提供一个 HTML 设计源路径（设计平台导出的 `.html` 文件或其所在目录）属于 `others-html`；用户直接提供整页 UI 截图图片（`.png`/`.jpg`）属于 `others-visual`。详细字段映射见 `references/requirement-clarification.md`。
 
+### 多设备适配预检
+
+**默认覆盖直板机、双折叠、三折叠、阔折叠与平板**：用户没有提出设备要求时，`targets` 写这五类、`scopeSource=default`，**不问用户要适配哪些形态**。用户原始输入或设计稿里的多设备要求属于产品定义，优先于默认值：明确收窄（如仅直板机）写 `targets`，专项要求写 `customRequirements` / `requestedScenes`，并保留真实 `sourceRefs` 与 `overrideReason`；`adaptationMode=disabled` 只来自用户明确禁用。**工程清单不是范围来源**：DevEco 模板默认 `deviceTypes:["phone"]`，读清单会把每个工程收窄回直板机；清单只能作为证据。
+
+强制层（多形态可运行性：宽度/高度自适应、安全区、键盘避让、主操作可达、resize 状态连续）见 `references/multidevice-mandatory.md`，与是否安装技能无关，任何 run 都实现并审计。
+
+多设备适配技能（1 个入口技能 + 6 个场景技能）按两条来源解析：**当前会话 skill 列表**按名称判定，列表没有时再看**安装根**（`~/.agents/skills`、项目 `.agents/skills`、`.deveco/skills`、配置 `skills.paths`）下是否存在 `<name>/SKILL.md`。命中列表记 `coreSource=session-list`，命中安装根记 `coreSource=direct-path`，都没有才是 `core-missing`。列表项只有 name/description/location，版本能读到就记进 `versions`、读不到只记 `versionsUnread`，不影响判定。
+
+解析不到时，用 `references/multidevice-prompts.json` 的冻结模板**只问一次**处置方式（由你手动安装 / 由我自动安装 / 仅响应式布局），未选择前保持 `dependency-pending`，不得静默继续或静默回退。选择「仅响应式布局」写 `dependencyChoice=skip`、`adaptationMode=disabled`、真实 `overrideReason`、`clarificationStatus=answered`，保留 `targets`。选择「由我自动安装」必须先落 `installAuthorization={mode:'agent',scope:'this-run'}`，装完逐包校验 `SKILL.md` 并用 `installResult` 回填；**从安装目录读取后直接继续，不需要重启会话**；核心仍不可用才停下报告，场景包失败只记 `conditionalMissing` 与降级。五个场景技能只探测存在性，不读正文、不追加追问。安装指引见 `references/multidevice-setup.md`，首选命令为 `devecocli skills add --skill <skill-name> --path <目标目录>` 或 `matrix skill install <skill-name> --dir <目标目录>`；devecocli 报错或不可用时不要先修复它，改用 zip 直下、Matrix CLI 或原始仓库。
+
+**预检不等于已安装**：列表里有名称或磁盘上有 `SKILL.md` 只表示可定位，不证明可加载；首次实际 Read 失败仍按核心不可用处理。`answered` 且多设备适配已启用时必须有完整 `dependencyPreflight`，缺整个对象与显式 `not-checked` 一样不得通过阶段 1；上线前缺整个 `deviceScope` 的 run 仍按默认响应式基线兼容。
+
+启用判断只能使用 `scripts/adaptation-contract.mjs` 的真值表与预检结果。仅直板机**且没有显式场景/窗口请求**、disabled 与 pending 均不定位或读取任何 `hmos-multidevice-*` skill，不生成 `adaptation-matrix.json` / `adaptation-review.json`，也不调度多设备能力。交付按默认覆盖、用户声明、仅响应式布局、待决四态写清，并附预检结论；不得把默认覆盖写成"未声明、未启用"。
+
 蓝湖开始使用：识别到 lanhuapp.com 链接后，先读 `references/lanhu/mcp-setup.md` 并运行 `scripts/lanhu-setup.mjs --action status`。按状态完成安装、浏览器登录和独立连接验证；这是来源预检，不要求先确定工程或启动 Controller。无需用户自行下载 GitHub 源码、安装 Python、编辑 MCP 配置或复制 Cookie。依赖与连接验证通过后继续需求预检和原设计链接选定的 Full/Fast 流程；等待登录时保留链接和用户已提供的信息。
 
 MasterGo 开始使用：识别到 MasterGo 链接或客户端选区后，先读 `references/mastergo/mcp-setup.md` 并运行 `scripts/mastergo-preflight.mjs` 探测桌面客户端本地服务（Vibe 截图通道）。客户端本地服务可达时按默认 Magic+Vibe 混合取数继续需求预检；不可达时停止并一次性给出两条路——**路径 A** 恢复客户端后继续自动化取数；**路径 B** 不用客户端继续：Magic 通道按 `references/mastergo/mcp-setup.md` 的判定顺序以本机已配置连接优先、`MG_MCP_TOKEN` 只作无连接时的依据，可用则纯 Magic + 手工导出图片，并在同一条消息一次给全导出清单（1× 必须、2× 可选、资源原图条件）、放置目录 `<runDir>/source/mastergo/export/`、导入配置 `recognition.scale=1` 与 `reference.scale` 为 1 或 2、单文件 ≤10 MiB / 总量 ≤100 MiB / 像素 ≤4000 万，同时立即索要图片路径或文件——未提供前不把阶段 1 当作已完成取数，capture 脚本强制校验截图，缺图时按其报错向用户索图或按 `missing_asset` 阻塞；Magic 也不可用则按社区插件通道是否可行判定，都不行按 blocked 报告。两条路可与其余澄清问题同批提出，用户选定后才继续；选定结果由阶段 1 记录进 `requirement-clarification.json` 的 `mastergo.channel`，入口与阶段文档沿用该记录。这是来源预检，不要求先确定工程、安装 runtime 或启动 Controller；用户已声明社区插件模式时该探测不作为门禁。
@@ -221,11 +235,15 @@ MasterGo Full 的确认和续跑沿用相同 Controller 语义，使用独立 `h
 | hmos-d2a-arkui-component-best-practices | ArkUI 组件最佳实践识别 | references/capabilities/hmos-d2a-arkui-component-best-practices/INSTRUCTIONS.md | scripts/search-practices.mjs | Pixso 阶段4 / Figma、MasterGo、蓝湖、others-visual 阶段2 |
 | hmos-d2a-arkts-logic-completer | 交互逻辑补全 | references/capabilities/hmos-d2a-arkts-logic-completer/INSTRUCTIONS.md | — | Pixso Full 阶段7 / Pixso Fast、Figma、MasterGo、蓝湖、others-html、others-visual 阶段3 |
 | hmos-d2a-arkui2hds | HDS 材质迁移 | references/capabilities/hmos-d2a-arkui2hds/INSTRUCTIONS.md | — | 阶段4/质量构建阶段 |
-| hmos-d2a-responsive-layout-generator | 响应式布局生成 | references/capabilities/hmos-d2a-responsive-layout-generator/INSTRUCTIONS.md | — | Pixso 阶段5 条件加载 |
+| hmos-d2a-responsive-layout-generator | 连续窗口响应式推断（`responsive` / `breakpointOverrides`） | references/capabilities/hmos-d2a-responsive-layout-generator/INSTRUCTIONS.md | — | Pixso 阶段 5 使用 `absolute-dsl`；Figma Full/Fast 阶段 2 使用 `semantic-jsx` |
+| hmos-d2a-multidevice-adaptation | 多设备路由与 adaptation-matrix.json（唯一写入者） | references/capabilities/hmos-d2a-multidevice-adaptation/INSTRUCTIONS.md | scripts/adaptation-contract.mjs | 仅 `deviceScope` 真值表启用后的设计阶段；默认响应式基线、显式 bar、disabled、pending 均不调度 |
 
 ## 关键引用
 
 - 运行时契约：`references/runtime-contract.md`
+- 设备范围与多设备适配 多设备人读契约：`references/multidevice-adaptation.md`
+- 多设备 skill 安装、来源与验证：`references/multidevice-setup.md`
+- deviceScope 与 adaptation-matrix 机器契约：`references/adaptation-matrix.schema.json`
 - design-doc.md 缺失自动恢复：`references/design-doc-auto-recovery.md`
 - Pixso Full catalog：`references/pixso/stage-catalog-full.json`
 - Pixso Fast catalog：`references/pixso/stage-catalog-fast.json`

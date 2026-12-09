@@ -4,6 +4,7 @@ import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { tmpdir } from "../../fixture/fixture"
+import { createDefaultDeviceScope } from "../../../resources/skills/hmos-design-to-arkts/scripts/adaptation-contract.mjs"
 
 /**
  * D2A workflow controller regressions. These drive the REAL Node
@@ -50,6 +51,8 @@ type StateShape = {
   currentStage: number
   completedStages: number[]
   confirmedStages?: number[]
+  confirmationSnapshots: Record<string, { stage: number; files: Record<string, { path: string; sha256: string }> }>
+  multidevice?: { deviceScopePresent: boolean; adaptationEnabled: boolean }
   status: string
   workflowDigest: string
   analytics: {
@@ -124,6 +127,162 @@ function writeClarification(dir: string, options: { enabled?: boolean; maxRounds
 
 function writeDesignDoc(dir: string) {
   fs.writeFileSync(path.join(dir, "design-doc.md"), "# design doc\n\nkept content for the doc guard\n")
+}
+
+function writeDesignBaseline(dir: string, source = "pixso") {
+  fs.writeFileSync(
+    path.join(dir, "design-baseline.json"),
+    `${JSON.stringify(
+      {
+        schemaVersion: 1,
+        designSource: source,
+        canvas: { width: 390, height: 844, unit: "vp", source: "design-artboard" },
+        sourceRefs: ["source/pixso.dsl.json"],
+        familyCandidates: ["bar"],
+        confidence: "high",
+        conflict: null,
+      },
+      null,
+      2,
+    )}\n`,
+  )
+}
+
+// Self-contained fixtures: this file is tracked, so it must not import helpers
+// that only exist in a local workspace. The default scope comes from the shipped
+// contract; only the "core packages are installed" preflight is test-specific.
+const coreOkPreflight = {
+  status: "core-ok" as const,
+  coreSource: "session-list" as const,
+  roots: [] as string[],
+  coreMissing: [] as string[],
+  conditionalMissing: [] as string[],
+  versions: {} as Record<string, string>,
+  versionsUnread: [] as string[],
+}
+
+const defaultDeviceScope = { ...createDefaultDeviceScope(), dependencyPreflight: coreOkPreflight }
+
+function testScope(overrides: Record<string, unknown> = {}) {
+  return {
+    ...createDefaultDeviceScope(),
+    targets: ["tablet"],
+    scopeSource: "user",
+    windowStates: ["landscape"],
+    sourceRefs: ["prompt://current"],
+    overrideReason: "用户声明平板横屏",
+    dependencyPreflight: coreOkPreflight,
+    ...overrides,
+  }
+}
+
+function matrixScene(id: string, decision = "not-required") {
+  const triggered = decision !== "not-required"
+  return {
+    id,
+    status: triggered ? "triggered" : "not-triggered",
+    basis: triggered ? "explicit" : "observed",
+    reason: triggered ? "测试显式窗口布局目标" : "无正向场景证据",
+    evidenceRefs: ["requirement-clarification.json#/deviceScope"],
+    decision,
+    fallback: decision === "degraded" ? "测试可见降级" : "",
+    verify: {
+      methods: ["static"],
+      expect: triggered ? "场景规则与实现可定位；no-change 有复用理由" : "输入扫描无正向证据",
+      evidenceRefs: [],
+    },
+  }
+}
+
+function makeValidMatrix() {
+  return {
+    schemaVersion: 1,
+    deviceScopePath: "requirement-clarification.json#/deviceScope",
+    responsiveStrategyPath: null,
+    responsiveStrategyStatus: "not-produced",
+    responsiveBaselineRefs: ["stage2/component-analysis.md#responsive-layout"],
+    baseline: { formFactorId: "bar.portrait", tierId: "baseline-tier" },
+    tiers: [
+      {
+        tierId: "baseline-tier",
+        isBaseline: true,
+        members: ["bar.portrait"],
+        decision: "no-change",
+        noChangeReason: "设计基线本身",
+        structure: { navigation: "baseline", content: "baseline", density: "baseline", interaction: "baseline" },
+        ruleRefs: [],
+        corrections: [],
+      },
+      {
+        tierId: "target-tier",
+        isBaseline: false,
+        members: ["tablet.landscape"],
+        decision: "applied",
+        noChangeReason: "",
+        structure: { navigation: "inline-detail", content: "split", density: "from-source", interaction: "preserve-selection" },
+        ruleRefs: ["R-HOME-DETAIL-01"],
+        corrections: [],
+      },
+    ],
+    interactionContract: [],
+    sceneDecisions: [
+      matrixScene("SCENE-01", "applied"),
+      matrixScene("SCENE-02"),
+      matrixScene("SCENE-03"),
+      matrixScene("SCENE-04"),
+      matrixScene("SCENE-05"),
+      matrixScene("SCENE-06"),
+      matrixScene("SCENE-07"),
+    ],
+    rules: [
+      {
+        id: "R-HOME-DETAIL-01",
+        scene: "SCENE-01",
+        applies_when: { var: "tier", op: "==", value: "target-tier" },
+        result: { navigation: "inline-detail", content: "split" },
+        fallback: { navigation: "baseline", content: "single-column" },
+        verify: { methods: ["static"], expect: "目标规则与代码位置一致", evidenceRefs: [] },
+        source: {
+          skill: "hmos-multidevice-screen-window-size",
+          version: "window-test-version",
+          file: "references/test.md",
+        },
+        sourceRefs: [],
+        evidenceRefs: ["stage2/component-analysis.md#detailHost"],
+        status: "inferred",
+        questionRefs: [],
+        priority: "product",
+      },
+    ],
+    knowledgeSources: [
+      {
+        skill: "hmos-multidevice-scenario-entry",
+        version: "entry-test-version",
+        file: "SKILL.md",
+        sceneIds: ["SCENE-01", "SCENE-02", "SCENE-03", "SCENE-04", "SCENE-05", "SCENE-06", "SCENE-07"],
+        role: "entry",
+        readStatus: "read",
+      },
+      {
+        skill: "hmos-multidevice-screen-window-size",
+        version: "window-test-version",
+        file: "SKILL.md",
+        sceneIds: ["SCENE-01"],
+        role: "core",
+        readStatus: "read",
+      },
+      {
+        skill: "hmos-multidevice-screen-window-size",
+        version: "window-test-version",
+        file: "references/test.md",
+        sceneIds: ["SCENE-01"],
+        role: "core",
+        readStatus: "read",
+      },
+    ],
+    degradations: [],
+    openQuestions: [],
+  }
 }
 
 function writeRoundArtifacts(dir: string, round: number, score: number) {
@@ -577,6 +736,180 @@ describe("d2a workflow controller analytics", () => {
     }
   })
 
+  test("stage 1 accepts historical/default/disabled deviceScope and rejects invalid or pending scope", async () => {
+    await using tmp = await tmpdir()
+    const cases = [
+      { name: "historical" },
+      { name: "default", scope: defaultDeviceScope },
+      {
+        name: "disabled",
+        scope: {
+          ...defaultDeviceScope,
+          targets: ["tablet"],
+          scopeSource: "user",
+          adaptationMode: "disabled",
+          requestedScenes: ["avoid"],
+          sourceRefs: ["prompt://current"],
+          overrideReason: "当前用户明确禁用 多设备适配",
+        },
+      },
+    ]
+    for (const item of cases) {
+      const dir = path.join(tmp.path, item.name)
+      initRun(dir, "pixso", "fast")
+      writeClarification(dir)
+      if (item.scope) {
+        const file = path.join(dir, "requirement-clarification.json")
+        const document = JSON.parse(fs.readFileSync(file, "utf8"))
+        document.deviceScope = item.scope
+        fs.writeFileSync(file, JSON.stringify(document, null, 2))
+        writeDesignBaseline(dir)
+      }
+      runOk("--mode", "stage-complete", "--run-dir", dir, "--stage", "1", "--result", "passed")
+      expect(readState(dir).currentStage).toBe(2)
+      expect(fs.existsSync(path.join(dir, "adaptation-matrix.json"))).toBe(false)
+      expect(fs.existsSync(path.join(dir, "adaptation-review.json"))).toBe(false)
+    }
+
+    for (const item of [
+      { name: "unknown-tier", scope: { ...defaultDeviceScope, resolvedTiers: ["sm"] }, path: "resolvedTiers" },
+      { name: "pending", scope: { ...defaultDeviceScope, clarificationStatus: "pending" }, path: "clarificationStatus" },
+    ]) {
+      const dir = path.join(tmp.path, item.name)
+      initRun(dir, "pixso", "fast")
+      writeClarification(dir)
+      const file = path.join(dir, "requirement-clarification.json")
+      const document = JSON.parse(fs.readFileSync(file, "utf8"))
+      document.deviceScope = item.scope
+      fs.writeFileSync(file, JSON.stringify(document, null, 2))
+      const result = runController("--mode", "stage-complete", "--run-dir", dir, "--stage", "1", "--result", "passed")
+      expect(result.status).toBe(1)
+      expect(result.stderr).toContain(item.path)
+      expect(readState(dir).currentStage).toBe(1)
+      expect(fs.existsSync(path.join(dir, "adaptation-matrix.json"))).toBe(false)
+    }
+  })
+
+  test("stage 1 multidevice marker distinguishes deleted scope, invalid scope, history and disabled fallback", async () => {
+    await using tmp = await tmpdir()
+    const deletedDir = path.join(tmp.path, "deleted")
+    initRun(deletedDir, "pixso", "full")
+    writeClarification(deletedDir)
+    let document = JSON.parse(fs.readFileSync(path.join(deletedDir, "requirement-clarification.json"), "utf8"))
+    document.deviceScope = testScope()
+    fs.writeFileSync(path.join(deletedDir, "requirement-clarification.json"), JSON.stringify(document, null, 2))
+    writeDesignBaseline(deletedDir)
+    runOk("--mode", "stage-complete", "--run-dir", deletedDir, "--stage", "1", "--result", "passed")
+    expect(readState(deletedDir).multidevice).toEqual({ deviceScopePresent: true, adaptationEnabled: true })
+    preseedStages(deletedDir, [1, 2, 3, 4])
+    writeClarification(deletedDir)
+    const deleted = runController("--mode", "confirm", "--run-dir", deletedDir, "--stage", "5", "--decision", "request")
+    expect(deleted.status).toBe(1)
+    expect(deleted.stderr).toContain("deviceScope is missing after stage 1 completion")
+
+    const invalidDir = path.join(tmp.path, "invalid")
+    initRun(invalidDir, "pixso", "full")
+    writeClarification(invalidDir)
+    document = JSON.parse(fs.readFileSync(path.join(invalidDir, "requirement-clarification.json"), "utf8"))
+    document.deviceScope = testScope()
+    fs.writeFileSync(path.join(invalidDir, "requirement-clarification.json"), JSON.stringify(document, null, 2))
+    writeDesignBaseline(invalidDir)
+    runOk("--mode", "stage-complete", "--run-dir", invalidDir, "--stage", "1", "--result", "passed")
+    preseedStages(invalidDir, [1, 2, 3, 4])
+    document.deviceScope.targets = "tablet"
+    fs.writeFileSync(path.join(invalidDir, "requirement-clarification.json"), JSON.stringify(document, null, 2))
+    const invalid = runController("--mode", "status", "--run-dir", invalidDir)
+    expect(invalid.status).toBe(1)
+    expect(invalid.stdout).toContain("deviceScope.targets")
+
+    const historicalDir = path.join(tmp.path, "historical")
+    initRun(historicalDir, "pixso", "full")
+    writeClarification(historicalDir)
+    runOk("--mode", "stage-complete", "--run-dir", historicalDir, "--stage", "1", "--result", "passed")
+    expect(readState(historicalDir).multidevice).toEqual({ deviceScopePresent: false, adaptationEnabled: false })
+    preseedStages(historicalDir, [1, 2, 3, 4])
+    writeDesignDoc(historicalDir)
+    runOk("--mode", "confirm", "--run-dir", historicalDir, "--stage", "5", "--decision", "request")
+    expect(readState(historicalDir).confirmationSnapshots).toEqual({})
+
+    const disabledDir = path.join(tmp.path, "disabled")
+    initRun(disabledDir, "pixso", "full")
+    writeClarification(disabledDir)
+    document = JSON.parse(fs.readFileSync(path.join(disabledDir, "requirement-clarification.json"), "utf8"))
+    document.deviceScope = testScope({ adaptationMode: "disabled", overrideReason: "用户选择核心缺失回退" })
+    fs.writeFileSync(path.join(disabledDir, "requirement-clarification.json"), JSON.stringify(document, null, 2))
+    writeDesignBaseline(disabledDir)
+    runOk("--mode", "stage-complete", "--run-dir", disabledDir, "--stage", "1", "--result", "passed")
+    expect(readState(disabledDir).multidevice).toEqual({ deviceScopePresent: true, adaptationEnabled: false })
+    preseedStages(disabledDir, [1, 2, 3, 4])
+    writeDesignDoc(disabledDir)
+    runOk("--mode", "confirm", "--run-dir", disabledDir, "--stage", "5", "--decision", "request")
+    expect(readState(disabledDir).confirmationSnapshots).toEqual({})
+  }, 30_000)
+
+  test("Pixso Full snapshots 多设备适配 design artifacts only and enforces revision while Fast adds no confirmation", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "pixso-adapted")
+    initRun(dir, "pixso", "full")
+    writeClarification(dir)
+    const clarificationFile = path.join(dir, "requirement-clarification.json")
+    const clarification = JSON.parse(fs.readFileSync(clarificationFile, "utf8"))
+    clarification.deviceScope = testScope()
+    fs.writeFileSync(clarificationFile, JSON.stringify(clarification, null, 2))
+    writeDesignBaseline(dir)
+    const matrixFile = path.join(dir, "adaptation-matrix.json")
+    fs.writeFileSync(matrixFile, JSON.stringify(makeValidMatrix(), null, 2))
+    writeDesignDoc(dir)
+    fs.writeFileSync(path.join(dir, "component-tree.md"), "# tree\n")
+    preseedStages(dir, [1, 2, 3, 4])
+
+    runOk("--mode", "confirm", "--run-dir", dir, "--stage", "5", "--decision", "request")
+    const requested = readState(dir)
+    expect(Object.keys(requested.confirmationSnapshots["5"].files).sort()).toEqual(["adaptationMatrix", "componentTree", "designDoc"])
+    const original = fs.readFileSync(matrixFile, "utf8")
+    fs.appendFileSync(matrixFile, "\n")
+    const invalid = runController("--mode", "status", "--run-dir", dir)
+    expect(invalid.status).toBe(1)
+    expect(invalid.stdout).toContain("confirmation_snapshot_invalid")
+    expect(invalid.stdout).toContain("adaptation-matrix.json")
+    expect(readState(dir).currentStage).toBe(5)
+    fs.writeFileSync(matrixFile, original)
+    runOk("--mode", "confirm", "--run-dir", dir, "--stage", "5", "--decision", "revision-requested")
+    expect(readState(dir).confirmationSnapshots["5"]).toBeUndefined()
+
+    const baselineRun = path.join(tmp.path, "pixso-baselineRun")
+    initRun(baselineRun, "pixso", "full")
+    writeClarification(baselineRun)
+    writeDesignDoc(baselineRun)
+    fs.writeFileSync(path.join(baselineRun, "component-tree.md"), "# tree\n")
+    preseedStages(baselineRun, [1, 2, 3, 4])
+    runOk("--mode", "confirm", "--run-dir", baselineRun, "--stage", "5", "--decision", "request")
+    expect(readState(baselineRun).confirmationSnapshots).toEqual({})
+
+    const fast = path.join(tmp.path, "pixso-fast")
+    initRun(fast, "pixso", "fast")
+    writeClarification(fast)
+    preseedStages(fast, [1, 2, 3, 4])
+    const refused = runController("--mode", "confirm", "--run-dir", fast, "--stage", "5", "--decision", "request")
+    expect(refused.status).toBe(1)
+    expect(refused.stderr).toContain("does not require confirmation")
+  }, 30_000)
+
+  test("workflow digest rejects adaptation contract and capability drift", async () => {
+    await using tmp = await tmpdir()
+    const source = path.join(__dirname, "..", "..", "..", "resources", "skills", "hmos-design-to-arkts")
+    const copied = path.join(tmp.path, "skill")
+    fs.cpSync(source, copied, { recursive: true })
+    const controller = path.join(copied, "scripts", "workflow.mjs")
+    const dir = path.join(tmp.path, "run")
+    const init = spawnSync(process.execPath, [controller, "--mode", "init", "--source", "pixso", "--variant", "fast", "--run-dir", dir], { encoding: "utf8" })
+    expect(init.status).toBe(0)
+    fs.appendFileSync(path.join(copied, "references", "adaptation-matrix.schema.json"), "\n")
+    const status = spawnSync(process.execPath, [controller, "--mode", "status", "--run-dir", dir, "--strict-digest", "true"], { encoding: "utf8" })
+    expect(status.status).toBe(1)
+    expect(JSON.parse(status.stdout).error).toBe("workflow_digest_mismatch")
+  })
+
   test("net duration 50000: 30s before, 300s confirmation wait, 20s after", async () => {
     await using tmp = await tmpdir()
     const dir = path.join(tmp.path, "run")
@@ -689,7 +1022,7 @@ describe("d2a workflow controller analytics", () => {
     initRun(dir, "pixso")
     const state = readState(dir)
     writeState(dir, { ...state, workflowDigest: "sha256:tampered" })
-    const result = runController("--mode", "status", "--run-dir", dir)
+    const result = runController("--mode", "status", "--run-dir", dir, "--strict-digest", "true")
     expect(result.status).toBe(1)
     expect(JSON.parse(result.stdout).error).toBe("workflow_digest_mismatch")
   })
@@ -732,7 +1065,7 @@ describe("d2a workflow controller analytics", () => {
       expect(wait.endedAtMs).toBeGreaterThanOrEqual(wait.startedAtMs)
     }
     expect(waits[1].startedAtMs).toBeGreaterThanOrEqual(waits[0].endedAtMs!)
-  })
+  }, 30_000)
 
   test("stage-complete blocked bumps the revision without completing timing", async () => {
     await using tmp = await tmpdir()

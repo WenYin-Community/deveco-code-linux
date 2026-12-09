@@ -7,3 +7,5 @@
 调用现有 hmos-d2a-arkui-scoring-workflow 与 hmos-d2a-ui-reconstruction-score。设备截图、实际修复、重新构建部署、多轮评分、上限和退出理由、stage5-visual-calibration-report.json 的 schema 和 Gate 全部复用原 Full 规范，不另写蓝湖评分器。
 
 未提供 visualCalibration.enabled 时按启用处理。缺少设备、参考图、工具或评分失败应 blocked；只有用户明确 enabled=false 才能 skipped。达到阈值或 maxRounds 后结束，不为凑轮次重复评分。
+
+仅在多设备适配已启用时只读当前蓝湖 run 的 `adaptation-matrix.json`，不为单设备评分撤销矩阵；SCENE-07=planned 才在本 VAL 读取入口验证资料并记录实际/unverified 结果；VAL 复跑 adaptation review 时追加 `--phase val`，不回写矩阵。原 `layout-audit-final.json/md` 与 `summary.parseDegraded` 不变。

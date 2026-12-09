@@ -9,3 +9,5 @@
 - capability ledger 中所有其他能力名、调用证据和评分父子流程不变。不得调用 Figma/Anchor 工具重新取数或切换来源。
 
 同时写入 `summary.md`：记录官方 MCP 模式、输入身份、资源来源、复用组件、新增组件、示例数据/真实接口、验证范围和剩余限制。不得把输入校验或 fixture 测试写成真实设计端到端验证。
+
+仅在多设备适配已启用时复用上述摘要格式，补充 targets/scopeSource、实际核心与条件版本、SCENE-01..07 的 status/basis/design decision/执行结果、unknown/degradations、真实与未验证范围及 `layout-audit-final.json summary.parseDegraded`；提交摘要前必须检查 `adaptation-review.json` 是否实际产出；多设备适配已启用但缺失或未运行时，明确写“建议性审查未运行/未产出”，不得整层静默跳过，也不得因此新增交付阻断。default/bar/disabled 分别沿用 设备范围 文案，不把静态通过写成全部多设备已适配。

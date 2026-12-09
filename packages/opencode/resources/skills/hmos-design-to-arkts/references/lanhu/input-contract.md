@@ -39,7 +39,7 @@ run state 为 stage2/hmos-d2a-lanhu-to-arkui-run.json：invocationId 稳定，ph
 
 产物包含 stage2/project-analysis.md、stage2/component-analysis.md、component-tree.md、system-ui-policy.json、viewport-boundary-spec.json、stage2/component-confirmation.json（Fast decision=auto-accepted；Full decision=accepted、invocationId 与能力 checkpoint 一致）、design-doc.md。Solution Design 是设计文档唯一写入者。
 
-Full 在方案完成后进入 awaiting_confirmation，按当前阶段指令 request 并冻结八份方案文件。accepted 前不修改工程；后续 checkpoint、构建和绑定仍在同一阶段完成。确认快照的 request/accepted/revision、恢复及 Gate 重放与 Figma Full 共用 Controller 实现。
+Full 在方案完成后进入 awaiting_confirmation，按当前阶段指令 request 并冻结八份方案文件；仅在多设备适配已启用时追加 `adaptation-matrix.json` 为第九份。accepted 前不修改工程；后续 checkpoint、构建和绑定仍在同一阶段完成。确认快照的 request/accepted/revision、恢复及 Gate 重放与 Figma Full 共用 Controller 实现。Fast 将矩阵纳入已有 auto-accepted 记录，不新增人工确认；响应式基线八文件不变。
 
 ### 资源选择与安装
 

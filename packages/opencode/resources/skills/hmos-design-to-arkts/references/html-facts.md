@@ -140,8 +140,8 @@
 
 这条不是缺陷，是这类导出格式的固有属性：布局真值来自 DOM/CSS（facts 覆盖 100%），视觉参考只覆盖首屏。因此：
 
-- 阶段 2/3/4 的所有取值必须走 facts，**不得用"参考图里看不到"作为不实现的理由**；
-- 阶段 5 的评分只看首帧（`reference-00.png`）。`visibleCoverage < 1` 时该分数**只代表首屏**，未覆盖部分靠阶段 2 的 facts 直译保证，不在阶段 5 复检，也不得用整页长图补齐覆盖率；总结呈现校准结论时须同时写出 `visibleCoverage`（提示该分数的覆盖范围），不得用"已校准"掩盖参考图覆盖不足。
+- 阶段 2/3/4 的所有设计取值必须走 facts，**不得用"参考图里看不到"作为不实现的理由**。其中容器可在阶段 2 已确认的响应式策略下使用 `width('100%')`、`layoutWeight` 或有设计目标的断点列数，不再机械要求 `rect` ±1vp；**容器弹性与 facts ±1vp 冲突时以该新契约为准**。叶子节点的尺寸/位置、字号、圆角和颜色仍按原容差直译，不得借容器例外放宽；
+- 阶段 5 的评分只看首帧（`reference-00.png`）。`visibleCoverage < 1` 时该分数**只代表首屏**，未覆盖部分靠阶段 2 的 facts 直译与上述容器响应式策略保证，不在阶段 5 复检，也不得用整页长图补齐覆盖率；总结呈现校准结论时须同时写出 `visibleCoverage`（提示该分数的覆盖范围），不得用"已校准"掩盖参考图覆盖不足。
 
 ---
 
@@ -228,7 +228,8 @@
 
 | 项 | 来源 | 容差 |
 |---|---|---|
-| `rect.x/y/w/h` | facts `nodes[].rect` | ±1 vp |
+| 容器 `rect.x/y/w/h` | facts `nodes[].rect` | 作为设计视口测量真值；允许按阶段 2 已确认的响应式策略使用 `width('100%')`、`layoutWeight` 或有设计目标的断点列数，容器弹性与 ±1vp 冲突时以新契约为准 |
+| 叶子 `rect.x/y/w/h` | facts `nodes[].rect` | 尺寸与位置均保持 ±1 vp，不适用容器例外 |
 | `fontSizePx` | facts `style.fontSizePx` | ±1 vp |
 | 圆角 | facts `style.borderRadiusPx`（四角，顺序 TL, TR, BR, BL） | **先归一化** `min(radius, h/2)` 再比，±1 vp；四角不等时按角落地（`.borderRadius({ topLeft, topRight, bottomRight, bottomLeft })`），不得用同一个值覆盖四角 |
 | 文本颜色 / 背景色 | facts `style.color` / `backgroundColor` | 每通道 ±3；**含 alpha 时 alpha 也参与比较（±0.02）** |

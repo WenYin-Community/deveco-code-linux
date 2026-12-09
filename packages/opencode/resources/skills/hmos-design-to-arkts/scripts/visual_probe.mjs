@@ -1106,6 +1106,7 @@ async function main() {
   if (!DEFAULT_RELATIVE_PATH[designSource]) {
     fail("invalid-argument", `unsupported --design-source: ${designSource}`)
   }
+  const declaredLogicalWidth = args["logical-width"] !== undefined
   const logicalWidth = Number(args["logical-width"] ?? 360)
   if (!Number.isInteger(logicalWidth) || logicalWidth < 200 || logicalWidth > 2000) {
     fail("invalid-argument", "--logical-width must be an integer between 200 and 2000")
@@ -1248,6 +1249,10 @@ async function main() {
       logicalHeight,
       scale: Number(scale.toFixed(4)),
       scaleRule,
+      // A silent 360 default rescales every logical size, which is how a wide
+      // artboard becomes a phone page. Consumers can now see whether the logical
+      // width was declared or assumed.
+      assumption: scaleRule === "native-1x" ? "native-1x" : declaredLogicalWidth ? "declared" : "default-360",
       analysisWidth: work.width,
     },
     budget: {

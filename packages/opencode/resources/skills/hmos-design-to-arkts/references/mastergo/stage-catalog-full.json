@@ -39,7 +39,9 @@
         "stage4-quality-audit.json",
         "stage4-quality-audit.md",
         "stage4-build-report.md",
-        "hds-decision.json"
+        "hds-decision.json",
+        "layout-audit.json",
+        "layout-audit.md"
       ],
       "buildEvidence": "stage4-quality-audit.json"
     },
@@ -49,7 +51,9 @@
       "instructionPath": "references/mastergo/full/stages/05-visual-calibration.md",
       "requiresConfirmation": false,
       "reusesInstructionPath": "references/figma/full/stages/05-visual-calibration.md",
-      "requiredOutputs": []
+      "requiredOutputs": [
+        "layout-audit-final.json"
+      ]
     },
     {
       "id": 6,

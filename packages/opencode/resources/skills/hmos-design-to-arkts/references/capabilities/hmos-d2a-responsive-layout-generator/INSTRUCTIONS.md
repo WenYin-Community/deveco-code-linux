@@ -1,6 +1,6 @@
 # 能力：hmos-d2a-responsive-layout-generator
 
-> design-to-arkts 工作流阶段 5 专用步骤：将绝对位置 DSL 转为响应式布局 DSL。仅由 design-to-arkts 工作流显式调度，不响应独立请求。
+> design-to-arkts 的共享响应式推断能力：Pixso 阶段 5 使用 `absolute-dsl`，Figma 阶段 2 使用轻量 `semantic-jsx`。仅由 design-to-arkts 工作流显式调度，不响应独立请求。
 
 ## 目录
 
@@ -47,7 +47,25 @@
 - **状态持久化**：在项目根目录创建 `.deveco/{saveName}/` 目录，存储中间文件（如分块生成的 chunk_N.json）
 - **断点确认**：步骤2.5 不确定事项确认仍通过 `question` 工具向用户确认，但其他步骤自动执行
 
-## 步骤定义
+## 共用 默认响应式基线策略（两种输入模式先生效）
+
+- 默认面向**连续窗口**，不要求用户声明设备、目标断点、模拟器或真机。断点面向窗口而非设备型号；缺省考虑 sm / md / lg / xl，而不是只考虑设计稿对应的手机宽度。
+- **流式优先**：根容器与业务容器默认使用 `width('100%')` / `layoutWeight` 弹性铺满，保留固有视觉单元尺寸、图片比例与文本换行语义。不得把设计稿宽度或未经内容证据解释的统一数值作为页面级上限。
+- **设计稿逻辑宽度只用于坐标和视觉归一化，不得作为运行时页面宽度或页面级最大宽度。**不得生成 `.width(<设计稿宽度>)`、`Math.min(windowWidth, <设计稿宽度>)` 或等价的整页手机窄栏封顶。局部固定尺寸组件不受此限。
+- 窄屏保持可用，宽屏按内容选择弹性扩展、局部阅读性限宽、网格换列或独立区段重排。不得把所有页面一律拉满，也不得把所有页面一律固定为居中手机窄栏。页面级限宽只能作为有明确内容依据的例外，必须说明受益对象与依据，不能由 Agent 随意选择一个统一数值。
+- 重复卡片/商品/服务项优先考虑宽度增加后的网格换列；相互独立的业务区段可在保持内容与阅读顺序的前提下做通用重排；长文本优先在文本或局部内容区控制阅读宽度；图标、按钮、胶囊与图片保持固有尺寸或比例。
+- 不确定时采用**弹性铺满回退**并记录原因，而不是固定宽度回退。不向用户索要设备声明，也不以设计稿宽度兜底。只有针对特定设备重写信息架构、导航模型或交互流程才属于 多设备适配；通用的弹性、换列和区段重排仍属于 响应式基线。
+- 能用 ArkUI 声明式约束完成的适配，不使用一次性 `display.getDefaultDisplaySync()` 充当响应式机制。需要结构切换时使用可更新的断点状态；旋转、分屏、折叠和窗口拉伸不得停留在首次 `aboutToAppear()` 的旧宽度。
+- 本策略只生成和复核布局，不阻断阶段、不设合格线，也不要求多设备证据采集。
+
+## 输入模式
+
+调用方必须显式传入 `inputMode`：
+
+- `absolute-dsl`：Pixso 既有模式，输入绝对位置嵌套 DSL，输出响应式 DSL；继续执行下文步骤 1—6。
+- `semantic-jsx`：Figma 轻量模式，直接消费 JSX DOM、Tailwind bbox、组件树与现有 `viewport-boundary-spec.json`；复用步骤 2—5 的推断与断点规则，**不做 JSX → 绝对 DSL → 响应式 DSL 的往返转换**，按后文专属步骤更新同一份策略载体。
+
+## 步骤定义（absolute-dsl）
 
 ### 步骤1：解析输入嵌套树DSL
 
@@ -140,6 +158,32 @@
 - **输入**：步骤5优化后的嵌套树响应式DSL
 - **输出**：JSON格式的嵌套树响应式布局DSL文件
 
+## semantic-jsx 轻量模式（Figma 阶段 2）
+
+此模式复用前文步骤 2—5 的推断、模式、断点和 `breakpointOverrides`，不重复实现一套推断逻辑。
+
+1. **读取语义树与既有方案**
+   - 输入：`source/figma/page.jsx`、`component-tree.md`、`stage2/component-analysis.md` 和现有 `viewport-boundary-spec.json`；`design-doc.md` 此时尚未生成，不得为了本模式提前手写。
+   - JSX DOM 层级、节点类型、Tailwind bbox 与文本/资源语义直接承担 absolute-dsl 模式步骤 1 的输入职责；不要先转换成另一套 DSL。
+   - 保持 `logicalCanvas` 仅表示设计坐标系，保留 `horizontalBoundaries`、`verticalBoundaries`、`overlaps` 等既有字段。
+2. **执行共享推断**
+   - 按步骤 2 分析水平/垂直对齐、间距、网格、重复结构和真实重叠。
+   - 按步骤 3 为根容器与业务容器分别推断 flex / grid / stack / mixed；按步骤 4 写 `responsive`，按步骤 5 写节点级 `breakpointOverrides`。
+   - 按共用 默认响应式基线策略决定宽屏行为。不得因为输入只有手机设计稿就写“无宽屏策略”，也不得将步骤 2.5 变成设备范围提问；不确定项使用保守回退并记录。
+3. **更新同一份策略载体**
+   - 只更新 `viewport-boundary-spec.json` 的 `responsiveStrategy`，不创建竞争性的 `*-responsive.dsl.json`，不改写 `logicalCanvas`。
+   - 既有 `containers`、`listRows`、`images`、`noAbsolutePagePosition` 等人读摘要保留并补齐；新增结构必须包含 `inputMode`、`continuousWindow`、`designCanvasWidthIsRuntimeCap`、`nodes`、`windowChange` 和 `fallbacks`。
+   - `nodes[].id` 使用组件树已有稳定节点 ID；`responsive` 与 `breakpointOverrides` 的字段语义遵循 [references/dsl-schema.md](references/dsl-schema.md)。没有变化的断点可省略覆盖，但根容器必须说明 sm / md / lg / xl 的连续行为。
+   - `windowChange` 明确使用 `declarative` 或 `reactive-breakpoint`，并令 `oneTimeDisplayRead=false`。`fallbacks` 记录无法确定时采用的保守方案及原因。
+4. **将策略交给方案与实现**
+   - 把根容器与关键业务容器的默认策略、宽屏变化和回退原因提供给 `hmos-d2a-solution-design`，由其作为 `design-doc.md` 唯一写入者合并人读方案；`hmos-d2a-react-to-arkui` 负责把同一摘要并入 `component-tree.md`。本能力不得直接改写 `design-doc.md`。
+   - Full 必须在现有阶段 2 确认前完成；Fast 在 auto-accept 前完成。确认后策略变更必须走 revision，不得静默换方案。
+5. **交给实现与视觉校准消费**
+   - `hmos-d2a-react-to-arkui` 必须按节点消费 `responsive` 与 `breakpointOverrides`，不得只复制人读描述后另行决定固定宽度。
+   - 阶段 5 只读同一 `responsiveStrategy`，不得为单设备评分撤销它。缺少设备实测时只声明策略覆盖，不声明多设备效果已验证。
+
+策略载体的最小结构见 [references/dsl-schema.md](references/dsl-schema.md) 的「semantic-jsx 策略载体」。
+
 ## 布局推断规则
 
 ### 1. 水平对齐识别
@@ -182,10 +226,11 @@
 - **识别规则**：组件宽度 ≈ 容器宽度 - 2×padding（容差±10px）
 - **处理方式**：`width: { "type": "percentage", "value": "100%" }`
 
-### 2. 单组件固定宽度居中
+### 2. 局部组件固定宽度居中
 
-- **识别规则**：组件宽度远小于容器宽度（< 70%容器宽度）且居中
-- **处理方式**：保持固定宽度，`margin: { "left": "auto", "right": "auto" }`
+- **识别规则**：局部组件宽度远小于容器宽度（< 70%容器宽度）且居中。
+- **处理方式**：保持固定宽度，`margin: { "left": "auto", "right": "auto" }`。
+- **边界**：仅适用于确有固有尺寸的局部视觉组件，不得应用于业务页面根容器，也不得把设计稿宽度当成整页固定宽。
 
 ### 3. 固定+自适应混合
 
@@ -262,6 +307,17 @@
 - [ ] 警告和建议信息清晰明确
 - [ ] 元数据信息完整准确
 - [ ] DSL文件格式正确可解析
+
+### 共用 响应式基线 与 semantic-jsx 检查
+
+- [ ] 未把设计稿宽度用作运行时页面宽度或页面级最大宽度
+- [ ] 未提供设备范围时仍覆盖 sm / md / lg / xl 的连续行为
+- [ ] 根容器与业务容器默认弹性铺满，页面级限宽有明确内容证据，无法确定时使用弹性铺满回退
+- [ ] 弹性、限宽、换列和区段重排由内容语义决定，没有一律拉满或一律手机窄栏
+- [ ] 窗口变化使用声明式约束或响应式断点，而非一次性屏幕宽度读取
+- [ ] semantic-jsx 直接复用 JSX 语义树，没有完整 DSL 往返转换
+- [ ] `responsiveStrategy.nodes[].responsive` 与 `breakpointOverrides` 使用稳定节点 ID，且 `designCanvasWidthIsRuntimeCap=false`、`oneTimeDisplayRead=false`
+- [ ] Full 在确认前完成策略合并，Fast 在 auto-accept 前完成；实现与阶段 5 消费同一份策略
 
 ## 错误处理
 

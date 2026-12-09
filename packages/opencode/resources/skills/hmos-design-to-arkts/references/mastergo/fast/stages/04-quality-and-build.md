@@ -9,3 +9,5 @@
 - capability ledger 中所有其他能力名、调用证据和评分父子流程不变。不得调用 Figma/Anchor 工具重新取数或切换来源。
 
 `stage4-quality-audit.json.build` 必须记录实际最终构建的 success、command、exitCode、completedAt；所有 critical/major 问题清零后再提交 passed。
+
+多设备适配 adaptation review 继续复用上述 Figma 同一轮 audit 与提醒语义，仅把 matrix/pages-from/runDir 映射为当前 MasterGo run，不复制第二套实现、不改矩阵或回退阶段；原 `layout-audit` 命令与报告保持不变，响应式基线不运行，显式 SCENE-07 只执行或标未验证，不伪造校准。

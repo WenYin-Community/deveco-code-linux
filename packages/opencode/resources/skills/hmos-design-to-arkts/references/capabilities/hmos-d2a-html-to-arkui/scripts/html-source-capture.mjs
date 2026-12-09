@@ -37,6 +37,20 @@ if (!htmlPath || !outDir) {
   process.exit(2);
 }
 
+// A capture always renders at the width it is given, so a wrong width silently
+// describes a layout the designer never drew. Callers that already know the design
+// width can hand it over and fail fast instead.
+function expectedLogicalWidthArg() {
+  const raw = readArg('expect-logical-width', null);
+  if (raw === null) return null;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) {
+    console.error(`invalid --expect-logical-width: ${raw}`);
+    process.exit(2);
+  }
+  return value;
+}
+
 function positiveNumberArg(name, fallback) {
   const raw = readArg(name, String(fallback));
   const value = Number(raw);
@@ -47,9 +61,17 @@ function positiveNumberArg(name, fallback) {
   return value;
 }
 
+const expectedLogicalWidth = expectedLogicalWidthArg();
 const viewportWidth = positiveNumberArg('viewport-width', 360);
 const viewportHeight = positiveNumberArg('viewport-height', 792);
 const deviceScaleFactor = positiveNumberArg('dsf', 2);
+if (expectedLogicalWidth !== null && Math.abs(expectedLogicalWidth - viewportWidth) > 0.5) {
+  console.error(
+    `--viewport-width ${viewportWidth} does not match the declared design width ${expectedLogicalWidth}; ` +
+      'the captured layout facts would describe a different layout than the design, so nothing was captured',
+  );
+  process.exit(2);
+}
 
 // The system UI heights are optional: 0 means "not provided", which disables
 // the geometric classification instead of failing the capture.

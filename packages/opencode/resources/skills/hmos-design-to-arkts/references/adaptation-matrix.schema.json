@@ -1,0 +1,721 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://deveco.local/schemas/d2a-adaptation-matrix-v1.json",
+  "title": "多设备适配矩阵",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "deviceScopePath",
+    "responsiveStrategyPath",
+    "responsiveStrategyStatus",
+    "responsiveBaselineRefs",
+    "baseline",
+    "tiers",
+    "interactionContract",
+    "sceneDecisions",
+    "rules",
+    "knowledgeSources",
+    "degradations",
+    "openQuestions"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "deviceScopePath": { "const": "requirement-clarification.json#/deviceScope" },
+    "responsiveStrategyPath": {
+      "anyOf": [
+        { "const": "viewport-boundary-spec.json#/responsiveStrategy" },
+        { "type": "null" }
+      ]
+    },
+    "responsiveStrategyStatus": { "enum": ["present", "not-produced"] },
+    "responsiveBaselineRefs": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/reference" }
+    },
+    "baseline": { "$ref": "#/$defs/baseline" },
+    "tiers": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/tier" }
+    },
+    "interactionContract": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/interaction" }
+    },
+    "sceneDecisions": {
+      "type": "array",
+      "minItems": 7,
+      "maxItems": 7,
+      "items": { "$ref": "#/$defs/sceneDecision" }
+    },
+    "rules": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/rule" }
+    },
+    "knowledgeSources": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/knowledgeSource" }
+    },
+    "degradations": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/degradation" }
+    },
+    "openQuestions": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/openQuestion" }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "responsiveStrategyStatus": { "const": "present" } },
+        "required": ["responsiveStrategyStatus"]
+      },
+      "then": {
+        "properties": { "responsiveStrategyPath": { "type": "string" } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "responsiveStrategyStatus": { "const": "not-produced" } },
+        "required": ["responsiveStrategyStatus"]
+      },
+      "then": {
+        "properties": {
+          "responsiveStrategyPath": { "type": "null" },
+          "responsiveBaselineRefs": { "minItems": 1 }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "deviceScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "targets",
+        "scopeSource",
+        "baselineForm",
+        "adaptationMode",
+        "requestedScenes",
+        "windowStates",
+        "sourceRefs",
+        "overrideReason",
+        "clarificationStatus"
+      ],
+      "properties": {
+        "targets": {
+          "type": "array",
+          "uniqueItems": true,
+          "default": ["bar", "foldable-bifold", "foldable-trifold", "foldable-widefold", "tablet"],
+          "items": {
+            "enum": ["bar", "tablet", "foldable", "foldable-bifold", "foldable-trifold", "foldable-widefold"]
+          }
+        },
+        "scopeSource": { "enum": ["user", "default"], "default": "default" },
+        "baselineForm": {
+          "type": "string",
+          "default": "bar.portrait",
+          "pattern": "^\\S+\\.(portrait|landscape|split-screen|free-window|folded|half-folded|expanded|triple-screen)$"
+        },
+        "adaptationMode": { "enum": ["auto", "requested", "disabled"], "default": "auto" },
+        "requestedScenes": {
+          "type": "array",
+          "uniqueItems": true,
+          "default": [],
+          "items": { "enum": ["fold", "avoid", "interaction", "orientation", "hardware", "validation"] }
+        },
+        "windowStates": {
+          "type": "array",
+          "uniqueItems": true,
+          "default": [],
+          "items": {
+            "enum": ["portrait", "landscape", "split-screen", "free-window", "folded", "half-folded", "expanded", "triple-screen"]
+          }
+        },
+        "sourceRefs": {
+          "type": "array",
+          "uniqueItems": true,
+          "default": [],
+          "items": { "$ref": "#/$defs/reference" }
+        },
+        "overrideReason": { "type": "string", "default": "" },
+        "clarificationStatus": {
+          "enum": ["not-needed", "pending", "answered"],
+          "default": "not-needed"
+        },
+        "question": { "type": "string", "minLength": 1 },
+        "answer": { "type": "string" },
+        "dependencyChoice": { "enum": ["manual", "agent", "skip"] },
+        "customRequirements": { "type": "string", "default": "" },
+        "customRequirementsSource": { "enum": ["default", "user"], "default": "default" },
+        "installAuthorization": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "scope"],
+          "properties": {
+            "mode": { "enum": ["none", "agent"] },
+            "scope": { "const": "this-run" }
+          }
+        },
+        "installApplied": { "type": "boolean" },
+        "installPackages": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+        "dependencyPreflight": { "$ref": "#/$defs/dependencyPreflight" }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "adaptationMode": { "const": "disabled" } },
+            "required": ["adaptationMode"]
+          },
+          "then": {
+            "properties": { "overrideReason": { "minLength": 1 } }
+          }
+        },
+        {
+          "if": {
+            "properties": { "scopeSource": { "const": "user" } },
+            "required": ["scopeSource"]
+          },
+          "then": {
+            "properties": { "targets": { "minItems": 1 } }
+          }
+        },
+        {
+          "if": {
+            "properties": { "scopeSource": { "const": "default" } },
+            "required": ["scopeSource"]
+          },
+          "then": {
+            "properties": {
+              "targets": { "const": ["bar", "foldable-bifold", "foldable-trifold", "foldable-widefold", "tablet"] }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "scopeSource": { "const": "user" },
+              "targets": { "const": ["bar"] },
+              "adaptationMode": { "const": "auto" },
+              "requestedScenes": { "const": [] },
+              "windowStates": { "const": [] }
+            },
+            "required": ["scopeSource", "targets", "adaptationMode", "requestedScenes", "windowStates"]
+          },
+          "then": {
+            "properties": { "overrideReason": { "minLength": 1 } }
+          }
+        },
+        {
+          "if": {
+            "anyOf": [
+              { "properties": { "adaptationMode": { "const": "requested" } }, "required": ["adaptationMode"] },
+              { "properties": { "targets": { "minItems": 2 } }, "required": ["targets"] },
+              { "properties": { "targets": { "minItems": 1, "items": { "not": { "const": "bar" } } } }, "required": ["targets"] },
+              { "properties": { "requestedScenes": { "minItems": 1 } }, "required": ["requestedScenes"] },
+              { "properties": { "windowStates": { "minItems": 1 } }, "required": ["windowStates"] }
+            ],
+            "not": {
+              "properties": { "adaptationMode": { "const": "disabled" } },
+              "required": ["adaptationMode"]
+            }
+          },
+          "then": { "required": ["dependencyPreflight"] }
+        }
+      ]
+    },
+    "dependencyPreflight": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "coreMissing", "conditionalMissing", "versions"],
+      "properties": {
+        "status": { "enum": ["not-checked", "core-ok", "core-missing"] },
+        "coreSource": { "enum": ["none", "session-list", "direct-path"], "default": "none" },
+        "roots": {
+          "type": "array",
+          "uniqueItems": true,
+          "default": [],
+          "items": { "enum": ["home-agents", "project-agents", "project-deveco", "config-path", "custom"] }
+        },
+        "coreMissing": { "$ref": "#/$defs/skillNameArray" },
+        "conditionalMissing": { "$ref": "#/$defs/skillNameArray" },
+        "versionsUnread": { "$ref": "#/$defs/skillNameArray" },
+        "versions": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "hmos-multidevice-scenario-entry": { "type": "string", "minLength": 1 },
+            "hmos-multidevice-screen-window-size": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "skillNameArray": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^hmos-multidevice-(?!adaptation-spec$)[a-z0-9-]+$" }
+    },
+    "reference": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?:prompt://current(?:#\\S+)?|project://(?![/\\\\])(?![A-Za-z]:[\\\\/])(?!.*(?:^|/)\\.\\.(?:/|$))\\S+|(?![A-Za-z][A-Za-z0-9+.-]*://)(?![A-Za-z]:[\\\\/])(?![/\\\\])(?!.*(?:^|/)\\.\\.(?:/|$))\\S+)$"
+    },
+    "nonEmptyString": { "type": "string", "minLength": 1 },
+    "stringArray": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "referenceArray": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/reference" }
+    },
+    "ruleRefArray": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^R-[A-Z0-9-]+$" }
+    },
+    "sceneId": { "enum": ["SCENE-01", "SCENE-02", "SCENE-03", "SCENE-04", "SCENE-05", "SCENE-06", "SCENE-07"] },
+    "sceneIdArray": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/sceneId" }
+    },
+    "verify": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["methods", "expect", "evidenceRefs"],
+      "properties": {
+        "methods": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["static", "screenshot", "interaction", "device-log", "manual"] }
+        },
+        "expect": { "$ref": "#/$defs/nonEmptyString" },
+        "evidenceRefs": { "$ref": "#/$defs/referenceArray" }
+      }
+    },
+    "baseline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["formFactorId", "tierId"],
+      "properties": {
+        "formFactorId": { "$ref": "#/$defs/nonEmptyString" },
+        "tierId": { "$ref": "#/$defs/nonEmptyString" }
+      }
+    },
+    "structure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["navigation", "content", "density", "interaction"],
+      "properties": {
+        "navigation": { "$ref": "#/$defs/nonEmptyString" },
+        "content": { "$ref": "#/$defs/nonEmptyString" },
+        "density": { "$ref": "#/$defs/nonEmptyString" },
+        "interaction": { "$ref": "#/$defs/nonEmptyString" },
+        "shell": {
+          "enum": ["immersive", "list-detail", "wallet", "form", "onboarding", "result", "feed"]
+        },
+        "panes": { "type": "integer", "minimum": 1, "maximum": 3 },
+        "maxContentWidthVp": {
+          "anyOf": [{ "type": "number", "minimum": 1 }, { "type": "null" }]
+        },
+        "structureSource": {
+          "enum": ["user", "design", "default-table", "model-inference"]
+        }
+      }
+    },
+    "correction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "condition", "action", "ruleRefs"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/nonEmptyString" },
+        "condition": { "$ref": "#/$defs/nonEmptyString" },
+        "action": { "$ref": "#/$defs/nonEmptyString" },
+        "ruleRefs": { "$ref": "#/$defs/ruleRefArray" }
+      }
+    },
+    "tier": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tierId", "isBaseline", "members", "decision", "noChangeReason", "structure", "ruleRefs", "corrections"],
+      "properties": {
+        "tierId": { "$ref": "#/$defs/nonEmptyString" },
+        "isBaseline": { "type": "boolean" },
+        "members": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/nonEmptyString" }
+        },
+        "decision": { "enum": ["applied", "no-change"] },
+        "noChangeReason": { "type": "string" },
+        "structure": { "$ref": "#/$defs/structure" },
+        "ruleRefs": { "$ref": "#/$defs/ruleRefArray" },
+        "corrections": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/correction" }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "decision": { "const": "no-change" } },
+            "required": ["decision"]
+          },
+          "then": {
+            "properties": { "noChangeReason": { "minLength": 1 } }
+          }
+        }
+      ]
+    },
+    "conditionValue": {
+      "anyOf": [
+        { "type": "string" },
+        { "type": "number" },
+        { "type": "boolean" }
+      ]
+    },
+    "condition": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["var", "op"],
+          "properties": {
+            "var": { "enum": ["tier", "member", "windowState", "page", "component", "capability"] },
+            "op": { "enum": ["==", "!=", "in", "not-in", "present", "missing"] },
+            "value": true
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": { "op": { "enum": ["==", "!="] } },
+                "required": ["op"]
+              },
+              "then": {
+                "required": ["value"],
+                "properties": { "value": { "$ref": "#/$defs/conditionValue" } }
+              }
+            },
+            {
+              "if": {
+                "properties": { "op": { "enum": ["in", "not-in"] } },
+                "required": ["op"]
+              },
+              "then": {
+                "required": ["value"],
+                "properties": {
+                  "value": {
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "items": { "$ref": "#/$defs/conditionValue" }
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": { "op": { "enum": ["present", "missing"] } },
+                "required": ["op"]
+              },
+              "then": { "not": { "required": ["value"] } }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["all"],
+          "properties": {
+            "all": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/condition" }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["any"],
+          "properties": {
+            "any": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/condition" }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["not"],
+          "properties": { "not": { "$ref": "#/$defs/condition" } }
+        }
+      ]
+    },
+    "interaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "when", "from", "to", "preserve", "ruleRefs"],
+      "properties": {
+        "id": { "$ref": "#/$defs/nonEmptyString" },
+        "when": { "$ref": "#/$defs/condition" },
+        "from": { "$ref": "#/$defs/nonEmptyString" },
+        "to": { "$ref": "#/$defs/nonEmptyString" },
+        "preserve": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["selection", "input", "scroll", "focus", "navigation", "data"] }
+        },
+        "ruleRefs": { "$ref": "#/$defs/ruleRefArray" }
+      }
+    },
+    "sceneDecision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "status", "basis", "reason", "evidenceRefs", "decision", "fallback", "verify"],
+      "properties": {
+        "id": { "$ref": "#/$defs/sceneId" },
+        "status": { "enum": ["triggered", "not-triggered", "unknown"] },
+        "basis": { "enum": ["explicit", "observed", "inferred"] },
+        "reason": { "$ref": "#/$defs/nonEmptyString" },
+        "evidenceRefs": { "$ref": "#/$defs/referenceArray" },
+        "decision": { "enum": ["applied", "no-change", "degraded", "planned", "not-required", "pending"] },
+        "fallback": { "type": "string" },
+        "verify": { "$ref": "#/$defs/verify" }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "status": { "const": "triggered" } },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": { "decision": { "enum": ["applied", "no-change", "degraded", "planned"] } }
+          }
+        },
+        {
+          "if": {
+            "properties": { "status": { "const": "not-triggered" } },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": {
+              "decision": { "const": "not-required" },
+              "basis": { "enum": ["explicit", "observed"] }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "status": { "const": "unknown" } },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": { "decision": { "const": "pending" } }
+          }
+        },
+        {
+          "if": {
+            "properties": { "decision": { "const": "degraded" } },
+            "required": ["decision"]
+          },
+          "then": {
+            "properties": { "fallback": { "minLength": 1 } }
+          }
+        }
+      ]
+    },
+    "knowledgeFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["skill", "version", "file"],
+      "properties": {
+        "skill": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!hmos-multidevice-adaptation-spec$).+$"
+        },
+        "version": { "$ref": "#/$defs/nonEmptyString" },
+        "file": { "$ref": "#/$defs/nonEmptyString" }
+      }
+    },
+    "resolution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["conflict", "conflictWith", "choice", "decidedBy", "reason", "evidenceRefs", "questionRef"],
+      "properties": {
+        "conflict": { "$ref": "#/$defs/nonEmptyString" },
+        "conflictWith": { "$ref": "#/$defs/ruleRefArray" },
+        "choice": { "enum": ["use-this-rule", "merge", "fallback"] },
+        "decidedBy": { "enum": ["user", "platform-skill", "d2a-default"] },
+        "reason": { "$ref": "#/$defs/nonEmptyString" },
+        "evidenceRefs": { "$ref": "#/$defs/referenceArray" },
+        "questionRef": { "type": "string" }
+      }
+    },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "scene", "applies_when", "result", "fallback", "verify", "source", "sourceRefs", "evidenceRefs", "status", "questionRefs"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^R-[A-Z0-9-]+$" },
+        "scene": { "$ref": "#/$defs/sceneId" },
+        "applies_when": { "$ref": "#/$defs/condition" },
+        "result": { "type": "object", "minProperties": 1 },
+        "fallback": { "type": "object", "minProperties": 1 },
+        "verify": { "$ref": "#/$defs/verify" },
+        "source": { "$ref": "#/$defs/knowledgeFile" },
+        "sourceRefs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/knowledgeFile" }
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/reference" }
+        },
+        "status": { "enum": ["inferred", "assumed", "confirmed"] },
+        "questionRefs": { "$ref": "#/$defs/stringArray" },
+        "priority": { "enum": ["product", "platform", "d2a-default"], "default": "product" },
+        "resolution": { "$ref": "#/$defs/resolution" }
+      }
+    },
+    "knowledgeSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["skill", "version", "file", "sceneIds", "role", "readStatus"],
+      "properties": {
+        "skill": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!hmos-multidevice-adaptation-spec$).+$"
+        },
+        "version": {
+          "anyOf": [
+            { "$ref": "#/$defs/nonEmptyString" },
+            { "type": "null" }
+          ]
+        },
+        "file": { "$ref": "#/$defs/nonEmptyString" },
+        "sceneIds": { "$ref": "#/$defs/sceneIdArray" },
+        "role": { "enum": ["entry", "core", "scene", "validation"] },
+        "readStatus": { "enum": ["read", "planned", "missing"] },
+        "quote": {
+          "type": "string",
+          "minLength": 12
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "readStatus": { "const": "read" } },
+            "required": ["readStatus"]
+          },
+          "then": {
+            "properties": {
+              "version": { "$ref": "#/$defs/nonEmptyString" }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "readStatus": { "const": "missing" } },
+            "required": ["readStatus"]
+          },
+          "then": {
+            "properties": { "version": { "type": "null" } }
+          }
+        }
+      ]
+    },
+    "degradation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "sceneId", "skill", "reasonCode", "impact", "fallback", "decision", "evidenceRefs"],
+      "properties": {
+        "id": { "$ref": "#/$defs/nonEmptyString" },
+        "sceneId": { "$ref": "#/$defs/sceneId" },
+        "skill": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!hmos-multidevice-adaptation-spec$).+$"
+        },
+        "reasonCode": {
+          "enum": ["not-installed", "not-readable", "missing-file", "invalid-frontmatter", "invalid-input", "scene-not-implemented"]
+        },
+        "impact": { "$ref": "#/$defs/nonEmptyString" },
+        "fallback": { "type": "object", "minProperties": 1 },
+        "decision": { "enum": ["keep-core", "defer-validation"] },
+        "evidenceRefs": { "$ref": "#/$defs/referenceArray" }
+      }
+    },
+    "questionResolution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["answer", "decidedBy", "evidenceRefs"],
+      "properties": {
+        "answer": { "$ref": "#/$defs/nonEmptyString" },
+        "decidedBy": { "enum": ["user", "existing-confirmation", "observed-evidence"] },
+        "evidenceRefs": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/reference" }
+        }
+      }
+    },
+    "openQuestion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "sceneIds", "question", "reason", "evidenceRefs", "affectedRuleIds", "status", "fallback", "resolution"],
+      "properties": {
+        "id": { "$ref": "#/$defs/nonEmptyString" },
+        "sceneIds": { "$ref": "#/$defs/sceneIdArray" },
+        "question": { "$ref": "#/$defs/nonEmptyString" },
+        "reason": { "$ref": "#/$defs/nonEmptyString" },
+        "evidenceRefs": { "$ref": "#/$defs/referenceArray" },
+        "affectedRuleIds": { "$ref": "#/$defs/ruleRefArray" },
+        "status": { "enum": ["open", "resolved", "deferred"] },
+        "fallback": { "type": "object", "minProperties": 1 },
+        "resolution": {
+          "anyOf": [
+            { "$ref": "#/$defs/questionResolution" },
+            { "type": "null" }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "status": { "const": "resolved" } },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": { "resolution": { "$ref": "#/$defs/questionResolution" } }
+          }
+        },
+        {
+          "if": {
+            "properties": { "status": { "enum": ["open", "deferred"] } },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": { "resolution": { "type": "null" } }
+          }
+        }
+      ]
+    }
+  }
+}

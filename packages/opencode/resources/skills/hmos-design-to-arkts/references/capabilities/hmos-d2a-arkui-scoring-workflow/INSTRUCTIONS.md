@@ -29,17 +29,24 @@
 - 视觉校准轮数上限 `maxRounds`；未提供时默认 `5`，合法区间 1—5（含 Round 1 基线轮）
 - 调用方运行目录 `runDir`；轮次截图、修复证据、构建部署日志和评分产物保存在该目录内
 - 可用的 ArkUI、DevEco、模拟器、预览器或设备 MCP 工具
+- Figma 运行必须提供 `responsive_strategy_path=viewport-boundary-spec.json#responsiveStrategy`；其他来源存在该文件时同样只读消费。设计稿逻辑宽度只用于归一化，不得作为运行时页面宽度上限。
+- 仅在多设备适配已启用时可另提供 `adaptation_matrix_path=adaptation-matrix.json`；只读并保护其 tier、场景规则与 interactionContract，不得为单设备评分撤销矩阵。SCENE-07 不在本能力中另写验证流程，只有命中且进入 VAL 才按阶段指令读取入口验证资料；Fast 不提供此阶段，不伪造 final audit。
 
 缺少参考图、ArkUI 工程路径、目标页面信息或必要 MCP 工具时，立即终止并提示缺失项。
 
 ## 执行约束
 
 - 推送模拟器优先使用运行中的模拟器。
+- **校准窗口必须与设计基线对齐**（仅当画板逻辑宽 ≥ 600vp 或声明了非直板机目标时要求；单一手机稿不必记录）：截图前记录当轮窗口逻辑尺寸（`hdc shell wm size` 或等价接口换算），与 `design-baseline.json#canvas` 比对。折叠状态不同（展开态设计稿配合态截图）时本轮不可用，按 `calibration_window_mismatch` 结束；同状态但宽度差一档时允许评分，但报告必须写「校准窗口 ≠ 设计基线窗口，分数不作为还原依据」。
+- 运行目录没有 `design-baseline.json`（历史 run）时跳过上述比对，并在报告里注明未核对窗口。
 - 实现截图使用hdc进行截图。
 - 每轮评分加载能力 `hmos-d2a-ui-reconstruction-score`（注册表 → references/capabilities/hmos-d2a-ui-reconstruction-score/INSTRUCTIONS.md），并完整执行；仅在文本中提及、读取文件或声称已加载均不算执行。评分前必须获得本地参考图和本地实现截图。
 - 每轮在运行评分脚本或调用 `compare_images` 之前，先记录 `{ "capability": "hmos-d2a-ui-reconstruction-score", "round": N, "status": "invoked" }`。只有该轮独立生成且成功解析 `score.json` 和 `metrics.json`，且子能力已完成本轮 `compare_images` 对比与主模型双图复核（或记录附件不可用原因）并返回评分和问题后，才能将记录更新为 `status=completed`。
 - `hmos-d2a-ui-reconstruction-score` 不存在、其 `INSTRUCTIONS.md` 不可读或加载失败、评分脚本失败或任一必需 JSON 缺失/不可解析时，立即返回 `status=blocked`；不得用 `compare_images`、人工目测或自然语言评分降级替代。
 - 单次评分采样期间不得修改页面实现代码。未达阈值且还有轮次时，必须先完成至少一处针对上一轮问题的有效视觉修复，再允许开始下一轮评分。每轮处理的问题数量按来源取：`figma` 不设上限（至少完成 1 项），其他来源最多三个。仅列出建议、修改注释、格式化或改评分配置不算修复。不得为了提高评分而关闭全屏、移除沉浸式配置、伪造系统栏或掩盖安全区问题。
+- **单机评分不得撤销响应式策略**：不得为了提高当前设备分数，把页面根宽度收缩为设计稿宽度，或使用 `.width(<设计稿宽度>)`、`constraintSize({ maxWidth: <设计稿宽度> })`、`Math.min(windowWidth, <设计稿宽度>)` 形成整页手机窄栏。不得把弹性布局改成固定宽布局，也不得随意撤销已确认的 `breakpointOverrides`。
+- 修改页面级宽度、分栏、区段重排或窗口变化机制前，必须读取 `responsive_strategy_path`（存在时），确认修改与既定策略一致并记录对连续窗口的预期影响。若只能以损害其他宽度的可用性换取单机分数，应选择其他问题修复或保留真实低分，不得做此修改。
+- 每轮汇报只能声明当前实际验证的设备/窗口与视觉结果；未验证的其他断点只能声明有静态策略覆盖，不得宣称多设备效果已验证，也不要求为此增加多设备评分或证据框架。
 - `compare_images` 由本轮已按注册表加载其 `INSTRUCTIONS.md` 的 `hmos-d2a-ui-reconstruction-score` 执行，是每轮必做的视觉分析步骤。父能力管理轮次，不另行重复调用，也不绕过子能力直接对比。同轮的主模型双图复核同样由子能力按 `references/runtime-contract.md` 的「双路视觉复核」完成（每轮每对一次），父能力不重复读图。工具用于辅助定位差异，不替代任一级能力或评分脚本；仅调用该工具不能代表能力已完整执行或本轮已完成。
 - 顶部状态栏图标/文字和底部系统手势/小横条区域不参与像素评分；但这些区域必须用于诊断应用前景组件是否侵入真实系统区。
 
@@ -93,7 +100,7 @@
 以下是工作流第 7 步在未达标时的具体修复顺序，按顺序完成后才进行下一次评分。它不是额外的评分循环，也不是先评分再补做的检查清单。任何一项未完成都不得调用下一轮评分能力：
 
 1. **定位问题**：读取上一轮分数、区域诊断及视觉对比，选择本轮要修复的可操作问题（`figma` 不设条数上限，其他来源 1 至 3 个），建立 `issueId → 页面组件/源码位置 → 根因假设 → 预期可见变化`。`bottom region_mismatch` 只是区域提示，须进一步区分底部面板锚点、父容器高度、safe-area、内容裁切或错误页面状态；不能把应用底部面板整体当作系统手势区忽略。
-2. **实际修复**：修改与问题直接相关的 `.ets`、页面样式/布局配置或资源。保存相对项目根目录的文件路径、修改前后 SHA-256 和可审阅 diff。至少一处修改会影响当前目标页面的可见结果；不以 Git HEAD 是否变化作为依据，未提交修改同样有效。不得修改参考图、扩大忽略区或调整阈值来代替修复。
+2. **实际修复**：修改与问题直接相关的 `.ets`、页面样式/布局配置或资源。保存相对项目根目录的文件路径、修改前后 SHA-256 和可审阅 diff。至少一处修改会影响当前目标页面的可见结果；不以 Git HEAD 是否变化作为依据，未提交修改同样有效。不得修改参考图、扩大忽略区或调整阈值来代替修复。页面级宽度、分栏、区段重排与窗口变化机制必须先对照 `responsive_strategy_path`（存在时），保持既定 `responsive` / `breakpointOverrides`，不得通过设计稿宽度封顶或撤销弹性布局来换取单机分数。
 3. **构建并部署**：从修复后的源码成功构建，将新产物实际安装/推送到同一目标设备或刷新预览，重新进入目标路由与可比状态。记录源码摘要、构建命令/成功结果、产物路径及 SHA-256、部署命令/结果、设备与页面信息。仅有“构建成功”不能证明设备运行了新代码。失败时先修复具体错误，不得截取旧应用继续评分。
 4. **重新截图并核验**：页面稳定后通过新的 hdc 截图命令写入下一轮独立目录，记录时间、命令日志、路径、字节数、宽高和 SHA-256；确认截图发生在本次部署之后。不得复制/重命名旧截图、只改时间戳或把旧图再次上传作为新轮次。
 5. **判断修复是否进入画面**：对照上一轮截图检查预期变化。文件大小相同不能证明图相同；SHA-256 不同也可能只是系统时钟、压缩或动态内容变化。应结合解码后的像素或已有归一化图像、目标应用区域和构建部署证据判断。若截图完全相同或目标区域没有预期变化，先检查改错页面/资源、旧包、错误路由、修改被覆盖或布局约束未生效；查明后在同一次修复尝试中重新部署/截图，不能消耗新评分轮次。无法查明时阻塞，不得重复评分等待分数上涨。
@@ -104,7 +111,7 @@
 ## 轮次证据与恢复
 
 - 每个有效评分保留在 `visual-calibration/round-NN/`；失败的构建或截图尝试保留在对应轮次的 `attempts/` 下，不覆盖已完成证据，也不追加有效轮号。
-- 每轮记录 `candidate`（path、sha256、capturedAt、captureLog）、`build`（sourceSnapshot、artifactPath、artifactSha256、log）、`deployment`（target、route、log）以及原有评分路径。日志须支持“修复 → 构建 → 部署 → 截图 → 评分”的先后顺序，记录来源必须是实际工具结果。
+- 每轮记录 `candidate`（path、sha256、capturedAt、captureLog）、`build`（sourceSnapshot、artifactPath、artifactSha256、log）、`deployment`（target、route、log）以及原有评分路径；另记 `candidate.captureLog.logicalWindow`（或 `{source:'unread',note}`）与同轮的 `windowComparison`（`aligned` / `mismatch` / `unread`，`mismatch` 必须带 note）。日志须支持“修复 → 构建 → 部署 → 截图 → 评分”的先后顺序，记录来源必须是实际工具结果。
 - 第 1 轮的 `repair` 为 null；第 N≥2 轮记录 `repair.fromRound=N-1`、`issueIds`、`hypothesis`、`expectedVisualChange`、`changedFiles`（path、beforeSha256、afterSha256）、`diffPath`、`evidenceCheck`。`diffPath` 等证据路径相对调用方 runDir；源码路径相对工程根目录。
 - 把“本轮验证了什么”与“下一轮准备修什么”分开。每轮简短汇报：`Round N / score / 验证的 issueId 与修改文件 / 观察到的变化 / 下一步或阻塞原因`，避免将计划当成已经完成的动作。
 - 恢复时先核验最后一个有效评分及其证据，继续尚未完成的修复、构建或截图步骤。不能为了补齐轮次重新评分同一截图，也不能重置已有分数和计数；发现旧记录缺少证据时说明不可信轮次，不能补造日志后宣称 completed。

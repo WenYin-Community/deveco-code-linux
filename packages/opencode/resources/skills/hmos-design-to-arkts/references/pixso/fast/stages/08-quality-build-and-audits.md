@@ -23,7 +23,7 @@
 
 ## 目标
 
-必须执行八类检查，保留全部阻断能力。每项事实只有一个专项审计负责，其它小节引用该结果，不再重复执行完整检查。
+必须执行八类检查；八类结论都写入报告，其中响应式与多形态两项只作证据记录、不阻断阶段，其余各项按各自小节判级。每项事实只有一个专项审计负责，其它小节引用该结果，不再重复执行完整检查。
 
 ## 必需输入
 
@@ -53,7 +53,7 @@
 
 ### 实际执行顺序
 
-报告仍按 8.1～8.8 的现有标题顺序输出，但实际检查按依赖关系执行：
+报告仍按 8.1～8.10 的现有标题顺序输出，但实际检查按依赖关系执行：
 
 ```text
 共享证据收集
@@ -62,11 +62,24 @@
 → 8.7 安全区单位、8.8 坐标归一化
 → 8.4 系统 UI 沉浸
 → 8.5 顶部碰撞、8.6 视口边界
+→ 8.9 输入法避让
+→ 8.10 多形态可运行性
 → 汇总 8.3 的一般几何结论
-→ 按 8.1～8.8 顺序写入最终报告
+→ 真实运行 响应式基线初跑（独立报告，不评级、不阻断）
+→ 按 8.1～8.10 顺序写入最终报告
 ```
 
 不得因为报告标题编号靠前，就在其依赖审计尚未完成时提前写 PASS。
+
+### 响应式基线初跑
+
+八类检查、最终构建和 8.3 一般几何结论完成后、写最终报告前，必须真实运行以下命令，不得代写、改写或省略报告：
+
+```text
+node scripts/layout-audit.mjs --pages-from <designToArktsFastRunDir> --out <designToArktsFastRunDir>/layout-audit.json --md
+```
+
+不使用 `--gate`。退出码 0 表示报告已写出；退出码 1/2 只在 `stage8-quality-audit.md` 记录审计失败与真实原因，不改变本阶段原有通过条件。退出 1/2 且工具未产出报告时，必须向同名 JSON 写入 `{ "schemaVersion":1,"status":"failed","error":{"exitCode":N,"message":"真实 stderr" } }`；这只是执行失败记录，不得填造 findings。**响应式审查 findings 不参与本阶段 `pass / critical / major / minor` 评级，一律不阻断阶段 8。** 报告仅作响应式修复参考；若读取报告后修改任何代码，必须重新执行最终构建并重跑同一命令，确保报告 `inputs[].sha256` 对应最终代码。
 
 ### 8.1 代码质量检视
 
@@ -215,6 +228,41 @@ HDS 文字审计结果写入 `stage8-quality-audit.md` 的"HDS"小节；结构�
 
 以下任一情况必须判为 `critical` 或 `major`：mock 状态栏/手势区坐标与真实 safe area 双重叠加；固定画板高度控制主布局；来源不明的大额 top/bottom padding；底部 spacer 与 safeBottom 重复；报告声明已归一化但源码仍保留原始绝对坐标。
 
+### 8.9 输入法避让键盘审计
+
+唯一负责：
+
+- 按 `references/input-avoidance.md` 第 1 节判定本 run 是否触发键盘避让，并给出结论。
+- 键盘弹出后输入控件与同屏主操作是否完整可见。
+- 键盘收起后布局是否回到弹出前位置，无残留空白或跳动。
+- 避让量是否来自运行时（`KeyboardAvoidMode`、`keyboardHeightChange`、`avoidAreaChange`、`SheetKeyboardAvoidMode`），而非写死高度或固定 padding。
+- 多输入控件页面是否只做一次位移，没有叠加系统与自定义两层避让。
+
+8.9 引用（不重复展开）：8.4 的沉浸与分层结论、8.6 的底部边界结论。
+
+读取 `references/input-avoidance.md`、最终页面源码、半模态/弹窗实现和键盘弹出前后的运行截图，执行独立审计；未命中触发条件时记 `not-applicable` 与判定理由，不产生 finding。
+
+以下任一情况必须判为 `critical` 或 `major`：输入控件或同屏主操作被键盘遮挡；命中触发条件却没有结论；写死键盘高度或用固定 padding 模拟；键盘收起后布局残留空白或跳动；键盘高度未做 px→vp 转换或多处重复消费。设备不可用导致无法实机验证时记 `unverified`，不得计为 PASS。
+
+### 8.10 多形态可运行性审计（强制层）
+
+唯一负责：
+
+- 按 `references/multidevice-mandatory.md` 逐项核对五项强制要求：宽度自适应、高度/宽高比自适应、安全区避让、键盘避让、窗口尺寸变化后状态连续。
+- 是否存在写死画板宽高、启动时缓存窗口宽度、整画布 `scale` 或固定 `offset`。
+- 320vp 与横屏两种极端下，页面主操作是否可见且可点击。
+- resize/折展/分屏后，输入草稿、滚动位置、列表选中是否保留，是否重建了承载 `@State` 的子树。
+
+本审计与 `deviceScope` 无关，default / 仅直板机 / disabled 一律执行；不依赖 `adaptation-matrix.json`，也不改写场景状态。
+
+读取 `references/multidevice-mandatory.md`、最终页面源码与可用的运行证据，执行独立审计；全部不适用时记 `not-applicable` 与理由，不产生 finding。
+
+以下任一情况必须判为 `critical` 或 `major`：写死画板宽度/高度、启动时缓存窗口宽度、整画布缩放；主操作在 320vp 或横屏不可见/不可点；状态栏、导航条、挖孔遮挡内容或拦截点击；键盘遮挡输入控件或同屏主操作；resize/折展后状态丢失或整页重建；命中要求却没有结论。设备不可用导致无法实测时记 `unverified`，不得计为 PASS。
+
+8.10 引用（不重复展开）：8.5 的顶部碰撞结论、8.6 的底部边界结论、8.9 的键盘实现结论；键盘遮挡的 finding 归 8.9，本项只引用。
+
+本项以 `node scripts/mandatory-audit.mjs --pages-from <designToArktsRunDir> --out <designToArktsRunDir>/mandatory-audit.json --md` 的输出为证据，**只记录不阻断**：critical/major 原样写进报告并逐条给出处置（就地修 / 记入已知问题 / 判为检查器疑点并附代码与检查器行号），不得删除 findings，也不得为迎合检查器改坏实现；矩阵存在时同时核对列数声明与代码公式。
+
 ### 统一评级与问题归属
 
 阶段 8 的每一项审计都必须给出 `pass | critical | major | minor` 等级。同一个缺陷只能由一个主审计项评级。
@@ -226,6 +274,9 @@ HDS 文字审计结果写入 `stage8-quality-audit.md` 的"HDS"小节；结构�
 | 底部出现白边 | 8.6 | 8.4 引用 |
 | px 当 vp 使用 | 8.7 | 8.4/8.5 引用 |
 | mockStatusBar + safeTop | 8.8 | 8.5 引用 |
+| 键盘遮挡输入框或主操作 | 8.9 | 8.6 引用 |
+| 写死画板宽高、启动时缓存窗口宽度或整画布缩放 | 8.10 | 8.3 引用 |
+| resize/折展/分屏后状态丢失或整页重建 | 8.10 | 8.3 引用 |
 | 固定 360×792 主布局 | 8.8 | 8.3 引用 |
 
 引用项不得再次创建第二个独立 finding 或问题 ID，但必须传播阻断状态：
@@ -276,28 +327,34 @@ prompt: 见下方任务模板
 步骤：
 1. 向 ledger 追加代码质量 skill invoked 条目：`{ "skill": "<实际使用的质量 skill 名>", "status": "invoked" }`；外部 skill 条目 JSON 键固定为 "skill"（能力条目用 "capability"），不得改用其他字段名。ledger 文件整体为 JSON 数组（每项一条调用记录，禁止 `entries` 等对象包裹；文件不存在时先创建 `[]` 再追加）。
 2. 先收集共享证据索引（源码路径、EntryAbility 路径、路由和目标身份、运行截图和稳定性证据、背景/前景/安全区消费层源码位置、safe area 来源和赋值点、mock 转换清单）。
-3. 按 8.1～8.8 各审计项的唯一职责执行检查；每项事实只由一个主审计项评级，其它小节引用结论并使用 blocked-by 传播阻断。
+3. 按 8.1～8.10 各审计项的唯一职责执行检查；每项事实只由一个主审计项评级，其它小节引用结论并使用 blocked-by 传播阻断。
 4. 读取 hds-decision.json 和 design-doc.md；hdsRequired=true 或设计文档要求 HDS 时，向 ledger 追加 hmos-d2a-arkui2hds invoked 条目并执行 HDS 转换/审计。
 5. 检查 HDS requiredComponents 和设计文档要求的 HDS 组件是否全部实际 import、使用并通过构建；未实现不得通过。
 6. 执行构建/类型检查，失败则修复并重跑。
-7. 所有审计按统一评级规则判定；存在 `critical` 或 `major` 时不得进入总结阶段。
-8. 按 8.1～8.8 顺序写入 stage8-quality-audit.md、hds-audit.json 和 stage8-build-report.md。
-9. 更新 ledger。
+7. 所有既有审计按统一评级规则判定；存在 `critical` 或 `major` 时不得进入总结阶段。
+8. 最终构建成功后、写最终报告前，真实运行 `node scripts/layout-audit.mjs --pages-from <designToArktsFastRunDir> --out <designToArktsFastRunDir>/layout-audit.json --md`，不得代写或改写报告。退出 1/2 只记录真实原因，不改变原通过条件；退出 1/2 且未产出报告时写入仅含真实 exitCode/stderr 的 `status="failed"` 失败记录，不得填造 findings；响应式审查 findings 不参与 `pass / critical / major / minor` 评级且不阻断阶段 8。若据此改码，重新构建并重跑该命令。
+9. 按 8.1～8.10 顺序写入 stage8-quality-audit.md、hds-audit.json 和 stage8-build-report.md，保留 layout-audit.json 与 layout-audit.md。
+10. 更新 ledger。
 ```
+
+## 多设备适配审查（按需执行）
+
+仅在多设备适配已启用时在 响应式基线 layout-audit 之外并行执行一次 `node scripts/adaptation-matrix-audit.mjs --matrix <designToArktsFastRunDir>/adaptation-matrix.json --pages-from <designToArktsFastRunDir> --out <designToArktsFastRunDir>/adaptation-review.json --md`（SCENE-07 VAL 审查时追加 `--phase val`），保留 `adaptation-review.json` 与 `.md`。检查 schema/引用/路由/规则闭环/代码定位/no-change/降级；只进行一轮“检查 → 就地修代码 → 必要的一次复验”，findings 仍提醒建议，不新增阻断阈值、不改矩阵、不回退 currentStage。响应式基线不运行，Fast 的显式 SCENE-07 只在本阶段执行或标未验证，不伪造校准/final audit。
 
 ## 必需产物
 
-- `<designToArktsFastRunDir>/stage8-quality-audit.md`，开头为共享证据索引，随后包含"代码质量""HDS""几何布局""系统 UI 沉浸""顶部安全区碰撞""视口边界""安全区单位""系统 UI 坐标归一化"各独立小节。每项至少包含 `status`、`severity`、`blockedBy`、`contractSource`、`evidence`、`affectedSource`、`finding`、`requiredFix`、`referencedBy`。
+- `<designToArktsFastRunDir>/stage8-quality-audit.md`，开头为共享证据索引，随后包含"代码质量""HDS""几何布局""系统 UI 沉浸""顶部安全区碰撞""视口边界""安全区单位""输入法避让""系统 UI 坐标归一化""多形态可运行性"各独立小节。每项至少包含 `status`、`severity`、`blockedBy`、`contractSource`、`evidence`、`affectedSource`、`finding`、`requiredFix`、`referencedBy`。
 - `<designToArktsFastRunDir>/hds-audit.json`
 - `<designToArktsFastRunDir>/stage8-build-command.json`
 - `<designToArktsFastRunDir>/stage8-build-report.md`
+- `<designToArktsFastRunDir>/layout-audit.json` 与 `<designToArktsFastRunDir>/layout-audit.md`：响应式基线独立初跑产物，不参与阶段 8 评级或阻断。
 
 ## 完成条件
 
 ### 通过条件
 
 - 构建/类型检查通过。
-- 所有审计均无 `critical` 或 `major`。
+- 所有审计均无 `critical` 或 `major`；多形态可运行性（8.10）只作证据记录，不计入本条件。
 - HDS 审计完成：`hdsRequired=true` 时所有 requiredComponents 已实际 import、使用并通过构建；`hdsRequired=false` 时已记录决策来源。
 
 ### 阻塞或失败条件
@@ -310,6 +367,8 @@ prompt: 见下方任务模板
 - edge-band 审计存在 critical/major。
 - safe-area-unit 审计存在 critical/major。
 - coordinate-normalization 审计存在 critical/major。
+- 输入法避让审计存在 critical/major。
+- 多形态可运行性只记录 finding、不构成阻塞；若模型独立复现并确认是真实缺陷，按 8.10 的处置流程升级为具体修复项。
 - HDS required 但未实现。
 
 满足全部完成条件后，调用：

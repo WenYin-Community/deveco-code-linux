@@ -83,6 +83,10 @@ Figma 的 design-only 恢复由 React-to-ArkUI 负责组件树并保持 run stat
 
 按真实阻塞报告，不得手写文档或回退阶段。Pixso Full 阶段 5 已完成且用户确认过的组件树缺失时固定返回该错误，不得补造组件树。
 
+## 多设备适配 只读矩阵边界
+
+仅当 `requirement-clarification.json#/deviceScope` 启用多设备适配时，`adaptation-matrix.json` 是恢复必需的只读权威输入并计入 recovery input hash。缺失、损坏或 schema 不合法时按 `design_stage_evidence_incomplete` 处理，不得由入口 Agent、Solution Design、Controller、转换能力或质量阶段补造；恢复只重建 `design-doc.md` 或原设计子流程，不重写 deviceScope、矩阵、规则状态或确认快照。响应式基线缺少矩阵不触发该检查，原恢复次数、输入集合和阶段状态不变。
+
 ## 适用范围与限制
 
 - 这两个恢复动作只适用于 Figma Fast 与 Pixso Full/Fast。

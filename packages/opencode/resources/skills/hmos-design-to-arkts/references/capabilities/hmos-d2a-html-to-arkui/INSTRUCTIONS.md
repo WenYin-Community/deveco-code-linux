@@ -58,10 +58,13 @@
      --html <runDir>/<source-freeze.json 的 input> \
      --out <runDir> \
      --viewport-width <逻辑宽> --viewport-height <逻辑高> --dsf <像素比> \
-     --status-bar-vp <状态栏高> --gesture-bar-vp <手势区高>
+     --status-bar-vp <状态栏高> --gesture-bar-vp <手势区高> \
+     --expect-logical-width <设计基线逻辑宽>
    ```
 
-   该脚本在一个浏览器会话内完成三件事：在滚动位置 0 dump 全部布局事实（因此 rect 已是设计坐标）、按视口步进截取参考帧、在浏览器内拼接 `content-full.png`。**不得拆成多次会话**，否则 facts 与参考图可能来自不同渲染。
+       `--expect-logical-width` 传 `design-baseline.json#canvas.width`：脚本会用它在渲染前对账，和 `--viewport-width` 不一致时以退出码 2 结束（视口由调用方给出，传错就会量到一份不存在的布局）。
+
+    该脚本在一个浏览器会话内完成三件事：在滚动位置 0 dump 全部布局事实（因此 rect 已是设计坐标）、按视口步进截取参考帧、在浏览器内拼接 `content-full.png`。**不得拆成多次会话**，否则 facts 与参考图可能来自不同渲染。
 4. **校验产物**：`layout-facts.json` 的 `source.sha256` 必须等于 `input.html` 的实际 SHA-256；`render.content.coverage ≥ 1`；`reference.frames` 的每一帧都存在且首帧物理尺寸等于逻辑画布 × 像素比。任一不满足则本能力失败，由阶段 1 阻塞。
 5. **回填 manifest**：只写 `inputs-manifest.json` 中属于本能力的字段——`htmlSource`（path/size/sha256/originPath）、`referenceSet`（dir/frames/contentFull/deviceScaleFactor/logicalCanvas/content）、`layoutFactsPath`。**不得覆盖阶段 1 写入的其它字段**，不得添加 `screenshots`。
 

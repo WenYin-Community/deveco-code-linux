@@ -31,6 +31,27 @@
 - `inputs-manifest.json`（尤其 `integrationSnapshot`）
 - `requirement-clarification.json`（用户偏好：HDS、数据来源、避让区要求）
 
+## 响应式基线约束（方案确认前生效）
+
+先按 `references/page-structure-types.md` 判定结构角色（immersive / list-detail / wallet / form / onboarding / result / feed），再按该表选定骨架（连续宽度 / 断点结构）。判定证据与骨架写进本阶段分析，并把 `structure.shell` / `panes` / `maxContentWidthVp` / `structureSource` 落进矩阵对应 tier；后续实现只按选定骨架写。
+
+在 `component-analysis.md`、`component-tree.md` 与 `design-doc.md` 中逐容器记录响应式策略及其 facts `nodeId` 依据，确认后的实现必须消费同一策略，不得在确认后另改组件树或核心契约：
+
+- 容器宽度优先使用 `width('100%')`、兄弟主轴剩余空间使用 `layoutWeight`；只有在设计语义要求固定尺寸时才保留固定值，不把设计视口宽度机械固化为整页宽度。
+- `Stack` 只承载有真实重叠关系的局部叠层；不得把整页或普通流式内容按 facts 坐标机械翻译为 `.position()` / `.offset()`。
+- 网格列数与断点只在设计目标、用户要求或设计源产物明确给出跨宽度目标时设置；不得凭空新增断点或宣称某列数是 facts 已证明的响应式目标。
+- `Image` 按资源固有宽高比和设计语义选择 `aspectRatio` / `objectFit`，避免为贴合固定框而拉伸；替换资源后仍须保持比例。
+- 页面与业务内容容器不得用大于 `100%` 的百分比宽度制造横向越界；设计确有溢出时只能在有依据的局部装饰叠层内裁切。两端行使用 `Blank()` 或显式 `justifyContent(FlexAlign.SpaceBetween)` 分配剩余空间；右缘按钮、角标等叠层控件使用相对父容器的 `right` 锚定，不得把设计视口的左坐标固化到宽屏。
+- facts 是设计视口的测量真值。容器可按上述已确认策略偏离 `rect` 的 ±1vp 落地要求；**容器弹性与 facts ±1vp 冲突时以本契约为准**。叶子节点的尺寸/位置、字号、圆角和颜色容差不变，不得借容器例外放宽。不得修改 `stage1/layout-facts.json` 或确认快照来消除差异。
+
+## 多设备适配（按需，Solution Design 前）
+
+仅当 `requirement-clarification.json#/deviceScope` 启用多设备适配时，在 facts 直译和 连续窗口响应式证据完成后、Solution Design 前加载 `hmos-d2a-multidevice-adaptation`，传 `device_scope_path` 与 `adaptation_matrix_path=adaptation-matrix.json`。Solution Design 同时接收两个条件输入；响应式基线不调度、不读外部包、不生成矩阵，不做 JSX/semantic-jsx 改造。
+
+与 hmos-d2a-responsive-layout-generator 同调度序列，仅在多设备适配已启用时在 `<designToArktsRunDir>/capability-invocation-ledger.json` 复用本 run 当前设计阶段的唯一 `invocationId`（阶段 2；Pixso 为阶段 5），先记录 `hmos-d2a-multidevice-adaptation` 的 `invoked`，矩阵及实际降级/openQuestions 校验完成后用同一 ID 更新为 `completed`；不得为两次状态生成不同 ID，未启用多设备适配 的路径不得写该记录。
+
+核心缺失不生成矩阵，按契约一次选择安装或仅响应式布局；条件缺失保留核心并可见降级。Full 仅在多设备适配已启用时把矩阵加入现有五文件快照成为六文件，Fast 纳入原设计产物与 auto-accepted 记录（无独立确认文件时仅原 checkpoint），不伪造 component-confirmation 或人工确认。实现只读矩阵与 rule ID，不逐设备复制页面；确认后修改矩阵必须 revision。
+
 ## 执行顺序
 
 ### A. 确认前（只出分析与设计，不写页面）
@@ -137,7 +158,7 @@ workflow.mjs --mode confirm --run-dir <designToArktsRunDir> --stage 2 --decision
 - 目标页面为可导出 `@Component`、**无 `@Entry`**；`Index.ets` 仍保留唯一 `@Entry`；`EntryAbility.loadContent` 的页面路由值、`main_pages.json` 注册名与磁盘文件名**三处一致**且未被改动；`EntryAbility.onWindowStageCreate` 允许新增窗口配置。
 - 页面注册与 `integrationSnapshot.registrationMode` 一致；`routerMap` 与 `.navDestination(builder)` 不同时存在；默认展示页未变。
 - `generated-ui-manifest.registration.file` 记录实际注册位置（`route-table` → 路由表文件；`index-navigation` → 含 `.navDestination` 的文件），不得留空。
-- 每个参与布局的 facts 节点在页面代码中有对应取值（尺寸 ±1vp、字号 ±1vp、圆角按 `min(radius, h/2)` 归一化后 ±1vp、颜色每通道 ±3 且 alpha ±0.02）。例外：`systemUi` 节点中 Controller 推导为 `not-implemented` 且几何带内复算通过者，其文本与字号**不要求落地**（设计稿状态栏时间不再需要注册永不引用的死资源）；被豁免的文本须在 `stage2/component-analysis.md` 列明，让确认时可见。**文本必须整值落地**：string 资源值与 facts 文本逐字相等、或页面内独立引号字面量——长资源值的**子串不算**（"OK" 落在 "BOOKING" 里不算实现）；动态拼接文本（如 `` `${n} 分钟前` `` 一类没有单一精确资源的）须在 `stage2/generated-ui-manifest.json` 顶层登记 `textLandingDeclarations: [{ "pattern": "* 分钟前", "basis": "<为何是动态>" }]`（glob 模板，每条去掉 `*` 后 ≥2 个字面字符、总数 ≤5 条），命中模板即视为落地。
+- 每个参与布局的 facts 节点在页面代码中有对应取值。容器按上方「响应式基线约束」验收，已确认的 `width('100%')` / `layoutWeight` / 有设计目标的断点列数与 `rect` ±1vp 冲突时以该新契约为准；叶子节点仍须满足尺寸/位置 ±1vp、字号 ±1vp、圆角按 `min(radius, h/2)` 归一化后 ±1vp、颜色每通道 ±3 且 alpha ±0.02。例外：`systemUi` 节点中 Controller 推导为 `not-implemented` 且几何带内复算通过者，其文本与字号**不要求落地**（设计稿状态栏时间不再需要注册永不引用的死资源）；被豁免的文本须在 `stage2/component-analysis.md` 列明，让确认时可见。**文本必须整值落地**：string 资源值与 facts 文本逐字相等、或页面内独立引号字面量——长资源值的**子串不算**（"OK" 落在 "BOOKING" 里不算实现）；动态拼接文本（如 `` `${n} 分钟前` `` 一类没有单一精确资源的）须在 `stage2/generated-ui-manifest.json` 顶层登记 `textLandingDeclarations: [{ "pattern": "* 分钟前", "basis": "<为何是动态>" }]`（glob 模板，每条去掉 `*` 后 ≥2 个字面字符、总数 ≤5 条），命中模板即视为落地。
 - `visual-spec` 中 `decision=not-implemented` 的节点在实现中不存在（无假状态栏、无假手势条）。
 - 资源接入完整：facts 中所有带 `imageSrc` 的节点都有对应媒体资源；超过 4 MB / 16 MP 的图已缩小并记录。
 - `arkts_check` 无错误，`initial-build-report.json` 四字段真实且 `exitCode=0`。

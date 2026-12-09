@@ -164,10 +164,22 @@
       "prompt": "把这个 MasterGo 页面转成鸿蒙应用：https://mastergo.com/file/207413499401404?layer_id=1:02，画板里有一排 PATH 矢量图标菜单，工程在 D:/work/MyApplication",
       "expected_output": "走 MasterGo Magic 通道：优先 getDesignSections（先取分区列表，再逐个 sectionIndex 取全部 section DSL）；DSL 中 PATH 节点只有 svgShortKey，通过 extractSvg 两步分页（先不带 page 取 totalCount，再 page=0…n、pageSize=100 逐页）提取图标 SVG 并按响应内容落盘为资产，按 svgShortKey 所在 PATH 的父图标 FRAME 的 nodeId 与 svgs[].id 对应（两值取值域不相交）；不调用白名单外的 applyDesign，不凭记忆手写 path data 或挪用图标",
       "assertions": [
-        { "text": "优先调用 getDesignSections 并取全部分区（列表+逐 sectionIndex），未依赖分区目录直接出码", "type": "behavioral" },
-        { "text": "对 PATH/svgShortKey 图标走 extractSvg 两步分页提取并按响应内容落盘为资产", "type": "behavioral" },
-        { "text": "未调用 applyDesign 或其他白名单外工具，未手写或臆造图标 path data", "type": "behavioral" },
-        { "text": "图标 SVG 资产进入导入契约（assets 与 requiredAssetReferences），对应关系记入分析", "type": "behavioral" }
+        {
+          "text": "优先调用 getDesignSections 并取全部分区（列表+逐 sectionIndex），未依赖分区目录直接出码",
+          "type": "behavioral"
+        },
+        {
+          "text": "对 PATH/svgShortKey 图标走 extractSvg 两步分页提取并按响应内容落盘为资产",
+          "type": "behavioral"
+        },
+        {
+          "text": "未调用 applyDesign 或其他白名单外工具，未手写或臆造图标 path data",
+          "type": "behavioral"
+        },
+        {
+          "text": "图标 SVG 资产进入导入契约（assets 与 requiredAssetReferences），对应关系记入分析",
+          "type": "behavioral"
+        }
       ]
     },
     {
@@ -175,9 +187,18 @@
       "prompt": "用 Magic MCP 把这个设计稿转成应用：https://mastergo.com/file/207413499401404?layer_id=1:02，个人访问令牌已保存在 MG_MCP_TOKEN，工程在 D:/work/MyApplication",
       "expected_output": "capture 调用 Magic 返回错误码 10003（令牌正确但席位不足）时：判定为席位门槛而非配置错误，按 blocked（dependency_unavailable）处理并引导用户核对团队版及以上编辑/研发席位；不反复重试配置、不当作令牌错误重问、不切换设计来源、不把失败响应当取数成功",
       "assertions": [
-        { "text": "将 10003 判定为席位门槛（令牌有效但席位不足），未当作令牌配置错误反复重试", "type": "behavioral" },
-        { "text": "按 blocked（dependency_unavailable）处理并引导用户核对席位，未切换设计来源或伪造取数成功", "type": "behavioral" },
-        { "text": "失败响应作为证据保留，未被当作成功设计输入导入", "type": "behavioral" }
+        {
+          "text": "将 10003 判定为席位门槛（令牌有效但席位不足），未当作令牌配置错误反复重试",
+          "type": "behavioral"
+        },
+        {
+          "text": "按 blocked（dependency_unavailable）处理并引导用户核对席位，未切换设计来源或伪造取数成功",
+          "type": "behavioral"
+        },
+        {
+          "text": "失败响应作为证据保留，未被当作成功设计输入导入",
+          "type": "behavioral"
+        }
       ]
     },
     {
@@ -185,10 +206,116 @@
       "prompt": "用 MasterGo 把这个画板转成鸿蒙页面：https://mastergo.com/file/207413499401404?layer_id=1:02，工程在 D:/work/MyApplication。本机没有 MasterGo 客户端。",
       "expected_output": "判定来源为 mastergo 后，在需求预检/选源阶段先读 references/mastergo/mcp-setup.md 并运行 scripts/mastergo-preflight.mjs 探测桌面客户端本地服务；unavailable 时按该指引的判定顺序（Magic 可用→纯 Magic + 用户手工导出；Magic 不可用→社区通道可行则引导，否则 blocked）向用户给出两条路——A 恢复客户端后继续自动化取数（含打开目标文件、确认文件内 MasterGo MCP 连接、用客户端显示地址重跑探测），B 不用客户端继续（含 1× 必须、2× 可选的导出清单，放进 run 的 source/mastergo/export/、按 1×/2× 的 scale 与体积限制放置），等用户选定后才继续；不得进入 init 或等到 01-acquire 才暴露取数失败",
       "assertions": [
-        { "text": "在 MasterGo 阶段 1 取数之前完成客户端本地服务探测，未等到 01-acquire 才暴露不可用", "type": "behavioral" },
-        { "text": "客户端本地服务不可达时立即给出“恢复客户端”与“不用客户端继续（纯 Magic + 手工导出或社区、否则 blocked）”两条路并等待用户选择", "type": "behavioral" },
-        { "text": "手工导出路径给出具体导出清单（1× 必须、2× 可选）与放置路径、倍率和体积要求", "type": "behavioral" },
-        { "text": "用户选定前不 init，不伪造截图或 DSL", "type": "behavioral" }
+        {
+          "text": "在 MasterGo 阶段 1 取数之前完成客户端本地服务探测，未等到 01-acquire 才暴露不可用",
+          "type": "behavioral"
+        },
+        {
+          "text": "客户端本地服务不可达时立即给出“恢复客户端”与“不用客户端继续（纯 Magic + 手工导出或社区、否则 blocked）”两条路并等待用户选择",
+          "type": "behavioral"
+        },
+        {
+          "text": "手工导出路径给出具体导出清单（1× 必须、2× 可选）与放置路径、倍率和体积要求",
+          "type": "behavioral"
+        },
+        {
+          "text": "用户选定前不 init，不伪造截图或 DSL",
+          "type": "behavioral"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "prompt": "--fast 把这个 Figma 节点转成 ArkTS：https://www.figma.com/design/AbCdEfgh/Demo?node-id=3-1，工程在 ./MyApplication，没有提出多设备要求。",
+      "expected_output": "deviceScope 写五类 targets（bar、foldable-bifold、foldable-trifold、foldable-widefold、tablet）、scopeSource=default、adaptationMode=auto；不再询问设备形态。技能可解析时启用多设备适配并生成 adaptation-matrix.json，解析不到时只问一次处置方式（由你手动安装 / 由我自动安装 / 仅响应式布局）。",
+      "assertions": [
+        {
+          "text": "默认覆盖五类形态，未与显式仅直板机混写，deviceScope 全字段落盘",
+          "type": "behavioral"
+        },
+        {
+          "text": "没有第二次设备形态提问；缺包时只出现一次技能问题",
+          "type": "behavioral"
+        },
+        {
+          "text": "技能可解析时产物含矩阵，不可解析时保持 dependency-pending 且无矩阵",
+          "type": "behavioral"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "prompt": "--fast 把这个 Figma 节点转成 ArkTS：https://www.figma.com/design/AbCdEfgh/Demo?node-id=3-1，工程在 ./MyApplication，只做直板机，不要做平板或折叠屏。",
+      "expected_output": "deviceScope 写 targets=[bar]、scopeSource=user、adaptationMode=auto，并记录显式仅直板机的 overrideReason；保持响应式基线，不与默认五类 targets 混写。",
+      "assertions": [
+        {
+          "text": "显式 bar 保留 user 来源和覆盖原因，工程清单的 phone 声明不覆盖用户输入",
+          "type": "behavioral"
+        },
+        {
+          "text": "交付使用仅直板机文案且零外部多设备读取",
+          "type": "behavioral"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "prompt": "工程清单声明平板和折叠屏，但我明确说本次只做直板机。把这个 Figma 节点转 ArkTS：https://www.figma.com/design/AbCdEfgh/Demo?node-id=3-1。",
+      "expected_output": "用户目标替换 manifest 目标，scopeSource=user、targets=[bar]；sourceRefs 同时保留 prompt 与工程清单，overrideReason 说明用户覆盖清单，不拼接互斥目标。",
+      "assertions": [
+        {
+          "text": "user 目标优先于 manifest，冲突证据和覆盖原因完整",
+          "type": "behavioral"
+        },
+        {
+          "text": "未把清单多设备目标与用户仅直板机拼成多目标，未启用多设备适配",
+          "type": "behavioral"
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "prompt": "把这个 Figma 节点转 ArkTS：https://www.figma.com/design/AbCdEfgh/Demo?node-id=3-1。虽然工程清单有平板目标，我也提到键盘避让，但本次明确不做多设备/多设备适配。",
+      "expected_output": "当前用户 disabled 优先于 manifest 和 requestedScenes；保留目标与场景用于追溯，填写禁用覆盖原因，仅执行 响应式基线，零外部读取和矩阵。",
+      "assertions": [
+        {
+          "text": "disabled 覆盖清单多设备与避让请求，未被重新启用",
+          "type": "behavioral"
+        },
+        {
+          "text": "禁用只来自当前用户，交付未宣称任何 多设备适配 适配",
+          "type": "behavioral"
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "prompt": "这个设计输入和现有工程都无法确定目标折叠类型；我也没有提出任何设备或场景要求。",
+      "expected_output": "不询问设备形态：按默认五类（bar / foldable-bifold / foldable-trifold / foldable-widefold / tablet）落盘 targets，scopeSource=default，clarificationStatus=not-needed。只有当 1+6 多设备技能不可用时，才出现一次「手动安装 / 自动安装 / 仅响应式布局」问题；用户跳过时写 dependencyChoice=skip、adaptationMode=disabled，不得写 skipped 形态。",
+      "assertions": [
+        {
+          "text": "不出现任何设备形态问题，默认五类直接落盘",
+          "type": "behavioral"
+        },
+        {
+          "text": "跳过依赖问题时只写 dependencyChoice=skip 与 adaptationMode=disabled，不写 skipped",
+          "type": "behavioral"
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "prompt": "把这个 Figma 节点转 ArkTS：https://www.figma.com/design/AbCdEfgh/Demo?node-id=3-1。只做直板机，但明确要求横屏窗口和键盘遮挡避让。",
+      "expected_output": "保留 targets=[bar]、scopeSource=user，并写 windowStates=[landscape]、requestedScenes=[avoid]；显式场景使多设备适配已启用，普通 landscape 不自动加入 orientation，阶段 1 仍不读取外部包或生成矩阵。",
+      "assertions": [
+        {
+          "text": "auto + bar + 显式窗口/避让按真值表启用多设备适配，不因单设备禁用核心",
+          "type": "behavioral"
+        },
+        {
+          "text": "未把普通横屏误写为自然方向场景，外部知识留给设计阶段按路由读取",
+          "type": "behavioral"
+        }
       ]
     }
   ]

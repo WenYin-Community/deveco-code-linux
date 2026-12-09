@@ -95,6 +95,10 @@
 
 不得增加超出 `maxRounds` 的评分轮次。`compare_images` 是评分子能力内每轮必做的视觉分析步骤；同轮还包含一次主模型双图复核（见 `references/runtime-contract.md` 的「双路视觉复核」，每轮每对只做一次）。两者都只能在本轮已加载该能力后执行，不参与最终脚本分数，也不能单独代表任一级能力已完整执行。即使脚本分数已达标或初步观察没有明显问题，也先完成本轮对比、复核和分析，再决定结束；问题列表允许为空。遗漏或失败按评分子能力的“本轮未完成时”处理，无法继续则沿用本阶段 blocked 流程，不把未完成轮次计为有效评分。
 
+## 多设备校准保护与条件验证
+
+仅在多设备适配已启用时只读 `adaptation-matrix.json`，保护其 tier、sceneDecisions、rules 和 interactionContract；不得为单设备评分撤销响应式或矩阵策略。SCENE-07=planned 时才在本 VAL 阶段 Read 入口 `references/multi-device-verification.md` 并按真实设备执行，结果写入 adaptation review（VAL 复跑时追加 `--phase val`）/既有校准证据，不回写矩阵；设备不可用记 unverified/device-unavailable，不伪造 hidumper/hilog/截图。未命中时不读该资料。原 `layout-audit-final.json/md` 收尾复跑及 `summary.parseDegraded` 消费不变。
+
 ## 必需产物
 
 ### 禁用分支报告
@@ -114,7 +118,7 @@
 - `completionReason`：`score-threshold-reached` 或 `max-rounds-reached`；
 - `capabilityInvocations`；
 - `rounds`；
-- `checks`。
+- `checks`；
 
 `capabilityInvocations` 必须包含：
 
@@ -141,6 +145,18 @@
 - `max-rounds-reached`：`roundsCompleted=maxRounds`，且第 `maxRounds` 轮 `score` 仍低于评分阈值（`maxRounds` 缺省 5）。
 
 报告写入路径：`<designToArktsRunDir>/stage9-visual-calibration-report.json`。
+
+## 响应式基线收尾复跑
+
+无论 `visualCalibration.enabled=true` 还是 `false`，在已写入 `stage9-visual-calibration-report.json` 后、调用 `stage-complete` 前，必须真实运行以下命令，不得代写、改写或省略报告：
+
+```text
+node scripts/layout-audit.mjs --pages-from <designToArktsRunDir> --out <designToArktsRunDir>/layout-audit-final.json --md
+```
+
+这是一次**纯静态复跑**，作用是「校准后又把布局改坏了也提醒一下」：不带证据、不做对账，只列出校准后的最终静态候选。退出码 0 表示报告已写出；退出码 1/2 只在校准报告记录审计失败与真实原因，不改变本阶段原有通过条件。退出 1/2 且工具未产出报告时，必须向同名 JSON 写入 `{ "schemaVersion":1,"status":"failed","error":{"exitCode":N,"message":"真实 stderr" } }`；这只是执行失败记录，不得填造 findings。运行后不得再静默改码；若继续修复，必须重新构建并重跑本步骤。
+
+运行后必须按 UTF-8 成功解析 `layout-audit-final.json`（或使用 Read 工具读取，失败时先修正读取方式），再进入 `stage-complete`。在阶段结果或最终摘要中记录 findings 数、`summary.parseDegraded`、主要 degradation、需人工关注的候选、实际校准设备/窗口，以及其他断点仅有静态策略覆盖而未做实机验证。只报告当前状态，不计算 `layoutAuditDelta`，不要求处理所有 finding，也不改变阶段通过条件。
 
 ## 阶段完成
 
