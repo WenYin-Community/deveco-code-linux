@@ -1,59 +1,75 @@
 package org.deveco.code.sessions.ui
 
+import com.intellij.icons.AllIcons
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionPlaces
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.DefaultActionGroup
+import com.intellij.openapi.actionSystem.ToggleAction
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
+import com.intellij.openapi.util.IconLoader
+import com.intellij.ui.JBColor
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.session.SessionSortMode
+import org.deveco.code.session.SessionTitlePolicy
 import java.awt.BorderLayout
+import java.awt.Component
+import java.awt.Container
+import java.awt.Cursor
 import java.awt.KeyboardFocusManager
 import java.awt.MouseInfo
 import java.awt.Point
 import java.awt.Window
+import javax.swing.Icon
 import javax.swing.JComponent
+import javax.swing.JMenu
+import javax.swing.JMenuItem
 import javax.swing.JPanel
 import javax.swing.JTextField
+import javax.swing.MenuSelectionManager
 import javax.swing.SwingUtilities
 import javax.swing.event.PopupMenuEvent
 import javax.swing.event.PopupMenuListener
 
 internal fun isEmptyConversation(title: String?): Boolean =
-    title.isNullOrBlank() || title.startsWith("New session", ignoreCase = true)
+    SessionTitlePolicy.isUntitled(title) || title.orEmpty().startsWith("New session", ignoreCase = true)
 
 internal data class SessionContextActions(
     val onRename: () -> Unit,
     val onStopAndDelete: () -> Unit,
     val onDelete: () -> Unit,
     val onArchive: () -> Unit,
-    val onToggleFavorite: () -> Unit,
+    val onTogglePinned: () -> Unit,
     val onMultiSelect: () -> Unit,
 )
 
 internal fun showNativeSessionContextMenu(
     isRunning: Boolean,
-    favorite: Boolean,
+    pinned: Boolean,
     isEmpty: Boolean,
+    host: JComponent? = null,
+    anchor: Point? = null,
     actions: SessionContextActions,
     onDismiss: () -> Unit,
 ) {
     val group = DefaultActionGroup().apply {
         if (isEmpty) {
-            add(SimpleAction(MyMessageBundle.message("session.menu.delete"), actions.onDelete))
+            add(SimpleAction(MyMessageBundle.message("session.menu.delete"), AllIcons.General.Delete, actions.onDelete))
         } else {
-            add(SimpleAction(MyMessageBundle.message("session.menu.rename"), actions.onRename))
+            add(SimpleAction(MyMessageBundle.message("session.menu.rename"), AllIcons.Actions.Edit, actions.onRename))
             add(
                 SimpleAction(
-                    if (favorite) {
-                        MyMessageBundle.message("session.menu.unfavorite")
+                    if (pinned) {
+                        MyMessageBundle.message("session.menu.unpin")
                     } else {
-                        MyMessageBundle.message("session.menu.favorite")
+                        MyMessageBundle.message("session.menu.pin")
                     },
-                    actions.onToggleFavorite,
+                    if (pinned) AllIcons.General.PinSelected else AllIcons.General.Pin,
+                    actions.onTogglePinned,
                 ),
             )
             add(
@@ -63,6 +79,7 @@ internal fun showNativeSessionContextMenu(
                     } else {
                         MyMessageBundle.message("session.menu.archive")
                     },
+                    if (isRunning) AllIcons.General.Delete else menuIcon("session-archive"),
                     if (isRunning) actions.onStopAndDelete else actions.onArchive,
                 ),
             )
@@ -70,14 +87,31 @@ internal fun showNativeSessionContextMenu(
         // Batch actions sit below the destructive entries behind a separator,
         // for both empty and regular conversations.
         addSeparator()
-        add(SimpleAction(MyMessageBundle.message("session.menu.batchActions"), actions.onMultiSelect))
+        add(
+            SimpleAction(
+                MyMessageBundle.message("session.menu.batchActions"),
+                menuIcon("session-batch"),
+                actions.onMultiSelect,
+            ),
+        )
     }
+    showActionPopup(group, onDismiss, host = host, anchor = anchor)
+}
+
+private fun showActionPopup(
+    group: DefaultActionGroup,
+    onDismiss: () -> Unit,
+    host: JComponent? = null,
+    anchor: Point? = null,
+) {
     ApplicationManager.getApplication().invokeLater {
-        val invoker = currentInvoker() ?: return@invokeLater
-        val screenPoint = MouseInfo.getPointerInfo()?.location ?: return@invokeLater
-        val relative = Point(screenPoint)
-        SwingUtilities.convertPointFromScreen(relative, invoker)
+        val invoker = host ?: currentInvoker() ?: return@invokeLater
+        val relative = anchor ?: run {
+            val screenPoint = MouseInfo.getPointerInfo()?.location ?: return@invokeLater
+            Point(screenPoint).also { SwingUtilities.convertPointFromScreen(it, invoker) }
+        }
         val popup = ActionManager.getInstance().createActionPopupMenu(ActionPlaces.EDITOR_POPUP, group)
+        applyMenuHandCursor(popup.component)
         var dismissed = false
         val fireDismiss = {
             if (!dismissed) {
@@ -86,12 +120,65 @@ internal fun showNativeSessionContextMenu(
             }
         }
         popup.component.addPopupMenuListener(object : PopupMenuListener {
-            override fun popupMenuWillBecomeVisible(e: PopupMenuEvent) {}
+            override fun popupMenuWillBecomeVisible(e: PopupMenuEvent) = applyMenuHandCursor(popup.component)
             override fun popupMenuWillBecomeInvisible(e: PopupMenuEvent) = fireDismiss()
             override fun popupMenuCanceled(e: PopupMenuEvent) = fireDismiss()
         })
         popup.component.show(invoker, relative.x, relative.y)
     }
+}
+
+private fun applyMenuHandCursor(component: Component) {
+    val hand = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+    when (component) {
+        is JMenu -> {
+            component.cursor = hand
+            component.menuComponents.forEach(::applyMenuHandCursor)
+        }
+
+        is JMenuItem -> component.cursor = hand
+
+        is Container -> component.components.forEach(::applyMenuHandCursor)
+    }
+}
+
+internal fun showNativeSessionGroupMenu(
+    anchorHost: JComponent,
+    anchor: Point,
+    currentMode: SessionSortMode,
+    onSelect: (SessionSortMode) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val select = { mode: SessionSortMode ->
+        MenuSelectionManager.defaultManager().clearSelectedPath()
+        ApplicationManager.getApplication().invokeLater { onSelect(mode) }
+    }
+    val sortGroup = DefaultActionGroup(MyMessageBundle.message("sessions.menu.sort"), true).apply {
+        templatePresentation.icon = menuIcon("session-sort")
+        add(
+            SortModeAction(
+                MyMessageBundle.message("sessions.sort.recent"),
+                menuIcon("session-sort-recent"),
+                currentMode == SessionSortMode.RECENT,
+            ) { select(SessionSortMode.RECENT) },
+        )
+        add(
+            SortModeAction(
+                MyMessageBundle.message("sessions.sort.manual"),
+                menuIcon("session-sort-manual"),
+                currentMode == SessionSortMode.MANUAL,
+            ) { select(SessionSortMode.MANUAL) },
+        )
+    }
+    val group = DefaultActionGroup().apply {
+        add(sortGroup)
+    }
+    showActionPopup(group, onDismiss, host = anchorHost, anchor = anchor)
+}
+
+private fun menuIcon(name: String): Icon {
+    val variant = if (JBColor.isBright()) "light" else "dark"
+    return IconLoader.getIcon("/icons/$name-$variant.svg", SessionSortMode::class.java)
 }
 
 internal fun showRenameDialog(
@@ -154,12 +241,23 @@ private fun currentInvoker(): java.awt.Component? {
     }
 }
 
-private class SimpleAction(text: String, private val perform: () -> Unit) : AnAction() {
-    init {
-        templatePresentation.text = text
-    }
-
+private class SimpleAction(text: String, icon: Icon?, private val perform: () -> Unit) : AnAction(text, null, icon) {
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
 
     override fun actionPerformed(e: AnActionEvent) = perform()
+}
+
+private class SortModeAction(
+    text: String,
+    icon: Icon?,
+    private val selected: Boolean,
+    private val perform: () -> Unit,
+) : ToggleAction(text, null, icon) {
+    override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
+
+    override fun isSelected(e: AnActionEvent): Boolean = selected
+
+    override fun setSelected(e: AnActionEvent, state: Boolean) {
+        if (state) perform()
+    }
 }

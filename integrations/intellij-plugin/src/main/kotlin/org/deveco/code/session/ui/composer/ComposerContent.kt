@@ -84,6 +84,7 @@ import org.deveco.code.util.handCursor
 import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
+import org.jetbrains.jewel.ui.component.Tooltip
 import java.awt.BorderLayout
 import java.awt.Dimension
 import java.awt.KeyboardFocusManager
@@ -1068,50 +1069,61 @@ internal fun ComposerContent(
                         val bgIconKey = DevEcoIcons.iconKey("button-icon")
                         val sendIconKey = DevEcoIcons.iconKey("send")
                         val sendDisabledIconKey = DevEcoIcons.iconKey("send-disabled")
-                        Box(
-                            Modifier
-                                .clickable(
-                                    interactionSource = sendInteractionSource,
-                                    indication = null,
-                                    enabled = if (isResponding) !controller.stopping else sendEnabled,
-                                ) {
-                                    if (isResponding) {
-                                        onStop()
-                                    } else {
-                                        onSend()
-                                    }
-                                }
-                                .handCursor(enabled = if (isResponding) !controller.stopping else sendEnabled),
-                            contentAlignment = Alignment.Center,
+                        Tooltip(
+                            tooltip = {
+                                Text(
+                                    MyMessageBundle.message(
+                                        if (isResponding) "session.message.stop" else "session.message.send",
+                                    ),
+                                    fontSize = 12.sp,
+                                )
+                            },
                         ) {
-                            // While a stop is in flight the button shows the same grey
-                            // send icon as the disabled idle state: an existing,
-                            // unmistakable "not clickable" affordance.
-                            val stoppingNow = isResponding && controller.stopping
-                            Icon(
-                                key = bgIconKey,
-                                contentDescription = if (isResponding) MyMessageBundle.message("session.message.stop") else MyMessageBundle.message("session.message.send"),
-                                modifier = Modifier.size(32.dp),
-                            )
-                            when {
-                                stoppingNow -> Icon(
-                                    key = sendDisabledIconKey,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = Color.Unspecified,
+                            Box(
+                                Modifier
+                                    .clickable(
+                                        interactionSource = sendInteractionSource,
+                                        indication = null,
+                                        enabled = if (isResponding) !controller.stopping else sendEnabled,
+                                    ) {
+                                        if (isResponding) {
+                                            onStop()
+                                        } else {
+                                            onSend()
+                                        }
+                                    }
+                                    .handCursor(enabled = if (isResponding) !controller.stopping else sendEnabled),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                // While a stop is in flight the button shows the same grey
+                                // send icon as the disabled idle state: an existing,
+                                // unmistakable "not clickable" affordance.
+                                val stoppingNow = isResponding && controller.stopping
+                                Icon(
+                                    key = bgIconKey,
+                                    contentDescription = if (isResponding) MyMessageBundle.message("session.message.stop") else MyMessageBundle.message("session.message.send"),
+                                    modifier = Modifier.size(32.dp),
                                 )
-                                isResponding -> Icon(
-                                    key = StopIconKey,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(12.dp),
-                                    tint = Color.Unspecified,
-                                )
-                                else -> Icon(
-                                    key = if (sendEnabled) sendIconKey else sendDisabledIconKey,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = Color.Unspecified,
-                                )
+                                when {
+                                    stoppingNow -> Icon(
+                                        key = sendDisabledIconKey,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = Color.Unspecified,
+                                    )
+                                    isResponding -> Icon(
+                                        key = StopIconKey,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(12.dp),
+                                        tint = Color.Unspecified,
+                                    )
+                                    else -> Icon(
+                                        key = if (sendEnabled) sendIconKey else sendDisabledIconKey,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = Color.Unspecified,
+                                    )
+                                }
                             }
                         }
                     }
@@ -1473,7 +1485,9 @@ private fun showComposerPopup(
         .setShowBorder(false)
         .setShowShadow(false)
         .setCancelOnClickOutside(true)
-        .setCancelOnOtherWindowOpen(false)
+        .setCancelOnOtherWindowOpen(true)
+        .setCancelOnWindowDeactivation(true)
+        .setNormalWindowLevel(true)
         .setCancelKeyEnabled(false)
         .setFocusOwners(arrayOf(host))
         .setCancelCallback {

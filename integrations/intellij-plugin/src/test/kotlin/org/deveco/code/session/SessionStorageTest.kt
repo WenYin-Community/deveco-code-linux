@@ -16,7 +16,7 @@ import java.nio.file.Files
 
 /**
  * Platform-fixture unit tests for [SessionStorage]: the properties-backed
- * persistence layer for session flags, titles, favorites/archive records,
+ * persistence layer for session flags, titles, pinned/archive records,
  * durations, per-message attachments / file refs / original texts and the
  * delete-local-session cleanup. State files are wiped per
  * test for isolation.
@@ -58,28 +58,78 @@ class SessionStorageTest : LightPlatformTestCase() {
         assertNull(SessionStorage.lastActiveSessionId(project()))
     }
 
-    // --- Favorites / archive ---
+    // --- Recent sort preferences ---
 
-    fun testToggleFavoriteAddsThenRemoves() {
-        SessionStorage.toggleFavorite(project(), sessionInfo("s1"))
-        assertEquals(setOf("s1"), SessionStorage.favoriteIds(project()))
+    fun testRecentSortModeAndOrderRoundTrip() {
+        assertEquals(SessionSortMode.RECENT, SessionStorage.recentSortMode(project()))
+        assertTrue(SessionStorage.recentOrder(project()).isEmpty())
 
-        SessionStorage.toggleFavorite(project(), sessionInfo("s1"))
-        assertTrue(SessionStorage.favoriteIds(project()).isEmpty())
+        SessionStorage.setRecentSortMode(project(), SessionSortMode.MANUAL)
+        SessionStorage.setRecentOrder(project(), listOf("s2", "s1", "s2", " "))
+
+        assertEquals(SessionSortMode.MANUAL, SessionStorage.recentSortMode(project()))
+        assertEquals(listOf("s2", "s1"), SessionStorage.recentOrder(project()))
+
+        SessionStorage.setRecentSortMode(project(), SessionSortMode.RECENT)
+        assertEquals(SessionSortMode.RECENT, SessionStorage.recentSortMode(project()))
     }
 
-    fun testToggleFavoriteWithExplicitFlag() {
-        SessionStorage.toggleFavorite(project(), sessionInfo("s1"), favorite = true)
-        SessionStorage.toggleFavorite(project(), sessionInfo("s1"), favorite = true)
-        assertEquals(setOf("s1"), SessionStorage.favoriteIds(project()))
+    fun testPinnedSortModeAndOrderRoundTrip() {
+        assertEquals(SessionSortMode.RECENT, SessionStorage.pinnedSortMode(project()))
+        assertTrue(SessionStorage.pinnedOrder(project()).isEmpty())
 
-        SessionStorage.toggleFavorite(project(), sessionInfo("s1"), favorite = false)
-        assertTrue(SessionStorage.favoriteIds(project()).isEmpty())
+        SessionStorage.setPinnedSortMode(project(), SessionSortMode.MANUAL)
+        SessionStorage.setPinnedOrder(project(), listOf("s3", "s1", "s3", " "))
+
+        assertEquals(SessionSortMode.MANUAL, SessionStorage.pinnedSortMode(project()))
+        assertEquals(listOf("s3", "s1"), SessionStorage.pinnedOrder(project()))
     }
 
-    fun testRemoveFavoriteOnMissingSessionIsNoop() {
-        SessionStorage.removeFavorite(project(), "missing")
-        assertTrue(SessionStorage.favoriteIds(project()).isEmpty())
+    // --- Pinned / archive ---
+
+    fun testTogglePinnedAddsThenRemoves() {
+        SessionStorage.togglePinned(project(), sessionInfo("s1"))
+        assertEquals(setOf("s1"), SessionStorage.pinnedIds(project()))
+
+        SessionStorage.togglePinned(project(), sessionInfo("s1"))
+        assertTrue(SessionStorage.pinnedIds(project()).isEmpty())
+    }
+
+    fun testTogglePinnedWithExplicitFlag() {
+        SessionStorage.togglePinned(project(), sessionInfo("s1"), pinned = true)
+        SessionStorage.togglePinned(project(), sessionInfo("s1"), pinned = true)
+        assertEquals(setOf("s1"), SessionStorage.pinnedIds(project()))
+
+        SessionStorage.togglePinned(project(), sessionInfo("s1"), pinned = false)
+        assertTrue(SessionStorage.pinnedIds(project()).isEmpty())
+    }
+
+    fun testRemovePinnedOnMissingSessionIsNoop() {
+        SessionStorage.removePinned(project(), "missing")
+        assertTrue(SessionStorage.pinnedIds(project()).isEmpty())
+    }
+
+    fun testLegacyFavoriteStorageReadsAsPinned() {
+        val properties = java.util.Properties().apply {
+            setProperty("deveco.sessions.favorites", "s1\tTitle s1\t2026-11-11T10:00:00Z\t")
+        }
+        PluginStateFiles.writeProperties(project(), "sessions.properties", properties)
+
+        assertEquals(setOf("s1"), SessionStorage.pinnedIds(project()))
+    }
+
+    fun testPinnedStateWritesLegacyFavoriteKey() {
+        SessionStorage.togglePinned(project(), sessionInfo("s1"), pinned = true)
+        assertNotNull(
+            PluginStateFiles.readProperties(project(), "sessions.properties")
+                .getProperty("deveco.sessions.favorites"),
+        )
+
+        SessionStorage.togglePinned(project(), sessionInfo("s1"), pinned = false)
+        assertNull(
+            PluginStateFiles.readProperties(project(), "sessions.properties")
+                .getProperty("deveco.sessions.favorites"),
+        )
     }
 
     fun testArchiveRecordsTimestampAndMetadata() {
@@ -403,7 +453,7 @@ class SessionStorageTest : LightPlatformTestCase() {
     // --- Teardown ---
 
     fun testDeleteLocalSessionClearsAllPersistedState() {
-        SessionStorage.toggleFavorite(project(), sessionInfo("s1"))
+        SessionStorage.togglePinned(project(), sessionInfo("s1"))
         SessionStorage.archive(project(), sessionInfo("s1"))
         SessionStorage.setCustomTitle(project(), "s1", "Doomed")
         SessionStorage.addNewSession(project(), "s1")
@@ -421,7 +471,7 @@ class SessionStorageTest : LightPlatformTestCase() {
 
         SessionStorage.deleteLocalSession(project(), "s1")
 
-        assertTrue(SessionStorage.favoriteIds(project()).isEmpty())
+        assertTrue(SessionStorage.pinnedIds(project()).isEmpty())
         assertTrue(SessionStorage.archivedIds(project()).isEmpty())
         assertNull(SessionStorage.customTitle(project(), "s1"))
         assertTrue(SessionStorage.newSessionIds(project()).isEmpty())

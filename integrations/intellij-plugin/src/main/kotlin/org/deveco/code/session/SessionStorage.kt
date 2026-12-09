@@ -27,8 +27,12 @@ data class FavoriteRecord(
     val archivedAt: Long? = null,
 )
 
+enum class SessionSortMode { RECENT, MANUAL }
+
 object SessionStorage {
-    private const val FAVORITE_KEY = "deveco.sessions.favorites"
+    // Keep the legacy key so sessions favorited by earlier plugin versions
+    // remain pinned after the UI terminology changed.
+    private const val PINNED_KEY = "deveco.sessions.favorites"
     private const val ARCHIVED_KEY = "deveco.sessions.archived"
     private const val NEW_SESSION_KEY = "deveco.sessions.new"
     private const val INTERACTED_KEY = "deveco.sessions.interacted"
@@ -41,6 +45,10 @@ object SessionStorage {
     private const val ORIG_TEXT_KEY = "deveco.sessions.origtext"
     private const val BACKEND_MSG_COUNT_KEY = "deveco.sessions.backendmsgcount"
     private const val INTERRUPTED_KEY = "deveco.sessions.interrupted"
+    private const val PINNED_SORT_KEY = "deveco.sessions.pinnedSort"
+    private const val PINNED_ORDER_KEY = "deveco.sessions.pinnedOrder"
+    private const val RECENT_SORT_KEY = "deveco.sessions.recentSort"
+    private const val RECENT_ORDER_KEY = "deveco.sessions.recentOrder"
     private const val ITEM_SEP = "\n"
     private const val FIELD_SEP = "\t"
     private const val STATE_FILE = "sessions.properties"
@@ -63,25 +71,60 @@ object SessionStorage {
 
     fun lastActiveSessionId(project: Project): String? = value(project, LAST_ACTIVE_KEY)?.takeIf { it.isNotBlank() }
 
+    fun pinnedSortMode(project: Project): SessionSortMode = sortMode(project, PINNED_SORT_KEY)
+
+    fun setPinnedSortMode(project: Project, mode: SessionSortMode) = setSortMode(project, PINNED_SORT_KEY, mode)
+
+    fun pinnedOrder(project: Project): List<String> = sortOrder(project, PINNED_ORDER_KEY)
+
+    fun setPinnedOrder(project: Project, sessionIds: List<String>) = setSortOrder(project, PINNED_ORDER_KEY, sessionIds)
+
+    fun recentSortMode(project: Project): SessionSortMode = sortMode(project, RECENT_SORT_KEY)
+
+    fun setRecentSortMode(project: Project, mode: SessionSortMode) = setSortMode(project, RECENT_SORT_KEY, mode)
+
+    fun recentOrder(project: Project): List<String> = sortOrder(project, RECENT_ORDER_KEY)
+
+    fun setRecentOrder(project: Project, sessionIds: List<String>) = setSortOrder(project, RECENT_ORDER_KEY, sessionIds)
+
     fun setLastActiveSessionId(project: Project, sessionId: String?) {
         putValue(project, LAST_ACTIVE_KEY, sessionId?.takeIf { it.isNotBlank() })
     }
 
+    private fun sortMode(project: Project, key: String): SessionSortMode = when (value(project, key)) {
+        "manual" -> SessionSortMode.MANUAL
+        else -> SessionSortMode.RECENT
+    }
+
+    private fun setSortMode(project: Project, key: String, mode: SessionSortMode) {
+        putValue(project, key, if (mode == SessionSortMode.MANUAL) "manual" else "recent")
+    }
+
+    private fun sortOrder(project: Project, key: String): List<String> = value(project, key)
+        .orEmpty()
+        .split(ITEM_SEP)
+        .filter { it.isNotBlank() }
+
+    private fun setSortOrder(project: Project, key: String, sessionIds: List<String>) {
+        val ids = sessionIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        putValue(project, key, ids.takeIf { it.isNotEmpty() }?.joinToString(ITEM_SEP))
+    }
+
     @OptIn(UnstableApi::class)
-    fun toggleFavorite(project: Project, info: SessionInfo, favorite: Boolean? = null) {
-        val map = readMap(project, FAVORITE_KEY).toMutableMap()
+    fun togglePinned(project: Project, info: SessionInfo, pinned: Boolean? = null) {
+        val map = readMap(project, PINNED_KEY).toMutableMap()
         val id = info.sessionId.value
-        val shouldAdd = favorite ?: (id !in map)
+        val shouldAdd = pinned ?: (id !in map)
         if (shouldAdd) map[id] = FavoriteRecord(id, info.updatedAt, info.title) else map.remove(id)
-        writeMap(project, FAVORITE_KEY, map)
+        writeMap(project, PINNED_KEY, map)
     }
 
-    fun removeFavorite(project: Project, sessionId: String) {
-        val map = readMap(project, FAVORITE_KEY).toMutableMap()
-        if (map.remove(sessionId) != null) writeMap(project, FAVORITE_KEY, map)
+    fun removePinned(project: Project, sessionId: String) {
+        val map = readMap(project, PINNED_KEY).toMutableMap()
+        if (map.remove(sessionId) != null) writeMap(project, PINNED_KEY, map)
     }
 
-    fun favoriteIds(project: Project): Set<String> = readMap(project, FAVORITE_KEY).keys
+    fun pinnedIds(project: Project): Set<String> = readMap(project, PINNED_KEY).keys
 
     @OptIn(UnstableApi::class)
     fun archive(project: Project, info: SessionInfo) {
@@ -535,7 +578,7 @@ object SessionStorage {
 
     fun deleteLocalSession(project: Project, sessionId: String) {
         unarchive(project, sessionId)
-        removeFavorite(project, sessionId)
+        removePinned(project, sessionId)
         removeCustomTitle(project, sessionId)
         removeNewSession(project, sessionId)
         removeLastDuration(project, sessionId)

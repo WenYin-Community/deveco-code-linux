@@ -48,6 +48,8 @@ object DevEcoTheme {
     val inputBackground: Color get() = JBColor.namedColor("TextField.background", 0xFFFFFF).toComposeColor()
     val popupBackground: Color get() = JBColor(0xF2F2F2, 0x2B2B2B).toComposeColor()
     val popupBorder: Color get() = JBColor(0x999999, 0x3C3C3C).toComposeColor()
+    val sessionTooltipBackground: Color get() = JBColor(0xFFFFFF, 0x323338).toComposeColor()
+    val sessionTooltipBorder: Color get() = JBColor(0xD3D7DE, 0x4B4F57).toComposeColor()
     val queuedPromptBackground: Color get() = JBColor(0xF3F9FD, 0x2B2B2B).toComposeColor()
     val queuedPromptBorder: Color get() = JBColor(0xD5E5F7, 0x3C3C3C).toComposeColor()
     val tooltipShadow: Color get() = JBColor(0x1B1F26, 0x000000).toComposeColor()

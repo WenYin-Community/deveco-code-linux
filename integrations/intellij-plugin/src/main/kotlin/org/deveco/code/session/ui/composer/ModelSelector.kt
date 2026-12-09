@@ -5,6 +5,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
@@ -66,6 +67,7 @@ import org.deveco.code.util.openProductSettings
 import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
+import org.jetbrains.jewel.ui.component.Tooltip
 import org.jetbrains.jewel.ui.icon.PathIconKey
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
 
@@ -87,6 +89,7 @@ private val SearchIconKey = PathIconKey(
 )
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 internal fun ModelSelector(
     controller: SessionController,
     muted: Color,
@@ -148,114 +151,118 @@ internal fun ModelSelector(
         ?: MyMessageBundle.message("composer.model.auto")
 
     Box {
-        Row(
-            Modifier.clip(RoundedCornerShape(7.dp))
-                .background(
-                    when {
-                        expanded -> DevEcoTheme.subtleOverlay.copy(alpha = 0.9f)
-                        hovered -> DevEcoTheme.subtleOverlay.copy(alpha = 0.65f)
-                        else -> Color.Transparent
-                    }
-                )
-                .clickable(
-                    enabled = enabled,
-                    interactionSource = interactionSource,
-                    indication = null,
-                ) {
-                    showModels = controller.efforts.isEmpty()
-                    expanded = true
-                }
-                .handCursor(enabled = enabled)
-                .onSizeChanged { if (!editingEffort) collapsedWidthPx = it.width }
-                .then(
-                    if (editingEffort) Modifier.widthIn(min = collapsedWidth) else Modifier
-                )
-                .widthIn(min = if (showText || showChevron) 0.dp else 32.dp)
-                .padding(
-                    horizontal = when {
-                        showText -> 10.dp
-                        showChevron -> 8.dp
-                        else -> 4.dp
-                    },
-                    vertical = 5.dp,
-                ),
-            horizontalArrangement = when {
-                editingEffort || (!showText && !showChevron) -> Arrangement.Center
-                else -> Arrangement.Start
-            },
-            verticalAlignment = Alignment.CenterVertically,
+        Tooltip(
+            tooltip = { Text(MyMessageBundle.message("session.model.selector"), fontSize = 12.sp) },
         ) {
-            if (editingEffort) {
-                val effortLabelVisible = remember { MutableTransitionState(false) }
-                effortLabelVisible.targetState = true
-                AnimatedVisibility(
-                    visibleState = effortLabelVisible,
-                    enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 3 },
-                ) {
-                    Text(
-                        MyMessageBundle.message("session.effort.selector"),
-                        color = if (enabled) Color.Unspecified else muted,
-                        maxLines = 1,
-                    )
-                }
-            } else {
-                Icon(
-                    key = ModelIconKey,
-                    contentDescription = if (showText) null else modelDescription,
-                    modifier = Modifier.size(14.dp),
-                    tint = if (enabled) DevEcoTheme.controlIcon else muted,
-                )
-                if (showText) {
-                    Spacer(Modifier.width(5.dp))
-                    if (selectedModel == null) {
-                        Text(
-                            MyMessageBundle.message("composer.model.auto"),
-                            color = if (enabled) Color.Unspecified else muted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    } else {
-                        val (modelName, providerName) = modelLabelParts(selectedModel)
-                        Text(
-                            modelName,
-                            color = if (enabled) Color.Unspecified else muted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 130.dp),
-                        )
-                        if (showProvider && providerName.isNotBlank() && providerName != modelName) {
-                            Text(
-                                "·",
-                                color = muted.copy(alpha = 0.55f),
-                                modifier = Modifier.padding(horizontal = 5.dp),
-                            )
-                            Text(
-                                providerName,
-                                color = muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 100.dp),
-                            )
+            Row(
+                Modifier.clip(RoundedCornerShape(7.dp))
+                    .background(
+                        when {
+                            expanded -> DevEcoTheme.subtleOverlay.copy(alpha = 0.9f)
+                            hovered -> DevEcoTheme.subtleOverlay.copy(alpha = 0.65f)
+                            else -> Color.Transparent
                         }
+                    )
+                    .clickable(
+                        enabled = enabled,
+                        interactionSource = interactionSource,
+                        indication = null,
+                    ) {
+                        showModels = controller.efforts.isEmpty()
+                        expanded = true
                     }
-                    if (showEffort) {
-                        controller.selectedEffort?.let { effort ->
-                            Spacer(Modifier.width(7.dp))
+                    .handCursor(enabled = enabled)
+                    .onSizeChanged { if (!editingEffort) collapsedWidthPx = it.width }
+                    .then(
+                        if (editingEffort) Modifier.widthIn(min = collapsedWidth) else Modifier
+                    )
+                    .widthIn(min = if (showText || showChevron) 0.dp else 32.dp)
+                    .padding(
+                        horizontal = when {
+                            showText -> 10.dp
+                            showChevron -> 8.dp
+                            else -> 4.dp
+                        },
+                        vertical = 5.dp,
+                    ),
+                horizontalArrangement = when {
+                    editingEffort || (!showText && !showChevron) -> Arrangement.Center
+                    else -> Arrangement.Start
+                },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (editingEffort) {
+                    val effortLabelVisible = remember { MutableTransitionState(false) }
+                    effortLabelVisible.targetState = true
+                    AnimatedVisibility(
+                        visibleState = effortLabelVisible,
+                        enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 3 },
+                    ) {
+                        Text(
+                            MyMessageBundle.message("session.effort.selector"),
+                            color = if (enabled) Color.Unspecified else muted,
+                            maxLines = 1,
+                        )
+                    }
+                } else {
+                    Icon(
+                        key = ModelIconKey,
+                        contentDescription = if (showText) null else modelDescription,
+                        modifier = Modifier.size(14.dp),
+                        tint = if (enabled) DevEcoTheme.controlIcon else muted,
+                    )
+                    if (showText) {
+                        Spacer(Modifier.width(5.dp))
+                        if (selectedModel == null) {
                             Text(
-                                effort.name,
+                                MyMessageBundle.message("composer.model.auto"),
                                 color = if (enabled) Color.Unspecified else muted,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
+                        } else {
+                            val (modelName, providerName) = modelLabelParts(selectedModel)
+                            Text(
+                                modelName,
+                                color = if (enabled) Color.Unspecified else muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 130.dp),
+                            )
+                            if (showProvider && providerName.isNotBlank() && providerName != modelName) {
+                                Text(
+                                    "·",
+                                    color = muted.copy(alpha = 0.55f),
+                                    modifier = Modifier.padding(horizontal = 5.dp),
+                                )
+                                Text(
+                                    providerName,
+                                    color = muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 100.dp),
+                                )
+                            }
+                        }
+                        if (showEffort) {
+                            controller.selectedEffort?.let { effort ->
+                                Spacer(Modifier.width(7.dp))
+                                Text(
+                                    effort.name,
+                                    color = if (enabled) Color.Unspecified else muted,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
-                }
-                if (showChevron) {
-                    Spacer(Modifier.width(6.dp))
-                    Icon(
-                        key = DropdownIconKey,
-                        contentDescription = MyMessageBundle.message("session.model.selector"),
-                        modifier = Modifier.size(12.dp).rotate(if (expanded) 180f else 0f),
-                    )
+                    if (showChevron) {
+                        Spacer(Modifier.width(6.dp))
+                        Icon(
+                            key = DropdownIconKey,
+                            contentDescription = MyMessageBundle.message("session.model.selector"),
+                            modifier = Modifier.size(12.dp).rotate(if (expanded) 180f else 0f),
+                        )
+                    }
                 }
             }
         }

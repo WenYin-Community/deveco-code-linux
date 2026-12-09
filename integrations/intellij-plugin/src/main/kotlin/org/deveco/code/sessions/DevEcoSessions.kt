@@ -1,35 +1,9 @@
 package org.deveco.code.sessions
 
-import org.deveco.code.acp.AcpClientService
-import org.deveco.code.action.DevEcoSessionActions
-import org.deveco.code.action.PendingChatHandoff
-import org.deveco.code.DevEcoTheme
-import org.deveco.code.MyMessageBundle
-import org.deveco.code.util.errorMessage
-import org.deveco.code.util.hoverable
-import org.deveco.code.util.openProductSettings
-import org.deveco.code.util.runInEdt
-import com.agentclientprotocol.annotations.UnstableApi
-import com.agentclientprotocol.model.SessionId
-import com.agentclientprotocol.model.SessionInfo
-import com.agentclientprotocol.model.SessionUpdate
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import org.deveco.code.util.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -37,20 +11,14 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.agentclientprotocol.annotations.UnstableApi
+import com.agentclientprotocol.model.SessionId
+import com.agentclientprotocol.model.SessionInfo
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorManagerEvent
@@ -60,30 +28,36 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.deveco.code.session.SessionStorage
-import org.deveco.code.session.SessionControllerRegistry
-import org.deveco.code.session.SessionTitlePolicy
+import org.deveco.code.DevEcoTheme
+import org.deveco.code.MyMessageBundle
+import org.deveco.code.acp.AcpClientService
+import org.deveco.code.action.DevEcoSessionActions
+import org.deveco.code.action.PendingChatHandoff
 import org.deveco.code.session.SESSION_REFRESH_TOPIC
+import org.deveco.code.session.SessionControllerRegistry
 import org.deveco.code.session.SessionRefreshListener
+import org.deveco.code.session.SessionSortMode
+import org.deveco.code.session.SessionStorage
+import org.deveco.code.session.SessionTitlePolicy
 import org.deveco.code.session.SessionViewStateStore
-import org.deveco.code.acp.AcpSessionUpdate
-import org.deveco.code.session.editor.SessionFileEditor
-import org.deveco.code.session.editor.SessionVirtualFile
 import org.deveco.code.session.editor.SessionEditorRegistry
+import org.deveco.code.session.editor.SessionFileEditor
 import org.deveco.code.session.editor.SessionTabPolicy
+import org.deveco.code.session.editor.SessionVirtualFile
 import org.deveco.code.session.editor.placeChatTabFirst
 import org.deveco.code.session.editor.revealChatTab
 import org.deveco.code.session.editor.windowOf
 import org.deveco.code.session.model.FileReference
-import org.deveco.code.sessions.ui.CollapsibleMenu
-import org.deveco.code.sessions.ui.ConfigTab
+import org.deveco.code.sessions.ui.SidebarNav
 import org.deveco.code.sessions.ui.SessionDisplayData
 import org.deveco.code.sessions.ui.SessionItem
 import org.deveco.code.sessions.ui.SessionListCallbacks
 import org.deveco.code.sessions.ui.SessionsSection
 import org.deveco.code.sessions.ui.SessionsUiState
 import org.deveco.code.sessions.ui.showRenameDialog
-import org.jetbrains.jewel.ui.component.Text
+import org.deveco.code.util.errorMessage
+import org.deveco.code.util.openProductSettings
+import org.deveco.code.util.runInEdt
 
 @Composable
 private fun rememberSelectedSessionId(project: Project, hostEditor: SessionFileEditor?): MutableState<String?> {
@@ -91,9 +65,11 @@ private fun rememberSelectedSessionId(project: Project, hostEditor: SessionFileE
         mutableStateOf(
             // A detached window's session list must highlight the conversation its own
             // editor renders; the manager's selection can point at the main frame.
-            hostEditor?.sessionFile?.sessionId ?: (FileEditorManager.getInstance(project).selectedFiles.firstOrNull {
-                it is SessionVirtualFile
-            } as? SessionVirtualFile)?.sessionId,
+            hostEditor?.sessionFile?.sessionId ?: (
+                FileEditorManager.getInstance(project).selectedFiles.firstOrNull {
+                    it is SessionVirtualFile
+                } as? SessionVirtualFile
+                )?.sessionId,
         )
     }
     DisposableEffect(project) {
@@ -136,7 +112,6 @@ private fun rememberSelectedSessionId(project: Project, hostEditor: SessionFileE
 private fun rememberSessionActivityTracking(
     project: Project,
     service: AcpClientService,
-    activityMap: MutableMap<String, String>,
     onRunningChanged: () -> Unit,
     onSessionDone: (String) -> Unit,
     onSessionTitleChanged: (String, String) -> Unit,
@@ -153,17 +128,7 @@ private fun rememberSessionActivityTracking(
         service.addOnSessionDone(sessionDone)
         service.addOnSessionTitleChanged(sessionTitleChanged)
         service.addOnAbnormalChanged(abnormalChanged)
-        val listener: (AcpSessionUpdate) -> Unit = { notification ->
-            val id = notification.sessionId.value
-            when (val u = notification.update) {
-                is SessionUpdate.AgentMessageChunk -> activityMap[id] = "generating"
-                is SessionUpdate.ToolCall, is SessionUpdate.ToolCallUpdate -> activityMap[id] = "executing"
-                else -> {}
-            }
-        }
-        service.addSessionListener(listener)
         onDispose {
-            service.removeSessionListener(listener)
             service.removeOnRunningChanged(runningChanged)
             service.removeOnSessionDone(sessionDone)
             service.removeOnSessionTitleChanged(sessionTitleChanged)
@@ -176,9 +141,12 @@ private fun rememberSessionActivityTracking(
 private fun rememberRefreshTrigger(project: Project, onRefresh: () -> Unit) {
     DisposableEffect(project) {
         val bus = project.messageBus.connect()
-        bus.subscribe(SESSION_REFRESH_TOPIC, SessionRefreshListener {
-            project.runInEdt { onRefresh() }
-        })
+        bus.subscribe(
+            SESSION_REFRESH_TOPIC,
+            SessionRefreshListener {
+                project.runInEdt { onRefresh() }
+            },
+        )
         onDispose { bus.disconnect() }
     }
 }
@@ -217,27 +185,24 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
     var refreshKey by remember { mutableStateOf(0) }
     var selectedSessionId by rememberSelectedSessionId(project, hostEditor)
     var firstLoad by remember { mutableStateOf(true) }
-
-    var menuCollapsed by remember { mutableStateOf(false) }
+    var pinnedSortMode by remember(project) { mutableStateOf(SessionStorage.pinnedSortMode(project)) }
+    var pinnedOrder by remember(project) { mutableStateOf(SessionStorage.pinnedOrder(project)) }
+    var recentSortMode by remember(project) { mutableStateOf(SessionStorage.recentSortMode(project)) }
+    var recentOrder by remember(project) { mutableStateOf(SessionStorage.recentOrder(project)) }
 
     var runTick by remember { mutableStateOf(0) }
     val startedAtMap = remember(runTick, refreshKey) { service.runningSnapshot() }
-    val lastDurationMap = remember(runTick, refreshKey) {
-        SessionStorage.loadLastDurations(project) + service.lastDurationSnapshot()
-    }
     // Aggregate: a session stays running while it, a background subagent, or a
     // notice-triggered server-side turn works — its stop action (which the
     // backend cascades to the subagents) stays reachable the whole time.
     val runningIds: Set<String> = remember(runTick, refreshKey) {
         startedAtMap.keys + service.extraRunningIds()
     }
-    val activityMap = remember { mutableStateMapOf<String, String>() }
     // A rename is optimistic in the list until the server echoes the new title.
     // Keep unrelated session.updated touches from rolling it back in the meantime.
     val pendingRenames = remember { mutableSetOf<String>() }
 
     val panel = DevEcoTheme.panel
-    val muted = DevEcoTheme.muted
     val hoverColor = DevEcoTheme.hover
     val ops = actions.ops
     // A single chat tab is re-bound on every switch, so switching content does not fire
@@ -248,15 +213,19 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
     val onRefresh: () -> Unit = { refreshKey++ }
 
     rememberSessionActivityTracking(
-        project, service, activityMap,
+        project,
+        service,
         onRunningChanged = {
             runTick++
         },
         onSessionDone = { sessionId ->
             runTick++
             onRefresh()
-            if (sessionId == selectedSessionId) SessionStorage.markRead(project, sessionId)
-            else SessionStorage.markUnread(project, sessionId)
+            if (sessionId == selectedSessionId) {
+                SessionStorage.markRead(project, sessionId)
+            } else {
+                SessionStorage.markUnread(project, sessionId)
+            }
         },
         onSessionTitleChanged = { sessionId, title ->
             val currentTitle = state.sessions.firstOrNull { it.info.sessionId.value == sessionId }?.info?.title
@@ -272,7 +241,13 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
                     if (currentTitle != title) {
                         state = state.copy(
                             sessions = state.sessions.map { item ->
-                                if (item.info.sessionId.value == sessionId) item.copy(info = item.info.copy(title = title)) else item
+                                if (item.info.sessionId.value ==
+                                    sessionId
+                                ) {
+                                    item.copy(info = item.info.copy(title = title))
+                                } else {
+                                    item
+                                }
                             },
                         )
                     }
@@ -310,25 +285,15 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
         modifier = Modifier.fillMaxSize().background(panel)
             .pointerInput(Unit) { detectTapGestures(onTap = { selectedSessionId = null }) },
     ) {
-        Spacer(Modifier.height(with(LocalDensity.current) { 12.toDp() }))
-        NewSessionRow(
-            onNew = { actions.newSession() },
-            enabled = !state.busy,
-            muted = muted,
-        )
-        CollapsibleMenu(
-            menuCollapsed = menuCollapsed,
-            onToggleMenu = { menuCollapsed = !menuCollapsed },
-            onToggleTab = { tab ->
+        SidebarNav(
+            newConversationEnabled = !state.busy,
+            onNewConversation = { actions.newSession() },
+            onOpenTab = { tab ->
                 // Deferred (see openProductSettings): opening the settings
                 // dialog synchronously builds the whole configurable tree on
                 // the EDT, which must not happen inside the Compose click
                 // dispatch that invoked this handler.
-                when (tab) {
-                    ConfigTab.Skill -> project.openProductSettings("ai.coding.skill")
-                    ConfigTab.Models -> project.openProductSettings("ai.coding.models")
-                    ConfigTab.Mcp -> project.openProductSettings("ai.coding.mcp")
-                }
+                project.openProductSettings(tab.settingsId)
             },
         )
         org.deveco.code.migration.MigrationPromptBar(project)
@@ -338,13 +303,38 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
             newSessionIds = SessionStorage.newSessionIds(project),
             displayData = SessionDisplayData(
                 runningIds = runningIds,
-                startedAtMap = startedAtMap,
-                lastDurationMap = lastDurationMap,
-                activityMap = activityMap,
                 newSessionIds = SessionStorage.newSessionIds(project),
                 abnormalIds = SessionStorage.abnormalIds(project),
                 unreadIds = SessionStorage.unreadIds(project),
             ),
+            pinnedSortMode = pinnedSortMode,
+            pinnedOrder = pinnedOrder,
+            onPinnedSortModeChange = { mode, currentIds ->
+                pinnedSortMode = mode
+                SessionStorage.setPinnedSortMode(project, mode)
+                if (mode == SessionSortMode.MANUAL && pinnedOrder.isEmpty()) {
+                    pinnedOrder = currentIds
+                    SessionStorage.setPinnedOrder(project, currentIds)
+                }
+            },
+            onPinnedOrderChange = { ids ->
+                pinnedOrder = ids
+                SessionStorage.setPinnedOrder(project, ids)
+            },
+            recentSortMode = recentSortMode,
+            recentOrder = recentOrder,
+            onRecentSortModeChange = { mode, currentIds ->
+                recentSortMode = mode
+                SessionStorage.setRecentSortMode(project, mode)
+                if (mode == SessionSortMode.MANUAL && recentOrder.isEmpty()) {
+                    recentOrder = currentIds
+                    SessionStorage.setRecentOrder(project, currentIds)
+                }
+            },
+            onRecentOrderChange = { ids ->
+                recentOrder = ids
+                SessionStorage.setRecentOrder(project, ids)
+            },
             callbacks = SessionListCallbacks(
                 onOpen = { session ->
                     selectedSessionId = session.sessionId.value
@@ -362,11 +352,21 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
                 },
                 onStopAndDelete = { session ->
                     SessionStorage.markRead(project, session.sessionId.value)
-                    ops.deleteSession(session.sessionId.value, cancelFirst = true, onStateChange = onStateChange, onRefresh = onRefresh)
+                    ops.deleteSession(
+                        session.sessionId.value,
+                        cancelFirst = true,
+                        onStateChange = onStateChange,
+                        onRefresh = onRefresh,
+                    )
                 },
                 onDelete = { session ->
                     SessionStorage.markRead(project, session.sessionId.value)
-                    ops.deleteSession(session.sessionId.value, cancelFirst = false, onStateChange = onStateChange, onRefresh = onRefresh)
+                    ops.deleteSession(
+                        session.sessionId.value,
+                        cancelFirst = false,
+                        onStateChange = onStateChange,
+                        onRefresh = onRefresh,
+                    )
                 },
                 onArchive = { session ->
                     val id = session.sessionId.value
@@ -397,15 +397,17 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
                         }
                     }
                 },
-                onToggleFavorite = { session ->
+                onTogglePinned = { session ->
                     val id = session.sessionId.value
                     SessionStorage.markRead(project, id)
-                    val current = state.sessions.firstOrNull { it.info.sessionId.value == id }?.favorite ?: false
-                    val nowFavorite = !current
-                    SessionStorage.toggleFavorite(project, session, favorite = nowFavorite)
-                    state = state.copy(sessions = state.sessions.map { item ->
-                        if (item.info.sessionId.value == id) item.copy(favorite = nowFavorite) else item
-                    })
+                    val current = state.sessions.firstOrNull { it.info.sessionId.value == id }?.pinned ?: false
+                    val nowPinned = !current
+                    SessionStorage.togglePinned(project, session, pinned = nowPinned)
+                    state = state.copy(
+                        sessions = state.sessions.map { item ->
+                            if (item.info.sessionId.value == id) item.copy(pinned = nowPinned) else item
+                        },
+                    )
                 },
                 onRename = { session ->
                     val id = session.sessionId.value
@@ -413,9 +415,17 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
                     showRenameDialog(project, session.title, java.awt.Color(hoverColor.toArgb())) { newName ->
                         pendingRenames.add(id)
                         SessionStorage.setCustomTitle(project, id, newName)
-                        state = state.copy(sessions = state.sessions.map { item ->
-                            if (item.info.sessionId.value == id) item.copy(info = item.info.copy(title = newName)) else item
-                        })
+                        state = state.copy(
+                            sessions = state.sessions.map { item ->
+                                if (item.info.sessionId.value ==
+                                    id
+                                ) {
+                                    item.copy(info = item.info.copy(title = newName))
+                                } else {
+                                    item
+                                }
+                            },
+                        )
                         ApplicationManager.getApplication().executeOnPooledThread {
                             try {
                                 service.renameSession(id, newName)
@@ -424,10 +434,17 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
                                 project.runInEdt {
                                     pendingRenames.remove(id)
                                     SessionStorage.removeCustomTitle(project, id)
-                                    state = state.copy(sessions = state.sessions.map { item ->
-                                        if (item.info.sessionId.value == id) item.copy(info = item.info.copy(title = previousTitle))
-                                        else item
-                                    })
+                                    state = state.copy(
+                                        sessions = state.sessions.map { item ->
+                                            if (item.info.sessionId.value ==
+                                                id
+                                            ) {
+                                                item.copy(info = item.info.copy(title = previousTitle))
+                                            } else {
+                                                item
+                                            }
+                                        },
+                                    )
                                     onRefresh()
                                 }
                                 log.warn("Server-side rename failed for $id", e)
@@ -483,7 +500,10 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
                                     val remaining = state.sessions.filter { it.info.sessionId.value !in ids }
                                     state = state.copy(
                                         sessions = remaining,
-                                        status = MyMessageBundle.message("toolwindow.deveco.status.connected", remaining.size),
+                                        status = MyMessageBundle.message(
+                                            "toolwindow.deveco.status.connected",
+                                            remaining.size,
+                                        ),
                                         busy = false,
                                     )
                                     if (skipped > 0) {
@@ -539,58 +559,10 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
  * covers the window before a stale list response catches up, matching the
  * TUI's synced session store.
  */
-internal fun resolveSessionTitle(
-    backendTitle: String?,
-    inMemoryTitle: String?,
-): String? = when {
+internal fun resolveSessionTitle(backendTitle: String?, inMemoryTitle: String?): String? = when {
     !SessionTitlePolicy.isUntitled(backendTitle) -> backendTitle
     !inMemoryTitle.isNullOrBlank() -> inMemoryTitle
     else -> backendTitle
-}
-
-@Composable
-@OptIn(ExperimentalComposeUiApi::class)
-private fun NewSessionRow(
-    onNew: () -> Unit,
-    enabled: Boolean,
-    muted: Color,
-) {
-    var hovered by remember { mutableStateOf(false) }
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val bg = when {
-        pressed -> DevEcoTheme.pressedAccentSoft
-        hovered -> DevEcoTheme.pressedAccentSoft
-        else -> DevEcoTheme.subtleOverlay
-    }
-    val iconOverlay = when {
-        pressed -> DevEcoTheme.pressedAccent.copy(alpha = 0.05f)
-        hovered -> DevEcoTheme.accent.copy(alpha = 0.05f)
-        else -> DevEcoTheme.cardFg.copy(alpha = 0.05f)
-    }
-    val borderColor = DevEcoTheme.lightOverlay
-    Row(
-        modifier = Modifier
-            .padding(start = 16.dp, end = 16.dp)
-            .fillMaxWidth().height(42.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(bg)
-            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
-            .clickable(interactionSource = interactionSource, indication = null, enabled = enabled) { onNew() }
-            .hoverable { hovered = it }
-            .padding(start = 12.dp, end = 12.dp, top = 11.dp, bottom = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier.size(20.dp).clip(RoundedCornerShape(4.dp))
-                .background(iconOverlay),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text("+", color = if (enabled) DevEcoTheme.cardFg else muted, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-        }
-        Spacer(Modifier.width(8.dp))
-        Text(MyMessageBundle.message("toolwindow.deveco.new.title"), color = if (enabled) DevEcoTheme.cardFg else muted, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-    }
 }
 
 private val log = com.intellij.openapi.diagnostic.Logger.getInstance("DevEcoSessions")
@@ -610,18 +582,20 @@ internal class SessionOps(
     // FileEditorManager selection events because the tab itself never changes.
     var onSessionActivated: ((String) -> Unit)? = null
 
-    fun openSession(
-        id: String,
-        title: String,
-        focusEditor: Boolean = true,
-        hostEditor: SessionFileEditor? = null,
-    ) {
+    fun openSession(id: String, title: String, focusEditor: Boolean = true, hostEditor: SessionFileEditor? = null) {
         val mgr = FileEditorManager.getInstance(project)
         // Callers that do not name a host (toolbar actions, the bridge) still target
         // the detached window while one is open: the main-frame list is hidden then,
         // and opening there would strand the detached chat.
         val host = hostEditor ?: SessionEditorRegistry.getInstance(project).detachedChatEditor()
-        val normalized = if (SessionTitlePolicy.isUntitled(title)) MyMessageBundle.message("session.new.title") else title
+        val normalized = if (SessionTitlePolicy.isUntitled(
+                title,
+            )
+        ) {
+            MyMessageBundle.message("session.new.title")
+        } else {
+            title
+        }
         val registry = SessionEditorRegistry.getInstance(project)
         val live = registry.editors()
         val currentEditor = registry.chatEditor()
@@ -859,7 +833,13 @@ internal class SessionOps(
                         } else {
                             MyMessageBundle.message("toolwindow.deveco.status.connected", remaining.size)
                         },
-                        error = if (failed > 0) MyMessageBundle.message("session.batch.delete.partialFailed", failed) else null,
+                        error = if (failed >
+                            0
+                        ) {
+                            MyMessageBundle.message("session.batch.delete.partialFailed", failed)
+                        } else {
+                            null
+                        },
                         busy = false,
                     )
                 }
@@ -939,12 +919,15 @@ internal class SessionOps(
                             additionalDirectories = emptyList(),
                             _meta = null,
                         ),
-                        favorite = false,
+                        pinned = false,
                     )
                     onStateChange { current ->
                         current.copy(
                             sessions = listOf(optimistic) + current.sessions.filter { it.info.sessionId.value != id },
-                            status = MyMessageBundle.message("toolwindow.deveco.status.connected", current.sessions.size + 1),
+                            status = MyMessageBundle.message(
+                                "toolwindow.deveco.status.connected",
+                                current.sessions.size + 1,
+                            ),
                             busy = false,
                             error = null,
                         )
@@ -986,14 +969,12 @@ internal class SessionOps(
         return false
     }
 
-    suspend fun loadSessions(
-        onStateChange: ((SessionsUiState) -> SessionsUiState) -> Unit,
-    ) {
+    suspend fun loadSessions(onStateChange: ((SessionsUiState) -> SessionsUiState) -> Unit) {
         onStateChange {
             it.copy(status = MyMessageBundle.message("toolwindow.deveco.status.loading"), busy = true, error = null)
         }
         try {
-            val favIds = SessionStorage.favoriteIds(project)
+            val pinnedIds = SessionStorage.pinnedIds(project)
             val archivedIds = SessionStorage.archivedIds(project)
             val listed = withContext(Dispatchers.IO) {
                 if (!service.isConnected() && !service.connect()) {
@@ -1003,11 +984,14 @@ internal class SessionOps(
             }
             val items = listed
                 .filter { it.sessionId.value !in archivedIds }
-                .map { SessionItem(it, favorite = it.sessionId.value in favIds) }
+                .map { SessionItem(it, pinned = it.sessionId.value in pinnedIds) }
             val liveIds = items.map { it.info.sessionId.value }.toSet()
             val interacted = SessionStorage.interactedIds(project)
             val toBackfill = items
-                .filter { it.info.sessionId.value !in interacted && !org.deveco.code.session.SessionTitlePolicy.isUntitled(it.info.title) }
+                .filter {
+                    it.info.sessionId.value !in interacted &&
+                        !org.deveco.code.session.SessionTitlePolicy.isUntitled(it.info.title)
+                }
                 .map { it.info.sessionId.value }
                 .toSet()
             SessionStorage.markInteractedBatch(project, toBackfill)
@@ -1022,8 +1006,11 @@ internal class SessionOps(
                 val mergedItems = items.map { item ->
                     val backendTitle = item.info.title
                     val title = resolveSessionTitle(backendTitle, existingTitles[item.info.sessionId.value])
-                    if (title == null || title == backendTitle) item
-                    else item.copy(info = item.info.copy(title = title))
+                    if (title == null || title == backendTitle) {
+                        item
+                    } else {
+                        item.copy(info = item.info.copy(title = title))
+                    }
                 }
                 val loadedIds = items.map { it.info.sessionId.value }.toSet()
                 val preserved = current.sessions
