@@ -212,6 +212,8 @@ import type {
   QuestionReplyErrors,
   QuestionReplyResponses,
   QuestionV2Reply,
+  SearchQueryErrors,
+  SearchQueryResponses,
   SessionAbortErrors,
   SessionAbortResponses,
   SessionBtwErrors,
@@ -4034,6 +4036,50 @@ export class Provider extends HeyApiClient {
   }
 }
 
+export class Search extends HeyApiClient {
+  /**
+   * Search the current project
+   *
+   * Search sessions, workspace groups, and added artifacts in the current project.
+   */
+  public query<ThrowOnError extends boolean = false>(
+    parameters: {
+      directory?: string
+      workspace?: string
+      q: string
+      kind?: "all" | "session" | "group" | "artifact"
+      workspaceID?: string
+      artifactKinds?: string
+      limit?: string
+      offset?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "q" },
+            { in: "query", key: "kind" },
+            { in: "query", key: "workspaceID" },
+            { in: "query", key: "artifactKinds" },
+            { in: "query", key: "limit" },
+            { in: "query", key: "offset" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<SearchQueryResponses, SearchQueryErrors, ThrowOnError>({
+      url: "/search",
+      ...options,
+      ...params,
+    })
+  }
+}
+
 export class Session2 extends HeyApiClient {
   /**
    * List sessions
@@ -7686,6 +7732,11 @@ export class OpencodeClient extends HeyApiClient {
   private _provider?: Provider
   get provider(): Provider {
     return (this._provider ??= new Provider({ client: this.client }))
+  }
+
+  private _search?: Search
+  get search(): Search {
+    return (this._search ??= new Search({ client: this.client }))
   }
 
   private _session?: Session2

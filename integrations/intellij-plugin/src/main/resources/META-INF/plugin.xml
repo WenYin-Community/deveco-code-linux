@@ -99,6 +99,10 @@
   </applicationListeners>
 
   <actions>
+    <action id="org.deveco.code.action.OpenGlobalSearchAction"
+      class="org.deveco.code.action.OpenGlobalSearchAction">
+      <keyboard-shortcut keymap="$default" first-keystroke="meta K" />
+    </action>
     <action id="org.deveco.code.action.NewSessionAction" class="org.deveco.code.action.NewSessionAction"
       text="New Session" description="Create a new DevEco Code session">
     </action>

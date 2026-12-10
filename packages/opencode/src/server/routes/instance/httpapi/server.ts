@@ -97,6 +97,7 @@ import { providerHandlers } from "./handlers/provider"
 import { ptyConnectHandlers, ptyHandlers } from "./handlers/pty"
 import { questionHandlers } from "./handlers/question"
 import { sessionHandlers } from "./handlers/session"
+import { searchHandlers } from "./handlers/search"
 import { AsideService } from "@/session/aside"
 import { statsHandlers } from "./handlers/stats"
 import { syncHandlers } from "./handlers/sync"
@@ -185,6 +186,7 @@ const instanceApiRoutes = HttpApiBuilder.layer(InstanceHttpApi).pipe(
     questionHandlers,
     permissionHandlers,
     providerHandlers,
+    searchHandlers,
     sessionHandlers,
     statsHandlers,
     syncHandlers,

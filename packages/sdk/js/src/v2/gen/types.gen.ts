@@ -2857,6 +2857,56 @@ export type ProviderAuthError1 = {
   }
 }
 
+export type SearchScope = {
+  projectID: string
+  workspaceID?: string
+  directory: string
+  displayName: string
+}
+
+export type SearchSessionHit = {
+  sessionID: string
+  title: string
+  scope: SearchScope
+  snippet: string
+  updatedAt: number
+  archived: boolean
+  matchCount: number
+}
+
+export type SearchGroupHit = {
+  scope: SearchScope
+  name: string
+  sessionCount: number
+  updatedAt: number
+}
+
+export type SearchArtifactHit = {
+  scope: SearchScope
+  sessionID: string
+  path: string
+  relativePath: string
+  name: string
+  kind: "word" | "pdf" | "ppt" | "html" | "markdown" | "code" | "image" | "video" | "table" | "other"
+  sizeBytes?: number
+  updatedAt: number
+  status: "added"
+}
+
+export type SearchTotals = {
+  all: number
+  sessions: number
+  groups: number
+  artifacts: number
+}
+
+export type SearchResult = {
+  sessions: Array<SearchSessionHit>
+  groups: Array<SearchGroupHit>
+  artifacts: Array<SearchArtifactHit>
+  totals: SearchTotals
+}
+
 export type NotFoundError = {
   name: "NotFoundError"
   data: {
@@ -9363,6 +9413,48 @@ export type ProviderDeleteProviderResponses = {
 }
 
 export type ProviderDeleteProviderResponse = ProviderDeleteProviderResponses[keyof ProviderDeleteProviderResponses]
+
+export type SearchQueryData = {
+  body?: never
+  path?: never
+  query: {
+    directory?: string
+    workspace?: string
+    q: string
+    kind?: "all" | "session" | "group" | "artifact"
+    workspaceID?: string
+    artifactKinds?: string
+    limit?: string
+    offset?: string
+  }
+  url: "/search"
+}
+
+export type SearchQueryErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * DirectoryMissingError
+   */
+  409: DirectoryMissingError
+  /**
+   * DirectoryUnreadableError
+   */
+  500: DirectoryUnreadableError
+}
+
+export type SearchQueryError = SearchQueryErrors[keyof SearchQueryErrors]
+
+export type SearchQueryResponses = {
+  /**
+   * Global search results
+   */
+  200: SearchResult
+}
+
+export type SearchQueryResponse = SearchQueryResponses[keyof SearchQueryResponses]
 
 export type SessionListData = {
   body?: never

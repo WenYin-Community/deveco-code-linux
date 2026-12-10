@@ -19,6 +19,13 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.search.GlobalSearchArtifactHit
+import org.deveco.code.search.GlobalSearchGroupHit
+import org.deveco.code.search.GlobalSearchResult
+import org.deveco.code.search.GlobalSearchScope
+import org.deveco.code.search.GlobalSearchSessionHit
+import org.deveco.code.search.GlobalSearchTotals
+import org.deveco.code.search.SearchArtifactKind
 import java.io.IOException
 import java.io.InputStream
 import java.net.Proxy
@@ -470,6 +477,96 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
                 },
             )
         }
+    }
+
+    fun globalSearch(
+        query: String,
+        kind: String,
+        workspaceId: String?,
+        limit: Int,
+        offset: Int,
+        directory: String,
+    ): GlobalSearchResult {
+        val path = buildString {
+            append("search?q=")
+            append(encQuery(query))
+            append("&kind=")
+            append(encQuery(kind))
+            append("&limit=")
+            append(limit)
+            append("&offset=")
+            append(offset)
+            append("&directory=")
+            append(encQuery(directory))
+            if (!workspaceId.isNullOrBlank()) {
+                append("&workspaceID=")
+                append(encQuery(workspaceId))
+            }
+        }
+        return parseGlobalSearch(get(path))
+    }
+
+    internal fun parseGlobalSearch(response: String): GlobalSearchResult {
+        val root = runCatching { Json.parseToJsonElement(response) }.getOrNull() as? JsonObject
+            ?: return GlobalSearchResult()
+        val sessions = (root["sessions"] as? JsonArray).orEmpty().mapNotNull { item ->
+            val obj = item as? JsonObject ?: return@mapNotNull null
+            GlobalSearchSessionHit(
+                sessionID = obj.str("sessionID") ?: return@mapNotNull null,
+                title = obj.str("title").orEmpty(),
+                scope = parseSearchScope(obj.obj("scope")) ?: return@mapNotNull null,
+                snippet = obj.str("snippet").orEmpty(),
+                updatedAt = obj["updatedAt"]?.jsonPrimitive?.longOrNull ?: 0L,
+                archived = obj["archived"]?.jsonPrimitive?.booleanOrNull ?: false,
+                matchCount = obj["matchCount"]?.jsonPrimitive?.intOrNull ?: 0,
+            )
+        }
+        val groups = (root["groups"] as? JsonArray).orEmpty().mapNotNull { item ->
+            val obj = item as? JsonObject ?: return@mapNotNull null
+            GlobalSearchGroupHit(
+                scope = parseSearchScope(obj.obj("scope")) ?: return@mapNotNull null,
+                name = obj.str("name").orEmpty(),
+                sessionCount = obj["sessionCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                updatedAt = obj["updatedAt"]?.jsonPrimitive?.longOrNull ?: 0L,
+            )
+        }
+        val artifacts = (root["artifacts"] as? JsonArray).orEmpty().mapNotNull { item ->
+            val obj = item as? JsonObject ?: return@mapNotNull null
+            val kind = SearchArtifactKind.entries.firstOrNull { it.wire == obj.str("kind") }
+                ?: SearchArtifactKind.OTHER
+            GlobalSearchArtifactHit(
+                scope = parseSearchScope(obj.obj("scope")) ?: return@mapNotNull null,
+                sessionID = obj.str("sessionID").orEmpty(),
+                path = obj.str("path") ?: return@mapNotNull null,
+                relativePath = obj.str("relativePath").orEmpty(),
+                name = obj.str("name").orEmpty(),
+                kind = kind,
+                sizeBytes = obj["sizeBytes"]?.jsonPrimitive?.longOrNull,
+                updatedAt = obj["updatedAt"]?.jsonPrimitive?.longOrNull ?: 0L,
+            )
+        }
+        val totals = root.obj("totals")
+        return GlobalSearchResult(
+            sessions = sessions,
+            groups = groups,
+            artifacts = artifacts,
+            totals = GlobalSearchTotals(
+                all = totals?.get("all")?.jsonPrimitive?.intOrNull ?: 0,
+                sessions = totals?.get("sessions")?.jsonPrimitive?.intOrNull ?: 0,
+                groups = totals?.get("groups")?.jsonPrimitive?.intOrNull ?: 0,
+                artifacts = totals?.get("artifacts")?.jsonPrimitive?.intOrNull ?: 0,
+            ),
+        )
+    }
+
+    private fun parseSearchScope(value: JsonObject?): GlobalSearchScope? {
+        val projectID = value?.str("projectID") ?: return null
+        return GlobalSearchScope(
+            projectID = projectID,
+            workspaceID = value.str("workspaceID"),
+            directory = value.str("directory").orEmpty(),
+            displayName = value.str("displayName").orEmpty(),
+        )
     }
 
     /**

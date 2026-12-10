@@ -30,8 +30,8 @@ fun Project.runInEdt(action: () -> Unit) {
  * dropdown popup's disposal and focus handoff). Dropped if the project closes
  * before the dispatch runs.
  */
-fun Project.openProductSettings(id: String) {
-    runInEdt { ShowSettingsUtilImpl.showSettingsDialog(this, id, null) }
+fun Project.openProductSettings(id: String, filter: String? = null) {
+    runInEdt { ShowSettingsUtilImpl.showSettingsDialog(this, id, filter) }
 }
 
 /**

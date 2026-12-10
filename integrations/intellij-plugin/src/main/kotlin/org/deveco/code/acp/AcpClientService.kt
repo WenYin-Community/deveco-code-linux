@@ -14,6 +14,7 @@ import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import kotlinx.coroutines.CancellationException
+import org.deveco.code.search.GlobalSearchResult
 import org.deveco.code.session.SessionStorage
 import org.deveco.code.session.SessionTitlePolicy
 import org.deveco.code.session.model.conversation.ActivityResult
@@ -531,6 +532,22 @@ class AcpClientService(val project: Project) : Disposable {
         limit: Int = 0,
     ): List<DevEcoHttpApi.SessionMessageTime> =
         sessionMessagesOrNull(sessionId, limit).orEmpty()
+
+    internal fun globalSearch(
+        query: String,
+        kind: String,
+        workspaceId: String?,
+        limit: Int = 20,
+        offset: Int = 0,
+    ): GlobalSearchResult =
+        requireHttpApi().globalSearch(
+            query = query,
+            kind = kind,
+            workspaceId = workspaceId,
+            limit = limit,
+            offset = offset,
+            directory = workingDirectory(),
+        )
 
     internal fun sessionUsage(messages: List<DevEcoHttpApi.SessionMessageTime>): Pair<Long, Long>? {
         val (used, providerId, modelId) = latestHttpUsage(messages) ?: return null
