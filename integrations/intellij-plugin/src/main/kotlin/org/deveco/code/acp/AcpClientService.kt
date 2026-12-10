@@ -806,7 +806,24 @@ class AcpClientService(val project: Project) : Disposable {
             trackPrompt(sessionId, onDone, notifyOutcome) { done -> done(e, null) }
             return
         }
-        trackPrompt(sessionId, onDone, notifyOutcome) { done -> invoke(connection, done) }
+        trackPrompt(sessionId, onDone, notifyOutcome) { done ->
+            if (connection.isSessionLoaded(sessionId)) {
+                invoke(connection, done)
+                return@trackPrompt
+            }
+            // A backend restart (last project closed killed the shared process,
+            // or a reconnect) leaves the fresh connection's session map empty
+            // while the UI still holds the durable session. Re-load before
+            // prompting; loadSession is a blocking RPC, so keep it off the EDT.
+            ApplicationManager.getApplication().executeOnPooledThread {
+                try {
+                    loadSession(sessionId)
+                    invoke(requireClient(), done)
+                } catch (e: Throwable) {
+                    done(e, null)
+                }
+            }
+        }
     }
 
     private fun trackPrompt(

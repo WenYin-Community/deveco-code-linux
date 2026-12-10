@@ -19,8 +19,12 @@ import com.intellij.testFramework.LightPlatformTestCase
 import kotlinx.coroutines.runBlocking
 import org.deveco.code.session.SessionStorage
 import org.deveco.code.session.model.conversation.ActivityResult
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Platform-fixture unit tests for [AcpClientService]: the per-project facade
@@ -103,6 +107,72 @@ class AcpClientServiceTest : LightPlatformTestCase() {
 
     fun testCancelSessionWithoutConnectionIsANoop() {
         service().cancelSession("sess-x")
+    }
+
+    /**
+     * A live connection whose session map is empty models a backend restart:
+     * the UI still holds a durable session, but the fresh process never loaded
+     * it. The prompt must attempt a re-load instead of failing synchronously
+     * with "ACP session is not loaded". The fake connection has no protocol
+     * client, so the re-load RPC itself fails — that failure (not the
+     * synchronous rejection) is what the caller must receive.
+     */
+    fun testPromptOnUnloadedSessionAttemptsReloadInsteadOfImmediateRejection() {
+        val service = service()
+        val connection = installConnectionWithUnloadedSessions()
+        try {
+            val results = CopyOnWriteArrayList<ActivityResult>()
+
+            service.prompt("sess-x", "hello", onDone = { results.add(it) })
+
+            val deadline = System.currentTimeMillis() + 10_000
+            while (results.isEmpty() && System.currentTimeMillis() < deadline) Thread.sleep(20)
+            assertEquals(1, results.size)
+            val result = results.single()
+            assertTrue(result is ActivityResult.Failed)
+            val error = (result as ActivityResult.Failed).error
+            assertTrue(error.message!!.contains("ACP client is not connected"))
+            assertFalse(service.isSessionRunning("sess-x"))
+            assertTrue(SessionStorage.abnormalIds(getProject()).contains("sess-x"))
+        } finally {
+            uninstallConnection(connection)
+        }
+    }
+
+    private fun installConnectionWithUnloadedSessions(): AcpClientConnection {
+        val connection = AcpClientConnection(
+            System.getProperty("java.io.tmpdir"),
+            sessionUpdateConsumer = {},
+            permissionHandler = { null },
+        )
+        val processField = AcpClientConnection::class.java.getDeclaredField("process")
+        processField.isAccessible = true
+        processField.set(connection, aliveStubProcess())
+        connectionRef().set(connection)
+        return connection
+    }
+
+    private fun uninstallConnection(connection: AcpClientConnection) {
+        connectionRef().set(null)
+        connection.dispose()
+    }
+
+    private fun connectionRef(): AtomicReference<AcpClientConnection> {
+        val backend = ApplicationManager.getApplication().getService(SharedAcpBackend::class.java)
+        val field = SharedAcpBackend::class.java.getDeclaredField("connectionRef")
+        field.isAccessible = true
+        @Suppress("UNCHECKED_CAST")
+        return field.get(backend) as AtomicReference<AcpClientConnection>
+    }
+
+    private fun aliveStubProcess(): Process = object : Process() {
+        override fun getOutputStream() = ByteArrayOutputStream()
+        override fun getInputStream() = ByteArrayInputStream(ByteArray(0))
+        override fun getErrorStream() = ByteArrayInputStream(ByteArray(0))
+        override fun waitFor(): Int = 0
+        override fun exitValue(): Int = 0
+        override fun destroy() {}
+        override fun isAlive(): Boolean = true
     }
 
     fun testSessionUpdateListenersReceivePublishedUpdates() {

@@ -596,6 +596,13 @@ internal class AcpClientConnection(
     fun isSessionClosed(sessionId: String): Boolean = sessionId in closedSessions
 
     /**
+     * True when this connection holds a ClientSession for [sessionId]. A fresh
+     * connection (backend restart/reconnect) starts with an empty map even for
+     * durable sessions the UI still shows; callers re-load before prompting.
+     */
+    fun isSessionLoaded(sessionId: String): Boolean = sessions.containsKey(sessionId)
+
+    /**
      * Sends session/close without [ClientSession.close]'s client-side cleanup.
      * close() drops the SDK's internal session holder the moment the response
      * arrives, and a session/update still in flight for that session then
