@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-10 (Linux x64)
+
+### DevEco Code Linux
+
+#### 新特性
+
+- 新增 analytics 开发技能，规范打点事件、字段与采集口径
+- deveco-mcp 代码库指南注入系统提示，提升代码检索路由准确性
+- IntelliJ 插件：会话侧栏交互优化、删除动作、编辑文件 diff 计数
+- 会话支持编辑回退与轮次变更撤销，interject 提示可中断当前轮次
+- D2A 响应式与多设备适配规则确定化
+
+#### 缺陷修复
+
+- 修复勾选复选框时的整表闪烁与复选框位移
+- 修复 Skill 设置页首次交互时工程技能分区整体下移
+- 隔离工具错误 tooltip 的选择范围，修复 IntelliJ gate 与 MCP OAuth 回调
+
 ## 2026-12-08 (Linux x64)
 
 ### DevEco Code Linux
