@@ -317,6 +317,12 @@ internal class ConversationLoader(
                 "Applied durable session snapshot ($reason): " +
                     "messages=${snapshot.size}, sessionId=${context.sessionId}",
             )
+            // The load-time reconcile runs at replay completion, before this
+            // commit materializes the transcript: its candidate scan saw no
+            // stale cards, so a restarted IDE never converged them (cards spin
+            // "running" until the next prompt delivers the deferred settle
+            // notice). Re-scan once the snapshot is actually in.
+            reconcileBackgroundCards()
         } finally {
             finishSnapshot(request, reason)
         }
