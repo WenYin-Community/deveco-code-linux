@@ -10,6 +10,7 @@ import { Auth } from "../auth"
 import { ProviderTransform } from "@/provider/transform"
 
 import { AgentPromptProfile } from "./prompt/profile"
+import { MEMORY_AGENT } from "./reserved"
 import PROMPT_ASK from "./prompt/ask.txt"
 import { Permission } from "@/permission"
 import { mergeDeep, pipe, sortBy, values } from "remeda"
@@ -157,26 +158,41 @@ export const layer = Layer.effect(
 
         const user = Permission.fromConfig(cfg.permission ?? {})
 
+        // The memory agent runs the flows that used to run as build, so both must
+        // keep one permission profile; a copied block would silently drift.
+        const primaryPermission = () =>
+          Permission.merge(
+            defaults,
+            Permission.fromConfig({
+              question: "allow",
+              plan_enter: "ask",
+              plan_write: "deny",
+              spec_write: "allow",
+              verify_ui: "allow",
+              save_ui_screenshot: "allow",
+              get_ui_verification_log: "allow",
+            }),
+            user,
+          )
+
         const agents: Record<string, Info> = {
           build: {
             name: "build",
             description: "The default agent. Executes tools based on configured permissions.",
             options: {},
-            permission: Permission.merge(
-              defaults,
-              Permission.fromConfig({
-                question: "allow",
-                plan_enter: "ask",
-                plan_write: "deny",
-                spec_write: "allow",
-                verify_ui: "allow",
-                save_ui_screenshot: "allow",
-                get_ui_verification_log: "allow",
-              }),
-              user,
-            ),
+            permission: primaryPermission(),
             mode: "primary",
             native: true,
+            prompt: AgentPromptProfile.current.prompts.build,
+          },
+          memory: {
+            name: MEMORY_AGENT,
+            description: "Internal agent for memory extraction, consolidation, skill review, and selection.",
+            options: {},
+            permission: primaryPermission(),
+            mode: "primary",
+            native: true,
+            hidden: true,
             prompt: AgentPromptProfile.current.prompts.build,
           },
           debug: {
@@ -353,7 +369,9 @@ export const layer = Layer.effect(
 
         const enabled = new Set<string>(AgentPromptProfile.current.agents)
         for (const name of Object.keys(agents)) {
-          if (!enabled.has(name)) delete agents[name]
+          // The memory agent is required by the plugin's background flows, so a
+          // profile that forgets to whitelist it must not silently delete it.
+          if (name !== MEMORY_AGENT && !enabled.has(name)) delete agents[name]
         }
 
         for (const [name, override] of Object.entries(AgentPromptProfile.current.overrides)) {
@@ -371,6 +389,12 @@ export const layer = Layer.effect(
 
         for (const [key, value] of Object.entries(cfg.agent ?? {})) {
           if (value.disable) {
+            // The memory agent is required by the plugin's background flows, so
+            // honoring the disable would break all of them with "Agent not found".
+            if (key === MEMORY_AGENT) {
+              yield* Effect.logWarning("agent.memory.disable is ignored: internal memory flows require this agent")
+              continue
+            }
             delete agents[key]
             continue
           }
@@ -392,7 +416,9 @@ export const layer = Layer.effect(
           item.mode = value.mode ?? item.mode
           item.color = value.color ?? item.color
           item.hidden = value.hidden ?? item.hidden
-          item.name = value.name ?? item.name
+          // The memory name is part of the cloud request contract; renaming it would break
+          // child Session execution and x-deveco-agent attribution, so it is not configurable.
+          if (key !== MEMORY_AGENT) item.name = value.name ?? item.name
           item.steps = value.steps ?? item.steps
           item.loop = value.loop ?? item.loop
           item.options = mergeDeep(item.options, value.options ?? {})

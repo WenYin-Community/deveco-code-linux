@@ -18,6 +18,11 @@ describe("runtime prompt profiles", () => {
     expect(studio.prompts).toEqual(defaults.prompts)
   })
 
+  test("keeps the memory agent available in every agent prompt profile", () => {
+    expect(AgentPromptProfile.select("default").agents).toContain("memory")
+    expect(AgentPromptProfile.select("deveco-studio").agents).toContain("memory")
+  })
+
   test("keeps a separately selectable Studio system prompt set", () => {
     const defaults = SessionPromptProfile.select("default")
     const studio = SessionPromptProfile.select("deveco-studio")

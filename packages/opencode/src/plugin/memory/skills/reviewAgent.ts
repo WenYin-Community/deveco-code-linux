@@ -14,6 +14,7 @@ import { buildSkillReviewPrompt, buildCombinedReviewPrompt } from './prompts'
 import { SkillStorage } from './storage'
 import { canTriggerSkillReview } from './trigger'
 import { MemoryStorage } from '../memory/storage'
+import { MEMORY_AGENT } from '@/agent/reserved'
 import { createPidLock } from '../util/pidLock'
 
 // ============================================================================
@@ -55,7 +56,8 @@ async function sendSkillReviewPrompt(
       path: { id: sessionID },
       body: {
         parts: [{ type: 'text', text: prompt }],
-        agent: 'build',
+        // Reserved internal identity; the gateway reads it from x-deveco-agent.
+        agent: MEMORY_AGENT,
         ...(model ? { model } : {}),
       }
     })

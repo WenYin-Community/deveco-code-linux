@@ -60,7 +60,7 @@ describe("deveco proxy headers", () => {
   })
 
   test("derives x-deveco-agent from the request agent name", () => {
-    for (const agentName of ["build", "compaction", "title", "summary", "explore"]) {
+    for (const agentName of ["build", "compaction", "title", "summary", "explore", "memory"]) {
       const headers = deveco({ sessionID: "ses_main", messageID: "msg_abc", agentName }, undefined)
       expect(headers["x-deveco-agent"]).toBe(agentName)
     }

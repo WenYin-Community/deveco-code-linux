@@ -1,10 +1,11 @@
-﻿/**
+/**
  * Memory Types and Schemas
  * Based on ClaudeCode's memory system architecture
  * 
  * NOTE: Schemas are lazily initialized to avoid issues with ES Module loading in Bun
  */
 import { z } from "zod"
+import { MEMORY_AGENT } from "@/agent/reserved"
 
 // Re-export z for use in other modules
 export { z }
@@ -278,7 +279,12 @@ export interface ExtractionConfig {
   minMessages: number
   // Throttle: minimum turns between extractions
   throttle: number
-  // Agent to use for extraction
+  /**
+   * @deprecated Memory requests always use the hidden memory agent so their
+   * execution is identified consistently. Configure agent.memory instead.
+   * Retained for configuration compatibility; custom values no longer select
+   * the extraction agent.
+   */
   extractionAgent: string
    // Timeout for extraction in milliseconds
    extractionTimeoutMs: number
@@ -295,7 +301,7 @@ export const DEFAULT_EXTRACTION_CONFIG: ExtractionConfig = {
   enabled: true,
   minMessages: 1,
   throttle: 0,
-  extractionAgent: 'build',
+  extractionAgent: MEMORY_AGENT,
   extractionTimeoutMs: 900000,
   syncMode: false,
   syncWaitTimeoutMs: 300000,

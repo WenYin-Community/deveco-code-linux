@@ -1,4 +1,5 @@
 import { Runtime } from "@opencode-ai/core/runtime"
+import { MEMORY_AGENT } from "../reserved"
 import type { ConfigPermissionV1 } from "@opencode-ai/core/v1/config/permission"
 
 import DEFAULT_BUILD from "./build.txt"
@@ -19,9 +20,9 @@ import STUDIO_PLAN from "./deveco-studio/plan.txt"
 import STUDIO_SUMMARY from "./deveco-studio/summary.txt"
 import STUDIO_TITLE from "./deveco-studio/title.txt"
 
-const defaultAgents = ["build", "debug", "plan", "general", "explore", "ask", "compaction", "title", "summary"] as const
+const defaultAgents = ["build", "debug", "plan", "general", "explore", "ask", "compaction", "title", "summary", MEMORY_AGENT] as const
 
-const studioAgents = ["build", "debug", "plan", "general", "explore", "ask", "compaction", "title", "summary"] as const
+const studioAgents = ["build", "debug", "plan", "general", "explore", "ask", "compaction", "title", "summary", MEMORY_AGENT] as const
 
 export type WorkflowOverride = {
   readonly description?: string

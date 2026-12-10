@@ -12,6 +12,7 @@ import { logger } from '../util/logger'
 import { setSessionPermissions, getDreamPermissionRules, createForkedChildSession, type ForkedSessionInfo, type ForkMemoryConfig } from '../util/forkManager'
 import type { AutoDreamConfig, MemoryExpiryConfig } from '../memory/types'
 import { DEFAULT_AUTO_DREAM_CONFIG } from '../memory/types'
+import { MEMORY_AGENT } from '@/agent/reserved'
 import { MemoryStorage } from '../memory/storage'
 import {
   tryAcquireConsolidationLock,
@@ -227,7 +228,8 @@ async function sendDreamPrompt(
     path: { id: forkInfo.sessionID },
     body: {
       parts: [{ type: 'text', text: prompt }],
-      agent: 'build',
+      // Reserved internal identity; the gateway reads it from x-deveco-agent.
+      agent: MEMORY_AGENT,
       ...(forkInfo.model ? { model: forkInfo.model } : {}),
     },
   });
