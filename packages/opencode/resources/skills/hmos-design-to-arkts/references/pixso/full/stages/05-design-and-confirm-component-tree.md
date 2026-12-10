@@ -37,6 +37,20 @@
 - 需求澄清文档（requirement-clarification.json）。
 - 阶段 4 最佳实践选择。
 
+## 响应式基线约束（确认前生效）
+
+先按 `references/page-structure-types.md` 判定结构角色（immersive / list-detail / wallet / form / onboarding / result / feed），再按该表选定骨架（连续宽度 / 断点结构）。判定证据与骨架写进本阶段分析，并把 `structure.shell` / `panes` / `maxContentWidthVp` / `structureSource` 落进矩阵对应 tier；后续实现只按选定骨架写。
+
+在组件分析、组件树和 `design-doc.md` 中逐容器记录响应式策略及 DSL/视觉证据，确认后的实现必须消费同一策略：容器优先 `width('100%')` 与 `layoutWeight`，局部 `Stack` 仅承载真实重叠；页面与业务内容容器不得用大于 `100%` 的百分比宽度制造横向越界；两端行使用 `Blank()` 或显式 `justifyContent(FlexAlign.SpaceBetween)` 分配剩余空间；右缘叠层控件使用相对父容器的 `right` 锚定，不得把设计视口左坐标固化到宽屏；`Image` 按固有宽高比选择 `aspectRatio` / `objectFit`，禁止为贴合固定框而拉伸。
+
+## 多设备适配（按需，Solution Design 前）
+
+仅当 `requirement-clarification.json#/deviceScope` 启用多设备适配时，在上述 连续窗口响应式策略完成后、加载 `hmos-d2a-solution-design` 前，加载 `hmos-d2a-multidevice-adaptation`，传 `device_scope_path` 与 `adaptation_matrix_path=adaptation-matrix.json`。先按真实依赖形成矩阵，再把两个条件输入交给 Solution Design；响应式基线不调度、不读外部多设备 skill、不生成矩阵。
+
+与 hmos-d2a-responsive-layout-generator 同调度序列，仅在多设备适配已启用时在 `<designToArktsRunDir>/capability-invocation-ledger.json` 复用本 run 当前设计阶段的唯一 `invocationId`（阶段 2；Pixso 为阶段 5），先记录 `hmos-d2a-multidevice-adaptation` 的 `invoked`，矩阵及实际降级/openQuestions 校验完成后用同一 ID 更新为 `completed`；不得为两次状态生成不同 ID，未启用多设备适配 的路径不得写该记录。
+
+核心缺失时不得生成矩阵，按契约一次选择安装或仅响应式布局；条件缺失保留核心和原请求并可见降级。Full 仅在多设备适配已启用时复用阶段 5 `confirmationSnapshots` 冻结矩阵、design-doc 和组件树，Fast 纳入原设计 checkpoint，均不新增确认轮次。实现只读矩阵与 rule ID，不逐设备复制页面；确认后修改矩阵必须 revision。
+
 ## 执行步骤
 
 阶段 5 是以下实现规则的唯一设计来源。阶段 6～8 必须读取本阶段机器产物执行和验证，不得重新选择、弱化或改写这些规则。发现契约与项目现实冲突时，必须保持当前 currentStage，按当前阶段允许的返工范围修正前序实现或业务产物；如果必须改变已确认组件树或核心契约，则阻塞当前阶段并报告，不得自动返回阶段 5、修改 workflow-state.json 或重新调用旧阶段 stage-start。

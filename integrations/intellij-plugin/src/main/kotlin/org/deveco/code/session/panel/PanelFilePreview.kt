@@ -60,6 +60,8 @@ internal fun PanelFilePreview(
     onBack: () -> Unit,
     onOpenInIde: (String) -> Unit,
     onPreviewPath: (String) -> Unit,
+    line: Int? = null,
+    limit: Int? = null,
     allowProjectFileSelection: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
@@ -67,9 +69,9 @@ internal fun PanelFilePreview(
     // host identity changes. Keep the same host for file switches so disposing
     // the previous editor cannot detach the new editor's component.
     val host = remember(project) { JPanel(BorderLayout()) }
-    var failed by remember(path) { mutableStateOf(false) }
-    var attempt by remember(path) { mutableStateOf(0) }
-    DisposableEffect(project, path, attempt) {
+    var failed by remember(path, line, limit) { mutableStateOf(false) }
+    var attempt by remember(path, line, limit) { mutableStateOf(0) }
+    DisposableEffect(project, path, line, limit, attempt) {
         failed = false
         val preview = SessionEditorPreview(
             project,
@@ -116,7 +118,7 @@ internal fun PanelFilePreview(
             onOpenFailed = { failed = true },
             showHeader = false,
         )
-        preview.open(ToolFileLocation(path))
+        preview.open(ToolFileLocation(path = path, line = line, limit = limit))
         // A new file's editor may already be mounted in the shared host when
         // the previous effect is disposed. Release only the old editor.
         onDispose { preview.dispose(clearHost = false) }

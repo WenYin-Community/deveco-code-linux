@@ -110,7 +110,11 @@ internal open class SettingsDropdownSelector<T>(
         g2.font = font
         val metrics = g2.fontMetrics
         g2.color = UIUtil.getLabelForeground()
-        g2.drawString(fittedLabel(optionLabel(value)), TEXT_LEFT_PADDING, (height - metrics.height) / 2 + metrics.ascent)
+        g2.drawString(
+            fittedLabel(optionLabel(value)),
+            TEXT_LEFT_PADDING,
+            (height - metrics.height) / 2 + metrics.ascent,
+        )
         val chevron = if (popup.isVisible) AllIcons.General.ChevronUp else AllIcons.General.ChevronDown
         chevron.paintIcon(
             this,
@@ -226,9 +230,12 @@ internal open class SettingsDropdownSelector<T>(
             })
             inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), "choose")
             inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_SPACE, 0), "choose")
-            actionMap.put("choose", object : AbstractAction() {
-                override fun actionPerformed(e: ActionEvent) = choose()
-            })
+            actionMap.put(
+                "choose",
+                object : AbstractAction() {
+                    override fun actionPerformed(e: ActionEvent) = choose()
+                },
+            )
         }
 
         override fun paintComponent(g: Graphics) {

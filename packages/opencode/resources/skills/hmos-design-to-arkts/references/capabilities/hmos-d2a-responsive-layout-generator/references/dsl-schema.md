@@ -83,3 +83,51 @@ interface LayoutStrategy {
   gridConfig?: { columns: string; rows: string; columnGap: number; rowGap: number }
 }
 ```
+
+## semantic-jsx 策略载体
+
+Figma 不生成另一套响应式 DSL。`hmos-d2a-responsive-layout-generator` 只扩充既有 `viewport-boundary-spec.json` 的 `responsiveStrategy`，原有 `logicalCanvas` 与人读边界字段保持不变。节点复用上方 `ResponsiveComponentNode` 的 `responsive` 与 `breakpointOverrides` 语义。
+
+```json
+{
+  "responsiveStrategy": {
+    "inputMode": "semantic-jsx",
+    "continuousWindow": true,
+    "designCanvasWidthIsRuntimeCap": false,
+    "containers": "人读容器策略摘要",
+    "listRows": "人读列表策略摘要",
+    "images": "人读图片策略摘要",
+    "noAbsolutePagePosition": true,
+    "nodes": [
+      {
+        "id": "L0-0",
+        "componentName": "Column",
+        "responsive": {
+          "width": { "type": "percentage", "value": "100%" }
+        },
+        "breakpointOverrides": {
+          "lg": {
+            "layoutStrategy": { "type": "mixed", "direction": "row" },
+            "width": { "type": "minmax", "min": 0, "max": 720 }
+          }
+        }
+      }
+    ],
+    "windowChange": {
+      "mode": "declarative 或 reactive-breakpoint",
+      "oneTimeDisplayRead": false
+    },
+    "fallbacks": [
+      "无法确定的结构及保守回退原因；无则空数组"
+    ]
+  }
+}
+```
+
+约束：
+
+- `nodes[].id` 使用组件树已有稳定 ID，不按数组位置另造身份。
+- `breakpointOverrides` 只记录相对默认 `responsive` 的变化；根容器必须能通过默认值与覆盖值解释 sm / md / lg / xl。
+- `minmax.max` 必须由文本阅读、控件语义、重复项最小尺寸或区段重排需要推导，示例数值不是通用默认值，更不是设计稿宽度。默认 `responsive` 应优先 percentage / flex 弹性铺满；无法确定时采用**弹性铺满回退**，不得用 minmax 固定宽度回退。页面级限宽必须记录受益对象与内容证据。
+- `windowChange.mode=declarative` 适用于百分比、约束和 ArkUI 自更新布局；需要结构切换时使用 `reactive-breakpoint`。两种模式都不得依赖一次性屏幕宽度读取。
+- `fallbacks` 是保守弹性回退及原因，不得写“未提供设备，所以固定为设计稿宽度”。

@@ -23,8 +23,8 @@ import org.deveco.code.session.panel.PanelTabHosts
 import org.deveco.code.session.panel.PanelTabType
 import org.deveco.code.session.panel.pageTitle
 import org.deveco.code.session.ui.messages.SubagentState
-import org.deveco.code.session.ui.messages.subagentCardTitle
 import org.deveco.code.session.ui.messages.stateMessageKey
+import org.deveco.code.session.ui.messages.subagentCardTitle
 import java.net.URI
 
 private const val MENTION_CONTEXT_MAX_CHARS = 16_000
@@ -47,7 +47,11 @@ internal val LocalOpenMentionReference = staticCompositionLocalOf<(MentionKind, 
     { _, _, _ -> }
 }
 
-internal fun panelMentionItems(state: PanelState, hosts: PanelTabHosts, projectPath: String? = null): MentionExternalItems {
+internal fun panelMentionItems(
+    state: PanelState,
+    hosts: PanelTabHosts,
+    projectPath: String? = null,
+): MentionExternalItems {
     val web = state.tabs.mapNotNull { tab ->
         if (tab.type != PanelTabType.BROWSER) return@mapNotNull null
         val url = hosts.browserUrl(tab.id)
@@ -219,26 +223,27 @@ private fun subagentInstruction(item: ConversationItem): String? {
     return prompt ?: input.toString().takeIf { it != "{}" }
 }
 
-private fun subagentTranscript(
-    controller: SessionController,
-    childId: String,
-): String? = SubagentStore.getInstance(controller.project)
-    .transcript(childId)
-    ?.thread
-    ?.items()
-    ?.mapNotNull { item ->
-        item.text.trim().takeIf { it.isNotEmpty() }?.let { text ->
-            when (item) {
-                is ConversationItem.Assistant.ToolItem ->
-                    "[tool] ${item.native.title}\n$text".trim()
-                is ConversationItem.Assistant.Thought -> "[reasoning] $text"
-                is ConversationItem.System -> "[system] $text"
-                else -> "[assistant] $text"
+private fun subagentTranscript(controller: SessionController, childId: String): String? =
+    SubagentStore.getInstance(controller.project)
+        .transcript(childId)
+        ?.thread
+        ?.items()
+        ?.mapNotNull { item ->
+            item.text.trim().takeIf { it.isNotEmpty() }?.let { text ->
+                when (item) {
+                    is ConversationItem.Assistant.ToolItem ->
+                        "[tool] ${item.native.title}\n$text".trim()
+
+                    is ConversationItem.Assistant.Thought -> "[reasoning] $text"
+
+                    is ConversationItem.System -> "[system] $text"
+
+                    else -> "[assistant] $text"
+                }
             }
         }
-    }
-    ?.joinToString("\n\n")
-    ?.takeIf { it.isNotBlank() }
+        ?.joinToString("\n\n")
+        ?.takeIf { it.isNotBlank() }
 
 internal fun mentionContextUri(kind: MentionKind, identity: String): String =
     devecoContextUri(kind.name.lowercase(), identity)
@@ -254,8 +259,7 @@ internal fun PromptPart.Resource.Text.mentionContextKind(): MentionKind? {
     return MentionKind.entries.firstOrNull { it.name.equals(host, ignoreCase = true) }
 }
 
-internal fun PromptPart.Resource.Text.mentionContextRef(): String? =
-    devecoContextUriRef(this.uri)
+internal fun PromptPart.Resource.Text.mentionContextRef(): String? = devecoContextUriRef(this.uri)
 
 internal fun PromptPart.Resource.Text.mentionReference(): String? =
     mentionContextRef()?.takeIf { it.isNotBlank() } ?: when (mentionContextKind()) {

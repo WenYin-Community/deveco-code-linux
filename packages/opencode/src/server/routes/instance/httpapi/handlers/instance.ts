@@ -46,10 +46,12 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
     })
 
     const getVcs = Effect.fn("InstanceHttpApi.vcs")(function* () {
+      const ctx = yield* InstanceState.context
+      const isGit = ctx.project.vcs === "git"
       const [branch, default_branch] = yield* Effect.all([vcs.branch(), vcs.defaultBranch()], {
         concurrency: "unbounded",
       })
-      return { branch, default_branch }
+      return { isGit, detached: isGit && !branch, branch, default_branch }
     })
 
     const getVcsStatus = Effect.fn("InstanceHttpApi.vcsStatus")(function* () {

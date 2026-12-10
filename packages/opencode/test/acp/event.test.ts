@@ -184,6 +184,21 @@ function assistantMessageUpdated(sessionID: string, id: string, overrides: Recor
   } as Event
 }
 
+function userMessageUpdated(sessionID: string, id: string): Event {
+  return {
+    id: `evt_${id}`,
+    type: "message.updated",
+    properties: {
+      sessionID,
+      info: {
+        id,
+        sessionID,
+        role: "user",
+      },
+    },
+  } as Event
+}
+
 function partUpdated(sessionID: string, messageID: string, partID: string, type: DeltaPartType): Event {
   return {
     id: `evt_${sessionID}_${messageID}_${partID}`,
@@ -385,6 +400,36 @@ describe("acp event routing", () => {
 
     expect(harness.updates.map((update) => update.sessionId)).toEqual(["ses_b"])
     expect(harness.updates[0]?.update.sessionUpdate).toBe("agent_message_chunk")
+  })
+
+  it("emits admission only for the exact client edit message id", async () => {
+    const harness = createHarness()
+    await Effect.runPromise(harness.session.create({ id: "ses_edit", cwd: "/workspace" }))
+
+    harness.subscription.expectAdmission("ses_edit", "msg_edit_client")
+    // A background or unrelated user prompt must not satisfy the edit admission.
+    await harness.subscription.handle(userMessageUpdated("ses_edit", "msg_server_allocated"))
+    expect(harness.updates).toHaveLength(0)
+
+    await harness.subscription.handle(userMessageUpdated("ses_edit", "msg_edit_client"))
+
+    expect(harness.updates).toEqual([
+      {
+        sessionId: "ses_edit",
+        update: {
+          sessionUpdate: "session_info_update",
+          _meta: { deveco: { admission: "msg_edit_client" } },
+        },
+      },
+    ])
+
+    await harness.subscription.handle(userMessageUpdated("ses_edit", "msg_other"))
+    expect(harness.updates).toHaveLength(1)
+
+    harness.subscription.expectAdmission("ses_edit", "msg_cleared")
+    harness.subscription.clearAdmission("ses_edit", "msg_cleared")
+    await harness.subscription.handle(userMessageUpdated("ses_edit", "msg_cleared"))
+    expect(harness.updates).toHaveLength(1)
   })
 
   it("pushes a per-step usage update when an assistant message completes", async () => {

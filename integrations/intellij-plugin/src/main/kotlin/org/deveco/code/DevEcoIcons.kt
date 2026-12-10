@@ -30,16 +30,14 @@ object DevEcoIcons {
 
     private val painters = ConcurrentHashMap<PainterKey, CompletableFuture<Painter>>()
 
-    private fun cacheKey(name: String, dark: Boolean): String =
-        "$name-${if (dark) "dark" else "light"}"
+    private fun cacheKey(name: String, dark: Boolean): String = "$name-${if (dark) "dark" else "light"}"
 
-    private fun painterFuture(key: PainterKey): CompletableFuture<Painter> =
-        painters.computeIfAbsent(key) {
-            CompletableFuture.supplyAsync(
-                { loadPainter(key) },
-                AppExecutorUtil.getAppExecutorService(),
-            )
-        }
+    private fun painterFuture(key: PainterKey): CompletableFuture<Painter> = painters.computeIfAbsent(key) {
+        CompletableFuture.supplyAsync(
+            { loadPainter(key) },
+            AppExecutorUtil.getAppExecutorService(),
+        )
+    }
 
     @OptIn(ExperimentalResourceApi::class)
     private fun loadPainter(key: PainterKey): Painter {
@@ -49,23 +47,20 @@ object DevEcoIcons {
     }
 
     /** Startup warms at 1x; composition requests its actual density without blocking the EDT. */
-    fun preload(name: String, dark: Boolean, density: Float = 1f): CompletableFuture<Painter> =
-        painterFuture(PainterKey(cacheKey(name, dark), density))
+    fun preload(name: String, dark: Boolean, density: Float = 1f): CompletableFuture<Painter> = painterFuture(PainterKey(cacheKey(name, dark), density))
 
     fun preloadFirstScreen() {
         listOf(
             "arrow",
+            "new-chat",
             "skill",
             "model",
             "migration-info",
             "session-stop",
             "session-delete",
+            "session-pin",
             "session-more",
-            "session-new",
-            "session-normal-unread",
-            "session-normal-read",
-            "session-abnormal-unread",
-            "session-abnormal-read",
+            "warn",
         ).forEach { name ->
             preload(name, dark = true)
             preload(name, dark = false)

@@ -34,6 +34,12 @@ class SessionTitlePolicyTest {
     }
 
     @Test
+    fun isUntitledMatchesLocalizedPlaceholders() {
+        assertTrue(SessionTitlePolicy.isUntitled("New Conversation"))
+        assertTrue(SessionTitlePolicy.isUntitled("新对话"))
+    }
+
+    @Test
     fun isUntitledRejectsRealTitles() {
         assertFalse(SessionTitlePolicy.isUntitled("Migration plan"))
         assertFalse(SessionTitlePolicy.isUntitled("New sessions"))

@@ -29,8 +29,9 @@ internal fun ToolWindow.addDevEcoComposeTab(project: Project) {
         override fun minimumLayoutSize(parent: java.awt.Container) = Dimension(0, 0)
         override fun layoutContainer(parent: java.awt.Container) {
             if (parent.componentCount > 0) {
-                val w = MIN_WIDTH.coerceAtLeast(parent.width)
-                parent.getComponent(0).setBounds(0, 0, w, parent.height)
+                // Let Compose re-layout while the divider is moving. Laying it
+                // out wider than the host paints session titles under the split.
+                parent.getComponent(0).setBounds(0, 0, parent.width, parent.height)
             }
         }
     }).apply {

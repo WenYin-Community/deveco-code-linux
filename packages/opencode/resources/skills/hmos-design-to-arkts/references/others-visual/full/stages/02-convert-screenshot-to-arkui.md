@@ -52,6 +52,27 @@
 
 恢复时以该文件和 Controller 状态共同决定动作：不得因为 Compaction 重做已完成分析、重复请求确认或覆盖已生成页面。确认通过后按 `resume_confirmed_stage` 恢复，只能依据内部 checkpoint 继续余下步骤，不得重新 `stage-start` 或再次同步 Todo。
 
+## 响应式基线约束（方案确认前生效）
+
+先按 `references/page-structure-types.md` 判定结构角色（immersive / list-detail / wallet / form / onboarding / result / feed），再按该表选定骨架（连续宽度 / 断点结构）。判定证据与骨架写进本阶段分析，并把 `structure.shell` / `panes` / `maxContentWidthVp` / `structureSource` 落进矩阵对应 tier；后续实现只按选定骨架写。
+
+在结构分析、`component-tree.md` 与 `design-doc.md` 中逐容器记录响应式策略及视觉证据，确认后的实现必须消费同一策略，不得在确认后另改组件树或核心契约：
+
+- 容器宽度优先使用 `width('100%')`，兄弟主轴剩余空间优先使用 `layoutWeight`；只有设计语义要求固定尺寸时才保留固定值。
+- `Stack` 只承载真实重叠的局部叠层；近似 `bbox` 是视觉分析证据，不得据此把整页或普通流式内容机械翻译为 `.position()` / `.offset()`。
+- 只有设计目标、用户要求或截图/识别产物明确给出跨宽度目标时，才设置网格列数与断点；证据不足时记录 `uncertainties`，不得凭空新增断点。
+- `Image` 按资源固有宽高比和设计语义选择 `aspectRatio` / `objectFit`，不得为贴合固定框而拉伸，替换资源后仍须保持比例。
+- 页面与业务内容容器不得用大于 `100%` 的百分比宽度制造横向越界；设计确有溢出时只能在有依据的局部装饰叠层内裁切。两端行使用 `Blank()` 或显式 `justifyContent(FlexAlign.SpaceBetween)` 分配剩余空间；右缘按钮、角标等叠层控件使用相对父容器的 `right` 锚定，不得把设计视口的左坐标固化到宽屏。
+- 本约束只允许容器采用已确认的弹性策略；`visual-spec.json` 的字号、圆角、色板与文本仍按原保真合同执行，不得借响应式改造放宽叶子视觉容差或改写阶段 1 产物。
+
+## 多设备适配（按需，Solution Design 前）
+
+仅当 `requirement-clarification.json#/deviceScope` 启用多设备适配时，在视觉真源与 连续窗口响应式证据完成后、Solution Design 前加载 `hmos-d2a-multidevice-adaptation`，传 `device_scope_path` 与 `adaptation_matrix_path=adaptation-matrix.json`。Solution Design 同时接收两个条件输入；响应式基线不调度、不读外部包、不生成矩阵，不把近似视觉推断改成精确 tier。
+
+与 hmos-d2a-responsive-layout-generator 同调度序列，仅在多设备适配已启用时在 `<designToArktsRunDir>/capability-invocation-ledger.json` 复用本 run 当前设计阶段的唯一 `invocationId`（阶段 2；Pixso 为阶段 5），先记录 `hmos-d2a-multidevice-adaptation` 的 `invoked`，矩阵及实际降级/openQuestions 校验完成后用同一 ID 更新为 `completed`；不得为两次状态生成不同 ID，未启用多设备适配 的路径不得写该记录。
+
+核心缺失不生成矩阵，按契约一次选择安装或仅响应式布局；条件缺失保留核心并可见降级。Full 仅在多设备适配已启用时把矩阵加入现有六文件快照成为七文件，Fast 纳入 auto-accepted 记录，不新增人工确认。实现只读矩阵与 rule ID，不逐设备复制页面；确认后修改矩阵必须 revision。
+
 ## 执行
 
 1. 校验 `inputs-manifest.json`、`input-security-report.json`、`source/visual/screenshot.png`、`stage1/visual-probe.json`、`stage1/component-vision-analysis.json`、`stage1/visual-spec.json`、`requirement-clarification.json` 和目标 ArkUI 工程。`stage1/visual-spec.json` 缺失或结构非法时阻塞本阶段，不得按项目习惯发明配色、字阶或圆角。

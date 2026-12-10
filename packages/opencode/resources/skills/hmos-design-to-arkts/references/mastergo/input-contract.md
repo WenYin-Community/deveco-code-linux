@@ -46,4 +46,4 @@
 - `stage2/asset-bindings.json`：`{"assets":[{"source":"同 selection","sha256":"同 selection","target":"entry/src/main/resources/base/media/product.png"}]}`；使用的资源落入工程后逐字节核验，禁止在方案确认前安装。
 - capability ledger 使用同一 invocationId 记录 solution-design completed；完成转换时另记 mastergo-to-arkui completed。接受数组或 {invocations:[]}，不接受其他包装键。
 
-Full 确认快照锁定视觉结果、组件分析、组件树、design-doc、系统 UI、视口、复用计划和资源选择八个文件，以及 invocationId 和 contract hash。变化时走 revision 与重新确认，不走 Figma Fast 的设计文档自动恢复。Controller 在阶段 2 passed Gate 后登记来源为 mastergo 的 run-index；同 variant 内与 Figma/Pixso 共用索引。
+Full 确认快照锁定视觉结果、组件分析、组件树、design-doc、系统 UI、视口、复用计划和资源选择八个文件，以及 invocationId 和 contract hash；仅在多设备适配已启用时追加 `adaptation-matrix.json` 为第九个文件。响应式基线八文件集合不变，Fast 只在已有 auto-accepted 记录/设计 checkpoint 中纳入矩阵，不新增人工确认。矩阵变化时走 revision 与重新确认，不走 Figma Fast 的设计文档自动恢复。Controller 在阶段 2 passed Gate 后登记来源为 mastergo 的 run-index；同 variant 内与 Figma/Pixso 共用索引。

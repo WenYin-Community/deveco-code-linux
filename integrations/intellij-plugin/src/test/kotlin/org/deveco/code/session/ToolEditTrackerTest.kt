@@ -16,6 +16,7 @@ import kotlinx.serialization.json.putJsonObject
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.tool.ToolEditTracker
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -43,6 +44,7 @@ class ToolEditTrackerTest {
             kind = kind,
             content = content.orEmpty(),
             locations = locations.orEmpty(),
+            _meta = JsonObject(mapOf("toolName" to JsonPrimitive(kind.name.lowercase()))),
             rawInput = (rawInput as? Map<*, *>)?.entries?.associate { (key, value) ->
                 key.toString() to JsonPrimitive(value?.toString())
             }?.let(::JsonObject),
@@ -99,6 +101,23 @@ class ToolEditTrackerTest {
     }
 
     @Test
+    fun `binary snapshots keep known existence but expose no writable text`() {
+        val file = tmp.newFile("a.bin").toPath()
+        Files.write(file, byteArrayOf(1, 0, 2))
+        val tracker = tracker()
+        val edits = listOf(ToolEditTracker.FileEdit(file.toString(), 0, 0))
+        val tool = tool(rawInput = mapOf("path" to file.toString()))
+
+        tracker.capture(tool, edits)
+        Files.write(file, byteArrayOf(3, 0, 4))
+
+        val resolved = tracker.resolve(tool, edits).single()
+        assertEquals(true, resolved.beforeExists)
+        assertEquals(true, resolved.afterExists)
+        assertFalse(resolved.hasFullText)
+    }
+
+    @Test
     fun `permission capture is idempotent and does not overwrite the first snapshot`() {
         val file = tmp.newFile("a.txt").toPath()
         Files.writeString(file, "v1")
@@ -124,6 +143,21 @@ class ToolEditTrackerTest {
 
         tracker.capture(tool, edits)
         tracker.discard(tool)
+        Files.writeString(file, "changed")
+
+        assertEquals(edits, tracker.resolve(tool, edits))
+    }
+
+    @Test
+    fun `clear drops every captured snapshot`() {
+        val file = tmp.newFile("a.txt").toPath()
+        Files.writeString(file, "stable")
+        val tracker = tracker()
+        val edits = listOf(ToolEditTracker.FileEdit(file.toString(), 1, 1))
+        val tool = tool(rawInput = mapOf("path" to file.toString()))
+
+        tracker.capture(tool, edits)
+        tracker.clear()
         Files.writeString(file, "changed")
 
         assertEquals(edits, tracker.resolve(tool, edits))

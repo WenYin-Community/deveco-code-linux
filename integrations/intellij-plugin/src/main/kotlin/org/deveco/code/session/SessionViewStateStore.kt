@@ -7,6 +7,7 @@ import com.intellij.util.concurrency.AppExecutorUtil
 import org.deveco.code.session.model.SessionViewState
 import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.model.prompt.pathToPromptUri
+import org.deveco.code.session.panel.PanelState
 import org.deveco.code.util.PluginStateFiles
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ScheduledFuture
@@ -57,6 +58,7 @@ internal class SessionViewStateStore(private val project: Project) : Disposable 
         var previewOffset: Int? = null,
         var previewLimit: Int? = null,
         var previewProportion: Float? = null,
+        var panel: PanelState? = null,
     )
 
     private data class PersistedState(var sessions: MutableMap<String, PersistedView>? = null)
@@ -191,6 +193,7 @@ internal class SessionViewStateStore(private val project: Project) : Disposable 
         previewOffset = previewOffset,
         previewLimit = previewLimit,
         previewProportion = previewProportion,
+        panel = panel,
     )
 
     private fun SessionViewState.toPersistedView(): PersistedView = PersistedView(
@@ -252,6 +255,7 @@ internal class SessionViewStateStore(private val project: Project) : Disposable 
         previewOffset = previewOffset,
         previewLimit = previewLimit,
         previewProportion = previewProportion,
+        panel = panel,
     )
 
     private fun PersistedView.toSessionViewState(): SessionViewState = SessionViewState.initial().copy(
@@ -266,6 +270,7 @@ internal class SessionViewStateStore(private val project: Project) : Disposable 
         previewOffset = previewOffset,
         previewLimit = previewLimit,
         previewProportion = previewProportion ?: 0f,
+        panel = panel,
         draft = draft.orEmpty(),
         promptParts = restoredPromptParts(),
         textFollowsContext = textFollowsContext == true,
@@ -360,7 +365,8 @@ internal class SessionViewStateStore(private val project: Project) : Disposable 
         view.previewLine == null &&
         view.previewOffset == null &&
         view.previewLimit == null &&
-        (view.previewProportion ?: 0f) == 0f
+        (view.previewProportion ?: 0f) == 0f &&
+        view.panel == null
 
     private companion object {
         const val STATE_FILE = "session-view-state.json"

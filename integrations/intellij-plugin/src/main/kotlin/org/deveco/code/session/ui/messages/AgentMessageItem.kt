@@ -98,11 +98,15 @@ internal fun TurnFooter(
     turnChanges: List<ChangeEntry> = emptyList(),
     onFork: (() -> Unit)? = null,
     onUndoChanges: (() -> Unit)? = null,
+    onRedoChanges: (() -> Unit)? = null,
     undoInProgress: Boolean = false,
+    redoInProgress: Boolean = false,
     turnChangeUndone: Boolean = false,
+    turnChangeError: String? = null,
     onOpenChanges: ((String?) -> Unit)? = null,
     basePath: String? = null,
     onOpenUrl: (String) -> Unit = {},
+    changeCardModifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxWidth()) {
         if (status?.errorText != null) {
@@ -117,21 +121,30 @@ internal fun TurnFooter(
                 Spacer(Modifier.height(2.dp))
             }
         }
-        TurnChangeCard(
-            changes = turnChanges,
-            onUndo = onUndoChanges,
-            undoing = undoInProgress,
-            undone = turnChangeUndone,
-            onOpen = onOpenChanges,
-            basePath = basePath,
-        )
-        AiMessageActions(
-            item = item,
-            controller = controller,
-            status = status,
-            muted = muted,
-            onFork = onFork,
-        )
+        // Message actions live inside the per-message SelectionContainer. Keep
+        // their buttons out of the ancestor selection registrar so a click near
+        // text cannot cancel Compose's pointer coroutine or leak selection state.
+        DisableSelection {
+            TurnChangeCard(
+                changes = turnChanges,
+                onUndo = onUndoChanges,
+                onRedo = onRedoChanges,
+                undoing = undoInProgress,
+                redoing = redoInProgress,
+                undone = turnChangeUndone,
+                errorText = turnChangeError,
+                onOpen = onOpenChanges,
+                basePath = basePath,
+                modifier = changeCardModifier,
+            )
+            AiMessageActions(
+                item = item,
+                controller = controller,
+                status = status,
+                muted = muted,
+                onFork = onFork,
+            )
+        }
     }
 }
 
@@ -163,13 +176,13 @@ internal fun AiMessageActions(
         horizontalArrangement = Arrangement.Start,
     ) {
         if (copyText != null) {
-            CopyActionButtons(copyText, muted)
+            CopyActionButtons(copyText)
             Spacer(Modifier.width(1.dp))
         }
         // FeedbackActionButtons (like/dislike/report) hidden — keeping layout intact.
         val canFork = item?.isComplete == true
         if (canFork && onFork != null) {
-            MessageActionsMenu(DevEcoTheme.foreground.copy(alpha = 0.82f), onFork)
+            MessageActionsMenu(onFork)
             Spacer(Modifier.width(8.dp))
         }
         // Timestamp - always visible. On hover, the relative time ("13分钟前")
@@ -255,10 +268,7 @@ internal fun AiMessageActions(
 }
 
 @Composable
-private fun CopyActionButtons(
-    copyText: () -> String,
-    muted: Color,
-) {
+private fun CopyActionButtons(copyText: () -> String) {
     val clipboardManager = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
 
@@ -267,11 +277,11 @@ private fun CopyActionButtons(
             clipboardManager.setText(AnnotatedString(copyText()))
             copied = true
         },
-        tint = muted.copy(alpha = DevEcoTheme.mutedActionAlpha),
-        hoverTint = DevEcoTheme.linkAccent,
+        tint = DevEcoTheme.messageActionIcon,
+        hoverTint = DevEcoTheme.messageActionIcon,
         hoverBackground = DevEcoTheme.copyActionHoverBackground,
         tooltipText = MyMessageBundle.message("message.tooltip.copy"),
-    ) { _ ->
+    ) { color ->
         if (copied) {
             Icon(
                 key = CheckmarkIconKey,
@@ -283,6 +293,7 @@ private fun CopyActionButtons(
             Icon(
                 key = DevEcoIcons.iconKey("copy"),
                 contentDescription = "Copy",
+                tint = color,
                 modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
             )
         }
@@ -300,10 +311,14 @@ private fun CopyActionButtons(
 private fun TurnChangeCard(
     changes: List<ChangeEntry>,
     onUndo: (() -> Unit)?,
+    onRedo: (() -> Unit)?,
     undoing: Boolean,
+    redoing: Boolean,
     undone: Boolean,
+    errorText: String?,
     onOpen: ((String?) -> Unit)?,
     basePath: String?,
+    modifier: Modifier = Modifier,
 ) {
     if (changes.isEmpty()) return
     var expanded by remember(changes) { mutableStateOf(false) }
@@ -313,7 +328,7 @@ private fun TurnChangeCard(
     val visibleChanges = if (expanded) changes else changes.take(3)
 
     Column(
-        Modifier.fillMaxWidth()
+        modifier.fillMaxWidth()
             .padding(bottom = 4.dp)
             .clip(shape)
             .background(panelBackground)
@@ -351,11 +366,20 @@ private fun TurnChangeCard(
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (undone) {
-                    TurnTextAction(
-                        MyMessageBundle.message("session.turn.changes.undone"),
-                        DevEcoTheme.foreground.copy(alpha = 0.82f),
-                        enabled = false,
-                    ) {}
+                    if (onRedo != null) {
+                        TurnTextAction(
+                            if (redoing) {
+                                MyMessageBundle.message("session.turn.changes.redoing")
+                            } else {
+                                MyMessageBundle.message("session.turn.changes.redo")
+                            },
+                            DevEcoTheme.foreground.copy(alpha = 0.82f),
+                            enabled = !redoing && changes.none { it.isMove },
+                            busy = redoing,
+                            icon = if (redoing) null else AllIconsKeys.Actions.Rollback,
+                            onClick = onRedo,
+                        )
+                    }
                 } else if (onUndo != null) {
                     TurnTextAction(
                         if (undoing) {
@@ -365,7 +389,7 @@ private fun TurnChangeCard(
                         },
                         DevEcoTheme.foreground.copy(alpha = 0.82f),
                         danger = true,
-                        enabled = !undoing,
+                        enabled = !undoing && changes.none { it.isMove },
                         busy = undoing,
                         icon = if (undoing) null else AllIconsKeys.Actions.Rollback,
                         onClick = onUndo,
@@ -378,6 +402,15 @@ private fun TurnChangeCard(
                     }
                 }
             }
+        }
+        if (!errorText.isNullOrBlank()) {
+            Text(
+                errorText,
+                color = DevEcoTheme.danger,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            )
         }
         PanelDivider()
         Column(Modifier.animateContentSize(animationSpec = tween(180))) {
@@ -559,7 +592,7 @@ private fun TurnTextAction(
  * not keep its focused blue highlight.
  */
 @Composable
-private fun MessageActionsMenu(muted: Color, onFork: () -> Unit) {
+private fun MessageActionsMenu(onFork: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     // The fork re-binds the chat editor to the new session, which replaces the
     // whole conversation compose tree. Running it in the same frame as the
@@ -599,8 +632,9 @@ private fun MessageActionsMenu(muted: Color, onFork: () -> Unit) {
                         open = true
                     }
                 },
-                tint = muted,
-                hoverTint = DevEcoTheme.linkAccent,
+                tint = DevEcoTheme.messageActionIcon,
+                hoverTint = DevEcoTheme.messageActionIcon,
+                hoverBackground = DevEcoTheme.copyActionHoverBackground,
                 tooltipText = MyMessageBundle.message("message.menu.more"),
                 contentDescription = MyMessageBundle.message("message.menu.more"),
             ) { color ->

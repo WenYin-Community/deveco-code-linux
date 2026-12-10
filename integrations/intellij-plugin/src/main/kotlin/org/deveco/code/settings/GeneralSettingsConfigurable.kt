@@ -137,7 +137,11 @@ class GeneralSettingsConfigurable : Configurable {
         val runningMode = runningModeSelector
         if (runningMode != null && runningMode.mode != ComposerSettingsStore.readRunningPromptMode()) return true
         val attentionMode = attentionModeSelector
-        if (attentionMode != null && attentionMode.value != attentionModeFor(AttentionSettings.getInstance())) return true
+        if (attentionMode != null &&
+            attentionMode.value != attentionModeFor(AttentionSettings.getInstance())
+        ) {
+            return true
+        }
         val analytics = analyticsSwitch ?: return false
         val improvement = improvementSwitch ?: return false
         return analytics.isSelected != PrivacySettingsStore.readAnalyticsEnabled() ||

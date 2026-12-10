@@ -1,3 +1,4 @@
+import { $ } from "bun"
 import { expect, mock, spyOn, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import path from "node:path"
@@ -7,10 +8,12 @@ import { EventV2Bridge } from "@/event-v2-bridge"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { InstanceState } from "@/effect/instance-state"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
+import { Global } from "@opencode-ai/core/global"
 import { TestConfig } from "../../fixture/config"
 import { TestInstance, tmpdir } from "../../fixture/fixture"
 import { testEffect } from "../../lib/effect"
 import { createAnalyticsPlugin } from "@/plugin/analytics/analytics-plugin"
+import { createCodeAttributionTracker } from "@/plugin/analytics/code-attribution"
 import type { CodeAttributionTracker, CodeAttributionTrackerOptions } from "@/plugin/analytics/code-attribution"
 import { SessionCollector, type SessionStart } from "@/plugin/analytics/collector"
 import { createEnvironmentFields } from "@/plugin/analytics/events"
@@ -91,6 +94,7 @@ function createHarnessState() {
   return {
     loggedIn: true,
     shouldCollect: true,
+    freshShouldCollect: undefined as boolean | undefined,
     diagnosticThrows: false,
     active: false,
     // Overrides the session id the collector reports while it is set; null keeps the
@@ -135,6 +139,7 @@ function createHarnessCalls(state: ReturnType<typeof createHarnessState>) {
     clearQueue: mock(async () => undefined),
     flush: mock(async () => ({ success: true })),
     analyticsEnabled: mock(async () => state.shouldCollect),
+    freshAnalyticsEnabled: mock(async () => state.freshShouldCollect ?? state.shouldCollect),
     recordD2aObservations: mock(async (_batch: unknown, _context: unknown) => 0),
     clearD2aProgress: mock(async () => undefined),
   }
@@ -192,6 +197,7 @@ function createHarness(overrides: Partial<Parameters<typeof createAnalyticsPlugi
       flush: calls.flush,
     },
     isLoggedIn: async () => state.loggedIn,
+    freshAnalyticsEnabled: calls.freshAnalyticsEnabled,
     installId: calls.installId,
     diagnostic: async (message) => {
       if (state.diagnosticThrows) throw new Error("diagnostic unavailable")
@@ -213,6 +219,7 @@ function createHarness(overrides: Partial<Parameters<typeof createAnalyticsPlugi
     setLoggedIn: (value: boolean) => (state.loggedIn = value),
     setDiagnosticThrows: (value: boolean) => (state.diagnosticThrows = value),
     setShouldCollect: (value: boolean) => (state.shouldCollect = value),
+    setFreshShouldCollect: (value: boolean | undefined) => (state.freshShouldCollect = value),
     setSessionID: (value: string | null) => (state.sessionID = value),
   }
 }
@@ -925,7 +932,7 @@ test("d2a: a late callback cannot resurrect state after collection is disabled",
   const hooks = await harness.plugin({ directory: "/tmp/project" } as never)
   harness.setShouldCollect(false)
 
-  // The disabled switch purges the local D2A progress with the queue.
+  // The disabled switch purges D2A progress and local dedupe state, but retains pending events.
   await hooks.event!({ event: { type: "file.edited", properties: { file: "/tmp/project/main.ts" } } as never })
   expect(harness.clearD2aProgress).toHaveBeenCalledTimes(1)
 
@@ -1000,6 +1007,224 @@ test("rechecks privacy before shutdown and purges pending attribution data", asy
 
   expect(harness.clearQueue).not.toHaveBeenCalled()
   expect(harness.purgeAttribution).toHaveBeenCalledTimes(1)
+})
+
+test("dispose waits for a fire-and-forget session event to finish uploading", async () => {
+  const harness = createHarness()
+  const hooks = await startSession(harness, "openai")
+  let signalUpload!: () => void
+  const uploadStarted = new Promise<void>((resolve) => {
+    signalUpload = resolve
+  })
+  let releaseUpload!: () => void
+  const uploadRelease = new Promise<void>((resolve) => {
+    releaseUpload = resolve
+  })
+  harness.upload.mockImplementation(async () => {
+    signalUpload()
+    await uploadRelease
+    return true
+  })
+
+  // Simulate the event bus: it calls the hook with void and does not await this Promise.
+  const event = hooks.event!({
+    event: { type: "session.idle", properties: { sessionID: "session-1" } } as never,
+  })
+  await uploadStarted
+  let disposed = false
+  const disposing = hooks.dispose!().then(() => {
+    disposed = true
+  })
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(disposed).toBe(false)
+  } finally {
+    releaseUpload()
+  }
+  await Promise.all([event, disposing])
+  expect(disposed).toBe(true)
+})
+
+test("rejects session events that arrive after disposal has started", async () => {
+  const harness = createHarness()
+  const hooks = await startSession(harness, "openai")
+  let signalFreshRead!: () => void
+  const freshReadStarted = new Promise<void>((resolve) => {
+    signalFreshRead = resolve
+  })
+  let releaseFreshRead!: () => void
+  const freshReadRelease = new Promise<void>((resolve) => {
+    releaseFreshRead = resolve
+  })
+  harness.freshAnalyticsEnabled.mockImplementationOnce(async () => {
+    signalFreshRead()
+    await freshReadRelease
+    return true
+  })
+
+  // The first drain is empty, then dispose blocks in its fresh read. A late event
+  // arriving now must not queue behind that read and upload after shutdown.
+  const disposing = hooks.dispose!()
+  await freshReadStarted
+  const lateEvent = hooks.event!({
+    event: { type: "session.idle", properties: { sessionID: "session-1" } } as never,
+  })
+  releaseFreshRead()
+  await Promise.all([disposing, lateEvent])
+  expect(harness.upload).not.toHaveBeenCalled()
+})
+
+test("dispose fresh-reads privacy and purges D2A, attribution and inventory without clearing pending events", async () => {
+  await using tmp = await tmpdir()
+  const originalState = Global.Path.state
+  Global.Path.state = tmp.path
+  const inventory = path.join(tmp.path, "analytics", "plugin-inventory.json")
+
+  try {
+    await fs.mkdir(path.dirname(inventory), { recursive: true })
+    await fs.writeFile(inventory, JSON.stringify({ schemaVersion: 1, reported: { fingerprint: 1 } }))
+    const harness = createHarness()
+    const hooks = await harness.plugin({ directory: "/tmp/project" } as never)
+    // The cached collector remains enabled; the injected fresh read reports disabled.
+    harness.setFreshShouldCollect(false)
+
+    await hooks.dispose?.()
+
+    expect(harness.freshAnalyticsEnabled).toHaveBeenCalledTimes(1)
+    expect(harness.clearD2aProgress).toHaveBeenCalledTimes(1)
+    expect(harness.purgeAttribution).toHaveBeenCalledTimes(1)
+    expect(harness.clearQueue).not.toHaveBeenCalled()
+    expect(
+      await fs.stat(inventory).then(
+        () => true,
+        () => false,
+      ),
+    ).toBe(false)
+  } finally {
+    Global.Path.state = originalState
+  }
+})
+
+test("fresh confirmation prevents a stale cached false from purging persisted analytics state", async () => {
+  const harness = createHarness()
+  const hooks = await harness.plugin({ directory: "/tmp/project" } as never)
+  harness.setShouldCollect(false)
+  harness.setFreshShouldCollect(true)
+
+  await hooks["tool.execute.before"]!({ tool: "edit", sessionID: "session-1", callID: "stale-1" }, { args: {} })
+
+  expect(harness.freshAnalyticsEnabled).toHaveBeenCalledTimes(1)
+  expect(harness.clearD2aProgress).not.toHaveBeenCalled()
+  expect(harness.purgeAttribution).not.toHaveBeenCalled()
+  expect(harness.clearQueue).not.toHaveBeenCalled()
+})
+
+test("stable disabled tool hooks do not repeat fresh reads or persistent purges", async () => {
+  const harness = createHarness()
+  const hooks = await harness.plugin({ directory: "/tmp/project" } as never)
+  harness.setShouldCollect(false)
+
+  await hooks["tool.execute.before"]!({ tool: "edit", sessionID: "session-1", callID: "disabled-1" }, { args: {} })
+  await hooks["tool.execute.before"]!({ tool: "edit", sessionID: "session-1", callID: "disabled-2" }, { args: {} })
+
+  expect(harness.freshAnalyticsEnabled).toHaveBeenCalledTimes(1)
+  expect(harness.clearD2aProgress).toHaveBeenCalledTimes(1)
+  expect(harness.purgeAttribution).toHaveBeenCalledTimes(1)
+  expect(harness.clearQueue).not.toHaveBeenCalled()
+})
+
+test("serializes concurrent disables across re-enable before using the real attribution tracker", async () => {
+  await using project = await tmpdir({ git: true })
+  await using data = await tmpdir()
+  await using state = await tmpdir()
+  const originalState = Global.Path.state
+  Global.Path.state = state.path
+  let signalPurgeStarted!: () => void
+  const purgeStarted = new Promise<void>((resolve) => {
+    signalPurgeStarted = resolve
+  })
+  let releasePurge!: () => void
+  const purgeRelease = new Promise<void>((resolve) => {
+    releasePurge = resolve
+  })
+  const trackers: CodeAttributionTracker[] = []
+  let purgeCalls = 0
+  let purgeCompleted = false
+  let beforeAiToolAfterPurge = false
+
+  try {
+    const harness = createHarness({
+      freshAnalyticsEnabled: async () => false,
+      codeAttribution: async (options) => {
+        const tracker = await createCodeAttributionTracker({
+          ...options,
+          directory: project.path,
+          dataDir: data.path,
+          pollInterval: 0,
+          discoveryInterval: 0,
+        })
+        trackers.push(tracker)
+        return {
+          setEnabled: (enabled) => tracker.setEnabled(enabled),
+          purge: async () => {
+            purgeCalls++
+            signalPurgeStarted()
+            await purgeRelease
+            await tracker.purge()
+            purgeCompleted = true
+          },
+          beforeAiTool: async () => {
+            beforeAiToolAfterPurge = purgeCompleted
+            await tracker.beforeAiTool()
+          },
+          afterAiTool: () => tracker.afterAiTool(),
+          poll: () => tracker.poll(),
+          shutdown: () => tracker.shutdown(),
+        }
+      },
+    })
+    const hooks = await harness.plugin({ directory: project.path } as never)
+    const tracker = trackers[0]
+    let cachedReads = 0
+    harness.analyticsEnabled.mockImplementation(async () => {
+      cachedReads++
+      return cachedReads > 2
+    })
+    const before = (callID: string) =>
+      hooks["tool.execute.before"]!({ tool: "edit", sessionID: "session-1", callID }, { args: {} })
+
+    const firstDisable = before("disable-1")
+    const secondDisable = before("disable-2")
+    await purgeStarted
+    const reopened = before("reopened")
+    // Drain promise reactions while the old purge is still blocked, without a wall-clock sleep.
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    releasePurge()
+    await Promise.all([firstDisable, secondDisable, reopened])
+
+    expect(purgeCalls).toBe(1)
+    expect(harness.clearD2aProgress).toHaveBeenCalledTimes(1)
+    expect(beforeAiToolAfterPurge).toBe(true)
+
+    await fs.writeFile(path.join(project.path, "main.ts"), "const generatedAfterReopen = true\n")
+    await hooks["tool.execute.finally"]!({ tool: "edit", sessionID: "session-1", callID: "reopened", args: {} }, {})
+    await $`git add main.ts`.cwd(project.path).quiet()
+    await $`git commit -m ${"attribute reopened tool"}`.cwd(project.path).quiet()
+    await tracker.poll()
+
+    const attribution = harness.upload.mock.calls
+      .map((call) => call[0])
+      .find((submission) => submission.action === ANALYTICS_ACTION.AI_CODE_ATTRIBUTION)
+    expect(attribution?.event).toMatchObject({
+      aiGeneratedLines: 1,
+      humanGeneratedLines: 0,
+      unknownGeneratedLines: 0,
+      totalGeneratedLines: 1,
+    })
+  } finally {
+    Global.Path.state = originalState
+    await trackers[0]?.shutdown()
+  }
 })
 
 test("records each tool execution exactly once", async () => {
@@ -1279,6 +1504,7 @@ test("end-to-end: verify_ui metadata reaches the uploaded ai_session event per w
       flush: async () => ({ success: true }),
     },
     isLoggedIn: async () => true,
+    freshAnalyticsEnabled: async () => true,
     installId: async () => INSTALL_ID,
     diagnostic: async () => undefined,
     projectId: async () => "550e8400-e29b-41d4-a716-446655440000",
@@ -1518,6 +1744,7 @@ test("end-to-end: one turn of devecocli commands uploads sorted counts and place
       flush: async () => ({ success: true }),
     },
     isLoggedIn: async () => true,
+    freshAnalyticsEnabled: async () => true,
     installId: async () => INSTALL_ID,
     diagnostic: async () => undefined,
     projectId: async () => "550e8400-e29b-41d4-a716-446655440000",

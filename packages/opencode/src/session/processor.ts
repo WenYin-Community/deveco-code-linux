@@ -783,6 +783,7 @@ export const layer = Layer.effect(
                   type: "patch",
                   hash: patch.hash,
                   files: patch.files,
+                  after: completedSnapshot,
                 })
               }
               ctx.snapshot = undefined

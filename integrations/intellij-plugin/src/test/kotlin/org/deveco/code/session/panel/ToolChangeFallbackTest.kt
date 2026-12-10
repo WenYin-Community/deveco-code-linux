@@ -15,6 +15,8 @@ import kotlinx.serialization.json.putJsonObject
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.tool.ToolEditTracker
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -81,7 +83,7 @@ internal class ToolChangeFallbackTest {
         assertEquals(ChangeStatus.ADDED, entry.status)
         assertEquals(30, entry.additions)
         assertEquals(0, entry.deletions)
-        assertEquals("", entry.beforeText)
+        assertNull(entry.beforeText)
         assertEquals(latest, entry.afterText)
     }
 
@@ -134,7 +136,7 @@ internal class ToolChangeFallbackTest {
         assertEquals(ChangeStatus.ADDED, entry.status)
         assertEquals(3, entry.additions)
         assertEquals(0, entry.deletions)
-        assertEquals("", entry.beforeText)
+        assertNull(entry.beforeText)
         assertEquals(body, entry.afterText)
     }
 
@@ -147,7 +149,12 @@ internal class ToolChangeFallbackTest {
                 put("filePath", "entry/Index.ets")
                 put("content", body)
             },
-            rawOutput = null,
+            rawOutput = buildJsonObject {
+                putJsonObject("metadata") {
+                    put("filepath", "entry/Index.ets")
+                    put("exists", true)
+                }
+            },
             createdAt = 100L,
             toolKind = ToolKind.EDIT,
             fileEdits = listOf(
@@ -204,7 +211,12 @@ internal class ToolChangeFallbackTest {
                 put("filePath", "entry/Index.ets")
                 put("content", "unrelated write fallback")
             },
-            rawOutput = null,
+            rawOutput = buildJsonObject {
+                putJsonObject("metadata") {
+                    put("filepath", "entry/Index.ets")
+                    put("exists", true)
+                }
+            },
             createdAt = 100L,
             fileEdits = listOf(
                 ToolEditTracker.FileEdit(
@@ -262,10 +274,10 @@ internal class ToolChangeFallbackTest {
             cards,
             snapshots,
             basePath = null,
-            readCurrentText = { path ->
+            readCurrentFile = { path ->
                 when (path) {
-                    "note1.md" -> "aX7\n"
-                    "note5.md" -> "t5rz6\n"
+                    "note1.md" -> ChangeFileSide(true, "aX7\n")
+                    "note5.md" -> ChangeFileSide(true, "t5rz6\n")
                     else -> null
                 }
             },
@@ -309,10 +321,10 @@ internal class ToolChangeFallbackTest {
             cards,
             snapshots,
             basePath = null,
-            readCurrentText = { path ->
+            readCurrentFile = { path ->
                 when (path) {
-                    "note1.md" -> "aX7\n111\n"
-                    "note5.md" -> "t5rz6\n"
+                    "note1.md" -> ChangeFileSide(true, "aX7\n111\n")
+                    "note5.md" -> ChangeFileSide(true, "t5rz6\n")
                     else -> null
                 }
             },
@@ -347,7 +359,7 @@ internal class ToolChangeFallbackTest {
             cards,
             snapshots,
             basePath = null,
-            readCurrentText = { "t5rz6\n777\n" },
+            readCurrentFile = { ChangeFileSide(true, "t5rz6\n777\n") },
         )
 
         assertEquals("t5rz6\n777\n", entries.single().afterText)
@@ -438,11 +450,145 @@ internal class ToolChangeFallbackTest {
         val second = turns.getValue(1).single()
 
         assertTrue(first.hasFullSnapshot)
-        assertEquals("", first.beforeText)
+        assertNull(first.beforeText)
+        assertEquals(false, first.beforeExists)
         assertEquals("b8t\n", first.afterText)
         assertTrue(second.hasFullSnapshot)
         assertEquals("b8t\n", second.beforeText)
         assertEquals("b8t\n11\n", second.afterText)
+    }
+
+    @Test
+    fun `a stale before snapshot equal to after is rebuilt from the previous turn`() {
+        val created = editCard(
+            path = "1.md",
+            rawInput = buildJsonObject {
+                put("filePath", "1.md")
+                put("content", "# 随机笔记\n")
+            },
+            rawOutput = buildJsonObject {
+                putJsonObject("metadata") {
+                    put("filepath", "1.md")
+                    put("exists", false)
+                }
+            },
+            createdAt = 10L,
+            id = "tool-1",
+        )
+        val overwritten = editCard(
+            path = "1.md",
+            rawInput = buildJsonObject {
+                put("filePath", "1.md")
+                put("content", "738192465\n")
+            },
+            rawOutput = buildJsonObject {
+                putJsonObject("metadata") {
+                    put("filepath", "1.md")
+                    put("exists", true)
+                }
+            },
+            createdAt = 20L,
+            id = "tool-2",
+            fileEdits = listOf(
+                ToolEditTracker.FileEdit(
+                    path = "1.md",
+                    additions = 0,
+                    deletions = 0,
+                    beforeText = "738192465\n",
+                    afterText = "738192465\n",
+                    beforeExists = true,
+                    afterExists = true,
+                ),
+            ),
+        )
+        val cards = listOf(
+            userCard("u1", "create 1.md"),
+            created,
+            userCard("u2", "overwrite 1.md"),
+            overwritten,
+        )
+
+        val repaired = reconstructTurnChangeSnapshots(cards, basePath = null).getValue(1).single()
+
+        assertTrue(repaired.hasFullSnapshot)
+        assertEquals("# 随机笔记\n", repaired.beforeText)
+        assertEquals("738192465\n", repaired.afterText)
+        assertTrue(repaired.hasReversibleSides())
+        assertFalse(repaired.hasIdenticalSides())
+    }
+
+    @Test
+    fun `a self-equal persisted snapshot is replaced by the reconstructed sides`() {
+        val created = editCard(
+            path = "1.md",
+            rawInput = buildJsonObject {
+                put("filePath", "1.md")
+                put("content", "# 随机笔记\n")
+            },
+            rawOutput = buildJsonObject {
+                putJsonObject("metadata") {
+                    put("filepath", "1.md")
+                    put("exists", false)
+                }
+            },
+            createdAt = 10L,
+            id = "tool-1",
+        )
+        val overwritten = editCard(
+            path = "1.md",
+            rawInput = buildJsonObject {
+                put("filePath", "1.md")
+                put("content", "738192465\n")
+            },
+            rawOutput = buildJsonObject {
+                putJsonObject("metadata") {
+                    put("filepath", "1.md")
+                    put("exists", true)
+                }
+            },
+            createdAt = 20L,
+            id = "tool-2",
+            fileEdits = listOf(
+                ToolEditTracker.FileEdit(
+                    path = "1.md",
+                    additions = 0,
+                    deletions = 0,
+                    beforeText = "738192465\n",
+                    afterText = "738192465\n",
+                    beforeExists = true,
+                    afterExists = true,
+                ),
+            ),
+        )
+        val cards = listOf(
+            userCard("u1", "create 1.md"),
+            created,
+            userCard("u2", "overwrite 1.md"),
+            overwritten,
+        )
+        val stale = ChangeEntry(
+            path = "1.md",
+            status = ChangeStatus.MODIFIED,
+            additions = 0,
+            deletions = 0,
+            beforeText = "738192465\n",
+            afterText = "738192465\n",
+            hasFullSnapshot = true,
+            beforeExists = true,
+            afterExists = true,
+        )
+
+        val merged = mergeReconstructedTurnChanges(
+            existing = mapOf(1 to TurnChangeSnapshot(listOf(stale), fromTools = true)),
+            reconstructed = reconstructTurnChangeSnapshots(cards, basePath = null),
+            basePath = null,
+        )
+        val repaired = merged.getValue(1).changes.single()
+
+        assertEquals("# 随机笔记\n", repaired.beforeText)
+        assertEquals("738192465\n", repaired.afterText)
+        assertEquals(1, repaired.additions)
+        assertEquals(1, repaired.deletions)
     }
 
     @Test
@@ -543,7 +689,13 @@ internal class ToolChangeFallbackTest {
         createdAt: Long,
         id: String = "tool-1",
         toolKind: ToolKind = ToolKind.EDIT,
-        toolName: String = if ("content" in rawInput || "text" in rawInput || "file_text" in rawInput) "write" else "edit",
+        toolName: String = if ("content" in rawInput || "text" in rawInput ||
+            "file_text" in rawInput
+        ) {
+            "write"
+        } else {
+            "edit"
+        },
         fileEdits: List<ToolEditTracker.FileEdit> = emptyList(),
     ) = ConversationItem.Assistant.ToolItem.FileMutation(
         native = SessionUpdate.ToolCall(

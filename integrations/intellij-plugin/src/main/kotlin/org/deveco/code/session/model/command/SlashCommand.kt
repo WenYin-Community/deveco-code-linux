@@ -12,6 +12,12 @@ internal fun slashCommandName(text: String): String? {
     return trimmed.substring(1).takeWhile { !it.isWhitespace() }.ifEmpty { null }
 }
 
+/** Commands that cannot run while a conversation edit is active. */
+internal val EDIT_DISABLED_SLASH_COMMANDS = setOf("compact", "new")
+
+internal fun isEditDisabledSlashCommand(text: String): Boolean =
+    slashCommandName(text)?.let(EDIT_DISABLED_SLASH_COMMANDS::contains) == true
+
 /**
  * The argument string of the slash invocation in [text] (trimmed, empty when
  * the command is bare), mirroring the server's name/argument split.

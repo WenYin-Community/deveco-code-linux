@@ -20,7 +20,7 @@
 
 ## 执行
 
-1. 创建当前运行目录，写入 `requirement-clarification.json`；`workflow-state.json.designSource` 必须为 `others-html`。`clarificationTimestamp` 取系统时间（`new Date().toISOString()`），整分零秒会被拒；`visualCalibration.scoreThreshold` / `maxRounds` 与六源一致（缺省 80/5，仅在用户明确指定时写入）。
+1. 创建当前运行目录，写入 `requirement-clarification.json`；`workflow-state.json.designSource` 必须为 `others-html`。`clarificationTimestamp` 取系统时间（`new Date().toISOString()`），整分零秒会被拒；`visualCalibration.scoreThreshold` / `maxRounds` 与各来源契约一致：阈值缺省 80（Figma 为 90），`maxRounds` 缺省 5，仅在用户明确指定时写入。
 2. HTML 源校验与冻结：**不要手工复制或改名**，调用 `scripts/html-source-freeze.mjs --source "<用户给的 html 文件或目录>" --out <FastRunDir>`。脚本以**入口 HTML 所在目录为根**整棵复制到 `source/html/`（先清空，不会有 `css/css` 嵌套）、入口改名 `input.html`、按内容校验、审计本地引用并写 `stage1/source-freeze.json`。入口不唯一时脚本 exit 2 并列出候选（用 `--entry` 指定，不猜）。资源目录名随设计源，不要重命名；`root-absolute` / `outside-tree` / `missing` 三类问题计入缺失，≥50% 时 exit 2。远程 URL 只登记不下载。
 3. 向 `<designToArktsFastRunDir>/capability-invocation-ledger.json` 追加 `{ "capability": "hmos-d2a-html-to-arkui", "status": "invoked" }`，加载并**完整执行**该能力；缺失时阻塞。
 4. 传入编排上下文：`html_source_path=<`stage1/source-freeze.json` 里的 `input`>`、`output_dir=source/html`、`viewport_width=<逻辑画布宽>`、`viewport_height=<逻辑画布高>`、`device_scale_factor=2`、`resource_root=source/html`（资源与 `input.html` 同级）。能力产出参考集、`stage1/layout-facts.json` 与 manifest 片段。
@@ -47,6 +47,16 @@
   ```text
   node -e "const f=require('./stage1/layout-facts.json');console.log(f.nodes.length,f.render.content.coverage,f.render.content.visibleCoverage,JSON.stringify(f.render.resources))"
   ```
+
+## 设备范围（deviceScope）
+
+创建 `requirement-clarification.json` 时，必须按 `references/multidevice-adaptation.md` 与 `references/requirement-clarification.md` 写入完整 `deviceScope`，并在后续阶段原样透传。
+
+**默认覆盖直板机、双折叠、三折叠、阔折叠与平板**：用户没有在原始输入或设计稿里提出多设备要求时，`targets` 写这五类、`scopeSource=default`，不再询问设备形态。用户明确收窄（如仅直板机）或提出专项要求时，按用户输入写 `targets` / `customRequirements` / `requestedScenes`，并保留真实 `sourceRefs` 与 `overrideReason`；`adaptationMode=disabled` 只来自用户明确禁用。工程清单不作为范围来源（DevEco 模板默认 `deviceTypes:["phone"]`），只能作为证据。
+
+**只有一个问题**：多设备适配技能（1 个入口技能 + 6 个场景技能）解析不到时，用 `references/multidevice-prompts.json` 的冻结模板问一次处置方式（由你手动安装 / 由我自动安装 / 仅响应式布局），不追加设备形态问题。选择「仅响应式布局」写 `dependencyChoice=skip`、`adaptationMode=disabled`、真实 `overrideReason`、`clarificationStatus=answered`；未选择前保持 `dependency-pending`，不得静默继续。
+
+依赖只用 `scripts/device-scope.mjs` 预检并落盘：先按名称查当前会话 skill 列表，再查安装根（`~/.agents/skills` 等）下是否存在 `<name>/SKILL.md`；命中列表记 `coreSource=session-list`，命中安装根记 `coreSource=direct-path`，两者都没有才是 `core-missing`。**从安装目录读取后直接继续，不需要重启会话**；授权自动安装时先落 `installAuthorization`，装完逐个校验 `SKILL.md` 并用 `installResult` 回填，核心仍不可用才停下报告。**预检不等于已安装**：列表里有名称不代表可加载，实际读取失败仍按核心不可用处理。安装指引见 `references/multidevice-setup.md`，首选命令为 `devecocli skills add --skill <skill-name> --path <目标目录>` 或 `matrix skill install <skill-name> --dir <目标目录>`。五个场景技能只记 `conditionalMissing`，命中时按 `triggered+degraded` 降级，不追加追问。阶段 1 无论哪条路径都不生成 `adaptation-matrix.json` 或 `adaptation-review.json`。
 
 ## 必需产物
 
@@ -88,3 +98,12 @@ workflow.mjs --mode stage-complete --run-dir <designToArktsFastRunDir> --stage 1
 ```
 
 渲染依赖缺失、能力不可用、HTML 非法或取证失败时使用稳定 reason code 完成 blocked。
+
+## 设计基线（design-baseline.json）
+
+阶段 1 必须在运行目录写入 `design-baseline.json`（规范见 `references/runtime-contract.md` 的「设计基线」一节）：记录画板逻辑宽高、单位与换算、来源引用、形态候选与置信度。
+
+- 它**只记证据，不写决策**：不猜具体折叠子类，不计算档位，不改写 `deviceScope`。
+- **画布读数**：取自 capture 写回的 `layout-facts.json#render.canvas`，也就是你传入的渲染视口宽；它必须与 `--expect-logical-width` 一致。
+- 每次运行都要写；画板逻辑宽 ≥ 600vp 而 `deviceScope.targets` 没有任何非 `bar` 目标时，必须把冲突写进 `conflict` 并说明原因（留痕，不阻断）。
+- 窄画布上的折叠屏判为 `folded` 属正常，不要求冲突记录。

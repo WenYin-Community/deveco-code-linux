@@ -14,6 +14,7 @@ import com.intellij.openapi.vfs.VirtualFile
 import org.deveco.code.session.SessionController
 import java.awt.Component
 import java.awt.Container
+import java.awt.GraphicsEnvironment
 import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.Transferable
 import java.awt.dnd.DnDConstants
@@ -155,6 +156,7 @@ internal class ComposerDropCoverage(
     private val claimedTarget = mutableMapOf<Component, DropTarget>()
 
     fun attach(c: Component) {
+        if (GraphicsEnvironment.isHeadless()) return
         if (c !in covered) {
             previousTarget[c] = c.dropTarget
             covered += c

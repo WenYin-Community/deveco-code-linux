@@ -1,102 +1,110 @@
 package org.deveco.code.sessions.ui
 
 import androidx.compose.foundation.background
-import org.deveco.code.util.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
-import org.deveco.code.util.hoverable
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.deveco.code.DevEcoIcon
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.util.clickable
+import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Text
 
-enum class ConfigTab(private val displayKey: String, val iconName: String) {
-    Skill("sidebar.tab.skill", "skill"),
-    Models("sidebar.tab.models", "model"),
-    Mcp("sidebar.tab.mcp", "mcp"),
+enum class ConfigTab(
+    private val displayKey: String,
+    val iconName: String,
+    val settingsId: String,
+) {
+    Models("sidebar.tab.models", "model", "ai.coding.models"),
+    Mcp("sidebar.tab.mcp", "mcp", "ai.coding.mcp"),
+    Skill("sidebar.tab.skill", "skill", "ai.coding.skill"),
     ;
 
     val displayName: String get() = MyMessageBundle.message(displayKey)
 }
 
-internal enum class ChevronDirection { RIGHT, DOWN }
-
-@Composable
-internal fun Chevron(direction: ChevronDirection, size: Dp = 16.dp) {
-    val rotation = when (direction) {
-        ChevronDirection.DOWN -> 0f
-        ChevronDirection.RIGHT -> -90f
-    }
-    DevEcoIcon(
-        name = "arrow",
-        modifier = Modifier.size(size).rotate(rotation),
-    )
-}
-
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
-fun CollapsibleMenu(
-    menuCollapsed: Boolean,
-    onToggleMenu: () -> Unit,
-    onToggleTab: (ConfigTab) -> Unit,
+fun SidebarNav(
+    newConversationEnabled: Boolean,
+    onNewConversation: () -> Unit,
+    onOpenTab: (ConfigTab) -> Unit,
 ) {
-    val titleFg = DevEcoTheme.titleFg
-
     Column(
-        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 12.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().height(20.dp)
-                .clickable { onToggleMenu() }
-                .padding(start = 0.dp, end = 12.dp, top = 2.dp, bottom = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        SidebarNavRow(
+            label = MyMessageBundle.message("toolwindow.deveco.new.title"),
+            enabled = newConversationEnabled,
+            onClick = onNewConversation,
         ) {
-            Chevron(if (menuCollapsed) ChevronDirection.RIGHT else ChevronDirection.DOWN)
-            Spacer(Modifier.width(2.dp))
-            Text(MyMessageBundle.message("sidebar.menu"), color = titleFg, fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 16.sp)
-            Spacer(Modifier.weight(1f))
+            DevEcoIcon(
+                name = "new-chat",
+                modifier = Modifier.size(16.dp),
+                tint = if (newConversationEnabled) Color.Unspecified else DevEcoTheme.muted,
+            )
         }
-
-        if (!menuCollapsed) {
-            Spacer(Modifier.height(8.dp))
-            ConfigTab.entries.forEachIndexed { index, tab ->
-                var hovered by remember { mutableStateOf(false) }
-                val interactionSource = remember { MutableInteractionSource() }
-                val pressed by interactionSource.collectIsPressedAsState()
-                val bg = when {
-                    pressed -> DevEcoTheme.pressedAccentSoft
-                    hovered -> DevEcoTheme.pressedAccentSoft
-                    else -> Color.Transparent
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth().height(36.dp).clip(RoundedCornerShape(12.dp)).background(bg)
-                        .clickable(interactionSource = interactionSource, indication = null) { onToggleTab(tab) }
-                        .hoverable { hovered = it }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    DevEcoIcon(
-                        name = tab.iconName,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(tab.displayName, fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                    Spacer(Modifier.weight(1f))
-                }
+        ConfigTab.entries.forEach { tab ->
+            SidebarNavRow(
+                label = tab.displayName,
+                onClick = { onOpenTab(tab) },
+            ) {
+                DevEcoIcon(name = tab.iconName, modifier = Modifier.size(16.dp))
             }
         }
+    }
+}
+@Composable
+@OptIn(ExperimentalComposeUiApi::class)
+private fun SidebarNavRow(
+    label: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+    leading: @Composable () -> Unit,
+) {
+    var hovered by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier.fillMaxWidth().height(34.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (hovered && enabled) DevEcoTheme.hoveredSessionBg else Color.Transparent)
+            .clickable(
+                enabled = enabled,
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) { onClick() }
+            .hoverable { hovered = it }
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        leading()
+        Spacer(Modifier.width(8.dp))
+        Text(
+            label,
+            color = if (enabled) DevEcoTheme.cardFg else DevEcoTheme.muted,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Normal,
+        )
+        Spacer(Modifier.weight(1f))
     }
 }

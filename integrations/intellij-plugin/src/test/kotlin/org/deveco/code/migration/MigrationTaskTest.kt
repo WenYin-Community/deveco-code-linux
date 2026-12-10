@@ -11,9 +11,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.deveco.code.acp.AcpClientService
-import org.deveco.code.acp.CliBinaryExtractor
 import org.deveco.code.acp.SharedAcpBackend
-import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -85,9 +83,6 @@ class MigrationTaskTest : LightPlatformTestCase() {
 
     fun testRunAbortsAndReportsNullWhenBackendUnavailable() {
         val service = service()
-        // Make the extracted dummy binary unspawnable on every platform so
-        // connect() fails fast and deterministically.
-        File(CliBinaryExtractor.extract()).setExecutable(false)
         val stateStore = MigrationStateStore(Files.createTempFile("codegenie-migration-test", ".json"))
         val finished = AtomicReference<MigrationReport?>()
         val latch = CountDownLatch(1)
@@ -97,7 +92,9 @@ class MigrationTaskTest : LightPlatformTestCase() {
                 latch.countDown()
             }
 
-            task.runInBackground()
+            // Exercise the abort contract directly. Permission handling and
+            // subprocess failure timing differ across Windows, macOS and Linux.
+            task.runInBackground { throw IllegalStateException("backend unavailable") }
 
             assertTrue("onFinished was not called within 30s", latch.await(30, TimeUnit.SECONDS))
             // D12: the aborted run (backend down, no report produced) must

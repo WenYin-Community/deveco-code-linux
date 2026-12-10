@@ -15,6 +15,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import kotlinx.coroutines.CancellationException
 import org.deveco.code.session.SessionStorage
+import org.deveco.code.session.SessionTitlePolicy
 import org.deveco.code.session.model.conversation.ActivityResult
 import org.deveco.code.settings.ImprovementConsentSync
 import org.deveco.code.sidebar.SessionStatusTracker
@@ -122,6 +123,13 @@ class AcpClientService(val project: Project) : Disposable {
     private val promptOutcomeListeners = CopyOnWriteArrayList<(String, ActivityResult) -> Unit>()
     private val serverTurnDoneListeners = CopyOnWriteArrayList<(String) -> Unit>()
     private val abnormalChangedListeners = CopyOnWriteArrayList<(String) -> Unit>()
+    private val sessionTitleListeners = CopyOnWriteArrayList<(String, String) -> Unit>()
+    // Mirrors the TUI's synced session store: session.updated titles stay
+    // authoritative even when a subsequent session list is briefly stale.
+    private val liveSessionTitles = ConcurrentHashMap<String, String>()
+    // First-prompt titles cover the gap before the backend generates a title.
+    // A server title always wins and clears this entry.
+    private val provisionalSessionTitles = ConcurrentHashMap<String, String>()
 
     init {
         sessionStatusTracker.onChanged = { runningChangedListeners.toList().forEach { it() } }
@@ -177,6 +185,26 @@ class AcpClientService(val project: Project) : Disposable {
 
     fun removeOnAbnormalChanged(callback: (String) -> Unit) {
         abnormalChangedListeners.remove(callback)
+    }
+
+    fun addOnSessionTitleChanged(callback: (String, String) -> Unit) {
+        sessionTitleListeners.add(callback)
+    }
+
+    fun removeOnSessionTitleChanged(callback: (String, String) -> Unit) {
+        sessionTitleListeners.remove(callback)
+    }
+
+    fun sessionTitle(sessionId: String): String? =
+        liveSessionTitles[sessionId] ?: provisionalSessionTitles[sessionId]
+
+    internal fun setProvisionalSessionTitle(sessionId: String, title: String) {
+        if (title.isBlank() || SessionTitlePolicy.isUntitled(title)) return
+        provisionalSessionTitles[sessionId] = title
+    }
+
+    internal fun clearProvisionalSessionTitle(sessionId: String) {
+        provisionalSessionTitles.remove(sessionId)
     }
 
     private fun publishAbnormalChanged(sessionId: String) {
@@ -243,7 +271,10 @@ class AcpClientService(val project: Project) : Disposable {
     fun listSessions(): List<SessionInfo> {
         val sessions = requireClient().listSessions(workingDirectory())
         log.debug("listSessions: ${sessions.size} sessions for cwd=${Path.of(workingDirectory()).fileName}")
-        return sessions
+        return sessions.map { info ->
+            val title = sessionTitle(info.sessionId.value) ?: return@map info
+            if (title == info.title) info else info.copy(title = title)
+        }
     }
 
     fun activeSessionIds(): Set<String>? {
@@ -265,6 +296,7 @@ class AcpClientService(val project: Project) : Disposable {
 
     internal fun renameSession(sessionId: String, title: String) {
         requireHttpApi().renameSession(sessionId, workingDirectory(), title)
+        publishSessionTitle(sessionId, title)
     }
 
     internal fun unarchiveSession(sessionId: String) {
@@ -485,10 +517,20 @@ class AcpClientService(val project: Project) : Disposable {
     internal fun vcsDiff(mode: String): List<DevEcoHttpApi.FileEditDiff>? =
         shared.httpApi()?.vcsDiff(workingDirectory(), mode)
 
-    /** Whether the project resolves to a git worktree; null while unknown. */
-    internal fun vcsHasWorktree(): Boolean? = shared.httpApi()?.vcsHasWorktree(workingDirectory())
-    internal fun sessionMessages(sessionId: String): List<DevEcoHttpApi.SessionMessageTime> =
-        shared.httpApi()?.sessionMessages(sessionId, workingDirectory()).orEmpty()
+    /** Repository identity for the changes range menu; null on transport failure. */
+    internal fun vcsInfo(): DevEcoHttpApi.VcsInfo? = shared.httpApi()?.vcsInfo(workingDirectory())
+
+    internal fun sessionMessagesOrNull(
+        sessionId: String,
+        limit: Int = 0,
+    ): List<DevEcoHttpApi.SessionMessageTime>? =
+        shared.httpApi()?.sessionMessages(sessionId, workingDirectory(), limit)
+
+    internal fun sessionMessages(
+        sessionId: String,
+        limit: Int = 0,
+    ): List<DevEcoHttpApi.SessionMessageTime> =
+        sessionMessagesOrNull(sessionId, limit).orEmpty()
 
     internal fun sessionUsage(messages: List<DevEcoHttpApi.SessionMessageTime>): Pair<Long, Long>? {
         val (used, providerId, modelId) = latestHttpUsage(messages) ?: return null
@@ -528,9 +570,19 @@ class AcpClientService(val project: Project) : Disposable {
     internal fun sessionChildren(parentId: String): List<DevEcoHttpApi.ChildSessionInfo> =
         requireHttpApi().sessionChildren(parentId, workingDirectory())
 
-    internal fun revertMessage(sessionId: String, messageId: String) {
-        requireHttpApi().revertMessage(sessionId, messageId, workingDirectory())
-    }
+    internal fun revertMessage(
+        sessionId: String,
+        messageId: String,
+        skipFiles: Boolean = false,
+        checkConflicts: Boolean = false,
+    ): DevEcoHttpApi.RevertResult =
+        requireHttpApi().revertMessage(
+            sessionId = sessionId,
+            messageId = messageId,
+            directory = workingDirectory(),
+            skipFiles = skipFiles,
+            checkConflicts = checkConflicts,
+        )
 
     internal fun unrevertSession(sessionId: String) {
         requireHttpApi().unrevertSession(sessionId, workingDirectory())
@@ -650,8 +702,8 @@ class AcpClientService(val project: Project) : Disposable {
         return forked.id to forked.inheritedMessages
     }
 
-    internal fun sessionHasRevert(sessionId: String): Boolean =
-        shared.httpApi()?.sessionHasRevert(sessionId, workingDirectory()) == true
+    internal fun sessionHasRevert(sessionId: String): Boolean? =
+        runCatching { shared.httpApi()?.sessionHasRevert(sessionId, workingDirectory()) }.getOrNull()
 
     internal fun sideChatInheritedMessages(sessionId: String): Int? =
         shared.httpApi()?.sideChatInheritedMessages(sessionId, workingDirectory())
@@ -680,9 +732,10 @@ class AcpClientService(val project: Project) : Disposable {
         notifyOutcome: Boolean = true,
         onUserId: (String?) -> Unit = {},
         onDone: (ActivityResult) -> Unit,
+        messageId: String? = null,
     ) {
         promptTracked(sessionId, onDone, notifyOutcome) { connection, done ->
-            connection.prompt(sessionId, text, onUserId, done)
+            connection.prompt(sessionId, text, onUserId, done, messageId)
         }
     }
 
@@ -693,9 +746,10 @@ class AcpClientService(val project: Project) : Disposable {
         notifyOutcome: Boolean = true,
         onUserId: (String?) -> Unit = {},
         onDone: (ActivityResult) -> Unit,
+        messageId: String? = null,
     ) {
         promptTracked(sessionId, onDone, notifyOutcome) { connection, done ->
-            connection.prompt(sessionId, blocks, onUserId, done)
+            connection.prompt(sessionId, blocks, onUserId, done, messageId)
         }
     }
 
@@ -795,6 +849,25 @@ class AcpClientService(val project: Project) : Disposable {
     /** Learned at dispatch: the status stream identifies children, not roots. */
     internal fun noteSubagentDispatch(parentSessionId: String, childSessionId: String) {
         childParents[childSessionId] = parentSessionId
+    }
+
+    /** Driven by the backend's session.updated event stream; see [SharedAcpBackend]. */
+    internal fun onSessionTitleEvent(sessionId: String, title: String) {
+        publishSessionTitle(sessionId, title)
+    }
+
+    private fun publishSessionTitle(sessionId: String, title: String) {
+        if (!SessionTitlePolicy.isUntitled(title)) {
+            liveSessionTitles[sessionId] = title
+            provisionalSessionTitles.remove(sessionId)
+        }
+        for (listener in sessionTitleListeners) {
+            try {
+                listener(sessionId, title)
+            } catch (e: RuntimeException) {
+                log.warn("Session title listener failed", e)
+            }
+        }
     }
 
     /** Driven by the backend's session.status stream; see [SharedAcpBackend]. */

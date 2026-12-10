@@ -38,7 +38,9 @@
         "stage4-quality-audit.json",
         "stage4-quality-audit.md",
         "stage4-build-report.md",
-        "hds-decision.json"
+        "hds-decision.json",
+        "layout-audit.json",
+        "layout-audit.md"
       ],
       "buildEvidence": "stage4-quality-audit.json"
     },

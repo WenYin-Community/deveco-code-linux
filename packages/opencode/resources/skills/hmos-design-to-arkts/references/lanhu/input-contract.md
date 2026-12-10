@@ -35,11 +35,11 @@ Full 时上面及后面的 runIndexFile 必须改用 `.deveco/design-to-arkts/ru
 
 run state 为 stage2/hmos-d2a-lanhu-to-arkui-run.json：invocationId 稳定，phase=analyzing/awaiting_confirmation/implementing/validating/completed；Fast confirmationPolicy=auto-accept，Full=manual；inputs 以阶段 1 的 8 个完整相对路径为键、当前 SHA-256 为值。正常完成时 phase=completed。恢复不得覆盖既有 checkpoint。
 
-识别工具 image=source/lanhu/component-recognition.png、outputPath=stage2/component-vision-analysis.json、requirements=Identify UI components；不传 sourceFile，不把图层或源码塞进 requirements。工具写入的 producer、image/requirements hash、schema 和分析结构由 Controller 校验。ok 时结合原始节点分析；仅已有 schema 2 empty_components degraded 可明确忽略视觉清单，依赖图层、参考和需求继续，记录局限；其他失败 blocked。
+识别工具 image=source/lanhu/component-recognition.png、outputPath=stage2/component-vision-analysis.json、requirements=Identify UI components；不传 sourceFile，不把图层或源码塞进 requirements。工具写入的 producer、image/requirements hash、schema 和分析结构由 Controller 校验。识别完成后按 `references/runtime-contract.md` 的「双路视觉复核」由当前会话主模型对同一张 component-recognition.png 复核一次，观察只写进 stage2/component-analysis.md，不写入视觉清单，不改 producer 与 hash。ok 时结合原始节点分析；仅已有 schema 2 empty_components degraded 可明确忽略视觉清单，依赖图层、参考和需求继续，记录局限；其他失败 blocked。
 
 产物包含 stage2/project-analysis.md、stage2/component-analysis.md、component-tree.md、system-ui-policy.json、viewport-boundary-spec.json、stage2/component-confirmation.json（Fast decision=auto-accepted；Full decision=accepted、invocationId 与能力 checkpoint 一致）、design-doc.md。Solution Design 是设计文档唯一写入者。
 
-Full 在方案完成后进入 awaiting_confirmation，按当前阶段指令 request 并冻结八份方案文件。accepted 前不修改工程；后续 checkpoint、构建和绑定仍在同一阶段完成。确认快照的 request/accepted/revision、恢复及 Gate 重放与 Figma Full 共用 Controller 实现。
+Full 在方案完成后进入 awaiting_confirmation，按当前阶段指令 request 并冻结八份方案文件；仅在多设备适配已启用时追加 `adaptation-matrix.json` 为第九份。accepted 前不修改工程；后续 checkpoint、构建和绑定仍在同一阶段完成。确认快照的 request/accepted/revision、恢复及 Gate 重放与 Figma Full 共用 Controller 实现。Fast 将矩阵纳入已有 auto-accepted 记录，不新增人工确认；响应式基线八文件不变。
 
 ### 资源选择与安装
 

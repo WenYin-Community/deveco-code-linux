@@ -29,6 +29,7 @@ internal class PromptRecovery(
     private val context: SessionContext,
     connection: MessageBusConnection,
     private val markInterrupted: (notBeforeMs: Long) -> Unit,
+    private val onSettled: () -> Unit = {},
     private val log: Logger = Logger.getInstance(PromptRecovery::class.java),
 ) : TurnEventListener {
     private val chatSession get() = context.chatSession
@@ -208,6 +209,10 @@ internal class PromptRecovery(
                     restoreComposer(recovery)
                 }
                 chatSession.markSnapshotDirty()
+                // No-output cancellations keep readiness false until the
+                // retraction finishes, so the settlement listener cannot drain
+                // an interjected prompt. Drain it once the session is ready.
+                onSettled()
             }
         }
     }

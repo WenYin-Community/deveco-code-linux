@@ -69,3 +69,29 @@ internal fun groupMessages(messages: List<ConversationItem>): List<MessageGroup>
 
     return groups
 }
+
+/**
+ * Maps every visible group to the prompt whose turn owns it. A system notice
+ * belongs to the current turn even though it is a standalone row; otherwise a
+ * notice appended after an action error would orphan the turn footer and hide
+ * its change card.
+ */
+internal fun promptAnchorsByGroupId(groups: List<MessageGroup>): Map<String, ConversationItem.User> {
+    val result = mutableMapOf<String, ConversationItem.User>()
+    var current: ConversationItem.User? = null
+    groups.forEach { group ->
+        when (val parent = group.parent) {
+            is ConversationItem.User -> {
+                if (!parent.internalOnly) current = parent
+                current?.let { result[parent.id] = it }
+            }
+
+            is ConversationItem.System -> {
+                if (parent.turnBoundary) current = null else current?.let { result[parent.id] = it }
+            }
+
+            else -> current?.let { result[parent.id] = it }
+        }
+    }
+    return result
+}

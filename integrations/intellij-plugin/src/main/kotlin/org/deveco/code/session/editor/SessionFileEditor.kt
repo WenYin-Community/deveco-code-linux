@@ -54,17 +54,18 @@ import org.deveco.code.session.panel.PanelStateMachine
 import org.deveco.code.session.panel.PanelTabHosts
 import org.deveco.code.session.panel.PanelTabType
 import org.deveco.code.session.panel.SideChatControllers
+import org.deveco.code.session.panel.resolvePanelPreviewPath
 import org.deveco.code.session.panel.routePanelView
 import org.deveco.code.session.ui.LocalOpenChatSession
 import org.deveco.code.session.ui.SessionLinkOpener
 import org.deveco.code.session.ui.SessionScreen
+import org.deveco.code.session.ui.composer.ComposerDropHandle
 import org.deveco.code.session.ui.composer.LocalMentionExternalItems
 import org.deveco.code.session.ui.composer.LocalOpenMentionReference
 import org.deveco.code.session.ui.composer.MentionKind
-import org.deveco.code.session.ui.composer.panelMentionItems
-import org.deveco.code.session.ui.composer.ComposerDropHandle
 import org.deveco.code.session.ui.composer.detachComposerFileDrop
 import org.deveco.code.session.ui.composer.installComposerFileDrop
+import org.deveco.code.session.ui.composer.panelMentionItems
 import org.deveco.code.session.ui.messages.LocalPreviewedFilePath
 import org.deveco.code.sessions.DevEcoSessions
 import org.deveco.code.util.fileNameFromPath
@@ -342,7 +343,9 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                                 AttentionNavigation.open(project, reference, title.ifBlank { null })
                             }
                         }
+
                         MentionKind.WEB -> if (reference.isNotBlank()) openWebReference(reference)
+
                         MentionKind.TERMINAL -> updatePanel { state ->
                             val tab = state.tabs.firstOrNull {
                                 it.type == PanelTabType.TERMINAL &&
@@ -354,6 +357,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                                 PanelStateMachine.openView(state, PanelTabType.TERMINAL, ::newPanelId)
                             }
                         }
+
                         MentionKind.SUBAGENT -> updatePanel { state ->
                             val target = reference.ifBlank {
                                 state.tabs
@@ -367,6 +371,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                             }
                             routePanelView(state, PanelTabType.SUBAGENTS, target.ifBlank { null }, ::newPanelId)
                         }
+
                         else -> Unit
                     }
                 },
@@ -924,12 +929,19 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
             is SessionLinkTarget.Mail -> SessionLinkOpener.mail(target.url)
 
             is SessionLinkTarget.File -> {
-                val line = target.line ?: 1
-                controller.openFileAtLine(
-                    target.path,
-                    (line - 1).coerceAtLeast(0),
-                    target.endLine?.minus(1),
-                )
+                val path = resolvePanelPreviewPath(project.basePath, target.path)
+                val limit = target.endLine?.let { end ->
+                    target.line?.let { start -> (end - start + 1).coerceAtLeast(1) }
+                }
+                updatePanel { state ->
+                    PanelStateMachine.previewProjectFile(
+                        state,
+                        path,
+                        ::newPanelId,
+                        line = target.line,
+                        limit = limit,
+                    )
+                }
             }
 
             null -> Unit

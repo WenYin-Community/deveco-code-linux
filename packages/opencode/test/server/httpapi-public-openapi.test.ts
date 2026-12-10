@@ -251,7 +251,6 @@ describe("PublicApi OpenAPI v2 errors", () => {
 
     for (const route of [
       ["post", "/session/{sessionID}/shell"],
-      ["post", "/session/{sessionID}/revert"],
       ["post", "/session/{sessionID}/unrevert"],
       ["delete", "/session/{sessionID}/message/{messageID}"],
     ] as const) {
@@ -260,6 +259,10 @@ describe("PublicApi OpenAPI v2 errors", () => {
       const names = componentNames(spec.paths[route[1]]?.[route[0]]?.responses?.["409"])
       expect([...names].sort()).toEqual(["DirectoryMissingError", "SessionBusyError"])
     }
+
+    // Revert additionally returns 409 when the worktree changed after the turn.
+    const revertNames = componentNames(spec.paths["/session/{sessionID}/revert"]?.post?.responses?.["409"])
+    expect([...revertNames].sort()).toEqual(["ConflictError", "DirectoryMissingError", "SessionBusyError"])
   })
 
   test("documents permission and question not-found errors", () => {

@@ -94,6 +94,18 @@
 |--------|------|-----------|------|
 | | | | 新增 / 复用 / 适配 |
 
+### 2.7 多设备适配（仅在启用时）
+
+> 仅当 `device_scope_path` 启用多设备适配 且 `adaptation_matrix_path` 已存在时保留本节；响应式基线 删除本节，不创建矩阵占位。以下只引用矩阵，不复制 tier、断点或规则内容。
+
+| 项目 | 设计引用 |
+|------|----------|
+| 多设备范围 | 引用 `requirement-clarification.json#/deviceScope` 的 targets、scopeSource、adaptationMode 与 overrideReason |
+| 适配矩阵 | `adaptation-matrix.json`；记录 baseline/tier 引用和 responsiveStrategyStatus，不重写矩阵 |
+| 场景决策 | 按 SCENE-01..07 引用 status / basis / decision；`triggered+no-change` 写“已评估，无需代码增量”，unknown/pending 不得写成已适配 |
+| 交互与状态 | 引用 interactionContract 与需要保留的 selection/input/scroll/focus/navigation/data；无转换时写不适用 |
+| 未决与降级 | 引用 openQuestions、degradations 和对应 fallback；说明受影响场景及未验证边界 |
+
 ---
 
 ## 3. 状态管理设计
@@ -104,11 +116,13 @@
 |------|---------|--------|------|--------|------|
 | | | @State/@Prop/@Link | | | |
 
-### 3.2 断点状态设计（如涉及响应式）
+### 3.2 连续窗口与断点状态设计（响应式必填）
 
-| 状态变量 | 类型 | 断点值 |
-|---------|------|--------|
-| | BreakpointState\<T\> / WidthBreakpointType\<T\> | sm: / md: / lg: |
+| 节点/状态 | 默认 `responsive` | `breakpointOverrides`（sm/md/lg/xl） | 窗口变化实现 |
+|---------|------|--------|--------|
+| | 引用 `responsive_strategy_path` 同节点默认值 | 只写相对默认值的变化；无变化则说明连续行为 | 声明式约束或可更新断点；不得只读一次屏幕宽度 |
+
+> 未提供设备范围时仍须给出连续窗口策略。设计稿宽度不得作为运行时页面宽度；没有结构切换时可以使用声明式约束，不得为了填表而虚构断点状态变量。
 
 ### 3.3 状态流向图
 

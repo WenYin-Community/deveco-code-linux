@@ -236,7 +236,7 @@ internal fun SlashItem.toComposerSlashCommand(): ComposerSlashCommand? {
         icon = when {
             tag == "Skill" -> "skill"
             isAgentCommand() -> "panel-subagent"
-            else -> "panel-terminal"
+            else -> "command"
         },
     )
 }
@@ -506,7 +506,7 @@ private fun SlashListCard(
                 }
             }
         }
-        SlashFooter(muted)
+        SlashFooter()
     }
 }
 
@@ -628,9 +628,10 @@ private fun SlashItemRow(
                 item.tag == "Skill" -> "skill"
                 item.kind == SlashItemKind.MODEL -> "model"
                 item.isAgentCommand() -> "panel-subagent"
-                else -> "panel-terminal"
+                else -> "command"
             },
             modifier = Modifier.size(16.dp),
+            tint = DevEcoTheme.controlIcon,
         )
         Spacer(Modifier.width(8.dp))
         Text(
@@ -669,7 +670,8 @@ private fun SlashItemRow(
 }
 
 @Composable
-private fun SlashFooter(muted: Color) {
+private fun SlashFooter() {
+    val hintColor = DevEcoTheme.controlIcon
     Row(
         Modifier
             .fillMaxWidth()
@@ -685,16 +687,16 @@ private fun SlashFooter(muted: Color) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            SlashFooterHint(listOf("↑↓"), MyMessageBundle.message("composer.slash.footer.select"), muted)
-            SlashFooterHint(listOf("←→"), MyMessageBundle.message("composer.slash.footer.switch"), muted)
+            SlashFooterHint(listOf("↑↓"), MyMessageBundle.message("composer.slash.footer.select"), hintColor)
+            SlashFooterHint(listOf("←→"), MyMessageBundle.message("composer.slash.footer.switch"), hintColor)
             SlashFooterHint(
                 listOf("Enter", "Tab"),
                 MyMessageBundle.message("composer.slash.footer.add"),
-                muted,
+                hintColor,
             )
         }
         Spacer(Modifier.width(10.dp))
-        SlashFooterHint(listOf("Esc"), MyMessageBundle.message("composer.slash.footer.close"), muted)
+        SlashFooterHint(listOf("Esc"), MyMessageBundle.message("composer.slash.footer.close"), hintColor)
     }
 }
 

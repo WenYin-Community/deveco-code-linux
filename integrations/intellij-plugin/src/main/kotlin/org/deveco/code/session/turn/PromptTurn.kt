@@ -7,6 +7,7 @@ import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.promptActivityResult
 import org.deveco.code.acp.toAcpBlocks
 import org.deveco.code.session.SessionContext
+import org.deveco.code.session.SessionTitlePolicy
 import org.deveco.code.session.model.conversation.ActivityError
 import org.deveco.code.session.model.conversation.ActivityResult
 import org.deveco.code.session.model.conversation.AssistantContentState
@@ -40,6 +41,7 @@ internal class PromptTurn(
     private companion object {
         const val CANONICAL_FAILURE_ATTEMPTS = 5
         const val CANONICAL_FAILURE_RETRY_MS = 100L
+        const val MAX_LOCAL_TITLE_LENGTH = 80
     }
 
     @Volatile
@@ -50,11 +52,25 @@ internal class PromptTurn(
     @Volatile
     private var activeCompletion: ((ActivityResult) -> Boolean)? = null
 
-    fun submit(draft: PromptDraft = chatSession.draft): Boolean = submit(draft, pending = null)
+    fun submit(
+        draft: PromptDraft = chatSession.draft,
+        messageId: String? = null,
+        onRequestFinished: (() -> Unit)? = null,
+    ): Boolean = submit(draft, pending = null, messageId = messageId, onRequestFinished = onRequestFinished)
 
-    fun submitPending(pending: PromptDraft, draft: PromptDraft = chatSession.draft): Boolean = submit(draft, pending)
+    fun submitPending(
+        pending: PromptDraft,
+        draft: PromptDraft = chatSession.draft,
+        messageId: String? = null,
+        onRequestFinished: (() -> Unit)? = null,
+    ): Boolean = submit(draft, pending, messageId, onRequestFinished)
 
-    private fun submit(draft: PromptDraft, pending: PromptDraft?): Boolean {
+    private fun submit(
+        draft: PromptDraft,
+        pending: PromptDraft?,
+        messageId: String?,
+        onRequestFinished: (() -> Unit)?,
+    ): Boolean {
         if (!chatSession.status.ready || isMemoryLimitReached()) return false
         val directText = draft.text.trim()
         val contextDraft = pending?.mergedWith(draft) ?: draft
@@ -65,19 +81,19 @@ internal class PromptTurn(
         val contextParts = contextDraft.parts.toList()
         val contextAttachments = contextDraft.attachments.toList()
         val contextFileRefs = contextDraft.fileReferences.toList()
-        if (pending == null) {
-            draft.clearContext()
-        } else {
-            chatSession.draft.clearContext()
-            pending.clear()
-        }
         if (unsupportedAdvice != null) {
             conversation.appendRejectedPrompt(
                 PromptDraft.promptOf(typedText, emptyList(), promptText),
                 unsupportedAdvice,
             )
             chatSession.promptHistory.resetNavigation()
-            return true
+            return false
+        }
+        if (pending == null) {
+            draft.clearContext()
+        } else {
+            chatSession.draft.clearContext()
+            pending.clear()
         }
         val prompt = PromptDraft.promptOf(typedText, contextParts, expandedTextSnapshot = null)
         val commandText = prompt.firstText
@@ -106,8 +122,18 @@ internal class PromptTurn(
             ?.also(conversation::retargetTurn)
             ?: admission.activityId
         chatSession.promptHistory.resetNavigation()
+        val promptTitle = if (
+            !internalOnly &&
+            !compactionDivider &&
+            conversation.isFirstUserActivity(turnId)
+        ) {
+            SessionTitlePolicy.fromFirstPrompt(typedText).take(MAX_LOCAL_TITLE_LENGTH)
+                .takeIf { !SessionTitlePolicy.isUntitled(it) }
+        } else {
+            null
+        }
         project.messageBus.publishTurnEvent(
-            TurnEvent.Started(sessionId = sessionId(), activityId = turnId),
+            TurnEvent.Started(sessionId = sessionId(), activityId = turnId, promptTitle = promptTitle),
         )
         val turnStartMs = System.currentTimeMillis()
         chatSession.turnTiming.begin(turnStartMs)
@@ -136,6 +162,8 @@ internal class PromptTurn(
             discardPrepared = { context.promptRecovery.discardPrepared(turnId) },
             onInterrupted = { context.promptRecovery.markTurnInterrupted(turnId) },
             onCompleted = { context.promptRecovery.clearTurnInterrupted(turnId) },
+            messageId = messageId,
+            onRequestFinished = onRequestFinished,
         )
         return true
     }
@@ -209,10 +237,16 @@ internal class PromptTurn(
         discardPrepared: () -> Unit,
         onInterrupted: () -> Unit,
         onCompleted: () -> Unit,
+        messageId: String?,
+        onRequestFinished: (() -> Unit)?,
     ) {
         val promptDispatched = AtomicBoolean(false)
         val completionClaimed = AtomicBoolean(false)
+        val requestFinished = AtomicBoolean(false)
         val responseUserMessageId = AtomicReference<String?>(null)
+        val notifyRequestFinished = {
+            if (requestFinished.compareAndSet(false, true)) onRequestFinished?.invoke()
+        }
         val onDone: (ActivityResult) -> Boolean = { completion ->
             if (claimCompletion(conversation.isCurrentTurn(turnId), completionClaimed)) {
                 activeCompletion = null
@@ -253,10 +287,15 @@ internal class PromptTurn(
                     sessionId(),
                     input.prompt.text,
                     onUserId = responseUserMessageId::set,
-                    onDone = { result -> onDone(result) },
+                    onDone = { result ->
+                        notifyRequestFinished()
+                        onDone(result)
+                    },
                     notifyOutcome = notifyOutcome,
+                    messageId = messageId,
                 )
             } catch (error: Exception) {
+                notifyRequestFinished()
                 onDone(promptActivityResult(error = error, stopReason = null))
             }
             return
@@ -265,6 +304,7 @@ internal class PromptTurn(
             try {
                 if (!conversation.isCurrentTurn(turnId) || conversation.stopRequested) {
                     discardPrepared()
+                    notifyRequestFinished()
                     onDone(
                         ActivityResult.Cancelled(
                             ActivityError(message = "Stopped during attachment preparation"),
@@ -275,6 +315,7 @@ internal class PromptTurn(
                 val blocks = input.prompt.toAcpBlocks { conversation.stopRequested }
                 if (!conversation.isCurrentTurn(turnId) || conversation.stopRequested) {
                     discardPrepared()
+                    notifyRequestFinished()
                     onDone(
                         ActivityResult.Cancelled(
                             ActivityError(message = "Stopped during attachment preparation"),
@@ -288,9 +329,14 @@ internal class PromptTurn(
                     promptDispatched,
                     notifyOutcome,
                     responseUserMessageId,
-                ) { result -> onDone(result) }
+                    messageId,
+                ) { result ->
+                    notifyRequestFinished()
+                    onDone(result)
+                }
             } catch (error: Exception) {
                 if (!promptDispatched.get()) discardPrepared()
+                notifyRequestFinished()
                 onDone(promptActivityResult(error = error, stopReason = null))
             }
         }
@@ -302,6 +348,7 @@ internal class PromptTurn(
         promptDispatched: AtomicBoolean,
         notifyOutcome: Boolean,
         responseUserMessageId: AtomicReference<String?>,
+        messageId: String?,
         onDone: (ActivityResult) -> Unit,
     ) {
         if (!conversation.isCurrentTurn(turnId) || conversation.stopRequested) {
@@ -315,6 +362,7 @@ internal class PromptTurn(
             onUserId = responseUserMessageId::set,
             onDone = onDone,
             notifyOutcome = notifyOutcome,
+            messageId = messageId,
         )
     }
 

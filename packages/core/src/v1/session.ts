@@ -117,6 +117,9 @@ export const PatchPart = Schema.Struct({
   type: Schema.Literal("patch"),
   hash: Schema.String,
   files: Schema.Array(Schema.String),
+  // The worktree tree after this step. Optional so sessions written by older
+  // builds remain readable; revert uses it for the leave-side check.
+  after: Schema.optional(Schema.String),
 }).annotate({ identifier: "PatchPart" })
 export type PatchPart = Types.DeepMutable<Schema.Schema.Type<typeof PatchPart>>
 
@@ -604,6 +607,9 @@ const SessionRevert = Schema.Struct({
   partID: optionalOmitUndefined(PartID),
   snapshot: optionalOmitUndefined(Schema.String),
   diff: optionalOmitUndefined(Schema.String),
+  // Files actually reverted by this operation. Present on newer sessions so
+  // unrevert can restore only this range instead of the whole worktree.
+  files: optionalOmitUndefined(Schema.Array(Schema.String)),
 })
 
 const SessionModel = Schema.Struct({

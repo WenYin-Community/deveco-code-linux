@@ -25,6 +25,7 @@ import AnalyticsMagpiePlugin from "./analytics-magpie/analytics-plugin"
 import { XaiAuthPlugin } from "./xai"
 import { SnowflakeCortexAuthPlugin } from "./snowflake-cortex"
 import { MemoryPlugin } from "./memory"
+import { DevecoMcpGuidePlugin } from "./deveco-mcp-guide"
 import { Effect, Layer, Context } from "effect"
 import { EffectBridge } from "@/effect/bridge"
 import { InstanceState } from "@/effect/instance-state"
@@ -92,6 +93,7 @@ function internalPlugins(flags: RuntimeFlags.Info): PluginInstance[] {
     SnowflakeCortexAuthPlugin,
     XaiAuthPlugin,
     ...(flags.disableMemory ? [] : [MemoryPlugin]),
+    ...(flags.disableMcpGuide ? [] : [DevecoMcpGuidePlugin]),
   ]
 }
 

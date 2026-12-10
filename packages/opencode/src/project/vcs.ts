@@ -10,6 +10,10 @@ import { EventV2 } from "@opencode-ai/core/event"
 const PATCH_CONTEXT_LINES = 2_147_483_647
 const MAX_PATCH_BYTES = 10_000_000
 const MAX_TOTAL_PATCH_BYTES = 10_000_000
+// The empty tree lets the first commit use the same "two commits" diff path as
+// every later commit. Git's well-known SHA-1 object id is stable and accepted by
+// `git diff` even when it is not present in the object database.
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 type DiffOptions = {
   readonly context?: number
 }
@@ -249,13 +253,21 @@ const worktreeDiff = Effect.fnUntraced(function* (
   options?: DiffOptions,
 ) {
   const hasHead = yield* git.hasHead(cwd)
+  let ref: string | undefined = undefined
+  let query: Git.DiffQuery = {}
   if (mode === "committed") {
+    if (!hasHead) return []
     const parent = yield* git.run(["rev-parse", "--verify", "--quiet", "HEAD~1"], { cwd })
-    if (parent.exitCode !== 0) return []
+    ref = parent.exitCode === 0 ? "HEAD~1" : EMPTY_TREE
+    query = { to: "HEAD" }
+  } else if (mode === "staged") {
+    ref = hasHead ? "HEAD" : undefined
+    query = { cached: true }
+  } else {
+    ref = undefined
+    query = {}
   }
 
-  const ref = mode === "unstaged" ? undefined : mode === "staged" ? (hasHead ? "HEAD" : undefined) : "HEAD~1"
-  const query: Git.DiffQuery = mode === "staged" ? { cached: true } : mode === "committed" ? { to: "HEAD" } : {}
   // Only the unstaged side has untracked files to merge in, so the status read is
   // skipped for the other two (it is the most expensive of the three calls).
   const status = mode === "unstaged" ? yield* git.status(cwd) : []
@@ -306,6 +318,8 @@ export const Event = {
 }
 
 export const Info = Schema.Struct({
+  isGit: Schema.optional(Schema.Boolean),
+  detached: Schema.optional(Schema.Boolean),
   branch: Schema.optional(Schema.String),
   default_branch: Schema.optional(Schema.String),
 }).annotate({ identifier: "VcsInfo" })

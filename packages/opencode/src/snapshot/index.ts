@@ -14,6 +14,7 @@ import { Global } from "@opencode-ai/core/global"
 export const Patch = Schema.Struct({
   hash: Schema.String,
   files: Schema.mutable(Schema.Array(Schema.String)),
+  after: Schema.optional(Schema.String),
 })
 export type Patch = typeof Patch.Type
 
@@ -51,6 +52,7 @@ export interface Interface {
   readonly patch: (hash: string) => Effect.Effect<Patch>
   readonly restore: (snapshot: string) => Effect.Effect<void>
   readonly revert: (patches: Patch[]) => Effect.Effect<void>
+  readonly conflicts: (patches: Patch[]) => Effect.Effect<string[]>
   readonly diff: (hash: string) => Effect.Effect<string>
   readonly diffFull: (from: string, to: string) => Effect.Effect<FileDiff[]>
 }
@@ -546,6 +548,117 @@ export const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Serv
           )
         })
 
+        // Read-only leave-side check for an edit revert. Each file is compared
+        // with the tree recorded after its last touching step. A patch without
+        // that tree (legacy records or abnormal cleanup) cannot prove the leave
+        // side, so it is reported as a conflict and the caller refuses to
+        // restore it instead of silently overwriting user changes.
+        const conflicts = Effect.fnUntraced(function* (patches: Patch[]) {
+          return yield* locked(
+            Effect.gen(function* () {
+              const touches = new Map<string, { file: string; rel: string; after?: string }>()
+              for (const item of patches) {
+                for (const file of item.files) {
+                  const rel = path.relative(state.worktree, file).replaceAll("\\", "/")
+                  touches.set(file, { file, rel, after: item.after })
+                }
+              }
+
+              const trees = new Map<string, { file: string; rel: string }[]>()
+              const result = new Set<string>()
+              for (const touch of touches.values()) {
+                if (!touch.after) {
+                  result.add(touch.file)
+                  continue
+                }
+                if (
+                  !touch.rel ||
+                  path.isAbsolute(touch.rel) ||
+                  touch.rel === ".." ||
+                  touch.rel.startsWith("../")
+                ) {
+                  result.add(touch.file)
+                  continue
+                }
+                const list = trees.get(touch.after) ?? []
+                list.push({ file: touch.file, rel: touch.rel })
+                trees.set(touch.after, list)
+              }
+
+              for (const [tree, files] of trees) {
+                const listed = yield* git(
+                  [...quote, ...args(["ls-tree", "-z", tree, "--", ...files.map((item) => item.rel)])],
+                  { cwd: state.worktree },
+                )
+                if (listed.code !== 0) {
+                  yield* Effect.logWarning("failed to read snapshot tree during revert precheck", {
+                    tree,
+                    exitCode: listed.code,
+                    stderr: listed.stderr,
+                  })
+                  for (const item of files) result.add(item.file)
+                  continue
+                }
+
+                const blobs = new Map<string, string>()
+                for (const entry of listed.text.split("\0")) {
+                  if (!entry) continue
+                  const tab = entry.indexOf("\t")
+                  if (tab < 0) continue
+                  const oid = entry.slice(0, tab).trim().split(/\s+/)[2]
+                  const rel = entry.slice(tab + 1)
+                  if (oid && rel) blobs.set(rel, oid)
+                }
+
+                const expectedFiles = files.filter((item) => blobs.has(item.rel))
+                for (const item of files) {
+                  if (blobs.has(item.rel)) continue
+                  if (yield* exists(item.file)) result.add(item.file)
+                }
+                if (!expectedFiles.length) continue
+                // Compare the whole tree to the worktree in one process. The
+                // previous per-file `hash-object` loop spawned one git process
+                // for every touched path, which is noticeable on Windows for
+                // larger multi-file turns. `git diff <tree>` still respects
+                // gitattributes (including CRLF conversion) and excludes
+                // external diff helpers/textconv.
+                const changed = yield* git(
+                  [
+                    ...quote,
+                    ...args([
+                      "diff",
+                      "--name-only",
+                      "-z",
+                      "--no-renames",
+                      "--no-ext-diff",
+                      "--no-textconv",
+                      tree,
+                      "--",
+                      ...expectedFiles.map((item) => item.rel),
+                    ]),
+                  ],
+                  { cwd: state.worktree },
+                )
+                if (changed.code !== 0) {
+                  yield* Effect.logWarning("failed to compare snapshot tree during revert precheck", {
+                    tree,
+                    exitCode: changed.code,
+                    stderr: changed.stderr,
+                  })
+                  for (const item of expectedFiles) result.add(item.file)
+                  continue
+                }
+                const changedPaths = new Set(changed.text.split("\0").filter(Boolean))
+                for (const item of expectedFiles) {
+                  if (!(yield* exists(item.file)) || changedPaths.has(item.rel)) result.add(item.file)
+                }
+              }
+
+              return Array.from(result)
+            }),
+          )
+        })
+
         const diff = Effect.fnUntraced(function* (hash: string) {
           return yield* locked(
             Effect.gen(function* () {
@@ -788,7 +901,7 @@ export const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Serv
           Effect.forkScoped,
         )
 
-        return { cleanup, track, patch, restore, revert, diff, diffFull }
+        return { cleanup, track, patch, restore, revert, conflicts, diff, diffFull }
       }),
     )
 
@@ -810,6 +923,9 @@ export const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Serv
       }),
       revert: Effect.fn("Snapshot.revert")(function* (patches: Patch[]) {
         return yield* InstanceState.useEffect(state, (s) => s.revert(patches))
+      }),
+      conflicts: Effect.fn("Snapshot.conflicts")(function* (patches: Patch[]) {
+        return yield* InstanceState.useEffect(state, (s) => s.conflicts(patches))
       }),
       diff: Effect.fn("Snapshot.diff")(function* (hash: string) {
         return yield* InstanceState.useEffect(state, (s) => s.diff(hash))

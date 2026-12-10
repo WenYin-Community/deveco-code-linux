@@ -16,6 +16,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -38,6 +41,13 @@ import org.jetbrains.jewel.ui.icons.AllIconsKeys
 
 private val QUEUE_ROW_HEIGHT = 40.dp
 private val QUEUE_ROW_PITCH = 41.dp
+private val QUEUE_CARD_RADIUS = 20.dp
+private val QUEUE_CARD_SHAPE = RoundedCornerShape(
+    topStart = QUEUE_CARD_RADIUS,
+    topEnd = QUEUE_CARD_RADIUS,
+    bottomEnd = 0.dp,
+    bottomStart = 0.dp,
+)
 private const val QUEUE_VISIBLE_ROWS = 3
 
 @Composable
@@ -55,13 +65,23 @@ internal fun QueuedPromptsPanel(
     Box(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(DevEcoTheme.popupBackground)
+            .padding(start = 24.dp, top = 6.dp, end = 24.dp)
+            // The composer card is drawn after this panel. Extending the queue
+            // background under its rounded top corners makes the two surfaces
+            // meet instead of showing a gap between two separate cards.
+            .drawBehind {
+                drawRect(
+                    color = DevEcoTheme.queuedPromptBackground,
+                    topLeft = Offset(0f, size.height),
+                    size = Size(size.width, QUEUE_CARD_RADIUS.toPx()),
+                )
+            }
+            .clip(QUEUE_CARD_SHAPE)
+            .background(DevEcoTheme.queuedPromptBackground)
             .border(
                 1.dp,
-                DevEcoTheme.popupBorder.copy(alpha = 0.22f),
-                RoundedCornerShape(12.dp),
+                DevEcoTheme.queuedPromptBorder,
+                QUEUE_CARD_SHAPE,
             ),
     ) {
         Box(
@@ -194,7 +214,7 @@ private fun QueuedPromptRow(
                 key = AllIconsKeys.General.Drag,
                 contentDescription = MyMessageBundle.message("session.queue.reorder"),
                 modifier = Modifier.size(12.dp),
-                tint = muted.copy(alpha = 0.75f),
+                tint = DevEcoTheme.controlIcon.copy(alpha = 0.7f),
             )
         }
         Text(
@@ -221,21 +241,21 @@ private fun QueuedPromptRow(
         QueueActionButton(
             icon = AllIconsKeys.General.ArrowUp,
             description = MyMessageBundle.message("session.queue.sendNow"),
-            tint = muted,
+            tint = DevEcoTheme.controlIcon,
             hoverTint = accent,
             onClick = onSendNow,
         )
         QueueActionButton(
             icon = AllIconsKeys.Actions.Edit,
             description = MyMessageBundle.message("session.queue.edit"),
-            tint = muted,
+            tint = DevEcoTheme.controlIcon,
             hoverTint = accent,
             onClick = onEdit,
         )
         QueueActionButton(
             icon = AllIconsKeys.General.Delete,
             description = MyMessageBundle.message("session.queue.delete"),
-            tint = muted,
+            tint = DevEcoTheme.controlIcon,
             hoverTint = DevEcoTheme.red,
             onClick = onDelete,
         )

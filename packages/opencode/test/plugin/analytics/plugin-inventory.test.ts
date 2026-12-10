@@ -670,8 +670,7 @@ describe("buildPluginEntries", () => {
     try {
       const root = path.join(cache, "packages", Npm.sanitize(spec))
       writeJson(path.join(root, "package.json"), { dependencies: { [spec]: spec } })
-      const dir = path.resolve(root, "node_modules", spec)
-      writeJson(path.join(dir, "package.json"), { name: "", version: "1.0.0" })
+      // 守卫必须在路径解析前拒绝；Windows 不允许用 URL 中的 ':' 等字符创建目录。
       const entries = await buildPluginEntries({
         directory,
         worktree: directory,

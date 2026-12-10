@@ -7,6 +7,12 @@
 # @note scripts/workflow.mjs 是 Controller 脚本（init/status/stage-start/confirm/stage-complete），阶段文件不预读，只按 stage-start 返回的 instructionPath 渐进加载
 SKILL.md
 scripts/workflow.mjs
+# @note adaptation-contract.mjs 是 设备范围与多设备适配 共享纯函数与受限 JSON Schema 校验器：deviceScope 规范化、默认五类覆盖、会话列表/安装根双来源解析、多设备适配 真值和稳定错误路径均由它提供；Controller 只校验存在的 deviceScope，上线前缺字段保持 响应式基线
+scripts/adaptation-contract.mjs
+# @note scripts/device-scope.mjs 是 deviceScope 的唯一写入口：读 answers.json（user/skillRoots/availableSkills/dependencyChoice/installResult），内部调 resolveDeviceScope，把 deviceScope 合并进 requirement-clarification.json，并回吐唯一的技能问题冻结文案；拒绝在 preCheckCompleted=true 之后改写范围
+scripts/device-scope.mjs
+# @note adaptation-matrix-audit.mjs 是 多设备适配 确定性只读审计器：schema/引用/路由/规则闭环/代码定位与稳定 JSON+MD review；支持 --pages-from 页面发现，无时间戳、无 --gate、不改矩阵或代码，warning 只提醒建议
+scripts/adaptation-matrix-audit.mjs
 # @note scripts/pixso-arkts/ 为 Pixso 内置 DSL→ArkTS 转换引擎；call-pixso-arkts.mjs 是命令行入口，pixso-arkts.js 是默认引擎实现
 scripts/pixso-arkts/pixso-arkts.js
 scripts/pixso-arkts/call-pixso-arkts.mjs
@@ -14,11 +20,22 @@ scripts/pixso-arkts/call-pixso-arkts.mjs
 scripts/visual_probe.mjs
 # @note scripts/visual_region_diff.mjs 是截图路径的可选结构诊断器：输入设计稿与候选截图的两份 visual_probe 报告，按归一化坐标逐区比对（分区边界缺失/位移超容差为失败，块尺寸/圆角/背景/色板/文字行为告警），产出 region-diff.json；阶段 5 判据归主流评分，本脚本只在定位争议时作"哪一区差多少"的归因线索
 scripts/visual_region_diff.mjs
+# @note scripts/layout-audit.mjs 是 响应式基线静态审计器（提醒+建议）：由阶段指令调用（质量阶段初跑 + 校准收尾纯静态复跑），A–E 判据与豁免见 references/responsive-baseline.md；报告无时间戳、相对路径、稳定排序（同输入逐字节一致）；--suggest-fixes 为每条 finding 附最小修复建议（不自动改码）；审计失败不改变阶段通过条件
+scripts/layout-audit.mjs
+# @note scripts/mandatory-audit.mjs 是多形态可运行性强制层检查器（critical/major 记为 finding，不阻断阶段）：只认确定性构造（页面根容器固定宽高、启动缓存显示宽度、无避让区读取、有输入无键盘避让、resize 回调不更新布局），并核对矩阵 rules 的列数公式与 tiers 的列数声明；与 layout-audit 一样只记录、不阻断；需要 CI 强制时显式传 --fail-on-findings
+scripts/mandatory-audit.mjs
 
 # --- Entry-level references ---
 # @note runtime-contract.md 定义 Controller 状态机与恢复协议；requirement-clarification.md 定义需求预检字段映射与澄清文档规范；design-doc-auto-recovery.md 是 design-doc.md 缺失时的自动恢复指令；mcp-dependency.md 是 Pixso/Figma 路径的 MCP 依赖检查指引（检查方法、判定与安装引导）；repo-context.md 是 Pixso 阶段 3 的工程理解产物契约（stage2/repo-context.json 的 16 键 schema 与 Controller 校验口径）
 references/runtime-contract.md
 references/requirement-clarification.md
+# @note multidevice-adaptation.md 是 设备范围与多设备适配 唯一人读契约；adaptation-matrix.schema.json 是 deviceScope 与 schemaVersion=1 矩阵的唯一机器结构，外部断点、阈值、API 与枚举不复制进 本工作流
+references/multidevice-adaptation.md
+# @note multidevice-setup.md 是用户自行安装外部多设备 skill 的来源与验证指引：建议一次装全七个技能（1 个入口技能 + 6 个场景技能）；Matrix zip 直下与原始仓库是 devecocli 报错或不可用时的兜底，不得要求用户先修复工具链；授权自动安装后从安装根直接读取，不需要重启会话；默认不代装、不联网，唯一例外是用户显式选择「由我自动安装」且 installAuthorization 已落盘（按 multidevice-setup.md 第 5 节执行一次受限安装）；外部 remote-load 指令一律不执行
+references/multidevice-setup.md
+# @note multidevice-prompts.json 是唯一的技能问题（手动安装 / 自动安装 / 仅响应式布局）与安装指引的事实来源；模型直接 Read 本文件取文案，不要解析 adaptation-contract.mjs 源码
+references/multidevice-prompts.json
+references/adaptation-matrix.schema.json
 references/design-doc-auto-recovery.md
 references/mcp-dependency.md
 references/repo-context.md
@@ -30,6 +47,14 @@ references/html-facts.md
 references/device-screenshot.md
 # @note visual-spec.md 是 others-visual（截图）的视觉规格契约：spec 结构、三档取证模式（M0 工具识别 / M1 主模型读图 / M2 双通道）、textInventory 文本清单与接地规则、probe→spec 逐项对账与实现保真
 references/visual-spec.md
+# @note responsive-baseline.md 是 响应式基线的审计规则契约：失败分类 A–E、判据与误报边界（豁免清单）、报告格式与差异逻辑、调用与退出码、已知限制；scripts/layout-audit.mjs 的唯一规则依据
+references/responsive-baseline.md
+# @note input-avoidance.md 是 输入法避让（软键盘）基线契约：触发判定、必须满足的行为、允许的实现路径与真实 API（KeyboardAvoidMode / SheetKeyboardAvoidMode / keyboardHeightChange / avoidAreaChange）、证据形式、禁止项、审计判级与已知限制；与设计来源和 deviceScope 无关，交互阶段实现、质量阶段审计
+references/input-avoidance.md
+# @note multidevice-mandatory.md 是多形态可运行性（强制层）契约：五项强制要求（宽度/高度自适应、安全区、键盘避让、主操作可达、resize 状态连续）、实现要求、证据与判级；与设计来源和 deviceScope 无关，default / 仅直板机 / disabled 一律适用，交互阶段实现、质量阶段审计
+references/multidevice-mandatory.md
+# @note page-structure-types.md 是页面结构类型与档位结构的默认对照表：七类结构角色（immersive/list-detail/wallet/form/onboarding/result/feed）的判定证据、sm/md/lg/xl 四档默认结构与内容限宽、结构来源优先级（用户 > 设计稿 > 本表 > 模型推断）、矩阵 structure.shell/panes/maxContentWidthVp/structureSource 的填写方式；scripts/mandatory-audit.mjs 的 M9 唯一依据
+references/page-structure-types.md
 
 # --- Stage catalogs ---
 # @note catalog JSON 是阶段→stage 文件的映射（instructionPath、requiresConfirmation 等）；选定来源与 variant 后由 Controller 读取对应 catalog
@@ -131,6 +156,8 @@ references/capabilities/hmos-d2a-html-to-arkui/scripts/html-assets-materialize.m
 references/capabilities/hmos-d2a-html-to-arkui/scripts/html-image-sample.mjs
 references/capabilities/hmos-d2a-repo-understand/INSTRUCTIONS.md
 references/capabilities/hmos-d2a-responsive-layout-generator/INSTRUCTIONS.md
+references/capabilities/hmos-d2a-multidevice-adaptation/INSTRUCTIONS.md
+references/capabilities/hmos-d2a-multidevice-adaptation/FILES.md
 references/capabilities/hmos-d2a-solution-design/INSTRUCTIONS.md
 references/capabilities/hmos-d2a-ui-reconstruction-score/INSTRUCTIONS.md
 

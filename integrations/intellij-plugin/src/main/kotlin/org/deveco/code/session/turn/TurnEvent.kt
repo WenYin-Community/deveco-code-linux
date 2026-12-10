@@ -10,7 +10,12 @@ internal sealed interface TurnEvent {
     val sessionId: String
     val activityId: String
 
-    data class Started(override val sessionId: String, override val activityId: String) : TurnEvent
+    data class Started(
+        override val sessionId: String,
+        override val activityId: String,
+        /** First prompt text, used only as a local title until the backend publishes one. */
+        val promptTitle: String? = null,
+    ) : TurnEvent
 
     data class Settled(
         override val sessionId: String,

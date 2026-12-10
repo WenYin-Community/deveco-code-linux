@@ -6,11 +6,15 @@
 
 ## 确认前
 
-只完成分析、资源计划和方案。可以下载资源到 runDir 验证，但不修改工程代码、工程资源或导航，不执行实现构建。按 input-contract 完成 project-analysis、image-only 的 recognize_ui_components、component-analysis、component-tree、system-ui-policy、viewport-boundary-spec、asset-selection；由 Solution Design 唯一写入 design-doc.md，并在 ledger 记录同 invocationId completed。
+只完成分析、资源计划和方案。可以下载资源到 runDir 验证，但不修改工程代码、工程资源或导航，不执行实现构建。按 input-contract 完成 project-analysis、image-only 的 recognize_ui_components 及同图主模型复核、component-analysis、component-tree、system-ui-policy、viewport-boundary-spec、asset-selection；由 Solution Design 唯一写入 design-doc.md，并在 ledger 记录同 invocationId completed。
 
 将能力 phase 设为 awaiting_confirmation，confirmationPolicy=manual，锁定原 inputs hash，然后调用 Controller confirm --stage 2 --decision request。Controller 冻结视觉识别、组件分析、组件树、设计文档，以及蓝湖的工程分析、系统 UI、视口和资源计划，共八个文件的 hash。
 
 展示实际方案、资源处理、页面入口、交互推断和局限，发起一次明确的组件方案确认。等待用户选择：接受方案 / 提出修改；不得自动接受，不追加泛化的“是否继续”。
+
+## 多设备适配（按需）
+
+仅当 deviceScope 启用多设备适配时，在蓝湖 默认响应式基线证据后、Solution Design 前加载 `hmos-d2a-multidevice-adaptation`，传 `device_scope_path` 与 `adaptation_matrix_path=adaptation-matrix.json`；响应式基线不调度、不读外部包、不生成矩阵。与 hmos-d2a-responsive-layout-generator 同调度序列，仅在多设备适配已启用时在 `<designToArktsRunDir>/capability-invocation-ledger.json` 复用本 run 当前设计阶段的唯一 `invocationId`（阶段 2；Pixso 为阶段 5），先记录 `hmos-d2a-multidevice-adaptation` 的 `invoked`，矩阵及实际降级/openQuestions 校验完成后用同一 ID 更新为 `completed`；不得为两次状态生成不同 ID，未启用多设备适配 的路径不得写该记录。核心缺失不生成矩阵，条件缺失保留核心并可见降级。Full 仅在多设备适配已启用时把矩阵加入上述八文件快照成为九文件，Fast 纳入 auto-accepted 记录，不新增人工确认；实现只读矩阵，不继承 Figma semantic-jsx。
 
 ## 接受或修订
 

@@ -11,6 +11,7 @@ import path from "path"
 import fs from "fs"
 import { Global } from "@opencode-ai/core/global"
 import { Flock } from "@opencode-ai/core/util/flock"
+import { renameWithRetry } from "@opencode-ai/core/util/retry"
 import { Filesystem } from "@/util/filesystem"
 import { GlobalBus } from "@/bus/global"
 import semver from "semver"
@@ -87,7 +88,7 @@ export async function writeUpgradeState(state: UpgradeState) {
     writeUpgradeChannelState(kv, InstallationChannel, state)
     const temp = `${file}.${process.pid}.tmp`
     await Bun.write(temp, JSON.stringify(kv, null, 2))
-    await fs.promises.rename(temp, file)
+    await renameWithRetry(temp, file)
   })
 }
 
@@ -95,9 +96,9 @@ export async function writeUpgradeState(state: UpgradeState) {
  * Read the shared kv.json store for a read-modify-write update.
  *
  * - missing file → `{}` (first run; a fresh store is correct)
- * - corrupt store → the old file is renamed to `kv.json.corrupt-<ts>` for
- *   inspection, then `{}` is returned, so the upgrade mechanism keeps working
- *   and the previous content survives on disk
+ * - corrupt store → the old file is copied to `kv.json.corrupt-<ts>` for
+ *   inspection, then `{}` is returned. The original stays in place until the
+ *   caller atomically replaces it, and the previous content survives on disk
  * - any other read failure → `undefined`; the caller must skip the write,
  *   because rebuilding from an empty store would silently reset every other
  *   feature's keys in kv.json (analytics opt-out, language, crash upload)
@@ -111,10 +112,11 @@ export async function readKvForWrite(file: string): Promise<Record<string, unkno
     if (!(error instanceof SyntaxError)) return undefined
   }
   // Corrupt (JSON.parse threw, or the file holds valid JSON with the wrong
-  // shape): quarantine and start fresh. If the quarantine rename itself
-  // fails, skip — never overwrite content we could not preserve.
+  // shape): quarantine a copy and start fresh. Keep the original in place until
+  // the caller's atomic rename so concurrent readers never observe ENOENT. If
+  // the quarantine copy fails, skip — never overwrite content we could not preserve.
   try {
-    await fs.promises.rename(file, `${file}.corrupt-${Date.now()}`)
+    await fs.promises.copyFile(file, `${file}.corrupt-${Date.now()}`)
   } catch {
     return undefined
   }

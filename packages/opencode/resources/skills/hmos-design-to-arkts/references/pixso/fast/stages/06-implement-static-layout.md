@@ -31,6 +31,7 @@
 
 - `<designToArktsFastRunDir>/pre-codegen-security-report.json` 且 `pass=true`。
 - 阶段 5 全部权威产物：`design-doc.md`、`component-tree.md`、`hds-decision.json`、`system-ui-policy.json`、`viewport-boundary-spec.json`、`system-ui-coordinate-normalization.json`、`safe-area-unit-contract.json`、`startup-page-policy.json`。
+- 仅在多设备适配已启用时：`adaptation-matrix.json` 与原设计 checkpoint/auto-accepted 记录一致且只读；响应式基线不要求矩阵。
 - 阶段 4 选择（`stage4-selected-practices.json`）。
 - 阶段 2 骨架、`image-assets-manifest.json` 和集成结果。
 - `repo-understand` 报告。
@@ -59,6 +60,8 @@
 - **背景/前景分层**：按 `systemUiLayeringSpec` 形成背景层和前景层分离结构。背景层铺满窗口，可延伸到系统栏区域；前景层按安全区避让。不得把承载标题栏/首个内容的同一前景容器作为背景沉浸层一起侵入系统区。
 - **顶部前景**：按 `topViewportSpec` 的组件清单，确保前景组件在真实状态栏安全区下方布局。使用 Navigation/HDS Navigation 时，承载 `titleBar` 的节点归为前景安全区层，不得直接调用 TOP `expandSafeArea`。
 - **视口边界**：按 `viewportBoundarySpec` 确保根背景覆盖全窗口；Scroll/List/Column 不能成为唯一背景承载层；底部可读留白只作用于内容滚动空间；固定底栏/卡片/Tab 与系统手势区按约束布局。
+
+- **多设备适配矩阵（条件项）**：按已确认矩阵实现 tier 结构、场景规则和 interactionContract，保留六类状态；rule ID 只用于定位真实实现，不得用注释伪造。`triggered+no-change` 不强制代码增量，unknown/degraded 不生成推测实现，响应式基线 标为 not-applicable 且不改原实现顺序。
 
 ### 非显然事实（仅记录一次）
 

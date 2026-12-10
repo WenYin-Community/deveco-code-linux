@@ -1,5 +1,6 @@
 import path from "path"
-import { appendFile, mkdir, rename, rm } from "fs/promises"
+import { appendFile, mkdir, rm } from "fs/promises"
+import { renameWithRetry } from "@opencode-ai/core/util/retry"
 
 export function readText(filePath: string) {
   return Bun.file(filePath).text()
@@ -26,7 +27,7 @@ export async function writeJsonAtomic(filePath: string, value: unknown) {
     await rm(temporary, { force: true }).catch(() => undefined)
     throw error
   })
-  await rename(temporary, filePath).catch(async (error) => {
+  await renameWithRetry(temporary, filePath).catch(async (error) => {
     await rm(temporary, { force: true }).catch(() => undefined)
     throw error
   })
@@ -39,7 +40,7 @@ export async function writeTextAtomic(filePath: string, content: string) {
     await rm(temporary, { force: true }).catch(() => undefined)
     throw error
   })
-  await rename(temporary, filePath).catch(async (error) => {
+  await renameWithRetry(temporary, filePath).catch(async (error) => {
     await rm(temporary, { force: true }).catch(() => undefined)
     throw error
   })

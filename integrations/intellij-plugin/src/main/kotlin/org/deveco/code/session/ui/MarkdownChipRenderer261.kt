@@ -17,6 +17,8 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.deveco.code.DevEcoTheme
+import org.deveco.code.session.model.SessionLinkTarget
+import org.deveco.code.session.model.parseSessionLink
 import org.jetbrains.jewel.markdown.InlineMarkdown
 import org.jetbrains.jewel.markdown.extensions.MarkdownRendererExtension
 import org.jetbrains.jewel.markdown.rendering.DefaultInlineMarkdownRenderer
@@ -109,7 +111,7 @@ internal class ChipInlineMarkdownRenderer(
                                         InlineMarkdown.Link(
                                             fileLink.destination,
                                             fileLink.title,
-                                            listOf(InlineMarkdown.Text(previewFileName(fileTarget))),
+                                            listOf(InlineMarkdown.Text(localFileDisplayName(fileTarget))),
                                         ),
                                     ),
                                     styling,
@@ -225,16 +227,20 @@ internal fun previewFileTarget(destination: String): String? {
  * decided separately by [previewFileTarget].
  */
 internal fun localFileTarget(destination: String): String? {
-    val value = destination.trim().removeSurrounding("<", ">")
-    if (value.isEmpty() || value.startsWith("http://", true) || value.startsWith("https://", true)) return null
-    if (value.contains("://") && !value.startsWith("file://", true)) return null
-    val name = previewFileName(value)
+    // Classify with the same parser the click handler uses so encoded Windows
+    // paths and line suffixes agree between chip rendering and opening.
+    val target = parseSessionLink(destination) as? SessionLinkTarget.File ?: return null
+    if (!target.path.contains('/') && !target.path.contains('\\')) return null
+    val name = target.path.substringAfterLast('/').substringAfterLast('\\')
     val extension = name.substringAfterLast('.', "")
     if (name.isBlank() || extension.isEmpty() || extension.length > 12) return null
     if (!extension.all { it.isLetterOrDigit() }) return null
-    val path = value.removePrefix("file://")
-    if (!path.contains('/') && !path.contains('\\')) return null
-    return value
+    return destination.trim().removeSurrounding("<", ">")
+}
+
+private fun localFileDisplayName(destination: String): String {
+    val path = (parseSessionLink(destination) as? SessionLinkTarget.File)?.path ?: destination
+    return path.substringAfterLast('/').substringAfterLast('\\').ifBlank { path }
 }
 
 internal fun previewFileName(target: String): String {

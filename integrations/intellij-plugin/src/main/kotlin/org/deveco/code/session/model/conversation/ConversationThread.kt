@@ -27,8 +27,8 @@ import org.deveco.code.acp.AcpToolInputParser
 import org.deveco.code.acp.DevEcoHttpApi
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.session.model.PROVISIONAL_ERROR_ID_PREFIX
-import org.deveco.code.session.model.configuration.SessionConfiguration
 import org.deveco.code.session.model.command.slashCommandName
+import org.deveco.code.session.model.configuration.SessionConfiguration
 import org.deveco.code.session.model.hasVisibleUserParts
 import org.deveco.code.session.model.interaction.PermissionInteraction
 import org.deveco.code.session.model.interaction.QuestionInteraction

@@ -20,6 +20,7 @@ import org.jetbrains.jewel.bridge.toComposeColor
 object DevEcoTheme {
     val panel: Color get() = JBColor.namedColor("Panel.background", 0xF7F8FA).toComposeColor()
     val muted: Color get() = JBColor.namedColor("Label.infoForeground", 0x6C707E).toComposeColor()
+    val controlIcon: Color get() = if (JBColor.isBright()) foreground else muted
     val accent: Color get() = JBColor.namedColor("Component.accentColor", 0x3574F0).toComposeColor()
     val foreground: Color get() = JBColor.namedColor("Label.foreground", 0xDFE1E5).toComposeColor()
     val hover: Color get() = JBColor.namedColor("List.hoverBackground", 0xEDF3FF).toComposeColor()
@@ -47,6 +48,10 @@ object DevEcoTheme {
     val inputBackground: Color get() = JBColor.namedColor("TextField.background", 0xFFFFFF).toComposeColor()
     val popupBackground: Color get() = JBColor(0xF2F2F2, 0x2B2B2B).toComposeColor()
     val popupBorder: Color get() = JBColor(0x999999, 0x3C3C3C).toComposeColor()
+    val sessionTooltipBackground: Color get() = JBColor(0xFFFFFF, 0x323338).toComposeColor()
+    val sessionTooltipBorder: Color get() = JBColor(0xD3D7DE, 0x4B4F57).toComposeColor()
+    val queuedPromptBackground: Color get() = JBColor(0xF3F9FD, 0x2B2B2B).toComposeColor()
+    val queuedPromptBorder: Color get() = JBColor(0xD5E5F7, 0x3C3C3C).toComposeColor()
     val tooltipShadow: Color get() = JBColor(0x1B1F26, 0x000000).toComposeColor()
     val actionTooltipBackground: Color get() = JBColor(0xF5F5F5, 0x2B2B2B).toComposeColor()
     val actionTooltipForeground: Color get() = JBColor(0x1E1F22, 0xDFE1E5).toComposeColor()
@@ -78,10 +83,11 @@ object DevEcoTheme {
     // Message-specific tokens
     val messageBackground: Color get() = JBColor.namedColor("Editor.background", 0xFFFFFF).toComposeColor()
     val userBubbleBg: Color get() = messageBackground
-    val userBubbleRadius: Int get() = 8
+    val userBubbleRadius: Int get() = 10
     val userBubblePaddingH: Int get() = 14
     val userBubblePaddingV: Int get() = 10
     val userBubbleMaxWidth: Int get() = 544
+    val messageActionIcon: Color get() = JBColor(0x6C707E, 0xCED0D6).toComposeColor()
 
     val agentMessageRadius: Int get() = 8
     val agentMessagePaddingV: Int get() = 4

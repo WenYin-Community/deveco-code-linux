@@ -27,6 +27,8 @@ class SessionContextMenuTest {
         assertTrue(isEmptyConversation("New session"))
         assertTrue(isEmptyConversation("new session at 10:00"))
         assertTrue(isEmptyConversation("New session: fix login bug"))
+        assertTrue(isEmptyConversation("New session - 2026-12-09 10:00:00"))
+        assertTrue(isEmptyConversation("新对话"))
     }
 
     @Test

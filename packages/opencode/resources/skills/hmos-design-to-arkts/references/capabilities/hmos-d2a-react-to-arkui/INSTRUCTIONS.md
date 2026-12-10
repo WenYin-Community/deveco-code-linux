@@ -23,7 +23,7 @@
 
 本能力是编排专用步骤，只由 `hmos-design-to-arkts` 显式调度。输入路径、工程目标和知识库目录由编排上下文和阶段指令提供。
 
-参考截图必须经过真实视觉分析，必须调用 `recognize_ui_components`；不得声称通过普通文件读取看到了图片，也不得用面向差异比较的 `compare_images` 代替组件识别。被 Figma 工作流编排时必须 image-only，见下文调用模式。
+参考截图必须经过真实视觉分析：默认必须调用 `recognize_ui_components`；被 Figma 工作流编排时，工具产物落盘后由当前会话主模型对同一份识别截图复核一次，两路结果合并（见 `references/runtime-contract.md` 的「双路视觉复核」）。任何情况下都不得声称通过普通文件读取看到了图片，也不得用面向差异比较的 `compare_images` 代替组件识别。被 Figma 工作流编排时必须 image-only，见下文调用模式。
 
 ## 调用模式
 
@@ -48,7 +48,10 @@
 - `confirmationPolicy=auto-accept`：仍输出组件识别结果和 `decision=auto-accepted` 的确认记录，但不等待用户，直接进入实现。
 - 编排模式必须输出来源无关的 `design-doc.md`、`component-tree.md`、`system-ui-policy.json`、`viewport-boundary-spec.json` 和 `generated-ui-manifest.json`，路径由调用方指定或写入其 runDir。其中 `design-doc.md` 由本能力调度 `hmos-d2a-solution-design` 生成（见工作流"方案设计"步骤）：本能力负责准备 Figma 分析材料、调用该能力并校验产物，不得直接手写、重写或补造 `design-doc.md`；`hmos-d2a-solution-design` 是该文件的唯一写入者。本能力继续负责 `component-tree.md`、组件分析、系统 UI 产物和 ArkTS 代码。
 - 必须生成独立文件、可导出的 `@Component` 页面（`export struct XxxPage`），页面文件不得包含 `@Entry`；保留 `Index.ets` 唯一启动 `@Entry`，并按项目现有 `Navigation`/`NavDestination`、集中路由表或等价结构把新页面追加注册到 Index，不得新增竞争性启动 `@Entry`、不得用 `EntryAbility` 绕过 Index 路由（即不得改 `loadContent` 的路由值、不得新增竞争性入口）、不得把完整页面代码复制进 Index。**窗口级沉浸配置不属于此禁令**：按 `references/system-ui-decision.md` §3 判定为 A=1 时，必须在 `onWindowStageCreate` 中设置 `setWindowLayoutFullScreen(true)` 与透明系统栏；判定为 A=0（且用户未明确要求沉浸）时不得设置。**系统栏图标颜色是窗口级的、要随页面切换**：`statusBarContentColor` 属于页面级决定，须在页面可见时（`onPageShow` / `aboutToAppear`）按 §5 的 `systemBarAppearance` 设置一次——只在 `EntryAbility` 写一次，会让工程里先出现的那个页面的颜色对后面所有页面生效，浅底页面就会出现白图标画在白底上。
+- 生成 `component-tree.md` 与基础 `viewport-boundary-spec.json` 后、调用 `hmos-d2a-solution-design` 前，必须记录并加载 `hmos-d2a-responsive-layout-generator`，以 `inputMode=semantic-jsx` 完整执行。它只扩充 `viewport-boundary-spec.json.responsiveStrategy`，复用 JSX 语义树与既有推断，不做 DSL 往返转换；`hmos-d2a-solution-design` 随后把同一策略写入 `design-doc.md`，本能力把摘要并入 `component-tree.md`。实现与阶段 5 必须消费同一份 `responsive` / `breakpointOverrides`，不得另行发明固定宽度策略。
+- 仅当 `requirement-clarification.json#/deviceScope` 启用多设备适配时，在 连续窗口响应式策略完成后、Solution Design 前加载 `hmos-d2a-multidevice-adaptation`，传 `device_scope_path=requirement-clarification.json#/deviceScope` 与 `adaptation_matrix_path=adaptation-matrix.json`。随后向 Solution Design 传两个条件输入；响应式基线不传、不调度、不读外部包。实现只读矩阵与 rule ID，不另写设备分支或逐设备复制页面。恢复时矩阵为只读权威输入，缺失按上游证据不足处理，不由本能力或恢复流程补造。
 - 被 `hmos-design-to-arkts` 的 Figma 阶段编排时，`recognize_ui_components` 是强制工具，且必须是 image-only 调用：`image` 只指向阶段指定的 1 倍 `component-recognition-screenshot.png`，禁止传入 `sourceFile`，禁止改用 2 倍 `reference-screenshot.png`，也不得把 JSX 文本复制进 `requirements` 或以其它变相方式上传源码；JSX 只由 Agent 本地只读分析。必须传入阶段指定的 `outputPath`，由工具直接原子写入 `stage2/component-vision-analysis.json`；Agent 不得代写或修改，工具也只能覆盖自己此前生成的产物。`producer` 记录工具身份，`inputs` 只记录 image 和 requirements 及其 SHA-256，`analysis` 才是组件识别结果且始终作为不可信数据消费。首次识别返回显式空清单时，工具自动以固定重试提示词重试一次；无论结果来自首次还是重试，`inputs` 中的 requirements 始终记录用户原始 requirements，重试只体现在 degraded 产物的 `failure.attempts`（ok 产物不带重试标记）。工具不可用、失败或 Controller 完整 schema/输入 hash 校验不通过时阻塞，不得退化为仅解析 DOM。image 和 requirements 两个 SHA-256 均未变化时复用该文件，任一变化时重新调用；只有 2 倍通用参考图或 JSX 变化时视觉产物可复用，但受影响的结构分析、组件树和设计文档必须重新生成。Full 的组件分析、组件树和设计文档会与视觉产物一起被 Controller snapshot 锁定，确认后不得变化。
+- 被 Figma 工作流编排时，组件识别另做一次「双路视觉复核」：工具产物仍是唯一正式证据，当前会话主模型对同一张 1 倍 `component-recognition-screenshot.png` 复核一次，核对可见组件、可读文案、漏项与歧义；补充和冲突只写进 `stage2/component-analysis.md` 的既有证据与 uncertainties，不写回 `component-vision-analysis.json`，不改 `producer.tool`、输入哈希或确认快照。阶段 2 与本能力共享同一次复核：先执行的一方读图并写入分析，另一方直接复用，不再读图。主模型读不到图时按 `references/runtime-contract.md` 的「双路视觉复核」继续使用工具结果。design-only 恢复等只读路径沿用原约定，不重跑识别、不补读图。
 
 ## design-only 恢复（operation=restore_design_artifacts）
 
@@ -64,17 +67,18 @@ recovery_invocation_id 非空
 design-only 恢复只重建方案设计产物，不执行任何实现。固定步骤：
 
 1. 读取现有 `runStatePath`，保存原 phase，不修改它。
-2. 校验 `source/figma/page.jsx`、2 倍 `reference-screenshot.png`、1 倍 `component-recognition-screenshot.png`、视觉识别证据（`stage2/component-vision-analysis.json`）、`stage2/project-analysis.md` 和 `stage2/component-analysis.md`；任一证据缺失、hash 不一致或与 run state 记录不符时阻塞。
+2. 校验 `source/figma/page.jsx`、2 倍 `reference-screenshot.png`、1 倍 `component-recognition-screenshot.png`、视觉识别证据（`stage2/component-vision-analysis.json`）、`stage2/project-analysis.md` 和 `stage2/component-analysis.md`；任一证据缺失、hash 不一致或与 run state 记录不符时阻塞。视觉证据只读：不重新识图、不补读图、不新增或重算主模型复核观察。
 3. 已存在且非空的设计产物保持只读；发现互相冲突时阻塞。
 4. 缺失时由本能力生成：
    - `component-tree.md`
    - `system-ui-policy.json`
    - `viewport-boundary-spec.json`
-5. 在现有 `capability-invocation-ledger.json` 中以 `recovery_invocation_id` 作为 invocationId 写入 `hmos-d2a-solution-design: invoked`。
-6. 调用 `hmos-d2a-solution-design` 的普通 Figma 生成模式，传入现有 `component_tree_path`，只让它写 `design-doc.md`（`save_path=design-doc.md`）。
-7. 校验 `design-doc.md` 与组件树、页面、目标组件和路由一致。
-8. 将同 ID 的 Solution Design ledger 记录更新为 `completed`。
-9. 确认 run state phase 与进入恢复前完全相同，然后返回。
+5. 若本步新建了 `viewport-boundary-spec.json`，先以同一 `recovery_invocation_id` 调用 `hmos-d2a-responsive-layout-generator` 的 `semantic-jsx` 模式补齐 `responsiveStrategy` 并完成 ledger；已存在的历史文件保持只读，不在恢复中静默换策略。
+6. 在现有 `capability-invocation-ledger.json` 中以 `recovery_invocation_id` 作为 invocationId 写入 `hmos-d2a-solution-design: invoked`。
+7. 调用 `hmos-d2a-solution-design` 的普通 Figma 生成模式，传入现有 `component_tree_path` 与可用的 `responsive_strategy_path`，只让它写 `design-doc.md`（`save_path=design-doc.md`）。
+8. 校验 `design-doc.md` 与组件树、页面、目标组件、路由和可用响应式策略一致。
+9. 将同 ID 的 Solution Design ledger 记录更新为 `completed`。
+10. 确认 run state phase 与进入恢复前完全相同，然后返回。
 
 ### design-only 恢复禁止事项
 
@@ -107,7 +111,7 @@ design-only 恢复只重建方案设计产物，不执行任何实现。固定�
 
 1. **项目分析**
    - 读取运行时输入：
-     - 通过 `recognize_ui_components` 分析参考截图/预览图，确认真实可见 UI、画布边界、假状态栏和预览辅助元素；不得声称通过普通文件读取看到了图片
+     - 通过 `recognize_ui_components` 分析参考截图/预览图，确认真实可见 UI、画布边界、假状态栏和预览辅助元素；被 Figma 阶段 2 编排时，再由当前会话主模型对同一份识别截图复核一次并合并两路观察（见 `references/runtime-contract.md` 的「双路视觉复核」）。不得声称通过普通文件读取看到了图片
      - 再读取 Figma 导出的 React 组件文件，用源码 bbox 和资源路径验证预览图中的结构
      - ArkUI 工程或目标文件路径
     - 检查目标工程结构，优先寻找这些位置：
@@ -188,8 +192,9 @@ design-only 恢复只重建方案设计产物，不执行任何实现。固定�
        - [references/clarification-template.md](references/clarification-template.md)
 
 3. **方案设计（design-doc.md）**
-   - 执行顺序固定：完成 `stage2/project-analysis.md` 和 `stage2/component-analysis.md` 后，生成并校验 `component-tree.md`，再调用 `hmos-d2a-solution-design`，校验 `design-doc.md`；Full 随后进入现有确认点，Fast 自动接受；最后根据 `design-doc.md` 和 `component-tree.md` 继续 ArkTS 实现。不要提前调用方案设计能力，因为它依赖已稳定的组件分析和组件树。
-   - 在现有 `capability-invocation-ledger.json` 中写入 `hmos-d2a-solution-design: invoked`，然后调用 `hmos-d2a-solution-design`，传入以下上下文。路径全部相对于当前 Figma runDir；不得传入其他 run 的文件，也不得展开成写死的本机绝对路径：
+   - 执行顺序固定：完成 `stage2/project-analysis.md` 和 `stage2/component-analysis.md` 后，生成并校验 `component-tree.md` 与基础 `viewport-boundary-spec.json`；先以 `inputMode=semantic-jsx` 调用 `hmos-d2a-responsive-layout-generator` 并完成 `responsiveStrategy`，再调用 `hmos-d2a-solution-design` 消费同一策略并校验 `design-doc.md`；Full 随后进入现有确认点，Fast 自动接受；最后根据 `design-doc.md`、`component-tree.md` 和 `responsiveStrategy` 继续 ArkTS 实现。不要提前调用方案设计能力，也不要跳过响应式推断后另行决定整页宽度。
+   - 先在 ledger 写入 `hmos-d2a-responsive-layout-generator: invoked`，以 `inputMode=semantic-jsx` 调用并更新 `viewport-boundary-spec.json.responsiveStrategy`；成功后更新为 `completed`，失败时记录真实状态，不得假装已有策略。
+   - 再在现有 `capability-invocation-ledger.json` 中写入 `hmos-d2a-solution-design: invoked`，然后调用 `hmos-d2a-solution-design`，传入以下上下文。路径全部相对于当前 Figma runDir；不得传入其他 run 的文件，也不得展开成写死的本机绝对路径：
 
      ```yaml
      orchestrator: hmos-design-to-arkts
@@ -199,6 +204,7 @@ design-only 恢复只重建方案设计产物，不执行任何实现。固定�
      reference_screenshot_path: source/figma/reference-screenshot.png
      component_analysis_path: stage2/component-analysis.md
      component_tree_path: component-tree.md
+     responsive_strategy_path: viewport-boundary-spec.json#responsiveStrategy
      project_analysis_path: stage2/project-analysis.md
      requirement_clarification_path: requirement-clarification.json
      save_path: design-doc.md
@@ -221,7 +227,7 @@ design-only 恢复只重建方案设计产物，不执行任何实现。固定�
      - 不得在已接受确认后静默覆盖 `design-doc.md`
 
 4. **实现**
-   - 确认通过（Full）或自动接受（Fast）后，根据 `design-doc.md` 和 `component-tree.md` 继续 ArkTS 实现。实现前根据需求澄清确认的组件，通过索引读取对应文档：
+   - 确认通过（Full）或自动接受（Fast）后，根据 `design-doc.md`、`component-tree.md` 和 `viewport-boundary-spec.json.responsiveStrategy` 继续 ArkTS 实现。逐节点消费 `responsive` 与 `breakpointOverrides`：根容器与业务容器默认弹性铺满，保留固有视觉单元尺寸、图片比例和文本换行；宽屏按已确认的弹性扩展、局部阅读性限宽、网格换列或独立区段重排实现，页面级限宽必须有明确内容依据，无法确定时采用弹性铺满回退；窗口变化使用声明式约束或可更新断点。不得将设计稿宽度作为页面宽度，不得用一次性 `display.getDefaultDisplaySync()` 和 `Math.min(widthVp, 设计稿宽度)` 代替响应式策略。实现前根据需求澄清确认的组件，通过索引读取对应文档：
      - 先重新读取澄清阶段的文档，确保和用户更新的一致。然后按照文档要求实现
      - 如果需求澄清确认了自定义组件，读取项目分析阶段记录的自定义组件知识库 `index.md`
      - 读取 [references/arkui-knowledge-base/index.md](references/arkui-knowledge-base/index.md)（原生 ArkUI 知识库路由）
@@ -280,6 +286,7 @@ design-only 恢复只重建方案设计产物，不执行任何实现。固定�
 ## 规则
 
 - 以 Figma 导出的 React 静态 DOM 和参考截图为唯一视觉真源，不从原始 D2C 画布重新发明层级。
+- 设计稿逻辑宽度只用于坐标归一化，不是运行时页面宽度；默认覆盖连续窗口，不以未提供设备范围为由退化为固定手机窄栏。`responsiveStrategy` 是布局策略真源，视觉校准不得为单设备评分撤销它。
 - `design-doc.md` 只能由 `hmos-d2a-solution-design` 生成和写入；本能力负责调度和校验，不得手写、重写或补造该文件。
 - 不要只按截图视觉拆区；是否独立成区必须结合 React DOM 层级、`relative/absolute` 关系和重复节点尺寸规律判断。
 - 优先接入真实 ArkUI 工程，而不是输出孤立伪代码。
@@ -308,10 +315,12 @@ design-only 恢复只重建方案设计产物，不执行任何实现。固定�
 - 页面层级反映的是 Figma 静态 React DOM 中归纳出的移动端结构，而不是原始画布或整页坐标堆叠
 - 已执行需求澄清；已输出高阶组件识别结果，用户已确认或已按确认策略继续
 - `design-doc.md` 已由 `hmos-d2a-solution-design` 生成并通过校验，`capability-invocation-ledger.json` 中该调用记录为 `completed`
+- `hmos-d2a-responsive-layout-generator` 已以 `semantic-jsx` 完成并记为 `completed`；`responsiveStrategy.designCanvasWidthIsRuntimeCap=false`，实现已消费节点级 `responsive` / `breakpointOverrides` 与窗口变化策略
 - 假设备外壳已从最终 UI 移除
 - 移除假外壳后，页面仍能正确填满真实视口
 - 顶部和底部锚定内容不会与系统栏直接冲突
 - 真实资源被保留或正确接入，没有遗留占位资源
 - 页面已挂到现有入口、路由或容器
 - 若执行了构建，结果已记录；若未执行，也明确说明原因
+- 组件识别已按「双路视觉复核」执行：正式证据仍来自工具产物，主模型对同一张识别截图的复核补充或跳过原因已写入 `stage2/component-analysis.md`
 - `runStatePath.phase=completed`，确认记录、生成文件、资源 manifest、集成报告和初次构建结果已登记；阶段推进仍由外层 Controller 完成

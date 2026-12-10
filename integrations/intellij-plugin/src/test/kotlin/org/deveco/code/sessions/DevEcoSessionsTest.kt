@@ -1,5 +1,8 @@
 package org.deveco.code.sessions
 
+import com.agentclientprotocol.annotations.UnstableApi
+import com.agentclientprotocol.model.SessionId
+import com.agentclientprotocol.model.SessionInfo
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.serviceContainer.ComponentManagerImpl
 import com.intellij.testFramework.LightPlatformTestCase
@@ -14,6 +17,8 @@ import org.deveco.code.session.editor.SessionEditorRegistry
 import org.deveco.code.session.editor.SessionFileEditor
 import org.deveco.code.session.editor.SessionVirtualFile
 import org.deveco.code.session.model.FileReference
+import org.deveco.code.sessions.ui.SessionItem
+import org.deveco.code.sessions.ui.SessionsUiState
 import org.deveco.code.util.PluginStateFiles
 import java.nio.file.Files
 
@@ -139,5 +144,83 @@ class DevEcoSessionsTest : LightPlatformTestCase() {
         assertEquals("s2", editor.sessionFile.sessionId)
         assertEquals("s2", SessionStorage.lastActiveSessionId(getProject()))
         assertEquals(listOf("s2"), activatedIds)
+    }
+
+    fun testGeneratedTitleOverridesFirstPromptPlaceholders() {
+        assertEquals(
+            "天气应用迁移方案",
+            resolveSessionTitle(
+                backendTitle = "天气应用迁移方案",
+                inMemoryTitle = "安卓天气应用迁移至鸿蒙",
+            ),
+        )
+    }
+
+    fun testSessionUpdatedTitleSurvivesLaterListLoads() {
+        val service = getProject().getService(AcpClientService::class.java)
+
+        service.onSessionTitleEvent("s1", "工程分析")
+
+        assertEquals("工程分析", service.sessionTitle("s1"))
+    }
+
+    @OptIn(UnstableApi::class)
+    fun testPromptSentKeepsBackendTitleUntilSessionUpdates() {
+        var state = SessionsUiState(
+            sessions = listOf(
+                SessionItem(
+                    SessionInfo(
+                        sessionId = SessionId("s1"),
+                        cwd = "/work",
+                        title = "工程分析",
+                        updatedAt = "2026-12-08T10:00:00Z",
+                    ),
+                ),
+            ),
+        )
+        actions.uiOnStateChange = { update -> state = update(state) }
+
+        actions.promptSent("s1", "重新分析工程")
+
+        assertEquals("工程分析", state.sessions.single().info.title)
+        assertNotNull(state.sessions.single().info.updatedAt)
+        assertNull(SessionStorage.customTitle(getProject(), "s1"))
+    }
+
+    @OptIn(UnstableApi::class)
+    fun testPromptSentUsesInputUntilSessionUpdates() {
+        var state = SessionsUiState(
+            sessions = listOf(
+                SessionItem(
+                    SessionInfo(
+                        sessionId = SessionId("s1"),
+                        cwd = "/work",
+                        title = "新对话",
+                        updatedAt = "2026-12-08T10:00:00Z",
+                    ),
+                ),
+            ),
+        )
+        actions.uiOnStateChange = { update -> state = update(state) }
+        val service = getProject().getService(AcpClientService::class.java)
+
+        actions.promptSent("s1", "分析这个工程")
+
+        assertEquals("分析这个工程", state.sessions.single().info.title)
+        assertEquals("分析这个工程", service.sessionTitle("s1"))
+
+        service.onSessionTitleEvent("s1", "工程分析")
+
+        assertEquals("工程分析", service.sessionTitle("s1"))
+    }
+
+    fun testInMemoryTitleCoversUntitledBackendSession() {
+        assertEquals(
+            "我的对话",
+            resolveSessionTitle(
+                backendTitle = "New session - 2026-12-08 10:00:00",
+                inMemoryTitle = "我的对话",
+            ),
+        )
     }
 }

@@ -1,58 +1,70 @@
 package org.deveco.code.sessions.ui
 
-import com.agentclientprotocol.annotations.UnstableApi
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.MarqueeAnimationMode
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
-import org.deveco.code.util.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import org.deveco.code.DevEcoIcon
-import org.deveco.code.util.hoverable
-import org.jetbrains.jewel.ui.icon.PathIconKey
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.agentclientprotocol.annotations.UnstableApi
 import com.agentclientprotocol.model.SessionInfo
+import org.deveco.code.DevEcoIcon
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.ui.OrbitingLoadingIndicator
+import org.deveco.code.util.clickable
+import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
-
-internal enum class SessionCardStatus { NEW, RUNNING, NORMAL_UNREAD, NORMAL_READ, ABNORMAL_UNREAD, ABNORMAL_READ }
-
-internal data class SessionCardColors(
-    val hover: Color,
-    val muted: Color,
-    val accent: Color,
-)
+import org.jetbrains.jewel.ui.component.Tooltip
+import org.jetbrains.jewel.ui.icon.PathIconKey
+import java.awt.Point
+import kotlin.math.roundToInt
 
 internal data class SessionCardActions(
     val onOpen: (SessionInfo) -> Unit,
     val onStop: (SessionInfo) -> Unit,
     val onDelete: (SessionInfo) -> Unit,
+    val onTogglePinned: (SessionInfo) -> Unit,
     val onToggleCheck: (SessionInfo) -> Unit = {},
+)
+
+internal data class SessionCardStatus(
+    val running: Boolean = false,
+    val abnormal: Boolean = false,
+    val unread: Boolean = false,
+)
+
+internal fun sessionCardStatus(running: Boolean, abnormal: Boolean, unread: Boolean): SessionCardStatus = SessionCardStatus(
+    running = running,
+    abnormal = abnormal,
+    unread = unread,
 )
 
 internal data class SessionCardState(
     val item: SessionItem,
-    val isRunning: Boolean,
     val isNew: Boolean,
-    val isNormal: Boolean,
-    val isUnread: Boolean,
-    val startedAt: Long?,
-    val activity: String?,
+    val status: SessionCardStatus,
     val hovered: Boolean,
     val selected: Boolean,
-    val lastDuration: Long?,
     val selectMode: Boolean = false,
     val checked: Boolean = false,
 )
@@ -79,27 +91,32 @@ internal fun CheckIndicator(state: CheckState, modifier: Modifier = Modifier) {
                 contentDescription = null,
                 modifier = Modifier.size(12.dp),
             )
+
             CheckState.INDETERMINATE -> Box(
                 Modifier.size(11.dp, 2.dp).clip(RoundedCornerShape(1.dp)).background(Color.White),
             )
+
             CheckState.UNCHECKED -> Unit
         }
     }
 }
 
 @Composable
-@OptIn(ExperimentalComposeUiApi::class, UnstableApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class, UnstableApi::class)
 internal fun SessionCard(
     state: SessionCardState,
-    colors: SessionCardColors,
+    accent: Color,
     actions: SessionCardActions,
     onHoverChange: (Boolean) -> Unit,
-    onContextMenu: () -> Unit,
+    onContextMenu: (Point) -> Unit,
+    tooltipVisible: Boolean = state.hovered,
 ) {
     val item = state.item
-    val isRunning = state.isRunning
-    val accent = colors.accent
-    val muted = colors.muted
+    val isRunning = state.status.running
+    val title = displayTitle(item.info.title)
+    var titleOverflowed by remember(title) { mutableStateOf(false) }
+    var rowBounds by remember { mutableStateOf<Rect?>(null) }
+    var moreAnchor by remember { mutableStateOf(Point(0, 0)) }
     val currentOnContextMenu by rememberUpdatedState(onContextMenu)
     val bg = when {
         state.hovered && state.selected -> DevEcoTheme.selectedHoveredSessionBg
@@ -107,62 +124,85 @@ internal fun SessionCard(
         state.hovered -> DevEcoTheme.hoveredSessionBg
         else -> Color.Transparent
     }
+    val density = LocalDensity.current.density
+    SessionHoverTooltip(
+        visible = tooltipVisible,
+        anchorX = rowBounds?.right?.div(density)?.toInt(),
+        rowTop = rowBounds?.top?.div(density)?.toInt(),
+        title = title,
+        updatedAt = item.info.updatedAt,
+    )
     Row(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(bg)
+        modifier = Modifier.fillMaxWidth().height(36.dp)
+            .onGloballyPositioned { rowBounds = it.boundsInWindow() }
+            .clip(RoundedCornerShape(8.dp)).background(bg)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
             ) {
-                if (state.selectMode) actions.onToggleCheck(item.info)
-                else actions.onOpen(item.info)
+                if (state.selectMode) {
+                    actions.onToggleCheck(item.info)
+                } else {
+                    actions.onOpen(item.info)
+                }
             }
             .hoverable(onHoverChange)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(start = 8.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.weight(1f),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // In select mode the checkbox takes the icon slot: the status icon
-            // is hidden so the row reads as a pick list, not a live session.
-            if (state.selectMode) {
-                CheckIndicator(if (state.checked) CheckState.CHECKED else CheckState.UNCHECKED)
-            } else {
-                StatusIndicator(
-                    status = when {
-                        isRunning -> SessionCardStatus.RUNNING
-                        state.isNew && state.lastDuration == null -> SessionCardStatus.NEW
-                        state.isNormal && state.isUnread -> SessionCardStatus.NORMAL_UNREAD
-                        state.isNormal -> SessionCardStatus.NORMAL_READ
-                        state.isUnread -> SessionCardStatus.ABNORMAL_UNREAD
-                        else -> SessionCardStatus.ABNORMAL_READ
+        Box(Modifier.weight(1f).clipToBounds()) {
+            val titleContent: @Composable () -> Unit = {
+                Text(
+                    title,
+                    modifier = Modifier.fillMaxWidth().then(
+                        if (state.hovered && titleOverflowed) {
+                            Modifier.basicMarquee(
+                                iterations = Int.MAX_VALUE,
+                                animationMode = MarqueeAnimationMode.Immediately,
+                                initialDelayMillis = 350,
+                                repeatDelayMillis = 600,
+                                velocity = 24.dp,
+                            )
+                        } else {
+                            Modifier
+                        },
+                    ),
+                    fontWeight = if (state.selected) FontWeight.Medium else FontWeight.Normal,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    onTextLayout = {
+                        if (!state.hovered) titleOverflowed = it.hasVisualOverflow
                     },
-                    accent = accent,
-                    muted = muted,
                 )
             }
-            Spacer(Modifier.width(10.dp))
-            Text(
-                displayTitle(item.info.title),
-                modifier = Modifier.weight(1f),
-                fontWeight = FontWeight.Medium,
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            titleContent()
         }
         Spacer(Modifier.width(8.dp))
-        // Batch selection replaces the per-card hover actions: click means
-        // "toggle check" in select mode, so stop/delete/more must not compete.
-        CardActionArea(
-            isNew = state.isNew,
-            running = isRunning,
-            hovered = state.hovered && !state.selectMode,
-            onStop = { actions.onStop(item.info) },
-            onDelete = { actions.onDelete(item.info) },
-            onMore = currentOnContextMenu,
-        )
+        Box(contentAlignment = Alignment.CenterEnd) {
+            when {
+                state.selectMode -> CheckIndicator(
+                    if (state.checked) CheckState.CHECKED else CheckState.UNCHECKED,
+                )
+
+                state.hovered -> CardActionArea(
+                    isNew = state.isNew,
+                    running = isRunning,
+                    pinned = item.pinned,
+                    selected = state.selected,
+                    onStop = { actions.onStop(item.info) },
+                    onTogglePinned = { actions.onTogglePinned(item.info) },
+                    onMore = { currentOnContextMenu(moreAnchor) },
+                    onMorePositioned = { moreAnchor = it },
+                )
+
+                else -> TrailingStatus(
+                    status = state.status,
+                    accent = accent,
+                    updatedLabel = sessionUpdatedLabel(item.info.updatedAt),
+                )
+            }
+        }
     }
 }
 
@@ -170,18 +210,18 @@ internal fun SessionCard(
 private fun CardActionArea(
     isNew: Boolean,
     running: Boolean,
-    hovered: Boolean,
+    pinned: Boolean,
+    selected: Boolean,
     onStop: () -> Unit,
-    onDelete: () -> Unit,
+    onTogglePinned: () -> Unit,
     onMore: () -> Unit,
+    onMorePositioned: (Point) -> Unit,
 ) {
-    if (hovered) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (running) StopButton(onStop) else DeleteButton(onDelete)
-            if (!isNew) {
-                Spacer(Modifier.width(4.dp))
-                MoreButton(onMore)
-            }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (running) StopButton(onStop) else PinButton(pinned, selected, onTogglePinned)
+        if (!isNew) {
+            Spacer(Modifier.width(4.dp))
+            MoreButton(selected, onMore, onMorePositioned)
         }
     }
 }
@@ -199,52 +239,109 @@ private fun StopButton(onStop: () -> Unit) {
 }
 
 @Composable
-private fun DeleteButton(onDelete: () -> Unit) {
-    val interactionSource = remember { MutableInteractionSource() }
-    Box(
-        modifier = Modifier.size(16.dp)
-            .clickable(interactionSource = interactionSource, indication = null) { onDelete() },
-        contentAlignment = Alignment.Center,
-    ) {
-        DevEcoIcon(name = "session-delete")
-    }
+private fun PinButton(pinned: Boolean, selected: Boolean, onTogglePinned: () -> Unit) {
+    HoverIconButton(
+        name = "session-pin",
+        tooltip = MyMessageBundle.message(if (pinned) "session.menu.unpin" else "session.menu.pin"),
+        selected = selected,
+        active = pinned,
+        onClick = onTogglePinned,
+    )
 }
 
 @Composable
-private fun MoreButton(onMore: () -> Unit) {
-    val interactionSource = remember { MutableInteractionSource() }
+private fun MoreButton(selected: Boolean, onMore: () -> Unit, onPositioned: (Point) -> Unit) {
+    val density = LocalDensity.current.density
     Box(
-        modifier = Modifier.size(16.dp)
-            .clickable(interactionSource = interactionSource, indication = null) { onMore() },
-        contentAlignment = Alignment.Center,
+        Modifier.onGloballyPositioned { coordinates ->
+            val bounds = coordinates.boundsInWindow()
+            onPositioned(
+                Point(
+                    (bounds.right / density).roundToInt() + 4,
+                    (bounds.bottom / density).roundToInt() + 4,
+                ),
+            )
+        },
     ) {
-        DevEcoIcon(name = "session-more")
-    }
-}
-
-@Composable
-private fun StatusIndicator(status: SessionCardStatus, accent: Color, muted: Color) {
-    val size = 16.dp
-    if (status == SessionCardStatus.RUNNING) {
-        OrbitingLoadingIndicator(
-            modifier = Modifier.size(size),
-            ringColor = DevEcoTheme.loadingIndicatorColor,
-            ballColor = DevEcoTheme.loadingIndicatorColor,
+        HoverIconButton(
+            name = "session-more",
+            tooltip = MyMessageBundle.message("session.menu.more"),
+            selected = selected,
+            onClick = onMore,
         )
+    }
+}
+
+@Composable
+@OptIn(ExperimentalFoundationApi::class)
+private fun HoverIconButton(
+    name: String,
+    tooltip: String,
+    selected: Boolean = false,
+    active: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    var hovered by remember { mutableStateOf(false) }
+    Tooltip(tooltip = { Text(tooltip, fontSize = 12.sp) }) {
+        Box(
+            modifier = Modifier.size(16.dp)
+                .hoverable { hovered = it }
+                .clickable(interactionSource = interactionSource, indication = null) { onClick() },
+            contentAlignment = Alignment.Center,
+        ) {
+            DevEcoIcon(
+                name = name,
+                contentDescription = tooltip,
+                tint = when {
+                    hovered || selected -> DevEcoTheme.cardFg
+                    active -> DevEcoTheme.accent
+                    else -> DevEcoTheme.muted
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun TrailingStatus(status: SessionCardStatus, accent: Color, updatedLabel: String?) {
+    val hasStatus = status.running || status.abnormal || status.unread
+    if (!hasStatus) {
+        if (updatedLabel != null) {
+            Text(
+                updatedLabel,
+                color = DevEcoTheme.muted,
+                fontSize = 11.sp,
+                maxLines = 1,
+            )
+        }
         return
     }
-    val iconName = when (status) {
-        SessionCardStatus.NEW -> "session-new"
-        SessionCardStatus.NORMAL_UNREAD -> "session-normal-unread"
-        SessionCardStatus.NORMAL_READ -> "session-normal-read"
-        SessionCardStatus.ABNORMAL_UNREAD -> "session-abnormal-unread"
-        SessionCardStatus.ABNORMAL_READ -> "session-abnormal-read"
-        SessionCardStatus.RUNNING -> "session-running"
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (status.running) {
+            OrbitingLoadingIndicator(
+                modifier = Modifier.size(14.dp),
+                ringColor = DevEcoTheme.loadingIndicatorColor,
+                ballColor = DevEcoTheme.loadingIndicatorColor,
+            )
+        }
+        if (status.abnormal) {
+            DevEcoIcon(
+                name = "warn",
+                contentDescription = MyMessageBundle.message("session.status.abnormal"),
+                modifier = Modifier.size(14.dp),
+                tint = DevEcoTheme.warning,
+            )
+        }
+        if (status.unread) {
+            Box(
+                modifier = Modifier.size(6.dp).clip(CircleShape).background(accent),
+            )
+        }
     }
-    DevEcoIcon(
-        name = iconName,
-        modifier = Modifier.size(size),
-    )
 }
 
 private fun displayTitle(title: String?): String {

@@ -419,6 +419,35 @@ class DevEcoHttpApiTest {
         assertTrue(request.query!!.contains("directory=%2Fdir"))
     }
 
+    @Test
+    fun revertMessageSendsCheckConflictsOnlyWhenRequested() {
+        server.stub(
+            "/session",
+            body = """{"revert":{"messageID":"m1","snapshot":"snap1","files":["a.txt"]}}""",
+        )
+
+        val result = api.revertMessage("s1", "m1", "/dir", checkConflicts = true)
+
+        val request = server.recordedRequests.single()
+        assertEquals("POST", request.method)
+        assertEquals("/session/s1/revert", request.path)
+        assertTrue(request.body.contains("\"checkConflicts\":true"))
+        assertFalse(request.body.contains("skipFiles"))
+        assertTrue(result.applied)
+        assertTrue(result.filesKnown)
+        assertEquals(listOf("a.txt"), result.files)
+    }
+
+    @Test
+    fun revertMessageOmitsCheckConflictsByDefault() {
+        api.revertMessage("s1", "m1", "/dir")
+
+        val request = server.recordedRequests.single()
+        assertEquals("/session/s1/revert", request.path)
+        assertFalse(request.body.contains("checkConflicts"))
+        assertFalse(request.body.contains("skipFiles"))
+    }
+
     private class Recorded(
         val method: String,
         val path: String,

@@ -62,6 +62,8 @@ internal data class PanelTabState(
     val subagentLastSessionId: String? = null,
     val sideChatInheritedMessages: Int? = null,
     val previewPath: String? = null,
+    val previewLine: Int? = null,
+    val previewLimit: Int? = null,
     val previewSource: PanelTabType? = null,
     val draft: String = "",
     val anchorMessageId: String? = null,
@@ -109,6 +111,13 @@ internal object PanelMetrics {
 
 internal enum class ChangeStatus { ADDED, MODIFIED, DELETED }
 
+internal val ChangeStatus.badge: String
+    get() = when (this) {
+        ChangeStatus.ADDED -> "A"
+        ChangeStatus.MODIFIED -> "M"
+        ChangeStatus.DELETED -> "D"
+    }
+
 /** One changed file in the session window (§9.1). */
 internal data class ChangeEntry(
     val path: String,
@@ -123,18 +132,70 @@ internal data class ChangeEntry(
      * an undo snapshot: writing it back would truncate the rest of the file.
      */
     val hasFullSnapshot: Boolean = false,
+    /** Whether the file existed before the turn. Null for old records. */
+    val beforeExists: Boolean? = null,
+    /** Whether the file existed after the turn. Null for old records. */
+    val afterExists: Boolean? = null,
+    /** A rename is not representable as one text file; the card is disabled. */
+    val isMove: Boolean = false,
 ) {
     val name: String get() = panelFileName(path)
     val directory: String get() = path.replace('\\', '/').substringBeforeLast('/', "")
 }
 
 /**
- * Whole-file text to write when undoing one change card.
- * Null means the card has no complete snapshot and must not be written.
+ * One complete side of a card. The text is meaningful only when [exists] is
+ * true; an existing empty file is `(true, "")`, never `(false, "")`.
  */
-internal fun ChangeEntry.undoText(): String? {
-    if (!hasFullSnapshot) return null
-    return if (status == ChangeStatus.ADDED) "" else beforeText
+internal data class ChangeFileSide(val exists: Boolean, val text: String?)
+
+/**
+ * Existence of an old record can be inferred only from tool semantics that
+ * unambiguously name the side. MODIFIED keeps both sides; ADDED/DELETED name
+ * the missing one. Explicit fields always win.
+ */
+internal fun ChangeEntry.resolvedBeforeExists(): Boolean? = beforeExists ?: when (status) {
+    ChangeStatus.ADDED -> false
+    ChangeStatus.MODIFIED, ChangeStatus.DELETED -> true
+}
+
+internal fun ChangeEntry.resolvedAfterExists(): Boolean? = afterExists ?: when (status) {
+    ChangeStatus.DELETED -> false
+    ChangeStatus.MODIFIED, ChangeStatus.ADDED -> true
+}
+
+internal fun ChangeEntry.beforeSide(): ChangeFileSide? {
+    if (!hasFullSnapshot || isMove) return null
+    val exists = resolvedBeforeExists() ?: return null
+    val text = beforeText
+    if (exists && text == null) return null
+    return ChangeFileSide(exists, text.takeIf { exists })
+}
+
+internal fun ChangeEntry.afterSide(): ChangeFileSide? {
+    if (!hasFullSnapshot || isMove) return null
+    val exists = resolvedAfterExists() ?: return null
+    val text = afterText
+    if (exists && text == null) return null
+    return ChangeFileSide(exists, text.takeIf { exists })
+}
+
+/** The side the card currently represents, and the side a click switches to. */
+internal fun ChangeEntry.leaveSide(undone: Boolean): ChangeFileSide? = if (undone) beforeSide() else afterSide()
+
+internal fun ChangeEntry.targetSide(undone: Boolean): ChangeFileSide? = if (undone) afterSide() else beforeSide()
+
+internal fun ChangeEntry.hasReversibleSides(): Boolean = beforeSide() != null && afterSide() != null
+
+/**
+ * Both complete sides are identical: the card has no real state transition.
+ * This is the fingerprint of a tracker that read the file after the tool had
+ * already written it, so an "undo" would otherwise become a successful no-op.
+ */
+internal fun ChangeEntry.hasIdenticalSides(): Boolean {
+    val before = beforeSide() ?: return false
+    val after = afterSide() ?: return false
+    return before == after
 }
 
 internal fun panelFileName(path: String): String = path.replace('\\', '/').trimEnd('/').substringAfterLast('/')
@@ -164,3 +225,30 @@ internal val ChangesFilter.title: String
             ChangesFilter.BRANCH -> "panel.changes.range.branch"
         },
     )
+
+/** Per-range empty state; the session wording is wrong for worktree/history ranges. */
+internal val ChangesFilter.emptyTitleKey: String
+    get() = when (this) {
+        ChangesFilter.LAST_TURN -> "panel.changes.empty"
+        ChangesFilter.UNCOMMITTED -> "panel.changes.range.uncommitted.empty"
+        ChangesFilter.UNSTAGED -> "panel.changes.range.unstaged.empty"
+        ChangesFilter.STAGED -> "panel.changes.range.staged.empty"
+        ChangesFilter.COMMITTED -> "panel.changes.range.committed.empty"
+        ChangesFilter.BRANCH -> "panel.changes.range.branch.empty"
+    }
+
+internal val ChangesFilter.emptyHintKey: String
+    get() = when (this) {
+        ChangesFilter.LAST_TURN -> "panel.changes.empty.hint"
+        ChangesFilter.UNCOMMITTED -> "panel.changes.range.uncommitted.empty.hint"
+        ChangesFilter.UNSTAGED -> "panel.changes.range.unstaged.empty.hint"
+        ChangesFilter.STAGED -> "panel.changes.range.staged.empty.hint"
+        ChangesFilter.COMMITTED -> "panel.changes.range.committed.empty.hint"
+        ChangesFilter.BRANCH -> "panel.changes.range.branch.empty.hint"
+    }
+
+internal val ChangesFilter.failedHintKey: String
+    get() = if (isVcs) "panel.changes.range.failed.hint" else "panel.changes.failed.hint"
+
+internal const val CHANGES_NON_GIT_TITLE_KEY = "panel.changes.range.nonGit.empty"
+internal const val CHANGES_NON_GIT_HINT_KEY = "panel.changes.range.nonGit.empty.hint"

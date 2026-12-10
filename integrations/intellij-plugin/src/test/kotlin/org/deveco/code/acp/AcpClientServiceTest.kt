@@ -20,6 +20,7 @@ import kotlinx.coroutines.runBlocking
 import org.deveco.code.session.SessionStorage
 import org.deveco.code.session.model.conversation.ActivityResult
 import java.io.File
+import java.io.RandomAccessFile
 
 /**
  * Platform-fixture unit tests for [AcpClientService]: the per-project facade
@@ -88,7 +89,7 @@ class AcpClientServiceTest : LightPlatformTestCase() {
         service.addOnAbnormalChanged { abnormal.add(it) }
         val results = mutableListOf<ActivityResult>()
 
-        service.prompt("sess-x", "hello") { results.add(it) }
+        service.prompt("sess-x", "hello", onDone = { results.add(it) })
 
         assertEquals(1, results.size)
         val result = results.single()
@@ -162,16 +163,24 @@ class AcpClientServiceTest : LightPlatformTestCase() {
 
     fun testConnectWithoutSpawnableCliFailsGracefully() {
         val service = service()
-        // Make the extracted dummy binary unspawnable on every platform so
-        // the failure is fast and deterministic.
-        File(CliBinaryExtractor.extract()).setExecutable(false)
+        // Corrupt the executable header so spawning fails fast and
+        // deterministically on Windows, macOS and Linux. Permission bits alone
+        // are not enough on Windows.
+        val binary = File(CliBinaryExtractor.extract())
+        val header = binary.inputStream().use { it.readNBytes(4_096) }
+        check(header.isNotEmpty()) { "extracted CLI is empty" }
         try {
+            RandomAccessFile(binary, "rw").use { it.write(ByteArray(header.size)) }
             assertFalse(service.connect())
 
             assertEquals(SharedAcpBackend.ConnectionState.FAILED, service.connectionState())
             assertTrue(service.statusText().contains("unavailable"))
             assertFalse(service.isConnected())
         } finally {
+            RandomAccessFile(binary, "rw").use {
+                it.seek(0)
+                it.write(header)
+            }
             service.disconnect()
         }
     }

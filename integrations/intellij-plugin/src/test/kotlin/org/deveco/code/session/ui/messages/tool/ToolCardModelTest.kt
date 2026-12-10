@@ -1,16 +1,16 @@
 package org.deveco.code.session.ui.messages.tool
 
 import com.agentclientprotocol.model.ToolCallLocation
-import com.agentclientprotocol.model.ToolKind
 import com.agentclientprotocol.model.ToolCallStatus
+import com.agentclientprotocol.model.ToolKind
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import org.deveco.code.session.model.conversation.failureSummary
+import org.deveco.code.session.tool.ToolEditTracker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.deveco.code.session.model.conversation.failureSummary
-import org.deveco.code.session.tool.ToolEditTracker
 
 internal class ToolCardModelTest {
     @Test
@@ -156,6 +156,16 @@ internal class ToolCardModelTest {
                 mapOf(
                     "filePath" to JsonPrimitive("entry/Index.ets"),
                     "content" to JsonPrimitive(body),
+                ),
+            ),
+            rawOutput = JsonObject(
+                mapOf(
+                    "metadata" to JsonObject(
+                        mapOf(
+                            "filepath" to JsonPrimitive("entry/Index.ets"),
+                            "exists" to JsonPrimitive(true),
+                        ),
+                    ),
                 ),
             ),
         ) as org.deveco.code.session.model.conversation.ConversationItem.Assistant.ToolItem.FileMutation

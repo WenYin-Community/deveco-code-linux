@@ -4,6 +4,10 @@ import com.intellij.openapi.project.Project
 import org.deveco.code.session.model.SessionViewState
 import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.model.prompt.pathToPromptUri
+import org.deveco.code.session.panel.PanelState
+import org.deveco.code.session.panel.PanelTab
+import org.deveco.code.session.panel.PanelTabState
+import org.deveco.code.session.panel.PanelTabType
 import org.deveco.code.util.PluginStateFiles
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -164,5 +168,47 @@ class SessionViewStateStoreTest {
         assertTrue(restored.expandedThoughts.isEmpty())
         assertTrue(restored.promptParts.isEmpty())
         assertEquals(setOf("bookmark"), restored.promptBookmarks)
+        assertNull(restored.panel)
+    }
+
+    @Test
+    fun persistedPanelRestoresAcrossStoreInstances() {
+        val locationHash = "view-state-panel-${projectSequence++}"
+        val panel = PanelState(
+            opened = true,
+            tabs = listOf(
+                PanelTab("terminal", PanelTabType.TERMINAL, "Terminal"),
+                PanelTab("files", PanelTabType.PROJECT_FILES, "Files"),
+                PanelTab("artifacts", PanelTabType.ARTIFACTS, "Artifacts"),
+            ),
+            activeTabId = "files",
+            proportion = 0.45f,
+            fullscreen = true,
+            tabStates = mapOf(
+                "files" to PanelTabState(selectedPath = "src/Main.ets", listFilter = "main"),
+                "artifacts" to PanelTabState(previewPath = "build/app.hap"),
+            ),
+        )
+        val first = store(locationHash)
+        first.save("s1", state().copy(panel = panel))
+        first.dispose()
+
+        val restored = store(locationHash).get("s1")!!
+        assertEquals(panel, restored.panel)
+    }
+
+    @Test
+    fun collapsedPanelKeepsTabsAcrossStoreInstances() {
+        val locationHash = "view-state-collapsed-panel-${projectSequence++}"
+        val panel = PanelState(
+            opened = false,
+            tabs = listOf(PanelTab("terminal", PanelTabType.TERMINAL, "Terminal")),
+            activeTabId = "terminal",
+        )
+        val first = store(locationHash)
+        first.save("s1", state().copy(panel = panel))
+        first.dispose()
+
+        assertEquals(panel, store(locationHash).get("s1")?.panel)
     }
 }

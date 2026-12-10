@@ -16,6 +16,26 @@
 {
   "preCheckCompleted": true,
   "clarificationTimestamp": "",
+  "deviceScope": {
+    "targets": ["bar", "foldable-bifold", "foldable-trifold", "foldable-widefold", "tablet"],
+    "scopeSource": "default",
+    "baselineForm": "bar.portrait",
+    "adaptationMode": "auto",
+    "requestedScenes": [],
+    "windowStates": [],
+    "sourceRefs": [],
+    "overrideReason": "",
+    "clarificationStatus": "not-needed",
+    "dependencyPreflight": {
+      "status": "not-checked",
+      "coreSource": "none",
+      "roots": [],
+      "coreMissing": [],
+      "conditionalMissing": [],
+      "versions": {},
+      "versionsUnread": []
+    }
+  },
   "designSource": "pixso | figma | mastergo | lanhu | others-html | others-visual",
   "acquisitionMethod": "pixso-link | selected-design-node | developer-provided | figma-link | mastergo-link | mastergo-selection | mastergo-d2c | lanhu-link | html-upload | screenshot-upload",
   "targetPage": {
@@ -47,7 +67,6 @@
   },
   "visualCalibration": {
     "enabled": true,
-    "scoreThreshold": 80,
     "maxRounds": 5
   },
   "dslCompleteness": {
@@ -84,6 +103,26 @@
 | `functionalDescription.featureDescription` | string | 功能描述：交互、页面跳转、动效等 |
 | `functionalDescription.inferredFromDesign` | boolean | `true` 表示用户选择"基于设计稿自行推断"，此时 `layoutDescription` 和 `featureDescription` 留空，由阶段 1 读取 DSL 后补全；`false` 表示用户选择"用户补充功能描述"，此时 `layoutDescription` 和 `featureDescription` 由用户提供的文本填入，阶段 1 不再覆盖 |
 
+### 多设备范围（设备范围）
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `deviceScope` | object | 新 run 必填的完整设备范围对象；字段、枚举、默认五类、用户覆盖、disabled 覆盖和启用真值表统一见 [多设备适配契约](multidevice-adaptation.md) 与 [机器 schema](adaptation-matrix.schema.json#/$defs/deviceScope)。不得另写 tier、断点或结构规则 |
+| `deviceScope.dependencyChoice` | string | `manual` / `agent` / `skip`，记录用户对技能问题的选择 |
+| `deviceScope.question` | string | 仅依赖待决时记录本次唯一的技能问题（冻结模板全文）；没有问题时省略 |
+
+**默认覆盖直板机、双折叠、三折叠、阔折叠与平板**：用户没有提出设备要求时 `targets` 写这五类、`scopeSource=default`，不再询问形态。用户明确收窄或提出专项要求时按用户输入写 `targets` / `customRequirements` / `requestedScenes`，并保留真实 `sourceRefs` 与 `overrideReason`。工程清单不作为范围来源（DevEco 模板默认 `deviceTypes:["phone"]`），只能作为证据。`disabled` 只来自用户明确禁用。
+
+技能解析不到时只问一次处置方式（由你手动安装 / 由我自动安装 / 仅响应式布局）。`clarificationStatus=pending` 只表示这次依赖处置尚未完成，不能设 `preCheckCompleted=true`；选择后写 `answered` 或 `disabled`，不存在 `skipped` 形态。
+
+依赖预检按「当前会话 skill 列表 → 安装根」解析七个技能：命中列表记 `coreSource=session-list`，命中安装根（`~/.agents/skills` 等，存在 `<name>/SKILL.md` 即可）记 `coreSource=direct-path`，都没有才是 `core-missing`。结果写入 `dependencyPreflight`。核心缺失在同一澄清处置中给出三选一；选择「仅响应式布局」只更新 `adaptationMode=disabled`、`overrideReason`、`clarificationStatus`、`dependencyChoice`，保留 targets/requestedScenes。五个场景技能仅探测存在性并记录 `conditionalMissing`，不读正文、不追加追问；命中场景时仍走 triggered+degraded。安装指引见 `references/multidevice-setup.md`，首选命令为 `devecocli skills add --skill <skill-name> --path <目标目录>` 或 `matrix skill install <skill-name> --dir <目标目录>`。
+
+`deviceScope` 只允许由 `scripts/device-scope.mjs` 写入（它调用 `resolveDeviceScope` 并回吐冻结文案），禁止手写对象或事后补写；脚本拒绝在 `preCheckCompleted=true` 之后改写范围。
+
+**预检不等于已安装**：`core-ok` 只表示名称或 `SKILL.md` 可定位（版本读不到不影响），不证明可被实际加载；首次 Read 失败仍按核心不可用处理。核心仍不可用必须保持 `pending`，禁止返回 `answered + core-missing`。`answered` 且多设备适配已启用时必须有完整 `dependencyPreflight`，缺整个对象与显式 `not-checked` 一样不得通过阶段 1；**从安装目录读取后直接继续，不需要重启会话**；上线前缺整个 `deviceScope` 的 run 仍按默认响应式基线兼容。
+
+上线前创建的 run 缺少整个 `deviceScope` 时按默认响应式基线兼容，Controller 不报错、不回写。新 run 不得借兼容省略该对象。阶段 1 passed 后，`workflow-state.json.multidevice` 记录 `deviceScopePresent` 与当时的 `adaptationEnabled`；若随后删除对象，Controller 按缺失上游证据拒绝。核心依赖缺失且用户选择回退时，当前设计阶段只能按本次选择更新 `adaptationMode`、`overrideReason`、`clarificationStatus`、`dependencyChoice`，不得重写历史 `targets`、`requestedScenes`、`windowStates` 或其他预检字段。
+
 ### 用户输入推断项
 
 用户在输入中明确提及则填写用户指定值，未提及则填写默认值。不主动询问。
@@ -100,7 +139,7 @@
 | `assetRootPath` | string | `""` | 开发者提供时的资源根目录 |
 | `assetMappingTablePath` | string | `""` | 开发者提供时的对照表路径 |
 | `visualCalibration.enabled` | boolean | `true` | 仅 Full 使用；Pixso 为阶段 9，Figma/MasterGo/蓝湖/others-html/others-visual 为阶段 5。用户明确跳过则为 `false`——others-html 下 `false` 表示**用户显式放弃画面复核**（只写 skipped 报告），与「工具或环境故障」严格区分：故障必须 blocked，不得靠 skipped 通过 |
-| `visualCalibration.scoreThreshold` | number | `80`（六来源一致） | 每轮评分达标阈值。六个设计来源的视觉校准均为评分制且缺省一致；用户明确指定时写入（如 90） |
+| `visualCalibration.scoreThreshold` | number | Figma `90`，其余来源 `80` | 每轮评分达标阈值。缺省值按设计来源区分，Figma Full 更高；用户明确指定时写入（显式 80 也是合法值），未指定时省略该字段，由阶段 5 按本次 run 的 `designSource` 取缺省 |
 | `visualCalibration.maxRounds` | number | `5`（六来源一致） | 最多有效评分轮数（含 Round 1 基线轮），1–5 的整数，仅可下调不可超过 5。用户明确提及轮数上限时写入；others-html 每轮构建成本高，需要收紧时由用户按轮下调 |
 
 ### 阶段自动判定项

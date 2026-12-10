@@ -91,6 +91,35 @@ internal class MessageGroupTest {
 
     private fun footerAnchors(groups: List<MessageGroup>) = turnFooterAnchors(groups) { origins[it.id] }
 
+    @Test
+    fun `system notice keeps the current prompt mapping`() {
+        val user = ConversationItem.user(id = "u1", text = "prompt")
+        val notice = ConversationItem.system(id = "n1", title = "System", text = "error")
+        val groups = groupMessages(listOf(user, agent("a1"), notice, agent("a2")))
+
+        val prompts = promptAnchorsByGroupId(groups)
+
+        assertEquals("u1", prompts.getValue("a1").id)
+        assertEquals("u1", prompts.getValue("n1").id)
+        assertEquals("u1", prompts.getValue("a2").id)
+    }
+
+    @Test
+    fun `turn boundary clears the current prompt mapping`() {
+        val first = ConversationItem.user(id = "u1", text = "first")
+        val second = ConversationItem.user(id = "u2", text = "second")
+        val groups = groupMessages(listOf(first, agent("a1"), turnBoundary("turn-2"), agent("a2")))
+
+        val prompts = promptAnchorsByGroupId(groups)
+
+        assertEquals("u1", prompts.getValue("a1").id)
+        assertFalse("a2" in prompts)
+        val withSecond = promptAnchorsByGroupId(
+            groupMessages(listOf(first, agent("a1"), turnBoundary("turn-2"), second, agent("a2"))),
+        )
+        assertEquals("u2", withSecond.getValue("a2").id)
+    }
+
     private fun recordOrigin(item: ConversationItem, sourceMessageId: String?) {
         sourceMessageId?.let { origins[item.id] = it }
     }

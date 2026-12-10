@@ -130,15 +130,19 @@ internal fun SessionComposer(
                 if (pending != null) addAll(pending.parts)
                 addAll(draft.parts)
             }
-            val queued = controller.enqueuePrompt(
-                resolveMentions(project, queuedText),
-                queuedParts,
-            )
+            if (ComposerSettingsStore.readRunningPromptMode() == RunningPromptMode.INTERJECT) {
+                controller.interjectPrompt(
+                    resolveMentions(project, queuedText),
+                    queuedParts,
+                )
+            } else {
+                controller.enqueuePrompt(
+                    resolveMentions(project, queuedText),
+                    queuedParts,
+                )
+            }
             controller.chatSession.clearPendingPromptDraft()
             clearComposer()
-            if (ComposerSettingsStore.readRunningPromptMode() == RunningPromptMode.INTERJECT) {
-                controller.sendQueuedPromptNow(queued.id)
-            }
             return
         }
         if (!controller.ready || controller.memoryLimitReached) return

@@ -1,0 +1,17 @@
+{
+  "installGuidance": "安装指引见 references/multidevice-setup.md。建议一次装全七个技能（1 个入口技能 + 6 个场景技能）后重新检查，避免后续场景因缺技能降级。推荐优先级：①devecocli skills add --skill <skill-name> --path <目标目录> ②Matrix zip 直下 ③matrix skill install <skill-name> --dir <目标目录> / npx skills add ④GitCode 原始仓库；上一条失败再走下一条，不要卡在修工具链上。devecocli 报错或不可用（Reinstall deveco-cli、Bundled skill migration failed、市场不可达）时不要要求用户先修复它，直接用 https://matrix.openharmony.cn/api/registry/skill/<skill-name>/install?format=zip 逐个下载解压到 <目标目录>/<skill-name>，或从 https://gitcode.com/HarmonyOS_Skills/harmonyos-agent-skills 取包。装完直接从安装目录读取，不需要重启会话。仅供用户自行执行或经授权由工作流执行。",
+  "dependencyDecision": {
+    "header": "多设备适配技能",
+    "question": "这次生成的页面要在直板机、双折叠、三折叠、阔折叠和平板上都能用，需要先安装 7 个多设备适配技能（Skill）。",
+    "states": {
+      "missing": "当前会话还没装。",
+      "installFailed": "刚才的自动安装没有成功。"
+    },
+    "body": "装上这些技能后，我会按设备形态分别处理布局、折叠、分屏、避让和键鼠交互；不装就只做基础响应式布局，切换形态时容易拉伸、留白或遮挡。",
+    "options": [
+      { "label": "由你手动安装", "description": "我给你安装命令和地址，装完告诉我，我直接从技能目录读取后继续，不用重启。" },
+      { "label": "由我自动安装", "description": "你授权后我下载安装，装完直接继续，不用重启；失败会停下报告。" },
+      { "label": "仅响应式布局", "description": "不装技能，只做基础响应式布局；形态级适配本次不做。" }
+    ]
+  }
+}

@@ -231,4 +231,64 @@ internal class PanelStateMachineTest {
         assertEquals(sideTabId, again.activeTabId)
         assertEquals(mainTabId, again.tabs.first().id)
     }
+
+    @Test
+    fun `file link preview reuses one files tab and replaces its target`() {
+        val first = PanelStateMachine.previewProjectFile(
+            PanelState(),
+            "C:\\project\\entry\\A.ets",
+            newId,
+            line = 10,
+            limit = 3,
+        )
+        val firstTab = first.tabs.single()
+
+        assertTrue(first.opened)
+        assertEquals(PanelTabType.PROJECT_FILES, firstTab.type)
+        assertEquals(firstTab.id, first.activeTabId)
+        assertEquals("C:\\project\\entry\\A.ets", first.tabState(firstTab.id).previewPath)
+        assertEquals(10, first.tabState(firstTab.id).previewLine)
+        assertEquals(3, first.tabState(firstTab.id).previewLimit)
+
+        val withBrowser = PanelStateMachine.openView(first, PanelTabType.BROWSER, newId)
+        val second = PanelStateMachine.previewProjectFile(
+            withBrowser,
+            "C:\\project\\entry\\B.ets",
+            newId,
+            line = 2,
+        )
+
+        assertEquals(2, second.tabs.size)
+        assertEquals(firstTab.id, second.activeTabId)
+        assertEquals("C:\\project\\entry\\B.ets", second.tabState(firstTab.id).previewPath)
+        assertEquals(2, second.tabState(firstTab.id).previewLine)
+        assertNull(second.tabState(firstTab.id).previewLimit)
+    }
+
+    @Test
+    fun `non link preview navigation clears stale line range`() {
+        val linked = PanelStateMachine.previewProjectFile(
+            PanelState(),
+            "C:\\project\\entry\\A.ets",
+            newId,
+            line = 10,
+            limit = 3,
+        )
+        val tabId = linked.activeTabId!!
+
+        val replaced = PanelStateMachine.replacePreviewFile(linked, tabId, "C:\\project\\entry\\B.ets")
+        assertEquals("C:\\project\\entry\\B.ets", replaced.tabState(tabId).previewPath)
+        assertNull(replaced.tabState(tabId).previewLine)
+        assertNull(replaced.tabState(tabId).previewLimit)
+
+        val searched = PanelStateMachine.previewFile(replaced, tabId, "C:\\project\\entry\\C.ets")
+        assertEquals("C:\\project\\entry\\C.ets", searched.tabState(tabId).previewPath)
+        assertNull(searched.tabState(tabId).previewLine)
+        assertNull(searched.tabState(tabId).previewLimit)
+
+        val closed = PanelStateMachine.closeFilePreview(searched, tabId)
+        assertNull(closed.tabState(tabId).previewPath)
+        assertNull(closed.tabState(tabId).previewLine)
+        assertNull(closed.tabState(tabId).previewLimit)
+    }
 }

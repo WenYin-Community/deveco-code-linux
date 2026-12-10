@@ -2,7 +2,7 @@
 # Lines starting with # are comments; empty lines are ignored
 # @note lines add informational annotations to skill_files
 
-# @note 响应式布局生成能力（Pixso 阶段5 条件加载）：INSTRUCTIONS.md 是能力入口指令，由入口 skill 的能力注册表调度
+# @note 响应式布局生成能力（Pixso absolute-dsl / Figma semantic-jsx）：INSTRUCTIONS.md 是能力入口指令，由能力注册表调度
 INSTRUCTIONS.md
 
 # --- References ---

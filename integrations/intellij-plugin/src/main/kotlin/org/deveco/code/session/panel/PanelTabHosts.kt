@@ -30,8 +30,7 @@ internal class PanelTabHosts : Disposable {
         TerminalHost(project, tabId).also { Disposer.register(this, it) }
     }
 
-    fun browserUrl(tabId: String): String? =
-        browsers[tabId]?.browser?.currentUrl?.takeIf { it.isNotBlank() }
+    fun browserUrl(tabId: String): String? = browsers[tabId]?.browser?.currentUrl?.takeIf { it.isNotBlank() }
 
     fun terminalText(tabId: String): String? = terminals[tabId]?.text()
 

@@ -87,7 +87,7 @@ export function retryDelayMs(baseMs: number, failures: number): number {
 }
 
 /**
- * 把一次上传的响应描述成一行日志：`HTTP 200, server=code=200 "success"`。
+ * 把一次上传的响应描述成一行日志：`HTTP 200, server-code=200 "success"`。
  *
  * 为什么要有它：HTTP 200 不代表上传成功，服务端把业务结果放在响应体里。日志里只写 HTTP 状态的话，
  * 「发出去没报错但数据没进库」在本地完全看不出来。
@@ -103,5 +103,5 @@ export function describeTraceResponse(verdict: TraceVerdict, status: number): st
   if (verdict.kind === "unreadable") return `${http}, server=unreadable response body`
   if (!verdict.code) return http
   const message = sanitizeServerMessage(verdict.message)
-  return `${http}, server=code=${verdict.code}${message ? ` "${message}"` : ""}`
+  return `${http}, server-code=${verdict.code}${message ? ` "${message}"` : ""}`
 }

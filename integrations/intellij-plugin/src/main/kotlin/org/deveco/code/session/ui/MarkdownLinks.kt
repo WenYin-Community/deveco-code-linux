@@ -5,11 +5,10 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.Project
+import org.deveco.code.session.model.decodeLocalLinkPath
 import org.deveco.code.util.resolveVirtualFileWithRefresh
 import org.deveco.code.util.runInEdt
 import java.net.URI
-import java.net.URLDecoder
-import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 
 internal sealed interface MarkdownLinkTarget {
@@ -93,7 +92,7 @@ private fun resolveLocalPath(
     endLine: Int,
     percentDecode: Boolean,
 ): MarkdownLinkTarget {
-    val decoded = if (percentDecode) decodePercent(value.trim()) else value.trim()
+    val decoded = if (percentDecode) decodeLocalLinkPath(value.trim()) else value.trim()
     val pathText = expandHome(decoded)
     if (pathText.isBlank()) return MarkdownLinkTarget.Ignore
     val path = runCatching { Path.of(pathText) }.getOrNull() ?: return MarkdownLinkTarget.Ignore
@@ -114,10 +113,6 @@ private fun fragmentLineRange(fragment: String?): Pair<Int, Int> {
     val endLine = match.groupValues[2].toIntOrNull()?.takeIf { it >= line } ?: line
     return line to endLine
 }
-
-private fun decodePercent(value: String): String = runCatching {
-    URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8)
-}.getOrDefault(value)
 
 private fun expandHome(value: String): String {
     if (value == "~") return System.getProperty("user.home")

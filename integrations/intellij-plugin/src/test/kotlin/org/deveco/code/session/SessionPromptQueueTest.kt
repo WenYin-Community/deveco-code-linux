@@ -8,6 +8,8 @@ import org.deveco.code.acp.SharedAcpBackend
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.model.prompt.pathToPromptUri
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 
 class SessionPromptQueueTest : LightPlatformTestCase() {
 
@@ -67,6 +69,15 @@ class SessionPromptQueueTest : LightPlatformTestCase() {
         assertEquals(listOf(attachment), controller.queuedPrompts[0].attachments)
         assertEquals(listOf(reference), controller.queuedPrompts[0].fileReferences)
         assertEquals(2, viewStateStore.get("s1")?.queuedPrompts?.size)
+    }
+
+    fun testInterjectInterruptsWithoutVisibleQueue() {
+        controller.chatSession.status.serverTurnChanged(true)
+
+        assertTrue(controller.interjectPrompt("interject"))
+
+        assertTrue(controller.queuedPrompts.isEmpty())
+        assertFalse(controller.interjectPrompt(""))
     }
 
     fun testMoveReordersAndPersistsQueue() {

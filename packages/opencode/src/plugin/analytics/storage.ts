@@ -6,6 +6,7 @@ import { Flock } from "@opencode-ai/core/util/flock"
 import { Global } from "@opencode-ai/core/global"
 import { LocalCrypto } from "@/security/local-crypto"
 import { dropOnReadRecord, dumpAnalyticsEvent } from "./event-dump"
+import { readAnalyticsEnabled } from "./enabled"
 import type {
   AiCodeAttributionEvent,
   AiSessionEvent,
@@ -1417,7 +1418,9 @@ export function mergeD2aInto(
 export async function recordD2aObservations(
   batch: D2aObservationBatch,
   context: D2aObservationContext,
+  isEnabled: () => Promise<boolean> = () => readAnalyticsEnabled({ fresh: true }),
 ): Promise<number> {
+  if (!(await isEnabled())) return 0
   return mutateStorage((storage) => mergeD2aInto(storage, batch, context))
 }
 
@@ -1430,7 +1433,7 @@ export function mergeD2aSnapshotsInto(
   return mergeD2aInto(storage, { snapshots: observations }, context)
 }
 
-/** 禁用清理：与待传项一起清空 D2A 进度、归属与本地去重标记。 */
+/** 禁用清理：清空 D2A 进度、归属与本地去重标记；已入队待传项保留。 */
 export async function clearD2aRuns(): Promise<void> {
   await mutateStorage((storage) => {
     delete storage.d2aRuns

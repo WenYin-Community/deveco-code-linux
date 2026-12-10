@@ -18,6 +18,7 @@ import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBLabel
+import com.intellij.ui.table.JBTable
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.skill.ImportOutcome
 import org.deveco.code.skill.SkillEntry
@@ -38,7 +39,6 @@ import javax.swing.Box
 import javax.swing.BoxLayout
 import javax.swing.Icon
 import javax.swing.JComponent
-import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.JScrollPane
 import javax.swing.JTable
@@ -200,7 +200,7 @@ class SkillSettingsConfigurable(private val project: com.intellij.openapi.projec
         val component: JComponent
 
         init {
-            table = JTable(model).apply {
+            table = JBTable(model).apply {
                 rowHeight = SKILL_TABLE_ROW_HEIGHT
                 autoCreateRowSorter = true
                 setShowGrid(false)
@@ -209,6 +209,12 @@ class SkillSettingsConfigurable(private val project: com.intellij.openapi.projec
                 // is painted with the table background instead of showing the
                 // scroll pane/panel background through (visible in light themes).
                 fillsViewportHeight = true
+                // Empty state is painted inside the table. Swapping the viewport
+                // view (label <-> table) changed this section's preferred height
+                // on data load, and BoxLayout split it across both sections.
+                emptyText.setText(MyMessageBundle.message("skill.empty"))
+                // Keep hover behavior identical to the previous plain JTable.
+                setExpandableItemsEnabled(false)
                 columnModel.getColumn(0).cellRenderer = CheckboxRenderer()
                 columnModel.getColumn(0).preferredWidth = SKILL_ICON_COLUMN_PREF_WIDTH
                 columnModel.getColumn(0).minWidth = SKILL_ICON_COLUMN_MIN_WIDTH
@@ -302,19 +308,9 @@ class SkillSettingsConfigurable(private val project: com.intellij.openapi.projec
             val scrollPane = JScrollPane(table).apply {
                 border = EmptyBorder(0, 0, 0, 0)
             }
-            val emptyLabel = JBLabel(MyMessageBundle.message("skill.empty")).apply {
-                foreground = JBColor.namedColor("Label.infoForeground", 0x6C707E)
-                horizontalAlignment = JLabel.CENTER
-                border = EmptyBorder(20, 0, 20, 0)
-            }
             tablePanel.add(toolbarPanel, BorderLayout.NORTH)
             tablePanel.add(scrollPane, BorderLayout.CENTER)
             panel.add(tablePanel, BorderLayout.CENTER)
-
-            model.addTableModelListener {
-                scrollPane.setViewportView(if (model.items.isEmpty()) emptyLabel else table)
-            }
-            scrollPane.setViewportView(if (model.items.isEmpty()) emptyLabel else table)
 
             return panel
         }
@@ -427,9 +423,12 @@ class SkillSettingsConfigurable(private val project: com.intellij.openapi.projec
     }
 
     private inner class SkillTableModel(val type: SkillType) : AbstractTableModel() {
-        var items: List<SkillEntry> = emptyList()
+        private var itemsBacking: List<SkillEntry> = emptyList()
+
+        var items: List<SkillEntry>
+            get() = itemsBacking
             set(value) {
-                field = value
+                itemsBacking = value
                 fireTableDataChanged()
             }
 
@@ -458,21 +457,22 @@ class SkillSettingsConfigurable(private val project: com.intellij.openapi.projec
                 if (idx >= 0) {
                     currentSkills[idx] = currentSkills[idx].copy(enabled = value)
                 }
-                items = items.mapIndexed { i, e -> if (i == row) e.copy(enabled = value) else e }
+                // Bypass the items setter: it fires fireTableDataChanged, a full
+                // reset that repaints the table and clears the selection per toggle.
+                itemsBacking = itemsBacking.mapIndexed { i, e -> if (i == row) e.copy(enabled = value) else e }
                 fireTableRowsUpdated(row, row)
             }
         }
     }
 
+    // A plain centered JCheckBox renders pixel-identically to the default
+    // Boolean editor, so toggling never moves the checkbox.
     private class CheckboxRenderer :
-        JPanel(BorderLayout()),
+        javax.swing.JCheckBox(),
         TableCellRenderer {
-        private val cb = javax.swing.JCheckBox().apply { isOpaque = false }
-
         init {
             isOpaque = true
-            border = EmptyBorder(0, 8, 0, 0)
-            add(cb, BorderLayout.EAST)
+            horizontalAlignment = javax.swing.SwingConstants.CENTER
         }
 
         override fun getTableCellRendererComponent(
@@ -483,9 +483,9 @@ class SkillSettingsConfigurable(private val project: com.intellij.openapi.projec
             row: Int,
             column: Int,
         ): Component {
-            cb.isSelected = value as? Boolean ?: false
+            // The isSelected parameter shadows the property; qualify explicitly.
+            this.isSelected = value as? Boolean ?: false
             background = rowBackground(table, row, isSelected)
-            cb.background = background
             return this
         }
     }

@@ -1,9 +1,10 @@
 import { createConnection } from "net"
 import { createServer } from "http"
 import { escapeHtml } from "@/util/html"
-import { OAUTH_CALLBACK_PORT, OAUTH_CALLBACK_PATH, parseRedirectUri } from "./oauth-provider"
+import { OAUTH_CALLBACK_HOST, OAUTH_CALLBACK_PORT, OAUTH_CALLBACK_PATH, parseRedirectUri } from "./oauth-provider"
 
 // Current callback server configuration (may differ from defaults if custom redirectUri is used)
+let currentHost = OAUTH_CALLBACK_HOST
 let currentPort = OAUTH_CALLBACK_PORT
 let currentPath = OAUTH_CALLBACK_PATH
 
@@ -185,14 +186,14 @@ export function ensureRunning(redirectUri?: string, heldLeases = 0): Promise<voi
 }
 
 async function startCallbackServer(redirectUri?: string, heldLeases = 0): Promise<void> {
-  // Parse the redirect URI to get port and path (uses defaults if not provided)
-  const { port, path } = parseRedirectUri(redirectUri)
+  // Parse the redirect URI to get host, port and path (uses defaults if not provided)
+  const { host, port, path } = parseRedirectUri(redirectUri)
 
-  // If server is running on a different port/path, stop it first — unless a
+  // If server is running on a different host/port/path, stop it first — unless a
   // flow is still live on it: the singleton listener cannot serve two ports,
   // and silently stopping it would cancel the active flow's pending wait.
   // Reject explicitly so the caller can fail gracefully (review finding).
-  if (server && (currentPort !== port || currentPath !== path)) {
+  if (server && (currentHost !== host || currentPort !== port || currentPath !== path)) {
     if (pendingAuths.size > 0 || startupFlows > heldLeases) {
       throw new Error(
         `OAuth callback port conflict: another authentication is active on port ${currentPort} while this flow needs ${port}`,
@@ -209,14 +210,15 @@ async function startCallbackServer(redirectUri?: string, heldLeases = 0): Promis
   // its own listener can never complete. A foreign owner that never releases
   // falls back to the old skip behavior (its 400s come back to the browser as
   // invalid-state callback pages).
-  if (await isPortInUse(port) && !(await waitForPortRelease(port))) return
+  if (await isPortInUse(port, host) && !(await waitForPortRelease(port, host))) return
 
+  currentHost = host
   currentPort = port
   currentPath = path
 
   const created = createServer(handleRequest)
   server = created
-  await listen(created, currentPort).catch((error) => {
+  await listen(created, currentPort, currentHost).catch((error) => {
     // Roll back the dead instance: a leftover `server` would make the next
     // ensureRunning return early with no listener, and the flow would wait
     // out its whole browser window (review finding).
@@ -228,17 +230,18 @@ async function startCallbackServer(redirectUri?: string, heldLeases = 0): Promis
 /** Wait up to ~2s for a listener that was just closed to actually release its
  *  port: the socket release lags close() by a few milliseconds, and a flow
  *  without its own listener can never complete. */
-async function waitForPortRelease(port: number): Promise<boolean> {
+async function waitForPortRelease(port: number, host: string): Promise<boolean> {
   for (let i = 0; i < 20; i++) {
     await Bun.sleep(100)
-    if (!(await isPortInUse(port))) return true
+    if (!(await isPortInUse(port, host))) return true
   }
   return false
 }
 
-function listen(target: ReturnType<typeof createServer>, port: number): Promise<void> {
+function listen(target: ReturnType<typeof createServer>, port: number, host: string): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    target.listen(port, () => resolve())
+    // listen(port) alone would bind every interface
+    target.listen(port, host, () => resolve())
     target.on("error", reject)
   })
 }
@@ -273,9 +276,12 @@ export function cancelPending(mcpName: string): void {
   }
 }
 
-export async function isPortInUse(port: number = OAUTH_CALLBACK_PORT): Promise<boolean> {
+export async function isPortInUse(
+  port: number = OAUTH_CALLBACK_PORT,
+  host: string = OAUTH_CALLBACK_HOST,
+): Promise<boolean> {
   return new Promise((resolve) => {
-    const socket = createConnection(port, "127.0.0.1")
+    const socket = createConnection(port, host)
     socket.on("connect", () => {
       socket.destroy()
       resolve(true)

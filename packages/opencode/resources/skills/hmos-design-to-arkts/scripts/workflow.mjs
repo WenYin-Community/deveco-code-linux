@@ -7,6 +7,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { fileURLToPath } from 'node:url';
 import { MASTERGO_CONTRACT, MASTERGO_RUN_STATE, MASTERGO_CONFIRMATION_FILES, collectMasterGoInputIssues, collectMasterGoStage2Issues, collectMasterGoConfirmationIssues } from './mastergo-source.mjs';
 import { LANHU_RUN_STATE, collectLanhuInputIssues, collectLanhuStage2Issues, collectLanhuConfirmationIssues, collectLanhuRecoveryIssues, lanhuRecoveryInputPaths } from './lanhu-workflow.mjs';
+import { BASELINE_CONFIDENCE, BASELINE_FAMILIES, BASELINE_UNITS, collectRequirementDeviceScopeIssues, describeDesignBaselineConflict, getDeviceScopeDecision, inferBaselineCandidates, logicalCanvasVp, scopeTargetsForBaseline, validateAdaptationMatrix } from './adaptation-contract.mjs';
 
 // Run files may be written by the host shell (PowerShell 5.1 UTF-8 emits a
 // BOM); JSON.parse throws on a leading U+FEFF, so strip it before parsing.
@@ -1966,29 +1967,91 @@ const PAGE_STAGE2_CONFIRMATION_FILES = [
   ['designDoc', 'design-doc.md']
 ];
 
-function pageStage2ConfirmationFiles(catalog) {
-  if (catalog.designSource === 'mastergo') return MASTERGO_CONFIRMATION_FILES;
-  if (catalog.designSource === 'others-html') return OTHERS_HTML_STAGE2_CONFIRMATION_FILES;
-  if (catalog.designSource === 'others-visual') return OTHERS_VISUAL_STAGE2_CONFIRMATION_FILES;
-  // Figma freezes the D/A product with the design artifacts: the decision must
-  // survive the confirmation instead of being rewritable afterwards.
-  if (catalog.designSource === 'figma') {
-    return [...PAGE_STAGE2_CONFIRMATION_FILES, ['systemUiPolicy', 'system-ui-policy.json']];
+function adaptationEnabled(runDir) {
+  const clarification = readJsonIfExistsQuietly(join(runDir, 'requirement-clarification.json'));
+  if (!clarification?.deviceScope) return false;
+  try {
+    return getDeviceScopeDecision(clarification.deviceScope).enabled;
+  } catch {
+    return false;
   }
-  return [
-    ...PAGE_STAGE2_CONFIRMATION_FILES,
-    ...(catalog.designSource === 'lanhu' ? [
-      ['projectAnalysis', 'stage2/project-analysis.md'],
-      ['systemUiPolicy', 'system-ui-policy.json'],
-      ['viewportBoundary', 'viewport-boundary-spec.json'],
-      ['assetSelection', 'stage2/asset-selection.json']
-    ] : [])
-  ];
+}
+
+function collectAdaptationMatrixEvidenceIssues(runDir, label) {
+  if (!adaptationEnabled(runDir)) return [];
+  const path = join(runDir, 'adaptation-matrix.json');
+  if (!existsSync(path) || !statSync(path).isFile() || statSync(path).size === 0) {
+    return [`${label} adaptation-matrix.json is required when 多设备适配 is enabled`];
+  }
+  const matrix = readJsonOrNull(path, `${label} adaptation matrix`, []);
+  if (!matrix) return [`${label} adaptation-matrix.json must be valid JSON`];
+  return validateAdaptationMatrix(matrix).map((issue) => `${label} ${issue}`);
+}
+
+function pageStage2ConfirmationFiles(runDir, catalog) {
+  const base = catalog.designSource === 'mastergo'
+    ? MASTERGO_CONFIRMATION_FILES
+    : catalog.designSource === 'others-html'
+      ? OTHERS_HTML_STAGE2_CONFIRMATION_FILES
+      : catalog.designSource === 'others-visual'
+        ? OTHERS_VISUAL_STAGE2_CONFIRMATION_FILES
+        : catalog.designSource === 'figma'
+          ? [...PAGE_STAGE2_CONFIRMATION_FILES, ['systemUiPolicy', 'system-ui-policy.json']]
+          : [
+          ...PAGE_STAGE2_CONFIRMATION_FILES,
+          ...(catalog.designSource === 'lanhu' ? [
+            ['projectAnalysis', 'stage2/project-analysis.md'],
+            ['systemUiPolicy', 'system-ui-policy.json'],
+            ['viewportBoundary', 'viewport-boundary-spec.json'],
+            ['assetSelection', 'stage2/asset-selection.json']
+          ] : [])
+        ];
+  return adaptationEnabled(runDir) ? [...base, ['adaptationMatrix', 'adaptation-matrix.json']] : base;
+}
+
+function requiresPixsoAdaptationConfirmation(runDir, catalog, stage) {
+  return catalog.designSource === 'pixso' && catalog.variant === 'full' && stage === 5 && adaptationEnabled(runDir);
+}
+
+function buildPixsoAdaptationConfirmationSnapshot(runDir, issues) {
+  issues.push(...collectAdaptationMatrixEvidenceIssues(runDir, 'stage 5'));
+  const files = {};
+  for (const [name, relativePath] of [['adaptationMatrix', 'adaptation-matrix.json'], ['designDoc', 'design-doc.md'], ['componentTree', 'component-tree.md']]) {
+    const path = join(runDir, relativePath);
+    if (!existsSync(path) || !statSync(path).isFile() || statSync(path).size === 0 || statSync(path).size > 2 * 1024 * 1024) {
+      issues.push(`stage 5 confirmation file is missing or has invalid size: ${relativePath}`);
+      continue;
+    }
+    files[name] = { path: relativePath, sha256: hashFile(path) };
+  }
+  return issues.length > 0 ? null : { stage: 5, files, createdAt: new Date().toISOString() };
+}
+
+function collectPixsoAdaptationConfirmationSnapshotIssues(runDir, catalog, state) {
+  if (!requiresPixsoAdaptationConfirmation(runDir, catalog, 5)) return [];
+  const snapshot = state.confirmationSnapshots?.['5'];
+  if (!snapshot || snapshot.stage !== 5 || !snapshot.files) return ['stage 5 adaptation confirmation snapshot is missing or invalid'];
+  const issues = [];
+  for (const [name, relativePath] of [['adaptationMatrix', 'adaptation-matrix.json'], ['designDoc', 'design-doc.md'], ['componentTree', 'component-tree.md']]) {
+    const evidence = snapshot.files[name];
+    if (evidence?.path !== relativePath || !/^[a-f0-9]{64}$/.test(evidence?.sha256 ?? '')) {
+      issues.push(`stage 5 confirmation snapshot entry is invalid: ${name}`);
+      continue;
+    }
+    const path = join(runDir, relativePath);
+    if (!existsSync(path) || !statSync(path).isFile() || statSync(path).size === 0) {
+      issues.push(`stage 5 confirmed file is missing or empty: ${relativePath}`);
+    } else if (hashFile(path) !== evidence.sha256) {
+      issues.push(`stage 5 confirmed file changed after confirmation request: ${relativePath}`);
+    }
+  }
+  return issues;
 }
 
 function buildPageStage2ConfirmationSnapshot(runDir, catalog, issues) {
+  issues.push(...collectAdaptationMatrixEvidenceIssues(runDir, 'stage 2'));
   const files = {};
-  for (const [name, relativePath] of pageStage2ConfirmationFiles(catalog)) {
+  for (const [name, relativePath] of pageStage2ConfirmationFiles(runDir, catalog)) {
     const path = join(runDir, ...relativePath.split('/'));
     if (!existsSync(path) || !statSync(path).isFile()) {
       issues.push(`stage 2 confirmation file is missing: ${relativePath}`);
@@ -2040,7 +2103,7 @@ function collectPageStage2ConfirmationSnapshotIssues(runDir, catalog, state) {
     if (!snapshot.invocationId || snapshot.invocationId !== checkpoint?.invocationId)
       issues.push('Lanhu confirmed invocation must match the original capability checkpoint');
   }
-  for (const [name, relativePath] of pageStage2ConfirmationFiles(catalog)) {
+  for (const [name, relativePath] of pageStage2ConfirmationFiles(runDir, catalog)) {
     const evidence = snapshot.files[name];
     if (
       evidence?.path !== relativePath ||
@@ -2517,6 +2580,14 @@ function assessDesignDocRecovery(runDir, catalog, state) {
     }
   }
 
+  const adaptationIssues = collectAdaptationMatrixEvidenceIssues(runDir, 'design-doc recovery');
+  if (adaptationIssues.length > 0) {
+    return {
+      outcome: 'blocked_missing_upstream_evidence',
+      issues: [...docIssues, ...adaptationIssues]
+    };
+  }
+
   const restoreIssues = designSource === 'lanhu'
     ? collectLanhuRecoveryIssues(runDir, true)
     : designSource === 'figma'
@@ -2597,7 +2668,7 @@ function buildDesignDocRecoveryPayload(runDir, catalog, assessment, retry) {
 // Read-only inputs whose content must stay frozen for the duration of one
 // recovery event. Only files that currently exist are recorded; outputs the
 // recovery may (re)create are never hashed.
-function designDocRecoveryInputPaths(runDir, catalog, strategy) {
+function designDocRecoveryInputPathsBase(runDir, catalog, strategy) {
   const designSource = catalog.designSource ?? 'pixso';
   if (designSource === 'lanhu') return [...lanhuRecoveryInputPaths(runDir), ...(strategy === 'restore_document' ? ['component-tree.md', 'system-ui-policy.json', 'viewport-boundary-spec.json'] : [])];
   if (strategy === 'restore_document') {
@@ -2648,6 +2719,11 @@ function designDocRecoveryInputPaths(runDir, catalog, strategy) {
     'stage4-selected-practices.json',
     REPO_CONTEXT_JSON
   ];
+}
+
+function designDocRecoveryInputPaths(runDir, catalog, strategy) {
+  const paths = designDocRecoveryInputPathsBase(runDir, catalog, strategy);
+  return adaptationEnabled(runDir) ? [...paths, 'adaptation-matrix.json'] : paths;
 }
 
 function computeDesignDocRecoveryInputHashes(runDir, catalog, strategy) {
@@ -2915,8 +2991,62 @@ function failWithDesignDocAssessment(runDir, catalog, state, assessment, retry, 
   fail(message);
 }
 
+
+// A score is only meaningful for the window the design was drawn for. The round
+// must record the window it captured (or state that it could not read it) and the
+// comparison verdict. A mismatch is recorded, not blocked: the report must say the
+// score is not a restoration verdict instead of failing the stage.
+function collectCalibrationWindowIssues(roundEvidence, designBaseline, stage, round) {
+  const issues = [];
+  const window = roundEvidence?.candidate?.captureLog?.logicalWindow ?? roundEvidence?.captureLog?.logicalWindow;
+  if (window === null || window === undefined || typeof window !== 'object' || Array.isArray(window)) {
+    issues.push(`stage ${stage} round ${round} captureLog.logicalWindow is missing; record the captured window size or { source: 'unread', note }`);
+    return issues;
+  }
+  const unread = window.source === 'unread';
+  if (unread) {
+    if (typeof window.note !== 'string' || window.note.trim().length === 0) {
+      issues.push(`stage ${stage} round ${round} captureLog.logicalWindow source=unread requires a note explaining why`);
+    }
+  } else if (!isPositiveBoundedNumber(window.width, 20000) || !isPositiveBoundedNumber(window.height, 20000)) {
+    issues.push(`stage ${stage} round ${round} captureLog.logicalWindow must record positive width/height or use { source: 'unread', note }`);
+  }
+  const comparison = roundEvidence?.windowComparison ?? roundEvidence?.candidate?.windowComparison;
+  if (comparison === null || comparison === undefined || typeof comparison !== 'object' || Array.isArray(comparison)) {
+    issues.push(`stage ${stage} round ${round} windowComparison is missing; record aligned / mismatch / unread`);
+    return issues;
+  }
+  if (!['aligned', 'mismatch', 'unread'].includes(comparison.status)) {
+    issues.push(`stage ${stage} round ${round} windowComparison.status must be aligned, mismatch or unread`);
+  }
+  if (comparison.status === 'mismatch' && (typeof comparison.note !== 'string' || comparison.note.trim().length === 0)) {
+    issues.push(`stage ${stage} round ${round} windowComparison.status=mismatch requires a note saying the score is not a restoration verdict`);
+  }
+  // An unread window cannot support a verdict; claiming aligned/mismatch without the
+  // measurement is exactly the silent skip this check exists to stop.
+  if (unread && comparison.status !== 'unread') {
+    issues.push(`stage ${stage} round ${round} windowComparison.status must be unread when captureLog.logicalWindow was not readable`);
+  }
+  // A claim of alignment must survive the numbers it was made from.
+  const canvasWidth = logicalCanvasVp(designBaseline?.canvas)?.width;
+  if (
+    comparison.status === 'aligned' &&
+    !unread &&
+    Number.isFinite(canvasWidth) &&
+    canvasWidth > 0 &&
+    isPositiveBoundedNumber(window.width, 20000) &&
+    Math.abs(Number(window.width) - canvasWidth) > 0.5
+  ) {
+    issues.push(`stage ${stage} round ${round} windowComparison.status=aligned contradicts the recorded window width (${window.width}) vs design baseline (${canvasWidth})`);
+  }
+  return issues;
+}
+
 function collectVisualCalibrationEvidenceIssues(runDir, stage, designSource, ctx = {}) {
   const issues = [];
+  // Runs that record a design baseline also own the window the score applies to.
+  // Historical runs have no baseline, so replaying them must not gain new issues.
+  const designBaseline = readJsonIfExistsQuietly(join(runDir, 'design-baseline.json'));
   const clarification = readJsonOrNull(
     join(runDir, 'requirement-clarification.json'),
     `stage ${stage} requirement clarification`,
@@ -2944,12 +3074,24 @@ function collectVisualCalibrationEvidenceIssues(runDir, stage, designSource, ctx
     return issues;
   }
 
-  // An explicit value recorded by requirement clarification always wins; all
-  // six scored sources share the same default bar.
+  // Only runs that actually span more than one form factor owe the window
+  // comparison: a phone draft scored on a phone needs no extra bookkeeping, and
+  // measured history shows 53 of 54 runs are phone-width drafts. The 600vp
+  // threshold is logical: a 750px 2x phone draft is still a phone draft.
+  const windowRequirementApplies =
+    designBaseline !== null &&
+    designBaseline !== undefined &&
+    ((logicalCanvasVp(designBaseline?.canvas)?.width ?? 0) >= 600 ||
+      scopeTargetsForBaseline(clarification.deviceScope).some((target) => target !== 'bar'));
+  // An explicit value recorded by requirement clarification always wins. The
+  // default bar is per source: Figma Full calibrates against 90, the other
+  // scored sources keep 80.
   const threshold =
     typeof clarification.visualCalibration?.scoreThreshold === 'number'
       ? clarification.visualCalibration.scoreThreshold
-      : 80;
+      : designSource === 'figma'
+        ? 90
+        : 80;
   // maxRounds is the user-configurable round cap (1-5, default 5). Stage 1
   // validation rejects out-of-range values, so the fallback here is defensive.
   const maxRounds =
@@ -3010,6 +3152,9 @@ function collectVisualCalibrationEvidenceIssues(runDir, stage, designSource, ctx
       if (path) {
         readJsonOrNull(path, label, issues);
       }
+    }
+    if (windowRequirementApplies) {
+      issues.push(...collectCalibrationWindowIssues(roundEvidence, designBaseline, stage, round));
     }
   }
 
@@ -3652,11 +3797,18 @@ function collectOthersHtmlTimestampFileIssues(runDir, ctx = {}) {
   return issues;
 }
 
-// Source-agnostic stage 1 evidence: the requirement clarification document is
-// created by stage 1 itself, so it must exist and be structurally valid by the
-// time stage 1 completes. The controller only validates evidence; it never
-// creates, repairs, or rewrites this file.
-function collectRequirementClarificationEvidenceIssues(runDir, catalog) {
+function stageOneMultideviceMarker(runDir) {
+  const clarification = readJsonIfExistsQuietly(join(runDir, 'requirement-clarification.json'));
+  const deviceScope = clarification?.deviceScope;
+  return {
+    deviceScopePresent: deviceScope !== undefined,
+    adaptationEnabled: deviceScope === undefined ? false : getDeviceScopeDecision(deviceScope).enabled,
+  };
+}
+
+// Historical runs have no multidevice marker and remain valid 响应式基线 evidence. Once stage 1
+// completes, the marker distinguishes a deleted scope from a genuine old run.
+function collectRequirementClarificationEvidenceIssues(runDir, catalog, multidevice) {
   const issues = [];
   const clarification = readJsonOrNull(
     join(runDir, 'requirement-clarification.json'),
@@ -3683,6 +3835,12 @@ function collectRequirementClarificationEvidenceIssues(runDir, catalog) {
   if (clarification.designSource !== expectedSource) {
     issues.push(`stage 1 requirement clarification designSource must be ${expectedSource}, got ${clarification.designSource}`);
   }
+  if (multidevice?.deviceScopePresent === true && clarification.deviceScope === undefined) {
+    issues.push('stage 1 requirement clarification deviceScope is missing after stage 1 completion; restore the recorded 设备范围 scope or reinitialize the run');
+  }
+  // Historical runs predate deviceScope and remain valid 响应式基线 evidence. New runs
+  // persist the complete object; the shared schema owns every field check.
+  issues.push(...collectRequirementDeviceScopeIssues(clarification));
   // Only a truly absent field (undefined) skips the optional checks; a present
   // null is a type error per the runtime contract.
   if (clarification.visualCalibration !== undefined) {
@@ -4948,6 +5106,17 @@ function collectOthersVisualProbeIssues(runDir, manifest, screenshotSha, issues)
   ) {
     issues.push('stage 1 visual probe canvas.scale must match inputs-manifest.json canvas.scale');
   }
+  // A screenshot wider than it is tall cannot be a phone portrait design. When the
+  // probe fell back to its undocumented 360 default, every logical size is off by
+  // the declared/assumed ratio, so building a page from it would be wrong by ~40%.
+  if (
+    probe.canvas?.assumption === 'default-360' &&
+    isPositiveBoundedNumber(probe.canvas?.physicalWidth, 100000) &&
+    isPositiveBoundedNumber(probe.canvas?.physicalHeight, 100000) &&
+    probe.canvas.physicalWidth > probe.canvas.physicalHeight
+  ) {
+    issues.push('stage 1 visual probe used the default 360 logical width on a wide screenshot; rerun it once with --logical-width <design width> so the logical sizes are right');
+  }
 
   // Budget guard: a probe that ignored its fixed budget is not a probe any more.
   if (probe.budget?.withinBudget !== true) {
@@ -6002,13 +6171,139 @@ function collectRepoContextConsumptionIssues(runDir) {
   return [];
 }
 
+
+// The design canvas is evidence, not a scope decision: 设备范围 records what the
+// user asked for, design-baseline.json records what the artboard measures. Every
+// source writes it during stage 1, so a wide artboard can never be silently
+// recorded as a bar phone.
+const DESIGN_BASELINE_FILE = 'design-baseline.json';
+const DESIGN_BASELINE_CANVAS_SOURCES = new Set(['design-artboard', 'screenshot', 'html-viewport']);
+
+function collectDesignBaselineIssues(runDir, catalog, ctx = {}) {
+  // The stricter rules below arrived after the first runs were written; replaying an
+  // older run must not gain issues it never had (same pattern as the calibration
+  // integrity checks).
+  const live = ctx.live === true;
+  const issues = [];
+  const clarification = readJsonIfExistsQuietly(join(runDir, 'requirement-clarification.json'));
+  // Historical runs predate the artifact; only runs that already carry a scope
+  // object are required to record the design canvas.
+  if (clarification?.deviceScope === undefined) return issues;
+  const baseline = readJsonOrNull(join(runDir, DESIGN_BASELINE_FILE), 'stage 1 design baseline', issues);
+  if (baseline === null) return issues;
+  if (typeof baseline !== 'object' || Array.isArray(baseline)) {
+    if (issues.length === 0) issues.push('stage 1 design baseline must be an object');
+    return issues;
+  }
+  if (baseline.schemaVersion !== 1) issues.push('stage 1 design baseline schemaVersion must be 1');
+  const expectedSource = catalog.designSource ?? 'pixso';
+  if (baseline.designSource !== expectedSource) {
+    issues.push(`stage 1 design baseline designSource must be ${expectedSource}, got ${baseline.designSource}`);
+  }
+  const canvas = baseline.canvas;
+  if (canvas === null || typeof canvas !== 'object' || Array.isArray(canvas)) {
+    issues.push('stage 1 design baseline canvas must be an object');
+    return issues;
+  }
+  if (!Number.isFinite(canvas.width) || canvas.width <= 0) issues.push('stage 1 design baseline canvas.width must be a positive number');
+  if (!Number.isFinite(canvas.height) || canvas.height <= 0) issues.push('stage 1 design baseline canvas.height must be a positive number');
+  if (!BASELINE_UNITS.includes(canvas.unit)) {
+    issues.push(`stage 1 design baseline canvas.unit must be one of ${BASELINE_UNITS.join(', ')}`);
+  }
+  if (canvas.unit === 'design-px' && (!Number.isFinite(canvas.scale) || canvas.scale <= 0)) {
+    issues.push('stage 1 design baseline canvas.scale must be a positive number when unit is design-px');
+  }
+  if (!DESIGN_BASELINE_CANVAS_SOURCES.has(canvas.source)) {
+    issues.push(`stage 1 design baseline canvas.source must be one of ${[...DESIGN_BASELINE_CANVAS_SOURCES].join(', ')}`);
+  }
+  if (!Array.isArray(baseline.sourceRefs) || baseline.sourceRefs.length === 0) {
+    issues.push('stage 1 design baseline sourceRefs must be a non-empty array');
+  } else if (baseline.sourceRefs.some((ref) => typeof ref !== 'string' || ref.trim().length === 0)) {
+    issues.push('stage 1 design baseline sourceRefs must contain non-empty strings');
+  } else if (baseline.sourceRefs.some((ref) => ref.startsWith('/') || ref.includes('..') || /^[A-Za-z]:/.test(ref))) {
+    issues.push('stage 1 design baseline sourceRefs must stay readable inside the run directory');
+  }
+  if (!Array.isArray(baseline.familyCandidates) || baseline.familyCandidates.length === 0) {
+    issues.push('stage 1 design baseline familyCandidates must be a non-empty array');
+  } else {
+    const unknown = baseline.familyCandidates.filter((family) => !BASELINE_FAMILIES.includes(family));
+    if (unknown.length > 0) issues.push(`stage 1 design baseline familyCandidates has unknown families: ${unknown.join(', ')}`);
+    if (new Set(baseline.familyCandidates).size !== baseline.familyCandidates.length) {
+      issues.push('stage 1 design baseline familyCandidates must be unique');
+    }
+    // Candidates are evidence about the canvas, not a place to restate the user's
+    // targets; they must equal what the measured logical width derives.
+    const logicalCanvas = logicalCanvasVp(canvas);
+    if (live && logicalCanvas !== null) {
+      const derived = inferBaselineCandidates(logicalCanvas.width).candidates;
+      const recorded = [...baseline.familyCandidates].sort().join(',');
+      const expected = [...derived].sort().join(',');
+      if (recorded !== expected) {
+        issues.push(`stage 1 design baseline familyCandidates must equal the canvas-derived candidates (${derived.join(', ')}), got ${baseline.familyCandidates.join(', ')}`);
+      }
+    }
+    // Figma and HTML already read logical pixels, so calling that design-px blurs the
+    // one unit distinction this file exists to make.
+    if (live && canvas.unit === 'design-px' && (catalog.designSource === 'figma' || catalog.designSource === 'others-html')) {
+      issues.push('stage 1 design baseline canvas.unit must be vp for figma/others-html: their 1x canvas is already logical pixels');
+    }
+  }
+  if (!BASELINE_CONFIDENCE.includes(baseline.confidence)) {
+    issues.push(`stage 1 design baseline confidence must be one of ${BASELINE_CONFIDENCE.join(', ')}`);
+  }
+  const manifest = readJsonIfExistsQuietly(join(runDir, 'inputs-manifest.json'));
+  // Every source stores its canvas somewhere else: others-visual/others-html use
+  // canvas/referenceSet, figma uses pageSize or the 1x screenshot, pixso has none.
+  const shot = Object.values(manifest?.screenshots ?? {}).find((entry) => entry?.scale === 1);
+  const manifestCanvas = {
+    width: Number(manifest?.canvas?.logicalWidth ?? manifest?.referenceSet?.logicalCanvas?.width ?? manifest?.pageSize?.width ?? shot?.width),
+    height: Number(manifest?.canvas?.logicalHeight ?? manifest?.referenceSet?.logicalCanvas?.height ?? manifest?.pageSize?.height ?? shot?.height),
+  };
+  // The captured canvas is logical vp, so a design-px draft compares its
+  // scale-corrected width/height rather than its bitmap pixels.
+  const logicalRecorded = logicalCanvasVp(canvas);
+  for (const axis of live ? ['width', 'height'] : []) {
+    const recorded = logicalRecorded === null ? Number.NaN : logicalRecorded[axis];
+    const captured = manifestCanvas[axis];
+    if (Number.isFinite(captured) && captured > 1 && Number.isFinite(recorded) && Math.abs(captured - recorded) > 0.5) {
+      issues.push(`stage 1 design baseline canvas.${axis} (${recorded}) must match the captured canvas (${captured})`);
+    }
+  }
+  const conflict = clarification.deviceScope?.scopeSource === 'user'
+    ? describeDesignBaselineConflict({
+        targets: clarification.deviceScope.targets,
+        canvas,
+        declaredBaseline: clarification.deviceScope.baselineForm,
+      })
+    : null;
+  if (conflict !== null && (baseline.conflict === null || baseline.conflict === undefined)) {
+    issues.push(`stage 1 design baseline must record the scope/canvas conflict: ${conflict.summary}`);
+  }
+  if (baseline.conflict !== null && baseline.conflict !== undefined) {
+    if (typeof baseline.conflict !== 'object' || Array.isArray(baseline.conflict)) {
+      issues.push('stage 1 design baseline conflict must be null or an object');
+    } else {
+      for (const key of ['kind', 'deviceScopeBaseline', 'observedBaseline', 'summary']) {
+        if (typeof baseline.conflict[key] !== 'string' || baseline.conflict[key].length === 0) {
+          issues.push(`stage 1 design baseline conflict.${key} must be a non-empty string`);
+        }
+      }
+      if (conflict !== null && baseline.conflict.observedBaseline !== conflict.observedBaseline) {
+        issues.push(`stage 1 design baseline conflict.observedBaseline must equal the derived baseline (${conflict.observedBaseline})`);
+      }
+    }
+  }
+  return issues;
+}
+
 function collectStageEvidenceIssues(runDir, catalog, stage, ctx = {}) {
   const issues = [];
   const designSource = catalog.designSource ?? 'pixso';
   const visualStage = visualCalibrationStage(catalog);
   const referenceNowMs = resolveTimestampReferenceNowMs(runDir);
   if (stage === 1) {
-    issues.push(...collectRequirementClarificationEvidenceIssues(runDir, catalog));
+    issues.push(...collectRequirementClarificationEvidenceIssues(runDir, catalog, ctx.multidevice));
+    issues.push(...collectDesignBaselineIssues(runDir, catalog, ctx));
   }
   if (designSource === 'lanhu' && stage === 1) {
     issues.push(...collectLanhuInputIssues(runDir));
@@ -6026,7 +6321,7 @@ function collectStageEvidenceIssues(runDir, catalog, stage, ctx = {}) {
     if (stage === 4 && !successfulBuild(report?.build)) issues.push('Lanhu final build report is invalid');
   }
   if (designSource === 'lanhu' && catalog.variant === 'full') {
-    const outputs = { 3: ['stage3-interaction-report.md'], 4: ['stage4-quality-audit.json', 'stage4-quality-audit.md', 'stage4-build-report.md', 'hds-decision.json'], 6: ['completeness-report.md'] };
+    const outputs = { 3: ['stage3-interaction-report.md'], 4: ['stage4-quality-audit.json', 'stage4-quality-audit.md', 'stage4-build-report.md', 'hds-decision.json', 'layout-audit.json', 'layout-audit.md'], 6: ['completeness-report.md'] };
     for (const file of outputs[stage] ?? []) {
       if (!isNonEmptyFile(join(runDir, file))) issues.push(`Lanhu Full requires ${file}`);
       else if (file.endsWith('.json')) readJsonOrNull(join(runDir, file), file, issues);
@@ -6072,6 +6367,12 @@ function collectStageEvidenceIssues(runDir, catalog, stage, ctx = {}) {
       if (report?.build?.success !== true || report?.build?.exitCode !== 0 || !report?.build?.command?.trim() || !Number.isFinite(Date.parse(report?.build?.completedAt))) {
         issues.push(`stage ${stage} requires successful final build evidence`);
       }
+    }
+  }
+  if (designSource === 'figma' && stage >= 3) {
+    const definition = catalog.stages[stage - 1];
+    for (const name of definition.requiredOutputs ?? []) {
+      if (!isNonEmptyFile(join(runDir, name))) issues.push(`stage ${stage} report is missing or empty: ${name}`);
     }
   }
   if (designSource === 'others-html') {
@@ -6233,7 +6534,7 @@ function validateStageCatalog(catalog, expectedVariant, expectedSource, skillRoo
     if (!instructionStat.isFile()) {
       fail(`catalog stage ${expectedId} instructionPath must be a file: ${stage.instructionPath}`);
     }
-    if (catalogSource === 'mastergo' && stage.id >= 3) {
+    if ((catalogSource === 'mastergo' && stage.id >= 3) || (catalogSource === 'figma' && stage.requiredOutputs !== undefined)) {
       if (!Array.isArray(stage.requiredOutputs) || stage.requiredOutputs.some((file) => typeof file !== 'string' || !/^[a-z0-9-]+\.(?:md|json)$/.test(file)) || new Set(stage.requiredOutputs).size !== stage.requiredOutputs.length) {
         fail(`catalog stage ${expectedId} requiredOutputs must be unique run-relative report names`);
       }
@@ -6266,6 +6567,11 @@ function computeWorkflowDigest(skillRoot, catalog, catalogRelPath) {
   const paths = [
     catalogRelPath,
     catalog.runtimeContractPath,
+    'references/multidevice-adaptation.md',
+    'references/adaptation-matrix.schema.json',
+    'scripts/adaptation-contract.mjs',
+    'scripts/adaptation-matrix-audit.mjs',
+    'references/capabilities/hmos-d2a-multidevice-adaptation/INSTRUCTIONS.md',
     ...(catalog.designSource === 'lanhu' ? ['scripts/lanhu-source.mjs', 'scripts/lanhu-capture.mjs', 'scripts/lanhu-connection.mjs', 'scripts/lanhu-setup.mjs', 'scripts/lanhu-private.mjs', 'scripts/lanhu-runtime.mjs', 'scripts/lanhu-runtime-lock.json', 'scripts/lanhu-mastergo.patch.json', 'scripts/lanhu_login.py', 'scripts/lanhu-import-assets.mjs', 'references/lanhu/mcp-setup.md', 'scripts/lanhu-workflow.mjs', 'references/lanhu/input-contract.md', 'references/capabilities/hmos-d2a-lanhu-to-arkui/INSTRUCTIONS.md', ...(catalog.variant === 'full' ? ['references/lanhu/fast/stages/01-acquire-lanhu-context.md', 'references/figma/full/stages/03-complete-interaction-logic.md', 'references/figma/full/stages/04-quality-and-build.md', 'references/figma/full/stages/05-visual-calibration.md'] : [])] : []),
     ...catalog.stages.map((s) => s.instructionPath)
   ];
@@ -6352,6 +6658,17 @@ function validateState(state, catalog) {
     }
     if (!catalog.stages[stageId - 1].requiresConfirmation) {
       fail(`workflow-state.confirmedStages contains stage ${stageId} which does not require confirmation`);
+    }
+  }
+  if (state.multidevice !== undefined) {
+    if (!state.multidevice || typeof state.multidevice !== 'object' || Array.isArray(state.multidevice)) {
+      fail('workflow-state.multidevice must be an object when present');
+    }
+    if (typeof state.multidevice.deviceScopePresent !== 'boolean' || typeof state.multidevice.adaptationEnabled !== 'boolean') {
+      fail('workflow-state.multidevice.deviceScopePresent and adaptationEnabled must be booleans');
+    }
+    if (!state.multidevice.deviceScopePresent && state.multidevice.adaptationEnabled) {
+      fail('workflow-state.multidevice.adaptationEnabled cannot be true when deviceScopePresent is false');
     }
   }
   if (state.confirmationSnapshots !== undefined) {
@@ -6506,10 +6823,14 @@ function checkCompletedGateIssues(runDir, catalog, stage, state, evidenceContext
   return [
     ...collectStageEvidenceIssues(runDir, catalog, stage, {
       ...evidenceContext,
+      multidevice: state.multidevice,
       fidelityExempt: isCalibrationStageReached(catalog, state, runDir)
     }),
     ...(requiresPageStage2Confirmation(catalog, stage)
       ? collectPageStage2ConfirmationSnapshotIssues(runDir, catalog, state)
+      : []),
+    ...(requiresPixsoAdaptationConfirmation(runDir, catalog, stage)
+      ? collectPixsoAdaptationConfirmationSnapshotIssues(runDir, catalog, state)
       : [])
   ];
 }
@@ -6560,6 +6881,16 @@ function loadCatalogFromState(skillRoot, runDir) {
   const { catalog, catalogRelPath } = loadCatalogForVariant(skillRoot, state.variant, designSource);
   validateState(state, catalog);
   return { state, catalog, catalogRelPath, statePath };
+}
+
+function adoptWorkflowDigest(state, statePath, digestResult) {
+  const adoptedAt = new Date().toISOString();
+  const history = Array.isArray(state.workflowDigestHistory) ? state.workflowDigestHistory : [];
+  history.push({ adoptedAt, from: digestResult.expected, to: digestResult.actual });
+  state.workflowDigest = digestResult.actual;
+  state.workflowDigestHistory = history.slice(-5);
+  state.workflowInstructionChangedAt = adoptedAt;
+  writeJsonAtomic(statePath, state);
 }
 
 function outputDigestError(state, catalog, digestResult) {
@@ -6748,9 +7079,16 @@ holdRunLock(runDir);
 
 const { state, catalog, catalogRelPath, statePath } = loadCatalogFromState(skillRoot, runDir);
 
+// The skill keeps evolving, and a run must not die because an instruction file
+// changed after it started. The digest is adopted forward instead of failing the
+// run: the change is recorded in state, and later stages run under the new files.
+// `--strict-digest true` keeps the old behaviour for locked environments.
 const digestResult = checkDigest(state, catalog, skillRoot, catalogRelPath);
 if (digestResult.mismatch) {
-  outputDigestError(state, catalog, digestResult);
+  if (args['strict-digest'] === 'true') {
+    outputDigestError(state, catalog, digestResult);
+  }
+  adoptWorkflowDigest(state, statePath, digestResult);
 }
 
 // A new acquisition never mutates frozen inputs or inherits an old human confirmation.
@@ -6903,6 +7241,21 @@ if (mode === 'status') {
       }
     }
   }
+  if (state.status === 'awaiting_confirmation' && requiresPixsoAdaptationConfirmation(runDir, catalog, state.currentStage) && !recoveringBlockedWrite) {
+    const snapshotIssues = collectPixsoAdaptationConfirmationSnapshotIssues(runDir, catalog, state);
+    if (snapshotIssues.length > 0) {
+      process.stdout.write(`${JSON.stringify({
+        workflow: catalog.workflow,
+        variant: catalog.variant,
+        designSource: state.designSource ?? 'pixso',
+        status: state.status,
+        currentStage: state.currentStage,
+        error: 'confirmation_snapshot_invalid',
+        issues: snapshotIssues
+      }, null, 2)}\n`);
+      process.exit(1);
+    }
+  }
   const payload = writeTodoPayload(runDir, catalog, state);
   const nextRequiredAction = deriveNextRequiredAction(state, catalog, runDir);
   const result = {
@@ -6955,6 +7308,9 @@ if (mode === 'stage-start') {
     issues.push(`workflow is awaiting confirmation for stage ${state.awaitingConfirmationFor}`);
     if (requiresPageStage2Confirmation(catalog, requestedStage)) {
       issues.push(...collectPageStage2ConfirmationSnapshotIssues(runDir, catalog, state));
+    }
+    if (requiresPixsoAdaptationConfirmation(runDir, catalog, requestedStage)) {
+      issues.push(...collectPixsoAdaptationConfirmationSnapshotIssues(runDir, catalog, state));
     }
   }
   if (state.status === 'running' && isCurrentStageConfirmed(state, catalog)) {
@@ -7134,6 +7490,11 @@ if (mode === 'confirm') {
       fail(`cannot request confirmation: ${evidenceIssues.join('; ')}`);
     }
   }
+  if (decision === 'request' && requiresPixsoAdaptationConfirmation(runDir, catalog, requestedStage)) {
+    const evidenceIssues = [];
+    requestedConfirmationSnapshot = buildPixsoAdaptationConfirmationSnapshot(runDir, evidenceIssues);
+    if (evidenceIssues.length > 0) fail(`cannot request confirmation: ${evidenceIssues.join('; ')}`);
+  }
   if (decision === 'request' && requiresDesignDocMissingGuard(catalog, requestedStage)) {
     const assessment = assessDesignDocRecovery(runDir, catalog, state);
     if (assessment.outcome !== 'none') {
@@ -7177,6 +7538,10 @@ if (mode === 'confirm') {
         fail(`cannot accept confirmation: ${snapshotIssues.join('; ')}`);
       }
     }
+    if (requiresPixsoAdaptationConfirmation(runDir, catalog, requestedStage)) {
+      const snapshotIssues = collectPixsoAdaptationConfirmationSnapshotIssues(runDir, catalog, state);
+      if (snapshotIssues.length > 0) fail(`cannot accept confirmation: ${snapshotIssues.join('; ')}`);
+    }
     if (requiresDesignDocMissingGuard(catalog, requestedStage)) {
       const assessment = assessDesignDocRecovery(runDir, catalog, state);
       if (assessment.outcome !== 'none') {
@@ -7211,7 +7576,7 @@ if (mode === 'confirm') {
     }
     const confirmedStages = Array.isArray(state.confirmedStages) ? state.confirmedStages.filter((s) => s !== requestedStage) : [];
     const confirmationSnapshots = { ...(state.confirmationSnapshots ?? {}) };
-    if (isPageStage2(catalog, requestedStage)) {
+    if (isPageStage2(catalog, requestedStage) || requiresPixsoAdaptationConfirmation(runDir, catalog, requestedStage)) {
       delete confirmationSnapshots[String(requestedStage)];
     }
     newState = {
@@ -7375,6 +7740,9 @@ if (mode === 'stage-complete') {
       ...collectStageEvidenceIssues(runDir, catalog, requestedStage, { ...evidenceContext, live: true }),
       ...(requiresPageStage2Confirmation(catalog, requestedStage)
         ? collectPageStage2ConfirmationSnapshotIssues(runDir, catalog, state)
+        : []),
+      ...(requiresPixsoAdaptationConfirmation(runDir, catalog, requestedStage)
+        ? collectPixsoAdaptationConfirmationSnapshotIssues(runDir, catalog, state)
         : [])
     ];
     if (requiresDesignDocMissingGuard(catalog, requestedStage)) {
@@ -7483,6 +7851,7 @@ if (mode === 'stage-complete') {
         analytics.taskCompletion = resolveTaskCompletion(runDir);
       }
     }),
+    ...(requestedStage === 1 ? { multidevice: stageOneMultideviceMarker(runDir) } : {}),
     completedStages,
     currentStage: isLastStage ? requestedStage : requestedStage + 1,
     status: isLastStage ? 'completed' : 'running',

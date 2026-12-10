@@ -575,6 +575,35 @@ describe("ACP service sessions", () => {
     expect(prompts[1]).toMatchObject({ agent: "build" })
   })
 
+  it("passes the editor message id to prompt and command requests", async () => {
+    const { service, prompts, commands } = makeService()
+    await Effect.runPromise(
+      service.loadSession({
+        cwd: "/workspace",
+        sessionId: "ses_loaded",
+        mcpServers: [],
+      }),
+    )
+
+    await Effect.runPromise(
+      service.prompt({
+        sessionId: "ses_loaded",
+        _meta: { deveco: { editMessageId: "msg_edit_prompt" } },
+        prompt: [{ type: "text", text: "hello" }],
+      }),
+    )
+    expect(prompts[0]).toMatchObject({ sessionID: "ses_loaded", messageID: "msg_edit_prompt" })
+
+    await Effect.runPromise(
+      service.prompt({
+        sessionId: "ses_loaded",
+        _meta: { deveco: { editMessageId: "msg_edit_command" } },
+        prompt: [{ type: "text", text: "/init now" }],
+      }),
+    )
+    expect(commands[0]).toMatchObject({ sessionID: "ses_loaded", messageID: "msg_edit_command" })
+  })
+
   it("rejects missing, invalid, or out-of-range side-chat boundaries before loading", async () => {
     const message = {
       info: { id: "msg_parent", sessionID: "ses_loaded", role: "user" },

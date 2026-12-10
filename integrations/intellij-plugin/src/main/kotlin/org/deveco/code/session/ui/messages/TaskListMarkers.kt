@@ -35,4 +35,4 @@ internal fun renderTaskListMarkers(markdown: String): String {
 }
 
 internal fun prepareMarkdownForRendering(markdown: String): String =
-    renderTaskListMarkers(linkifyFileReferences(markdown))
+    renderTaskListMarkers(linkifyFileReferences(separateMarkdownTables(markdown)))

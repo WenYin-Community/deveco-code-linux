@@ -100,6 +100,7 @@ const tool = Effect.fn("test.tool")(function* (sessionID: SessionID, messageID: 
 
 const read = (file: string) => Effect.promise(() => fs.readFile(file, "utf-8"))
 const write = (file: string, text: string) => Effect.promise(() => fs.writeFile(file, text))
+const remove = (file: string) => Effect.promise(() => fs.unlink(file))
 
 const tokens = {
   input: 0,
@@ -547,6 +548,7 @@ describe("revert + compact workflow", () => {
               type: "patch",
               hash: patch.hash,
               files: patch.files,
+              after,
             })
             return u.id
           })
@@ -592,6 +594,7 @@ describe("revert + compact workflow", () => {
         }),
       { git: true },
     ),
+    20000,
   )
 
   it.live(
@@ -642,6 +645,7 @@ describe("revert + compact workflow", () => {
               type: "patch",
               hash: patch.hash,
               files: patch.files,
+              after,
             })
             return u.id
           })
@@ -680,5 +684,302 @@ describe("revert + compact workflow", () => {
         }),
       { git: true },
     ),
+    20000,
+  )
+
+  it.live(
+    "rejects a revert that would overwrite a manual edit",
+    provideTmpdirInstance(
+      (dir) =>
+        Effect.gen(function* () {
+          const session = yield* Session.Service
+          const revert = yield* SessionRevert.Service
+          const snapshot = yield* Snapshot.Service
+          const file = path.join(dir, "a.txt")
+          yield* write(file, "a0")
+
+          const info = yield* session.create({})
+          const sid = info.id
+          const u = yield* user(sid)
+          yield* text(sid, u.id, "change a")
+          const a = yield* assistant(sid, u.id, dir)
+          const before = yield* snapshot.track()
+          if (!before) throw new Error("expected snapshot")
+          yield* write(file, "a1")
+          const after = yield* snapshot.track()
+          if (!after) throw new Error("expected snapshot")
+          const patch = yield* snapshot.patch(before)
+          yield* session.updatePart({
+            id: PartID.ascending(),
+            messageID: a.id,
+            sessionID: sid,
+            type: "patch",
+            hash: patch.hash,
+            files: patch.files,
+            after,
+          })
+
+          yield* write(file, "manual")
+          const failure = yield* revert
+            .revert({ sessionID: sid, messageID: u.id, checkConflicts: true })
+            .pipe(Effect.flip)
+          expect(failure).toMatchObject({
+            _tag: "SessionRevertConflictError",
+            files: [file.replaceAll("\\", "/")],
+          })
+          expect(yield* read(file)).toBe("manual")
+          expect((yield* session.get(sid)).revert).toBeUndefined()
+        }),
+      { git: true },
+    ),
+    20000,
+  )
+
+  it.live(
+    "rejects a revert when a deleted file was recreated",
+    provideTmpdirInstance(
+      (dir) =>
+        Effect.gen(function* () {
+          const session = yield* Session.Service
+          const revert = yield* SessionRevert.Service
+          const snapshot = yield* Snapshot.Service
+          const file = path.join(dir, "a.txt")
+          yield* write(file, "a0")
+
+          const info = yield* session.create({})
+          const sid = info.id
+          const u = yield* user(sid)
+          yield* text(sid, u.id, "delete a")
+          const a = yield* assistant(sid, u.id, dir)
+          const before = yield* snapshot.track()
+          if (!before) throw new Error("expected snapshot")
+          yield* remove(file)
+          const after = yield* snapshot.track()
+          if (!after) throw new Error("expected snapshot")
+          const patch = yield* snapshot.patch(before)
+          yield* session.updatePart({
+            id: PartID.ascending(),
+            messageID: a.id,
+            sessionID: sid,
+            type: "patch",
+            hash: patch.hash,
+            files: patch.files,
+            after,
+          })
+
+          yield* write(file, "manual")
+          const failure = yield* revert
+            .revert({ sessionID: sid, messageID: u.id, checkConflicts: true })
+            .pipe(Effect.flip)
+          expect(failure).toMatchObject({
+            _tag: "SessionRevertConflictError",
+            files: [file.replaceAll("\\", "/")],
+          })
+          expect(yield* read(file)).toBe("manual")
+        }),
+      { git: true },
+    ),
+    20000,
+  )
+
+  it.live(
+    "conversation-only revert keeps a manual edit and still queues message cleanup",
+    provideTmpdirInstance(
+      (dir) =>
+        Effect.gen(function* () {
+          const session = yield* Session.Service
+          const revert = yield* SessionRevert.Service
+          const snapshot = yield* Snapshot.Service
+          const file = path.join(dir, "a.txt")
+          yield* write(file, "a0")
+
+          const info = yield* session.create({})
+          const sid = info.id
+          const u = yield* user(sid)
+          yield* text(sid, u.id, "change a")
+          const a = yield* assistant(sid, u.id, dir)
+          const before = yield* snapshot.track()
+          if (!before) throw new Error("expected snapshot")
+          yield* write(file, "a1")
+          const after = yield* snapshot.track()
+          if (!after) throw new Error("expected snapshot")
+          const patch = yield* snapshot.patch(before)
+          yield* session.updatePart({
+            id: PartID.ascending(),
+            messageID: a.id,
+            sessionID: sid,
+            type: "patch",
+            hash: patch.hash,
+            files: patch.files,
+            after,
+          })
+
+          yield* write(file, "manual")
+          yield* revert.revert({ sessionID: sid, messageID: u.id, skipFiles: true })
+
+          expect(yield* read(file)).toBe("manual")
+          expect((yield* session.get(sid)).revert).toMatchObject({
+            messageID: u.id,
+            files: [],
+          })
+          expect((yield* session.messages({ sessionID: sid })).some((msg) => msg.info.id === u.id)).toBe(true)
+
+          yield* revert.cleanup(yield* session.get(sid))
+          expect((yield* session.messages({ sessionID: sid })).some((msg) => msg.info.id === u.id)).toBe(false)
+        }),
+      { git: true },
+    ),
+    20000,
+  )
+
+  it.live(
+    "unrevert restores only files touched by the revert",
+    provideTmpdirInstance(
+      (dir) =>
+        Effect.gen(function* () {
+          const session = yield* Session.Service
+          const revert = yield* SessionRevert.Service
+          const snapshot = yield* Snapshot.Service
+          const changed = path.join(dir, "a.txt")
+          const unrelated = path.join(dir, "b.txt")
+          yield* write(changed, "a0")
+          yield* write(unrelated, "b0")
+
+          const info = yield* session.create({})
+          const sid = info.id
+          const u = yield* user(sid)
+          yield* text(sid, u.id, "change a")
+          const a = yield* assistant(sid, u.id, dir)
+          const before = yield* snapshot.track()
+          if (!before) throw new Error("expected snapshot")
+          yield* write(changed, "a1")
+          const after = yield* snapshot.track()
+          if (!after) throw new Error("expected snapshot")
+          const patch = yield* snapshot.patch(before)
+          yield* session.updatePart({
+            id: PartID.ascending(),
+            messageID: a.id,
+            sessionID: sid,
+            type: "patch",
+            hash: patch.hash,
+            files: patch.files,
+            after,
+          })
+
+          yield* revert.revert({ sessionID: sid, messageID: u.id, checkConflicts: true })
+          expect(yield* read(changed)).toBe("a0")
+          expect((yield* session.get(sid)).revert?.files).toEqual([changed.replaceAll("\\", "/")])
+
+          yield* write(unrelated, "manual")
+          yield* revert.unrevert({ sessionID: sid })
+          expect(yield* read(changed)).toBe("a1")
+          expect(yield* read(unrelated)).toBe("manual")
+        }),
+      { git: true },
+    ),
+    20000,
+  )
+
+  it.live(
+    "revert without checkConflicts keeps legacy whole-tree behavior on manual edits",
+    provideTmpdirInstance(
+      (dir) =>
+        Effect.gen(function* () {
+          const session = yield* Session.Service
+          const revert = yield* SessionRevert.Service
+          const snapshot = yield* Snapshot.Service
+          const changed = path.join(dir, "a.txt")
+          const unrelated = path.join(dir, "b.txt")
+          yield* write(changed, "a0")
+          yield* write(unrelated, "b0")
+
+          const info = yield* session.create({})
+          const sid = info.id
+          const u = yield* user(sid)
+          yield* text(sid, u.id, "change a")
+          const a = yield* assistant(sid, u.id, dir)
+          const before = yield* snapshot.track()
+          if (!before) throw new Error("expected snapshot")
+          yield* write(changed, "a1")
+          const after = yield* snapshot.track()
+          if (!after) throw new Error("expected snapshot")
+          const patch = yield* snapshot.patch(before)
+          yield* session.updatePart({
+            id: PartID.ascending(),
+            messageID: a.id,
+            sessionID: sid,
+            type: "patch",
+            hash: patch.hash,
+            files: patch.files,
+            after,
+          })
+
+          yield* write(changed, "manual")
+          yield* revert.revert({ sessionID: sid, messageID: u.id })
+          expect(yield* read(changed)).toBe("a0")
+          expect((yield* session.get(sid)).revert?.files).toBeUndefined()
+
+          // With no recorded range, unrevert restores the whole snapshot tree,
+          // so an unrelated manual edit made after the revert is rolled back too.
+          yield* write(unrelated, "manual")
+          yield* revert.unrevert({ sessionID: sid })
+          expect(yield* read(unrelated)).toBe("b0")
+        }),
+      { git: true },
+    ),
+    20000,
+  )
+
+  it.live(
+    "revert without checkConflicts preserves a range recorded by an earlier checkConflicts revert",
+    provideTmpdirInstance(
+      (dir) =>
+        Effect.gen(function* () {
+          const session = yield* Session.Service
+          const revert = yield* SessionRevert.Service
+          const snapshot = yield* Snapshot.Service
+          const changed = path.join(dir, "a.txt")
+          const unrelated = path.join(dir, "b.txt")
+          yield* write(changed, "a0")
+          yield* write(unrelated, "b0")
+
+          const info = yield* session.create({})
+          const sid = info.id
+          const u = yield* user(sid)
+          yield* text(sid, u.id, "change a")
+          const a = yield* assistant(sid, u.id, dir)
+          const before = yield* snapshot.track()
+          if (!before) throw new Error("expected snapshot")
+          yield* write(changed, "a1")
+          const after = yield* snapshot.track()
+          if (!after) throw new Error("expected snapshot")
+          const patch = yield* snapshot.patch(before)
+          yield* session.updatePart({
+            id: PartID.ascending(),
+            messageID: a.id,
+            sessionID: sid,
+            type: "patch",
+            hash: patch.hash,
+            files: patch.files,
+            after,
+          })
+
+          yield* revert.revert({ sessionID: sid, messageID: u.id, checkConflicts: true })
+          expect((yield* session.get(sid)).revert?.files).toEqual([changed.replaceAll("\\", "/")])
+
+          // A legacy caller (TUI/app) re-applies the pending revert without the
+          // flag. It must not erase the recorded range, or unrevert would fall
+          // back to a whole-tree restore and clobber the unrelated manual edit.
+          yield* revert.revert({ sessionID: sid, messageID: u.id })
+          expect((yield* session.get(sid)).revert?.files).toEqual([changed.replaceAll("\\", "/")])
+
+          yield* write(unrelated, "manual")
+          yield* revert.unrevert({ sessionID: sid })
+          expect(yield* read(changed)).toBe("a1")
+          expect(yield* read(unrelated)).toBe("manual")
+        }),
+      { git: true },
+    ),
+    20000,
   )
 })

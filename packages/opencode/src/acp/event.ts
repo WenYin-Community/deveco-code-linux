@@ -193,6 +193,7 @@ export class Subscription {
   private readonly shellSnapshots = new Map<string, string>()
   private readonly toolStarts = new Set<string>()
   private readonly usagePushes = new Map<string, { messageId: string; used: number; at: number }>()
+  private readonly pendingAdmissions = new Map<string, Set<string>>()
   private readonly subagentLinks = new Map<string, SubagentLink>()
   private readonly subagentLogs = new Map<string, string[]>()
   private readonly permission: ACPPermission.Handler
@@ -223,6 +224,29 @@ export class Subscription {
 
   stop() {
     this.abort.abort()
+  }
+
+  /**
+   * Registers a client message id that must be acknowledged once the backend
+   * has persisted the resent user message. The id comes from the editor's
+   * edit-and-resend flow; it is cleared by the caller when the request ends.
+   *
+   * Prompt and command entry points preserve the client-provided messageID, so
+   * admission must match that id exactly. Treating the next arbitrary user
+   * message as the acknowledgement can confirm a background prompt instead of
+   * the edit that is actually in flight.
+   */
+  expectAdmission(sessionId: string, messageId: string) {
+    const pending = this.pendingAdmissions.get(sessionId) ?? new Set<string>()
+    pending.add(messageId)
+    this.pendingAdmissions.set(sessionId, pending)
+  }
+
+  clearAdmission(sessionId: string, messageId: string) {
+    const pending = this.pendingAdmissions.get(sessionId)
+    if (!pending) return
+    pending.delete(messageId)
+    if (!pending.size) this.pendingAdmissions.delete(sessionId)
   }
 
   async handle(event: Event) {
@@ -278,6 +302,20 @@ export class Subscription {
   // are task subagents, whose tokens never feed the parent's ring.
   private async handleMessageUpdated(event: EventMessageUpdated) {
     const info = event.properties.info
+    if (info.role === "user") {
+      const pending = this.pendingAdmissions.get(event.properties.sessionID)
+      if (!pending?.has(info.id)) return
+      pending.delete(info.id)
+      if (!pending.size) this.pendingAdmissions.delete(event.properties.sessionID)
+      await this.input.connection.sessionUpdate({
+        sessionId: event.properties.sessionID,
+        update: {
+          sessionUpdate: "session_info_update" as const,
+          _meta: { deveco: { admission: info.id } },
+        },
+      })
+      return
+    }
     if (info.role !== "assistant") return
     if (!info.time.completed) return
     const session = await Effect.runPromise(this.input.session.tryGet(event.properties.sessionID))

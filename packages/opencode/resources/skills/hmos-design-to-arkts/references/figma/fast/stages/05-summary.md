@@ -34,3 +34,7 @@ workflow.mjs --mode stage-complete --run-dir <designToArktsFastRunDir> --stage 5
 ```
 
 Controller 返回 `sync_final_todo_then_finish` 后，读取 `todoPayloadPath`，把全量 completed `.todos` 原样调用一次 `todowrite`，再输出最终总结；不得运行后续 `stage-start`。
+
+## 多设备交付摘要（按需启用）
+
+仅在多设备适配已启用时在现有摘要中依次补充：① 多设备范围（targets/scopeSource/overrideReason）；② 响应式基线 findings 与质量阶段 `layout-audit.json summary.parseDegraded`；③ 多设备适配已启用/部分降级/未启用原因；④ 两个核心及实际读取的条件 skill@实际 metadata.version；⑤ SCENE-01..07 的 status/basis/design decision/执行结果；⑥ openQuestions、degradations、fallback；⑦ 实际设备/窗口/形态、构建与静态审查；⑧ 未验证范围。`no-change` 写“已评估，无需代码增量”，planned 写“已计划，未验证”，unknown/degraded 不得写成已适配。提交摘要前必须检查 `adaptation-review.json` 是否实际产出；多设备适配已启用但缺失或未运行时，明确写“建议性审查未运行/未产出”，不得整层静默跳过，也不得因此新增交付阻断。default、显式 bar、disabled、核心缺失回退分别沿用 设备范围 文案，不伪造视觉校准/final audit。

@@ -16,8 +16,31 @@ devecocli ui screenshot --device <name|serial> --path <designToArktsRunDir>/visu
 采集后立即核对并把以下内容写进报告的 `captureLog`：
 
 ```text
-command / device / format / width x height / bytes / sha256 / capturedAt
+command / device / format / width x height / bytes / sha256 / capturedAt / logicalWindow
 ```
+
+`logicalWindow` 记录**截图那一刻的窗口逻辑尺寸**（`hdc shell wm size` 或等价接口的像素值 ÷ 屏幕密度；能读到折叠状态时一并记 `foldState`）。它必须和同轮报告的 `design-baseline.json#canvas` 比一次：
+
+| 比较结果 | 处理 |
+|---|---|
+| 折叠状态不同（例如设计稿是展开态、截图是合态） | 本轮校准不可用，按 `calibration_window_mismatch` 结束并说明原因 |
+| 同一折叠状态、逻辑宽一致 | 正常评分 |
+| 同一折叠状态、逻辑宽差一档 | 允许评分，但报告必须写「校准窗口 ≠ 设计基线窗口，分数不作为还原依据」 |
+
+不得用“设备只有一台”跳过这一步：单设备只能省略 `--device`，不能省略窗口比对。
+
+落盘形态（每轮一份，写在报告 `rounds[]` 的同一项里）：
+
+```json
+"candidate": { "captureLog": { "logicalWindow": { "width": 600, "height": 820, "foldState": "expanded" } } },
+"windowComparison": { "status": "aligned", "note": "" }
+```
+
+- 读不到窗口尺寸时写 `"logicalWindow": { "source": "unread", "note": "…" }`，并把 `windowComparison.status` 记为 `unread`——**窗口读不到就不能给出 aligned / mismatch 结论**，阶段校验会拒绝这种组合。
+- `unread` 的 `note` 要写替代证据，说明你尽力测过：截图宽高比与设计画板是否一致、已知设备的逻辑尺寸、或 `wm size` 具体报了什么错。只写“读不到”不算尽力。
+- `status` 只能是 `aligned` / `mismatch` / `unread`；`mismatch` 必须带 `note`，写明“分数不作为还原依据”。
+- 只有**画板逻辑宽 ≥ 600vp，或声明了非直板机目标**的运行才要求这两项；单一手机稿（画板 360/375/390 一类）不要求，避免给最常见的场景增加固定负担。
+- 触发时，阶段校验会检查这三个字段存在且自洽（`aligned` 与记录宽度不能互相矛盾）；`mismatch` 本身不阻断阶段，只要求留痕。历史 run 没有设计基线时跳过检查。
 
 `candidate` 指向**实际被评分的那一个文件**；不得裁剪、缩放、改名或再编码。
 

@@ -3,6 +3,7 @@ package org.deveco.code.session.ui.composer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -45,6 +46,7 @@ import org.deveco.code.util.handCursor
 import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
+import org.jetbrains.jewel.ui.component.Tooltip
 import org.jetbrains.jewel.ui.icon.PathIconKey
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
 
@@ -63,6 +65,7 @@ private val ModeGoalIconKey = themedIcon("mode-goal")
 private val ModeGenericIconKey = PathIconKey("/icons/mode-generic.svg", DevEcoTheme::class.java)
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 internal fun ModeSelector(
     controller: SessionController,
     muted: Color,
@@ -91,7 +94,10 @@ internal fun ModeSelector(
     }
 
     Box {
-        Row(
+        Tooltip(
+            tooltip = { Text(MyMessageBundle.message("session.mode.selector"), fontSize = 12.sp) },
+        ) {
+            Row(
             Modifier.clip(RoundedCornerShape(7.dp))
                 .background(
                     when {
@@ -129,7 +135,7 @@ internal fun ModeSelector(
                     key = modeIconKey(mode.id, mode.name),
                     contentDescription = if (showLabel) null else label,
                     modifier = Modifier.size(16.dp),
-                    tint = muted,
+                    tint = DevEcoTheme.controlIcon,
                 )
             }
             if (showLabel) {
@@ -151,6 +157,7 @@ internal fun ModeSelector(
                     contentDescription = MyMessageBundle.message("session.mode.selector"),
                     modifier = Modifier.size(12.dp).rotate(if (expanded) 180f else 0f),
                 )
+            }
             }
         }
 
@@ -308,7 +315,7 @@ private fun ModeOptionRow(
                 key = iconKey,
                 contentDescription = null,
                 modifier = Modifier.size(15.dp),
-                tint = muted,
+                tint = DevEcoTheme.controlIcon,
             )
         }
         Spacer(Modifier.width(7.dp))
@@ -374,6 +381,7 @@ private fun permissionIconKey(mode: PermissionMode): PathIconKey =
     }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 internal fun PermissionSelector(
     controller: SessionController,
     muted: Color,
@@ -436,63 +444,67 @@ internal fun PermissionSelector(
     }
 
     Box {
-        Row(
-            Modifier
-                .clip(shape)
-                .background(
-                    when {
-                        expanded -> DevEcoTheme.subtleOverlay.copy(alpha = 0.9f)
-                        hovered -> DevEcoTheme.subtleOverlay.copy(alpha = 0.65f)
-                        else -> Color.Transparent
-                    },
-                )
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = null,
-                ) { expanded = true }
-                .handCursor()
-                .widthIn(
-                    min = when {
-                        showLabel -> 0.dp
-                        showChevron -> 44.dp
-                        else -> 24.dp
-                    },
-                )
-                .padding(
-                    horizontal = when {
-                        showLabel -> 7.dp
-                        showChevron -> 6.dp
-                        else -> 4.dp
-                    },
-                    vertical = 5.dp,
-                ),
-            horizontalArrangement = if (showLabel || showChevron) Arrangement.Start else Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
+        Tooltip(
+            tooltip = { Text(MyMessageBundle.message("composer.permission.change"), fontSize = 12.sp) },
         ) {
-            Icon(
-                key = permissionIconKey(normalizedMode),
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-                tint = if (fullAccess) warningColor else muted,
-            )
-            if (showLabel) {
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    permissionLabel,
-                    color = if (fullAccess) warningColor else DevEcoTheme.foreground,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (showChevron) {
-                Spacer(Modifier.width(6.dp))
+            Row(
+                Modifier
+                    .clip(shape)
+                    .background(
+                        when {
+                            expanded -> DevEcoTheme.subtleOverlay.copy(alpha = 0.9f)
+                            hovered -> DevEcoTheme.subtleOverlay.copy(alpha = 0.65f)
+                            else -> Color.Transparent
+                        },
+                    )
+                    .clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                    ) { expanded = true }
+                    .handCursor()
+                    .widthIn(
+                        min = when {
+                            showLabel -> 0.dp
+                            showChevron -> 44.dp
+                            else -> 24.dp
+                        },
+                    )
+                    .padding(
+                        horizontal = when {
+                            showLabel -> 7.dp
+                            showChevron -> 6.dp
+                            else -> 4.dp
+                        },
+                        vertical = 5.dp,
+                    ),
+                horizontalArrangement = if (showLabel || showChevron) Arrangement.Start else Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Icon(
-                    key = DropdownIconKey,
+                    key = permissionIconKey(normalizedMode),
                     contentDescription = null,
-                    modifier = Modifier.size(12.dp).rotate(if (expanded) 180f else 0f),
+                    modifier = Modifier.size(16.dp),
+                    tint = if (fullAccess) warningColor else DevEcoTheme.controlIcon,
                 )
+                if (showLabel) {
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        permissionLabel,
+                        color = if (fullAccess) warningColor else DevEcoTheme.foreground,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (showChevron) {
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        key = DropdownIconKey,
+                        contentDescription = null,
+                        modifier = Modifier.size(12.dp).rotate(if (expanded) 180f else 0f),
+                    )
+                }
             }
         }
 
@@ -645,7 +657,7 @@ private fun PermissionOptionRow(
                 key = iconKey,
                 contentDescription = null,
                 modifier = Modifier.size(15.dp),
-                tint = if (fullAccess) warningColor else muted,
+                tint = if (fullAccess) warningColor else DevEcoTheme.controlIcon,
             )
         }
         Spacer(Modifier.width(7.dp))
