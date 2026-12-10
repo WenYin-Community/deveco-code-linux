@@ -125,6 +125,12 @@ stages:
               OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: "true"
               DEVECO_DISABLE_MODELS_FETCH: "true"
               DEVECO_DISABLE_ANALYTICS: "true"
+              # 少数重型 live 用例（httpapi-sdk 起真实 server + git init）在这台
+              # self-hosted runner 上本身就要跑 ~77s，与并发数基本无关（4 路实测仍 77.6s）。
+              # 旧 30s/60s timeout 会误杀它们；而默认 4 shard×4=16 路又会把 CPU 打满、
+              # 使用例饥饿到 280s+。折中：2 shard × max-concurrency 4 = 8 路并发（wall ~30min），
+              # 配合 test-parallel.ts 把 --timeout 提到 180s 覆盖这些重型用例。本地默认仍 4 shard。
+              DEVECO_TEST_SHARDS: "2"
           - name: 步骤摘要
             if: always()
             run: |
