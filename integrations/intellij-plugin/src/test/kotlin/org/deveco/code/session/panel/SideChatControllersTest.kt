@@ -29,6 +29,7 @@ class SideChatControllersTest : LightPlatformTestCase() {
     override fun setUp() {
         super.setUp()
         Files.deleteIfExists(PluginStateFiles.path(getProject(), "sessions.properties"))
+        Files.deleteIfExists(PluginStateFiles.path(getProject(), "session-view-state.json"))
         Files.deleteIfExists(PluginStateFiles.globalPath("models.json"))
         (ApplicationManager.getApplication() as ComponentManagerImpl).replaceServiceInstance(
             SharedAcpBackend::class.java,
