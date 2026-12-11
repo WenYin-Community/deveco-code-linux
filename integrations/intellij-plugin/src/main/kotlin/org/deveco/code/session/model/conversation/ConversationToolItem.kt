@@ -80,7 +80,6 @@ internal fun mergeConversationToolItem(
             completedAt = current.completedAt,
             backgroundMerged = backgroundMerged,
         )
-        setExpanded(current.expanded)
     }
     if (current::class == replacementWithEnvelope::class) {
         current.updateNative(replacementWithEnvelope.native)

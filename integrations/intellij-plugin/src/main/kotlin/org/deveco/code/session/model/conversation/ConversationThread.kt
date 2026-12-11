@@ -575,28 +575,27 @@ internal class ConversationThread(
         true
     }
 
-    fun appendThoughtChunk(messageId: String?, chunk: String): Pair<ConversationItem.Assistant.Thought, Boolean> =
-        inTransaction {
-            val id = messageId?.let { "thought-$it" }
-                ?: items().lastOrNull {
-                    it is ConversationItem.Assistant.Thought &&
-                        it.state is AssistantContentState.Streaming
-                }?.id
-                ?: "thought-${System.nanoTime()}"
-            val existing = message(id)
-            if (existing is ConversationItem.Assistant.Thought) {
-                mutateMessage(id) {
-                    (it as ConversationItem.Assistant.Thought).apply {
-                        appendText(chunk)
-                        setState(AssistantContentState.Streaming)
-                    }
+    fun appendThoughtChunk(messageId: String?, chunk: String): ConversationItem.Assistant.Thought = inTransaction {
+        val id = messageId?.let { "thought-$it" }
+            ?: items().lastOrNull {
+                it is ConversationItem.Assistant.Thought &&
+                    it.state is AssistantContentState.Streaming
+            }?.id
+            ?: "thought-${System.nanoTime()}"
+        val existing = message(id)
+        if (existing is ConversationItem.Assistant.Thought) {
+            mutateMessage(id) {
+                (it as ConversationItem.Assistant.Thought).apply {
+                    appendText(chunk)
+                    setState(AssistantContentState.Streaming)
                 }
-                return@inTransaction existing to false
             }
-            val thought = ConversationItem.thought(id, chunk).apply { setExpanded(true) }
-            appendInternal(thought)
-            thought to true
+            return@inTransaction existing
         }
+        val thought = ConversationItem.thought(id, chunk)
+        appendInternal(thought)
+        thought
+    }
 
     fun finishThought(
         state: AssistantContentState = AssistantContentState.Completed,
@@ -608,7 +607,6 @@ internal class ConversationThread(
         mutateMessage(thought.id) {
             (it as ConversationItem.Assistant.Thought).apply {
                 setState(state)
-                setExpanded(false)
             }
         }
         thought

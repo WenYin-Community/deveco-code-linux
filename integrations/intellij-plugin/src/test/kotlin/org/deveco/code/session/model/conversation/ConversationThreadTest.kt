@@ -1012,7 +1012,7 @@ internal class ConversationThreadTest {
     fun `successful admission completes a lingering streaming thought`() {
         val thread = ConversationThread("session-1")
         thread.append(user("u1", "first"))
-        val thought = thread.appendThoughtChunk(messageId = null, chunk = "thinking").first
+        val thought = thread.appendThoughtChunk(messageId = null, chunk = "thinking")
         assertTrue(thought.state is AssistantContentState.Streaming)
 
         thread.admitTurn(
@@ -1028,7 +1028,7 @@ internal class ConversationThreadTest {
     fun `rejected admission leaves a streaming thought unchanged`() {
         val thread = ConversationThread("session-1")
         thread.append(user("u1", "first"))
-        val thought = thread.appendThoughtChunk(messageId = null, chunk = "thinking").first
+        val thought = thread.appendThoughtChunk(messageId = null, chunk = "thinking")
 
         val result = thread.admitTurn(
             ConversationInput.text(id = "USER-2", text = "next", createdAt = 2),

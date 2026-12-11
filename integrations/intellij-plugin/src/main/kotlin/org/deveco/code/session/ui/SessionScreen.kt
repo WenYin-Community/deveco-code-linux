@@ -17,8 +17,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ScrollbarStyle
-import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.TextSelectionColors
@@ -88,7 +86,6 @@ import org.deveco.code.session.model.conversation.promptAnchorsByGroupId
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.status
 import org.deveco.code.session.model.conversation.turnFooterAnchors
-import org.deveco.code.util.hoverable
 import org.deveco.code.session.model.interaction.InteractionState
 import org.deveco.code.session.model.ToolFileLocation
 import org.deveco.code.session.ui.composer.SessionComposer
@@ -494,41 +491,6 @@ private fun SessionContent(
         }
     }
 
-    // --- Scrollbar visibility control ---
-    // Polls every 50ms to update scrollbar display state and length info.
-    // Rules:
-    //   1. Content doesn't overflow viewport → never show
-    //   2. Content overflows + idle → hidden (300ms hide delay after last scroll)
-    //   3. Content overflows + user scrolling or scrollbar drag → visible
-    //      (adapter-driven scrolls are instantaneous, so isScrollInProgress alone
-    //      gaps between drag events and would fade the bar mid-drag)
-    val scrollbarVisible = remember { mutableStateOf(false) }
-    val scrollbarHovered = remember { mutableStateOf(false) }
-    val lastScrollTime = remember { mutableStateOf(0L) }
-    LaunchedEffect(listState) {
-        while (true) {
-            delay(50)
-            val overflows = listState.canScrollForward || listState.canScrollBackward
-            val scrolling = listState.isScrollInProgress
-            val now = System.currentTimeMillis()
-            if (!overflows) {
-                scrollbarVisible.value = false
-            } else if (scrolling || scrollbarAdapter.scrollbarInteracting) {
-                lastScrollTime.value = now
-                scrollbarVisible.value = true
-            } else if (scrollbarHovered.value) {
-                scrollbarVisible.value = true
-            } else if (now - lastScrollTime.value > 300) {
-                scrollbarVisible.value = false
-            }
-        }
-    }
-    val scrollbarAlpha by animateFloatAsState(
-        targetValue = if (scrollbarVisible.value) 1f else 0f,
-        animationSpec = tween(durationMillis = 200),
-        label = "scrollbar-alpha",
-    )
-
     BoxWithConstraints(Modifier.fillMaxSize().background(editorBackground)) {
         Row(Modifier.fillMaxSize()) {
             Column(
@@ -614,95 +576,96 @@ private fun SessionContent(
                         }
                     }
                     Box(
-                        Modifier.fillMaxWidth().weight(
-                            (if (centerComposerOnWelcome) 1f - welcomeAnim.value else 1f).coerceAtLeast(0.001f),
-                        ),
-                    ) {
-                        MessageList(
-                            projectBasePath = project.basePath,
-                            groups = groups,
-                            rows = rows,
-                            activeTurnStartIndex = activeTurnStartIndex,
-                            anchors = anchors,
-                            anchorItemsById = anchorItemsById,
-                            listState = listState,
-                            card = card,
-                            muted = muted,
-                            accent = accent,
-                            conversationBackground = conversationBackground,
-                            controller = controller,
-                            onOpenFile = onOpenFile,
-                            onContentLayoutChanged = { contentLayoutVersion++ },
-                            onFollowTailChanged = { followTail = it },
-                            autoScrolling = autoScrolling,
-                            scope = scope,
-                            promptByAnchor = promptByAnchor,
-                            promptOrdinalById = promptOrdinalById,
-                            turnChangesByPromptOrdinal = turnChangesByPromptOrdinal,
-                            onOpenPanelView = onOpenPanelView,
-                            onOpenUrl = onOpenUrl,
-                            promptBookmarks = promptBookmarks,
-                            onTogglePromptBookmark = ::togglePromptBookmark,
-                        )
-                        // Side chat keeps the composer anchored at the bottom and
-                        // renders its identity hero as an overlay in the message
-                        // area, so an empty conversation still has a welcome page
-                        // without pushing the input into the middle.
-                        if (!centerComposerOnWelcome) {
-                            Box(
-                                Modifier.matchParentSize().graphicsLayer { alpha = welcomeAnim.value },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (welcomeHero != null) welcomeHero(Modifier.padding(bottom = 32.dp))
-                                else SessionWelcomeHeroText(Modifier.padding(bottom = 32.dp))
-                            }
-                        }
-                        if (findVisible) SessionFindPanel(
-                            query = findQuery,
-                            results = findResults,
-                            selectedIndex = findIndex,
-                            onQueryChange = { findQuery = it; findIndex = 0 },
-                            onSelectedIndexChange = { findIndex = it },
-                            onSelect = {
-                                findIndex = findResults.indexOf(it).coerceAtLeast(0)
-                                jumpToGroup(it.groupIndex, it.expandThoughtId, it.expandToolId)
-                                closeFind()
-                            },
-                            onClose = ::closeFind,
-                            selectAllTick = findFocusTick,
-                        )
-                        VerticalScrollbar(
-                            adapter = scrollbarAdapter,
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .fillMaxHeight()
-                                .padding(end = 2.dp, bottom = 20.dp)
-                                .hoverable { scrollbarHovered.value = it }
-                                .graphicsLayer { alpha = scrollbarAlpha },
-                            style = ScrollbarStyle(
-                                minimalHeight = 16.dp,
-                                thickness = 6.dp,
-                                shape = RoundedCornerShape(3.dp),
-                                hoverDurationMillis = 300,
-                                unhoverColor = DevEcoTheme.scrollbarThumb,
-                                hoverColor = DevEcoTheme.scrollbarThumbHover,
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(
+                                (if (centerComposerOnWelcome) {
+                                    1f - welcomeAnim.value
+                                } else {
+                                    1f
+                                }).coerceAtLeast(0.001f),
                             ),
-                        )
-                        if (!welcomeMode) {
-                            BottomGradientOverlay(Modifier.align(Alignment.BottomCenter), conversationBackground)
-                        }
-                        if (listState.canScrollForward) {
-                            ScrollToBottomButton(
-                                modifier = Modifier.align(Alignment.BottomCenter),
+                    ) {
+                            MessageList(
+                                projectBasePath = project.basePath,
+                                groups = groups,
+                                rows = rows,
+                                activeTurnStartIndex = activeTurnStartIndex,
+                                anchors = anchors,
+                                anchorItemsById = anchorItemsById,
                                 listState = listState,
-                                itemCount = rows.size,
                                 card = card,
                                 muted = muted,
+                                accent = accent,
+                                conversationBackground = conversationBackground,
+                                controller = controller,
+                                onOpenFile = onOpenFile,
+                                onContentLayoutChanged = { contentLayoutVersion++ },
                                 onFollowTailChanged = { followTail = it },
                                 autoScrolling = autoScrolling,
                                 scope = scope,
+                                promptByAnchor = promptByAnchor,
+                                promptOrdinalById = promptOrdinalById,
+                                turnChangesByPromptOrdinal = turnChangesByPromptOrdinal,
+                                onOpenPanelView = onOpenPanelView,
+                                onOpenUrl = onOpenUrl,
+                                promptBookmarks = promptBookmarks,
+                                onTogglePromptBookmark = ::togglePromptBookmark,
                             )
-                        }
+                            // Side chat keeps the composer anchored at the bottom and
+                            // renders its identity hero as an overlay in the message
+                            // area, so an empty conversation still has a welcome page
+                            // without pushing the input into the middle.
+                            if (!centerComposerOnWelcome) {
+                                Box(
+                                    Modifier.matchParentSize().graphicsLayer { alpha = welcomeAnim.value },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (welcomeHero != null) welcomeHero(Modifier.padding(bottom = 32.dp))
+                                    else SessionWelcomeHeroText(Modifier.padding(bottom = 32.dp))
+                                }
+                            }
+                            if (findVisible) SessionFindPanel(
+                                query = findQuery,
+                                results = findResults,
+                                selectedIndex = findIndex,
+                                onQueryChange = { findQuery = it; findIndex = 0 },
+                                onSelectedIndexChange = { findIndex = it },
+                                onSelect = {
+                                    findIndex = findResults.indexOf(it).coerceAtLeast(0)
+                                    jumpToGroup(it.groupIndex, it.expandThoughtId, it.expandToolId)
+                                    closeFind()
+                                },
+                                onClose = ::closeFind,
+                                selectAllTick = findFocusTick,
+                            )
+                            SessionVerticalScrollbar(
+                                adapter = scrollbarAdapter,
+                                canScroll = {
+                                    listState.canScrollForward || listState.canScrollBackward
+                                },
+                                isScrolling = { listState.isScrollInProgress },
+                                isInteracting = { scrollbarAdapter.scrollbarInteracting },
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .fillMaxHeight()
+                                    .padding(end = 2.dp, bottom = 20.dp),
+                            )
+                            if (!welcomeMode) {
+                                BottomGradientOverlay(Modifier.align(Alignment.BottomCenter), conversationBackground)
+                            }
+                            if (listState.canScrollForward) {
+                                ScrollToBottomButton(
+                                    modifier = Modifier.align(Alignment.BottomCenter),
+                                    listState = listState,
+                                    itemCount = rows.size,
+                                    card = card,
+                                    muted = muted,
+                                    onFollowTailChanged = { followTail = it },
+                                    autoScrolling = autoScrolling,
+                                    scope = scope,
+                                )
+                            }
                     }
                     TodoDock(
                         items = controller.todoDockItems,

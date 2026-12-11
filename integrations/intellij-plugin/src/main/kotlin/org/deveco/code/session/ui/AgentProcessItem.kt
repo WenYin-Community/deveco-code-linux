@@ -50,6 +50,8 @@ import org.deveco.code.session.ui.messages.tool.ToolCallPresentationLabel
 import org.deveco.code.session.ui.messages.tool.ToolCallState
 import org.deveco.code.session.ui.messages.tool.toolCallState
 import org.deveco.code.session.ui.messages.tool.toolCallPresentation
+import org.deveco.code.session.ui.messages.tool.toolCallStatusStyle
+import org.deveco.code.session.ui.messages.headerText
 import org.jetbrains.jewel.ui.component.Text
 
 private val log = Logger.getInstance("org.deveco.code.session.ui.AgentProcessItem")
@@ -173,9 +175,9 @@ internal fun ActivityBatchItem(
     debugItemCount: Int,
     content: @Composable () -> Unit,
 ) {
-    val headerPresentation = remember(groups) {
-        activityBatchHeaderPresentation(groups)
-    }
+    // ToolItem state and raw input mutate in place, so this derived presentation
+    // must be read on every composition rather than cached by groups identity.
+    val headerPresentation = activityBatchHeaderPresentation(groups)
     ActivityBatchItem(
         header = {
             ActivityBatchHeader(
@@ -282,22 +284,19 @@ private fun RowScope.ActivityBatchHeader(
         is ActivityHeaderPresentation.RunningTool -> ToolCallPresentationLabel(
             presentation = presentation.presentation,
             modifier = Modifier.weight(1f),
-            style = TextStyle(
-                color = muted,
-                fontSize = DevEcoTheme.toolLabelSize.sp,
-            ),
+            style = toolCallStatusStyle().copy(color = muted),
         )
 
         is ActivityHeaderPresentation.RunningThought -> AgentFoldTextHeader(
             text = presentation.text,
             color = muted,
-            style = TextStyle(fontSize = DevEcoTheme.toolLabelSize.sp),
+            style = toolCallStatusStyle().copy(color = muted),
         )
 
         is ActivityHeaderPresentation.Summary -> AgentFoldTextHeader(
             text = presentation.text(),
             color = muted,
-            style = TextStyle(fontSize = DevEcoTheme.toolLabelSize.sp),
+            style = toolCallStatusStyle().copy(color = muted),
         )
     }
 }
@@ -338,12 +337,7 @@ internal fun activityBatchHeaderPresentation(
             return ActivityHeaderPresentation.RunningTool(active.toolCallPresentation())
 
         is ConversationItem.Assistant.Thought -> {
-            val content = active.text.lineSequence()
-                .map { it.trim() }
-                .lastOrNull { it.isNotEmpty() }
-            return ActivityHeaderPresentation.RunningThought(
-                content ?: MyMessageBundle.message("session.process.thinking.active"),
-            )
+            return ActivityHeaderPresentation.RunningThought(active.headerText())
         }
 
         else -> Unit
@@ -380,16 +374,7 @@ internal fun processHeaderText(items: List<ConversationItem>): String {
         it is ConversationItem.Assistant.Thought || it is ConversationItem.Assistant.ToolItem
     } ?: return MyMessageBundle.message("message.thinking")
     return when (current) {
-        is ConversationItem.Assistant.Thought -> {
-            val content = current.text.lineSequence()
-                .map { it.trim() }
-                .lastOrNull { it.isNotEmpty() }
-            when {
-                content == null -> MyMessageBundle.message("session.process.thinking.active")
-                current.state is AssistantContentState.Streaming -> content
-                else -> MyMessageBundle.message("session.process.thought", content)
-            }
-        }
+        is ConversationItem.Assistant.Thought -> current.headerText()
 
         is ConversationItem.Assistant.ToolItem -> current.toolCallPresentation().displayText()
         else -> MyMessageBundle.message("message.thinking")

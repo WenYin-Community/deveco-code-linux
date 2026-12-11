@@ -3,8 +3,8 @@ package org.deveco.code.session.ui.messages.tool.output
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.session.ui.messages.ToolOutputViewport
 import org.jetbrains.jewel.ui.component.Text
 
 @Composable
@@ -33,8 +34,8 @@ internal fun ToolTextOutput(
             .background(backgroundColor)
             .border(1.dp, borderColor, shape),
     ) {
-        Column(
-            Modifier.padding(
+        ToolOutputViewport(
+            contentPadding = PaddingValues(
                 horizontal = DevEcoTheme.toolOutputPaddingH.dp,
                 vertical = 4.dp,
             ),

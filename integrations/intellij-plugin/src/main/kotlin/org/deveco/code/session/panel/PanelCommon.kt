@@ -23,7 +23,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.intellij.openapi.editor.colors.EditorColorsManager
@@ -69,18 +71,20 @@ internal fun PanelEmptyState(type: PanelTabType, headlineKey: String, hintKey: S
 internal fun DiffCounts(
     additions: Int,
     deletions: Int,
-    fontSize: androidx.compose.ui.unit.TextUnit = 11.sp,
+    fontSize: TextUnit = 11.sp,
+    textStyle: TextStyle? = null,
     additionsColor: Color = DevEcoTheme.lineDiffAdded,
     deletionsColor: Color = DevEcoTheme.lineDiffRemoved,
 ) {
     // Same palette as the conversation's inline edit counts, so a file's
     // numbers look identical in the tool card and in the panel.
+    val baseStyle = textStyle ?: TextStyle(fontSize = fontSize)
     if (additions >= 0) {
-        Text("+$additions", color = additionsColor, fontSize = fontSize, maxLines = 1)
+        Text("+$additions", style = baseStyle.copy(color = additionsColor), maxLines = 1)
     }
     if (deletions >= 0) {
         Spacer(Modifier.width(6.dp))
-        Text("-$deletions", color = deletionsColor, fontSize = fontSize, maxLines = 1)
+        Text("-$deletions", style = baseStyle.copy(color = deletionsColor), maxLines = 1)
     }
 }
 

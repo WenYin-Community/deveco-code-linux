@@ -624,7 +624,6 @@ internal class SessionController(
         chatSession = chatSession,
         replay = conversationReplay,
         onDebugModeChanged = sessionCommands::setDebugModeActive,
-        onThoughtExpansionChanged = { id, expanded -> expandedThoughts[id] = expanded },
     )
     private val conversationLoader = ConversationLoader(
         context = sessionContext,
@@ -2841,7 +2840,9 @@ internal class SessionController(
             if (model != null) conversationThread.subagentModels[item.id] = model
         }
         if (previous == null) {
-            expandedTools[item.id] = item.status() == ToolCallStatus.FAILED
+            // Replay can project a restored tool with no in-memory predecessor.
+            // Keep the restored user choice instead of resetting it to the default.
+            expandedTools.putIfAbsent(item.id, item.status() == ToolCallStatus.FAILED)
         } else if (item.status() == ToolCallStatus.FAILED &&
             previous.status() != ToolCallStatus.FAILED
         ) {

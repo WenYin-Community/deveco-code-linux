@@ -630,6 +630,7 @@ private fun SubagentDetailsTranscript(
                                         expandedTools = expandedTools,
                                         expandedThoughts = expandedThoughts,
                                         onOpenFile = onOpenFile,
+                                        onOpenUrl = onOpenUrl,
                                     )
                                 }
                             }
@@ -665,6 +666,7 @@ private fun SubagentDetailsTranscript(
                                             expandedTools = expandedTools,
                                             expandedThoughts = expandedThoughts,
                                             onOpenFile = onOpenFile,
+                                            onOpenUrl = onOpenUrl,
                                         )
 
                                         is AgentProcessSection.Batch -> {
@@ -690,6 +692,7 @@ private fun SubagentDetailsTranscript(
                                                             expandedTools = expandedTools,
                                                             expandedThoughts = expandedThoughts,
                                                             onOpenFile = onOpenFile,
+                                                            onOpenUrl = onOpenUrl,
                                                         )
                                                     }
                                                 }
@@ -716,6 +719,7 @@ private fun SubagentDetailsTranscript(
                                 expandedTools = expandedTools,
                                 expandedThoughts = expandedThoughts,
                                 onOpenFile = onOpenFile,
+                                onOpenUrl = onOpenUrl,
                             )
                         }
                         return@items

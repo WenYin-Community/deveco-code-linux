@@ -34,6 +34,7 @@ import org.deveco.code.session.model.conversation.failureSummary
 import org.deveco.code.session.model.conversation.name
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.panel.toolChangeEntriesForItem
+import org.deveco.code.session.ui.messages.ToolOutputViewport
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Text
 
@@ -100,62 +101,64 @@ private fun EditToolContent(
         return
     }
     var hoveredIndex by remember { mutableIntStateOf(-1) }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(
-                horizontal = DevEcoTheme.toolOutputPaddingH.dp,
-                vertical = 4.dp,
-            ),
-    ) {
-        rows.forEachIndexed { index, row ->
-            val hovered = hoveredIndex == index
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(if (hovered) Color(0x33FFFFFF) else Color.Transparent)
-                    .clickable {
-                        onOpenFile(
-                            ToolFileLocation(
-                                path = row.path,
-                                line = row.item.displayLine(),
-                            ),
+    ToolOutputViewport {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = DevEcoTheme.toolOutputPaddingH.dp,
+                    vertical = 4.dp,
+                ),
+        ) {
+            rows.forEachIndexed { index, row ->
+                val hovered = hoveredIndex == index
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (hovered) Color(0x33FFFFFF) else Color.Transparent)
+                        .clickable {
+                            onOpenFile(
+                                ToolFileLocation(
+                                    path = row.path,
+                                    line = row.item.displayLine(),
+                                ),
+                            )
+                        }
+                        .hoverable { hoveredIndex = if (it) index else -1 }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = row.path,
+                        color = DevEcoTheme.muted,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (row.additions > 0) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "+${row.additions}",
+                            color = DevEcoTheme.lineDiffAdded,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
                         )
                     }
-                    .hoverable { hoveredIndex = if (it) index else -1 }
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = row.path,
-                    color = DevEcoTheme.muted,
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (row.additions > 0) {
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "+${row.additions}",
-                        color = DevEcoTheme.lineDiffAdded,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    if (row.deletions > 0) {
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "-${row.deletions}",
+                            color = DevEcoTheme.lineDiffRemoved,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
-                if (row.deletions > 0) {
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        "-${row.deletions}",
-                        color = DevEcoTheme.lineDiffRemoved,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
+                if (index < rows.lastIndex) Spacer(Modifier.height(2.dp))
             }
-            if (index < rows.lastIndex) Spacer(Modifier.height(2.dp))
         }
     }
 }

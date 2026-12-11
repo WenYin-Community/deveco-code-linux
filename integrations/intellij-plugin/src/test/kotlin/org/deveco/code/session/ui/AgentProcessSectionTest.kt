@@ -2,12 +2,15 @@ package org.deveco.code.session.ui
 
 import com.agentclientprotocol.model.ToolCallStatus
 import com.agentclientprotocol.model.ToolKind
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.conversation.AssistantContentState
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.IndexedMessageGroup
 import org.deveco.code.session.model.conversation.MessageGroup
 import org.deveco.code.session.model.conversation.TurnTerminalStatus
+import org.deveco.code.session.ui.messages.headerText
 import org.deveco.code.session.ui.messages.tool.ToolItemTestFactory
 import org.deveco.code.session.ui.messages.tool.toolCallPresentation
 import org.deveco.code.session.ui.messages.tool.toolCallTitle
@@ -140,6 +143,29 @@ internal class AgentProcessSectionTest {
     }
 
     @Test
+    fun `running shell activity header keeps the command detail`() {
+        val command = "bash ticker.sh"
+        val running = ConversationItem.tool(
+            ToolItemTestFactory.create(
+                id = "running-shell",
+                name = "bash",
+                kind = ToolKind.EXECUTE,
+                status = ToolCallStatus.IN_PROGRESS,
+                rawInput = buildJsonObject { put("command", command) },
+            ),
+        )
+        val header = activityBatchHeaderPresentation(
+            indexed(MessageGroup(running)),
+        ) as ActivityHeaderPresentation.RunningTool
+
+        assertEquals(command, header.presentation.detail)
+        assertEquals(
+            "${MyMessageBundle.message("command.running", "...")} $command",
+            header.presentation.displayText(),
+        )
+    }
+
+    @Test
     fun `completed and failed tools fall back to the static activity summary`() {
         val completed = MessageGroup(tool("completed", status = ToolCallStatus.COMPLETED))
         val failed = MessageGroup(tool("failed", status = ToolCallStatus.FAILED))
@@ -194,6 +220,39 @@ internal class AgentProcessSectionTest {
         assertEquals(
             "Inspecting the conversation state",
             activityBatchHeaderText(indexed(MessageGroup(thought))),
+        )
+    }
+
+    @Test
+    fun `finished thought headers use the first non-empty line`() {
+        val completed = ConversationItem.thought(
+            "completed",
+            "\nFirst line\nSecond line",
+            state = AssistantContentState.Completed,
+        )
+        val interrupted = ConversationItem.thought(
+            "interrupted",
+            "Cancelled first\nLater line",
+            state = AssistantContentState.Interrupted(),
+        )
+        val failed = ConversationItem.thought(
+            "failed",
+            "Failed first\nLater line",
+            state = AssistantContentState.Failed("error"),
+        )
+        val blank = ConversationItem.thought(
+            "blank",
+            " \n ",
+            state = AssistantContentState.Completed,
+        )
+
+        assertEquals("First line", completed.headerText())
+        assertEquals("Cancelled first", interrupted.headerText())
+        assertEquals("Failed first", failed.headerText())
+        assertEquals(MyMessageBundle.message("message.thinking"), blank.headerText())
+        assertEquals(
+            "First line",
+            processHeaderText(listOf(completed)),
         )
     }
 

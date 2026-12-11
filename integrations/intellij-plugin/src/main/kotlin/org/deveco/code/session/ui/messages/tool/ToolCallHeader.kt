@@ -199,7 +199,8 @@ private fun rememberRunningDots(itemId: String, running: Boolean): Int {
 }
 
 @Composable
-private fun toolCallStatusStyle(): TextStyle = TextStyle(
+internal fun toolCallStatusStyle(): TextStyle = TextStyle(
     color = DevEcoTheme.muted,
     fontSize = DevEcoTheme.toolLabelSize.sp,
+    lineHeight = 18.sp,
 )
