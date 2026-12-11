@@ -110,4 +110,112 @@ class FileReferenceLinksTest {
             parseSessionLink(link.destination),
         )
     }
+
+    @Test
+    fun `linkifies grep file headers and line rows`() {
+        val output = """
+            Found 2 matches
+
+            D:\repo\entry\A.ets:
+              Line 10: val x = 1
+              Line 34: val y = 2
+
+            D:\repo\entry\B.ets:
+              Line 5: hello
+        """.trimIndent()
+
+        assertEquals(
+            """
+            Found 2 matches
+
+            [`D:\repo\entry\A.ets`](<D:%5Crepo%5Centry%5CA.ets>):
+              [Line 10](<D:%5Crepo%5Centry%5CA.ets:10>): val x = 1
+              [Line 34](<D:%5Crepo%5Centry%5CA.ets:34>): val y = 2
+
+            [`D:\repo\entry\B.ets`](<D:%5Crepo%5Centry%5CB.ets>):
+              [Line 5](<D:%5Crepo%5Centry%5CB.ets:5>): hello
+            """.trimIndent(),
+            linkifyGrepReferences(output),
+        )
+    }
+
+    @Test
+    fun `linkified grep rows parse as file targets with their lines`() {
+        // The header and its indented Line rows are one paragraph (lazy
+        // continuation), so the links share it in document order.
+        val blocks = MarkdownProcessor().processMarkdownDocument(
+            linkifyGrepReferences("D:\\repo\\entry\\A.ets:\n  Line 10: val x = 1"),
+        )
+        val links = (blocks.single() as MarkdownBlock.Paragraph).inlineContent
+            .filterIsInstance<InlineMarkdown.Link>()
+
+        assertEquals(2, links.size)
+        assertEquals(
+            SessionLinkTarget.File("D:\\repo\\entry\\A.ets"),
+            parseSessionLink(links[0].destination),
+        )
+        assertEquals(
+            SessionLinkTarget.File("D:\\repo\\entry\\A.ets", 10, 10),
+            parseSessionLink(links[1].destination),
+        )
+    }
+
+    @Test
+    fun `keeps non file grep rows and line rows without a header unchanged`() {
+        val output = "Found 0 matches\nNo files found\n  Line 10: not under any file header"
+
+        assertEquals(output, linkifyGrepReferences(output))
+    }
+
+    @Test
+    fun `keeps fenced code in grep output unchanged`() {
+        val markdown = "```text\nD:\\repo\\A.ets:\n  Line 1: inside a fence\n```"
+
+        assertEquals(markdown, linkifyGrepReferences(markdown))
+    }
+
+    @Test
+    fun `a header that fails the path check resets the group`() {
+        val output = """
+            D:\repo\A.ets:
+              Line 10: val x = 1
+            D:\my dir\B.ets:
+              Line 20: val y = 2
+        """.trimIndent()
+
+        // The spaced B.ets header reads as a file path but fails the safety
+        // checks: its rows must stay plain, not mis-link to the previous A.ets.
+        assertEquals(
+            """
+            [`D:\repo\A.ets`](<D:%5Crepo%5CA.ets>):
+              [Line 10](<D:%5Crepo%5CA.ets:10>): val x = 1
+            D:\my dir\B.ets:
+              Line 20: val y = 2
+            """.trimIndent(),
+            linkifyGrepReferences(output),
+        )
+    }
+
+    @Test
+    fun `extension less grep headers linkify with their match rows`() {
+        val output = "D:\\repo\\Makefile:\n  Line 3: all: build"
+
+        assertEquals(
+            "[`D:\\repo\\Makefile`](<D:%5Crepo%5CMakefile>):\n  [Line 3](<D:%5Crepo%5CMakefile:3>): all: build",
+            linkifyGrepReferences(output),
+        )
+    }
+
+    @Test
+    fun `extension less grep links classify as file targets`() {
+        val blocks = MarkdownProcessor().processMarkdownDocument(
+            linkifyGrepReferences("D:\\repo\\Makefile:\n  Line 3: all: build"),
+        )
+        val links = (blocks.single() as MarkdownBlock.Paragraph).inlineContent
+            .filterIsInstance<InlineMarkdown.Link>()
+
+        assertEquals(2, links.size)
+        assertEquals(SessionLinkTarget.File("D:\\repo\\Makefile"), parseSessionLink(links[0].destination))
+        assertEquals(SessionLinkTarget.File("D:\\repo\\Makefile", 3, 3), parseSessionLink(links[1].destination))
+    }
 }

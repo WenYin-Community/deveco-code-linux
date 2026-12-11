@@ -124,3 +124,59 @@ private fun isLocalFileReference(value: String): Boolean {
 }
 
 private fun markdownLinkTarget(value: String): String = value.replace("%", "%25").replace("\\", "%5C")
+
+private val GREP_FILE_HEADER = Regex("""^(.+):$""")
+private val GREP_LINE_ROW = Regex("""^(\s*)Line (\d+):(.*)$""")
+
+/**
+ * Header rows are tool-emitted paths, not guesses: unlike inline code, no
+ * extension is required. Anything that keeps the row shape but fails these
+ * checks (prose with a trailing colon, spaced paths) resets the group so its
+ * match rows stay plain rather than mis-linking to the previous file.
+ */
+private fun isGrepFilePath(value: String): Boolean {
+    if (value.isEmpty() || value.contains("://")) return false
+    if (UNSAFE_PATH_CHARACTERS.containsMatchIn(value)) return false
+    if (value.contains(':') && !WINDOWS_DRIVE.matches(value)) return false
+    return value.contains('/') || value.contains('\\')
+}
+
+/**
+ * Grep output groups matches under absolute-path header rows (`D:\dir\file:`
+ * style) with indented `Line N: text` match rows. Header and match rows become
+ * Markdown links that route through the same local-file opener as
+ * [linkifyFileReferences]; the matched text stays plain. Fenced code and every
+ * other row shape are untouched. A header that does not read as a file resets
+ * the group: its match rows stay plain instead of mis-linking to the previous
+ * file.
+ */
+internal fun linkifyGrepReferences(markdown: String): String {
+    var fence: String? = null
+    var currentPath: String? = null
+    return markdown.lineSequence().joinToString("\n") { line ->
+        val activeFence = fence
+        if (activeFence != null) {
+            if (isMarkdownClosingFence(line, activeFence)) fence = null
+            return@joinToString line
+        }
+        parseMarkdownFenceOpening(line)?.let { opening ->
+            fence = opening.fence
+            return@joinToString line
+        }
+        val header = GREP_FILE_HEADER.matchEntire(line)
+        if (header != null) {
+            val path = header.groupValues[1].trim()
+            currentPath = path.takeIf(::isGrepFilePath)
+            if (currentPath == null) return@joinToString line
+            return@joinToString "[`$path`](<${markdownLinkTarget(path)}>):"
+        }
+        val row = GREP_LINE_ROW.matchEntire(line)
+        val path = currentPath
+        if (row != null && path != null) {
+            val number = row.groupValues[2]
+            return@joinToString "${row.groupValues[1]}[Line $number](<${markdownLinkTarget("$path:$number")}>)" +
+                ":${row.groupValues[3]}"
+        }
+        line
+    }
+}

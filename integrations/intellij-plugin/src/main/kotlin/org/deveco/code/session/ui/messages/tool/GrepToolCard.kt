@@ -13,6 +13,7 @@ import org.deveco.code.session.model.conversation.callId
 import org.deveco.code.session.model.conversation.outputText
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.ui.messages.MarkdownWithCodeBlocks
+import org.deveco.code.session.ui.messages.linkifyGrepReferences
 import org.deveco.code.session.ui.messages.tool.output.ToolEmptyOutput
 import org.deveco.code.session.ui.messages.tool.output.ToolTextOutput
 
@@ -67,6 +68,12 @@ private fun GrepContent(hit: String, onOpenUrl: (String) -> Unit) {
         backgroundColor = DevEcoTheme.toolSearchBg,
         borderColor = DevEcoTheme.toolSearchBorder,
     ) {
-        MarkdownWithCodeBlocks(text = hit, modifier = Modifier.fillMaxWidth(), onUrlClick = onOpenUrl)
+        // File headers and Line rows carry the search's own structure, so they
+        // can linkify more aggressively than arbitrary agent markdown.
+        MarkdownWithCodeBlocks(
+            text = linkifyGrepReferences(hit),
+            modifier = Modifier.fillMaxWidth(),
+            onUrlClick = onOpenUrl,
+        )
     }
 }

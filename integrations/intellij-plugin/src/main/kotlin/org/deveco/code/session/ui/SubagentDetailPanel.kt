@@ -121,6 +121,10 @@ internal fun SubagentPane(
     store: SubagentStore,
     childSessionId: String?,
     onOpenFile: (ToolFileLocation) -> Unit,
+    // Markdown links inside the transcript (linkified file references, grep
+    // header/Line rows) route through the session link handler so they open
+    // the panel's per-file tabs; the renderers' default would swallow them.
+    onOpenUrl: (String) -> Unit = {},
     onNavigate: (String?) -> Unit,
     onBack: () -> Unit = {},
     onTitle: (String) -> Unit = {},
@@ -159,7 +163,7 @@ internal fun SubagentPane(
             val entry = store.transcript(childSessionId)
             SubagentDetailsToolbar(childSessionId, owner, store, onBack)
             Box(Modifier.fillMaxWidth().height(1.dp).background(panelSeparator))
-            SubagentDetailsTranscript(childSessionId, entry, owner, controller, onOpenFile)
+            SubagentDetailsTranscript(childSessionId, entry, owner, controller, onOpenFile, onOpenUrl)
         }
     }
 }
@@ -539,6 +543,7 @@ private fun SubagentDetailsTranscript(
     owner: ConversationThread,
     controller: SessionController,
     onOpenFile: (ToolFileLocation) -> Unit,
+    onOpenUrl: (String) -> Unit,
 ) {
     val card = DevEcoTheme.userBubbleBg
     val muted = DevEcoTheme.muted
@@ -606,6 +611,7 @@ private fun SubagentDetailsTranscript(
                         expandedTools = expandedTools,
                         expandedThoughts = expandedThoughts,
                         onOpenFile = onOpenFile,
+                        onOpenUrl = onOpenUrl,
                     )
                 }
                 if (!running && items.isNotEmpty()) {
@@ -647,6 +653,7 @@ private fun TranscriptGroup(
     expandedTools: MutableMap<String, Boolean>,
     expandedThoughts: MutableMap<String, Boolean>,
     onOpenFile: (ToolFileLocation) -> Unit,
+    onOpenUrl: (String) -> Unit,
 ) {
     val editorBackground = com.intellij.openapi.editor.colors.EditorColorsManager.getInstance()
         .globalScheme.defaultBackground.toComposeColor()
@@ -678,6 +685,7 @@ private fun TranscriptGroup(
             expandedTools,
             onOpenFile = onOpenFile,
             preserveScroll = { it() },
+            onOpenUrl = onOpenUrl,
             children = mergedChildren,
             textOverride = group.displayText,
         )
@@ -696,6 +704,7 @@ private fun TranscriptGroup(
                         expandedTools,
                         onOpenFile = onOpenFile,
                         preserveScroll = { it() },
+                        onOpenUrl = onOpenUrl,
                         isChild = true,
                     )
                 }

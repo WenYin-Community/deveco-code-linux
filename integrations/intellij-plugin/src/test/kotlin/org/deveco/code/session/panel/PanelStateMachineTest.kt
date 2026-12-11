@@ -1,11 +1,13 @@
 package org.deveco.code.session.panel
 
+import org.deveco.code.session.model.ToolFileLocation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.file.Paths
 
 /** Core tab lifecycle: open, restore, reuse, close, and in-tab navigation. */
 internal class PanelStateMachineTest {
@@ -292,48 +294,99 @@ internal class PanelStateMachineTest {
     }
 
     @Test
-    fun `file link preview reuses one files tab and replaces its target`() {
-        val first = PanelStateMachine.previewProjectFile(
-            PanelState(),
-            "C:\\project\\entry\\A.ets",
-            newId,
-            line = 10,
-            limit = 3,
-        )
+    fun `file tabs open one per file and reuse the same file tab`() {
+        val first = PanelStateMachine.openFileTab(PanelState(), "C:\\project\\entry\\A.ets", newId, line = 10)
         val firstTab = first.tabs.single()
 
         assertTrue(first.opened)
-        assertEquals(PanelTabType.PROJECT_FILES, firstTab.type)
+        assertEquals(PanelTabType.FILE, firstTab.type)
+        assertEquals("A.ets", firstTab.title)
         assertEquals(firstTab.id, first.activeTabId)
         assertEquals("C:\\project\\entry\\A.ets", first.tabState(firstTab.id).previewPath)
         assertEquals(10, first.tabState(firstTab.id).previewLine)
-        assertEquals(3, first.tabState(firstTab.id).previewLimit)
 
-        val withBrowser = PanelStateMachine.openView(first, PanelTabType.BROWSER, newId)
-        val second = PanelStateMachine.previewProjectFile(
-            withBrowser,
-            "C:\\project\\entry\\B.ets",
+        // A second file gets its own tab; both stay open side by side.
+        val second = PanelStateMachine.openFileTab(first, "C:\\project\\entry\\B.ets", newId)
+        assertEquals(2, second.tabs.size)
+        assertEquals(second.tabs[1].id, second.activeTabId)
+
+        // Clicking the first file again reuses its tab instead of stacking a
+        // duplicate, and refreshes the line to jump to the new match.
+        val again = PanelStateMachine.openFileTab(second, "C:\\project\\entry\\A.ets", newId, line = 42)
+        assertEquals(2, again.tabs.size)
+        assertEquals(firstTab.id, again.activeTabId)
+        assertEquals(42, again.tabState(firstTab.id).previewLine)
+    }
+
+    @Test
+    fun `reopening a file tab with unchanged line and limit still re-reads the preview`() {
+        val opened = PanelStateMachine.openFileTab(PanelState(), "C:\\project\\entry\\A.ets", newId, line = 10)
+
+        // Identical path, line and limit must not turn the click into a no-op:
+        // the nonce change re-runs the preview's read effect.
+        val again = PanelStateMachine.openFileTab(opened, "C:\\project\\entry\\A.ets", newId, line = 10)
+
+        assertEquals(opened.tabs, again.tabs)
+        assertEquals(opened.activeTabId, again.activeTabId)
+        assertEquals(1, again.tabState(again.activeTabId!!).previewNonce)
+        assertEquals(10, again.tabState(again.activeTabId!!).previewLine)
+    }
+
+    @Test
+    fun `openFilePanelTab converts a read offset into the tab line`() {
+        val state = openFilePanelTab(
+            PanelState(),
+            "C:\\project",
+            ToolFileLocation(path = "entry\\A.ets", offset = 9, limit = 5),
             newId,
-            line = 2,
+        )
+        val tab = state.tabs.single()
+
+        assertEquals(PanelTabType.FILE, tab.type)
+        assertEquals(10, state.tabState(tab.id).previewLine)
+        assertEquals(5, state.tabState(tab.id).previewLimit)
+
+        // An explicit line wins over the offset: mutation cards carry both.
+        val line = openFilePanelTab(
+            PanelState(),
+            "C:\\project",
+            ToolFileLocation(path = "entry\\A.ets", line = 7, offset = 9),
+            newId,
+        )
+        assertEquals(7, line.tabState(line.tabs.single().id).previewLine)
+    }
+
+    @Test
+    fun `openFilePanelTab reuses one tab across absolute path spellings`() {
+        val base = Paths.get("").toAbsolutePath().normalize().toString()
+        val canonical = Paths.get(base, "src", "A.kt")
+        val spellings = listOf(
+            canonical.toString(),
+            canonical.toString().replace('\\', '/'),
+            Paths.get(base, "src", ".", "..", "src", "A.kt").toString(),
+            "src/A.kt",
         )
 
-        assertEquals(2, second.tabs.size)
-        assertEquals(firstTab.id, second.activeTabId)
-        assertEquals("C:\\project\\entry\\B.ets", second.tabState(firstTab.id).previewPath)
-        assertEquals(2, second.tabState(firstTab.id).previewLine)
-        assertNull(second.tabState(firstTab.id).previewLimit)
+        var state = PanelState()
+        for (spelling in spellings) {
+            state = openFilePanelTab(state, base, ToolFileLocation(path = spelling), newId)
+        }
+
+        assertEquals(1, state.tabs.size)
+        assertEquals(canonical.normalize().toString(), state.tabState(state.tabs.single().id).previewPath)
     }
 
     @Test
     fun `non link preview navigation clears stale line range`() {
-        val linked = PanelStateMachine.previewProjectFile(
-            PanelState(),
-            "C:\\project\\entry\\A.ets",
-            newId,
-            line = 10,
-            limit = 3,
+        val tabId = newId()
+        val linked = PanelState(
+            opened = true,
+            tabs = listOf(PanelTab(tabId, PanelTabType.ARTIFACTS, "A.ets")),
+            activeTabId = tabId,
+            tabStates = mapOf(
+                tabId to PanelTabState(previewPath = "C:\\project\\entry\\A.ets", previewLine = 10, previewLimit = 3),
+            ),
         )
-        val tabId = linked.activeTabId!!
 
         val replaced = PanelStateMachine.replacePreviewFile(linked, tabId, "C:\\project\\entry\\B.ets")
         assertEquals("C:\\project\\entry\\B.ets", replaced.tabState(tabId).previewPath)

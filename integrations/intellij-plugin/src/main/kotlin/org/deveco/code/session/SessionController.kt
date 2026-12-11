@@ -27,7 +27,6 @@ import org.deveco.code.acp.SessionStatusInfo
 import org.deveco.code.action.DevEcoSessionActions
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.util.errorMessage
-import org.deveco.code.util.resolveVirtualFileWithRefresh
 import org.deveco.code.util.runInEdt
 import org.deveco.code.acp.AcpToolInputParser
 import org.deveco.code.acp.AcpSessionUpdate

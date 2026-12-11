@@ -33,6 +33,8 @@ import com.intellij.ui.JBColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.deveco.code.DevEcoTheme
+import org.deveco.code.session.panel.panelPath
+import org.deveco.code.session.ui.LocalMarkdownProject
 import org.deveco.code.util.fileNameFromPath
 import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.component.Icon as JewelIcon
@@ -271,6 +273,11 @@ internal fun FileTreeList(
     val hasMoreFiles = filePaths.size > maxVisibleFiles
     val scrollState = rememberScrollState()
     val previewedFilePath = LocalPreviewedFilePath.current
+    // The accent value is panel-canonical (panelPath of the active FILE tab)
+    // while rows keep their tool-output spelling — relative, absolute, either
+    // separator — so normalize each row through the same function before
+    // comparing; a raw string compare only hits one spelling.
+    val basePath = LocalMarkdownProject.current?.basePath
 
     // Auto-scroll to bottom when new files are added
     LaunchedEffect(filePaths.size) {
@@ -299,7 +306,8 @@ internal fun FileTreeList(
                         filePaths.forEachIndexed { index, filePath ->
                             FileTreeItem(
                                 filePath = filePath,
-                                isPreviewed = previewedFilePath == filePath,
+                                isPreviewed = previewedFilePath != null &&
+                                    panelPath(basePath, filePath) == previewedFilePath,
                                 onClick = {
                                     onFileClick(filePath)
                                 },
@@ -332,7 +340,8 @@ internal fun FileTreeList(
             filePaths.forEachIndexed { index, filePath ->
                 FileTreeItem(
                     filePath = filePath,
-                    isPreviewed = previewedFilePath == filePath,
+                    isPreviewed = previewedFilePath != null &&
+                        panelPath(basePath, filePath) == previewedFilePath,
                     onClick = {
                         onFileClick(filePath)
                     },

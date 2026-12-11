@@ -8,6 +8,7 @@ import org.deveco.code.session.model.SessionViewState
 import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.model.prompt.pathToPromptUri
 import org.deveco.code.session.panel.PanelState
+import org.deveco.code.session.panel.withRestorableTabs
 import org.deveco.code.util.PluginStateFiles
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ScheduledFuture
@@ -71,6 +72,9 @@ internal class SessionViewStateStore(private val project: Project) : Disposable 
         // Gson bypasses constructors: old or externally edited files may omit
         // `sessions`. Normalize once instead of null-checking every reader.
         state.sessions = state.sessions ?: mutableMapOf()
+        // Tabs whose kind this build cannot resolve would take the whole
+        // session composition down on first render; prune them up front.
+        state.sessions?.values?.forEach { view -> view.panel = view.panel?.withRestorableTabs() }
     }
     private val persistedSessions = persisted.sessions ?: mutableMapOf<String, PersistedView>().also {
         persisted.sessions = it

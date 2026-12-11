@@ -21,10 +21,14 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.vfs.LocalFileSystem
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.ToolFileLocation
 import org.deveco.code.session.panel.DiffCounts
+import org.deveco.code.session.panel.resolvePanelPreviewPath
+import org.deveco.code.session.ui.LocalMarkdownProject
 import org.deveco.code.session.ui.messages.FileTreeParser
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Text
@@ -79,9 +83,17 @@ internal fun SingleFileToolCard(
         )
         if (location != null) {
             Spacer(Modifier.width(4.dp))
+            // A directory cannot be previewed, and resolving one rescans its
+            // subtree; directoryCached is a pure VFS cache read, safe at
+            // composition time. An uncached path (the CLI may have just
+            // written it) stays clickable — the preview's resolve
+            // short-circuits directories before any refresh runs.
+            val project = LocalMarkdownProject.current
+            val isDirectory = remember(location.path, project) { directoryCached(project, location.path) }
             ClickableFileName(
                 fileName = FileTreeParser.getFileName(location.path),
                 filePath = location.path,
+                isDirectory = isDirectory,
                 onClick = { onOpenFile(location) },
                 modifier = Modifier.weight(1f, fill = false),
             )
@@ -139,6 +151,7 @@ private fun FailureSummary(
 private fun ClickableFileName(
     fileName: String,
     filePath: String,
+    isDirectory: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -156,20 +169,32 @@ private fun ClickableFileName(
             modifier = modifier,
         ) {
             Text(
-                text = fileName,
-                color = DevEcoTheme.linkAccent,
+                // Directory rows are static: neutral color, trailing slash,
+                // no underline and no click — the preview cannot render them.
+                text = if (isDirectory) "$fileName/" else fileName,
+                color = if (isDirectory) DevEcoTheme.foreground else DevEcoTheme.linkAccent,
                 fontSize = DevEcoTheme.toolLabelSize.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                textDecoration = if (hovered) TextDecoration.Underline else null,
+                textDecoration = if (hovered && !isDirectory) TextDecoration.Underline else null,
                 modifier = Modifier
                     .clickable(
                         interactionSource = interactionSource,
                         indication = null,
+                        enabled = !isDirectory,
                         onClick = onClick,
                     )
                     .hoverable { hovered = it },
             )
         }
     }
+}
+
+// Resolves the row path the same way the preview's resolve does (relative
+// paths against the project), then reads only the VFS cache: no refresh, no
+// disk IO. An uncached path reports "not a directory", so the row stays
+// clickable and the preview's directory guard is the backstop.
+private fun directoryCached(project: Project?, path: String): Boolean {
+    val resolved = project?.let { resolvePanelPreviewPath(it.basePath, path) } ?: path
+    return LocalFileSystem.getInstance().findFileByPathIfCached(resolved.replace('\\', '/'))?.isDirectory == true
 }

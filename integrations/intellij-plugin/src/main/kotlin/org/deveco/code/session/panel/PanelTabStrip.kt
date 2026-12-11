@@ -74,6 +74,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -227,6 +228,10 @@ internal fun PanelTabStrip(
     onToggleFullscreen: () -> Unit,
     onTogglePanel: () -> Unit,
     onReorder: (Int, Int) -> Unit = { _, _ -> },
+    // Hover tooltip per tab: file tabs show their full path (the title is
+    // only the base name, so truncated same-name tabs are indistinguishable),
+    // every other kind keeps its title.
+    tabTooltip: (PanelTab) -> String = { it.title },
 ) {
     // Scroll offset lives in the strip, not in PanelState: it is pure view
     // state, and persisting it made a closed tab leave the strip offset.
@@ -281,6 +286,7 @@ internal fun PanelTabStrip(
             onActivate = onActivate,
             onClose = onClose,
             onReorder = onReorder,
+            tabTooltip = tabTooltip,
             modifier = Modifier.weight(1f),
         )
         Spacer(Modifier.width(TAB_STRIP_INSET))
@@ -319,6 +325,7 @@ private fun TabList(
     onActivate: (String) -> Unit,
     onClose: (String) -> Unit,
     onReorder: (Int, Int) -> Unit,
+    tabTooltip: (PanelTab) -> String,
 ) {
     val latestOnWheelSteps by rememberUpdatedState(onWheelSteps)
     val latestOnReorder by rememberUpdatedState(onReorder)
@@ -459,6 +466,7 @@ private fun TabList(
                             } ?: 0f,
                         onActivate = { onActivate(tab.id) },
                         onClose = { onClose(tab.id) },
+                        tooltip = tabTooltip(tab),
                     )
                 }
             }
@@ -479,6 +487,7 @@ private fun PanelTabChip(
     dragTranslationX: Float,
     onActivate: () -> Unit,
     onClose: () -> Unit,
+    tooltip: String,
 ) {
     var hovered by remember { mutableStateOf(false) }
     var wasDragging by remember { mutableStateOf(false) }
@@ -598,7 +607,17 @@ private fun PanelTabChip(
     if (dragActive) {
         chip()
     } else {
-        Tooltip(tooltip = { Text(tab.title, fontSize = 12.sp) }) { chip() }
+        Tooltip(
+            tooltip = {
+                // Path tooltips read like the chat's file-link ones: monospace
+                // and a size down from the title tooltips.
+                if (tab.type == PanelTabType.FILE) {
+                    Text(tooltip, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                } else {
+                    Text(tooltip, fontSize = 12.sp)
+                }
+            },
+        ) { chip() }
     }
 }
 
@@ -1139,5 +1158,6 @@ internal fun TabTypeIcon(type: PanelTabType, modifier: Modifier = Modifier, tint
         PanelTabType.PROJECT_FILES -> Icon(AllIconsKeys.Actions.ShowAsTree, null, modifier, tint = tint)
         PanelTabType.ARTIFACTS -> Icon(AllIconsKeys.Nodes.Artifact, null, modifier, tint = tint)
         PanelTabType.SUBAGENTS -> Icon(DevEcoIcons.iconKey("panel-subagent"), null, modifier, tint = tint)
+        PanelTabType.FILE -> Icon(AllIconsKeys.FileTypes.Any_type, null, modifier, tint = tint)
     }
 }

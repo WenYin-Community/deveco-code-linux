@@ -75,6 +75,50 @@ internal object PanelStateMachine {
     }
 
     /**
+     * One preview tab per opened file, an identity-bearing exception to R5 in
+     * the same spirit as subagent transcripts: clicking a file the panel
+     * already shows activates its tab instead of stacking a duplicate. The tab
+     * title is the file name; the per-tab [PanelTabState.previewPath] carries
+     * the identity. [line] is the 1-based line the opening entry asked to
+     * reveal (search match rows and file links carry one). Every repeat open
+     * writes [PanelTabState.previewNonce], so even an unchanged line re-reads
+     * the preview instead of the click becoming a no-op.
+     */
+    fun openFileTab(
+        state: PanelState,
+        path: String,
+        newId: () -> String,
+        line: Int? = null,
+        limit: Int? = null,
+    ): PanelState {
+        val openedState = reveal(state)
+        val existing = openedState.tabs.firstOrNull {
+            it.type == PanelTabType.FILE && openedState.tabState(it.id).previewPath == path
+        }
+        if (existing != null) {
+            val activated = openedState.copy(activeTabId = existing.id)
+            val previous = activated.tabState(existing.id)
+            return activated.copy(
+                tabStates = activated.tabStates + (
+                    existing.id to previous.copy(
+                        previewLine = line,
+                        previewLimit = limit,
+                        previewNonce = previous.previewNonce + 1,
+                    )
+                    ),
+            )
+        }
+        val tab = PanelTab(newId(), PanelTabType.FILE, panelFileName(path))
+        return openedState.copy(
+            tabs = openedState.tabs + tab,
+            activeTabId = tab.id,
+            tabStates = openedState.tabStates + (
+                tab.id to PanelTabState(previewPath = path, previewLine = line, previewLimit = limit)
+                ),
+        )
+    }
+
+    /**
      * Subagent views are identity-bearing tabs, an exception to R5 in the same
      * spirit as side-chat sessions: the list is the SUBAGENTS tab without a
      * child id, and every opened child transcript gets its own tab. The detail
@@ -228,29 +272,6 @@ internal object PanelStateMachine {
             tabStates = state.tabStates - tabId + (tabId to PanelTabState(url = url)),
         )
         return if (type == PanelTabType.BROWSER) recordBrowserTab(next, tabId) else next
-    }
-
-    /**
-     * File links land in the shared Files tab, exactly like a tree click: the
-     * tab keeps its title and identity while only the preview target changes.
-     */
-    fun previewProjectFile(
-        state: PanelState,
-        path: String,
-        newId: () -> String,
-        line: Int? = null,
-        limit: Int? = null,
-    ): PanelState {
-        val opened = openView(state, PanelTabType.PROJECT_FILES, newId)
-        val tabId = opened.activeTabId ?: return opened
-        return updateTabState(opened, tabId) {
-            it.copy(
-                previewPath = path,
-                previewLine = line,
-                previewLimit = limit,
-                previewSource = null,
-            )
-        }
     }
 
     /** Search turns into a file tab but remembers that Back must return to the search page. */

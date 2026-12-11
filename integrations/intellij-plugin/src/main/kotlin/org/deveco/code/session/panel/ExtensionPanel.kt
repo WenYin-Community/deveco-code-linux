@@ -83,6 +83,16 @@ internal fun ExtensionPanel(
             },
             onTogglePanel = { onState { PanelStateMachine.toggle(it, newId) } },
             onReorder = { from, to -> onState { PanelStateMachine.move(it, from, to) } },
+            // A file tab's title is only the base name, so the hover tooltip
+            // carries the resolved path — the one thing that tells same-name
+            // files in different directories apart.
+            tabTooltip = { tab ->
+                if (tab.type == PanelTabType.FILE) {
+                    state.tabState(tab.id).previewPath ?: tab.title
+                } else {
+                    tab.title
+                }
+            },
         )
         PanelDivider()
         Box(Modifier.fillMaxSize()) {
@@ -341,6 +351,11 @@ private fun PanelTabContent(
                 onOpenPanelView = { type, target ->
                     onState { routePanelView(it, type, target, newId, owner = tabState.sideChatSessionId) }
                 },
+                // File rows in a side chat open the panel's per-file tab like
+                // the main chat, through the same shared path-resolving route.
+                onOpenFileTab = { location ->
+                    onState { openFilePanelTab(it, project.basePath, location, newId) }
+                },
                 dragOverHighlight = sideChatDragOver,
             )
         }
@@ -378,6 +393,24 @@ private fun PanelTabContent(
             }
         }
 
+        PanelTabType.FILE -> if (visible) {
+            // One preview tab per file (see openFilePanelTab); the tab's close
+            // is the only exit, so no back button and no in-tab file picker.
+            val filePath = tabState.previewPath
+            if (filePath != null) {
+                PanelFilePreview(
+                    project = project,
+                    path = filePath,
+                    onOpenInIde = { openPath -> onOpenFile(ToolFileLocation(openPath)) },
+                    onPreviewPath = {},
+                    line = tabState.previewLine,
+                    limit = tabState.previewLimit,
+                    revision = tabState.previewNonce,
+                    showBack = false,
+                )
+            }
+        }
+
         PanelTabType.SUBAGENTS -> if (visible) {
             // The tab's owner picks the controller: a side-chat-owned tab reads
             // that side chat's session, never the main chat's.
@@ -390,7 +423,18 @@ private fun PanelTabContent(
                     controller = paneController,
                     store = SubagentStore.getInstance(project),
                     childSessionId = tabState.subagentSessionId,
-                    onOpenFile = onOpenFile,
+                    // Transcript file rows open per-file tabs like the main
+                    // conversation, through the same shared path-resolving
+                    // route; the IDE editor stays one hop away via the tab's
+                    // open-in-IDE action.
+                    onOpenFile = { location ->
+                        onState { openFilePanelTab(it, project.basePath, location, newId) }
+                    },
+                    // Markdown links in the transcript (linkified file
+                    // references and grep rows) route through the session link
+                    // handler exactly like the main chat; without it the
+                    // renderers' default no-op swallows the clicks.
+                    onOpenUrl = onOpenUrl,
                     onNavigate = { child ->
                         onState {
                             routePanelView(
@@ -437,4 +481,23 @@ internal fun routePanelView(
     type != PanelTabType.SUBAGENTS -> PanelStateMachine.openView(state, type, newId)
     target != null -> PanelStateMachine.openSubagentView(state, target, newId, owner)
     else -> PanelStateMachine.openSubagentList(state, newId, owner)
+}
+
+/**
+ * File-click routing shared by every entry surface (main chat, side chat,
+ * subagent transcript, markdown file links): resolves the path against the
+ * project so all entries agree on one tab identity per file — the same file
+ * opened from different spellings reuses one tab. A blank path is a no-op.
+ * Read cards carry a 0-based [ToolFileLocation.offset] instead of a line; it
+ * enters the tab as the equivalent 1-based line so the preview positions on
+ * the read range.
+ */
+internal fun openFilePanelTab(
+    state: PanelState,
+    basePath: String?,
+    location: ToolFileLocation,
+    newId: () -> String,
+): PanelState {
+    val path = location.path.takeIf { it.isNotBlank() }?.let { resolvePanelPreviewPath(basePath, it) } ?: return state
+    return PanelStateMachine.openFileTab(state, path, newId, location.line ?: location.offset?.plus(1), location.limit)
 }

@@ -3,7 +3,7 @@ package org.deveco.code.session.panel
 import org.deveco.code.MyMessageBundle
 
 /** Tab kinds the extension panel can host (§1). */
-internal enum class PanelTabType { BLANK, CHANGES, BROWSER, TERMINAL, SIDE_CHAT, PROJECT_FILES, ARTIFACTS, SUBAGENTS }
+internal enum class PanelTabType { BLANK, CHANGES, BROWSER, TERMINAL, SIDE_CHAT, PROJECT_FILES, ARTIFACTS, SUBAGENTS, FILE }
 
 /**
  * Range the changes view lists, matching the reference menu one-to-one:
@@ -68,6 +68,10 @@ internal data class PanelTabState(
     val previewPath: String? = null,
     val previewLine: Int? = null,
     val previewLimit: Int? = null,
+    // Bumped on every open of a per-file tab (PanelStateMachine.openFileTab):
+    // the preview re-runs its read effect when this changes, so a repeat click
+    // with unchanged line/limit still re-reads the file.
+    val previewNonce: Int = 0,
     val previewSource: PanelTabType? = null,
     val draft: String = "",
     val anchorMessageId: String? = null,
@@ -96,6 +100,32 @@ internal data class PanelState(
 
     fun tabState(tabId: String): PanelTabState = tabStates[tabId] ?: PanelTabState()
 }
+
+/**
+ * Gson bypasses constructors and resolves a missing or unknown enum name to
+ * null, so a state file round-tripped through a build that lacks one tab kind
+ * restores that tab with a null type — and the panel's exhaustive `when` on
+ * the type would then abort the whole session composition. Drop unrestorable
+ * tabs once at restore, together with the per-tab state and active id keyed
+ * by them; every later reader sees a well-formed panel.
+ */
+internal fun PanelState.withRestorableTabs(): PanelState {
+    if (tabs.all { it.restorable }) return this
+    val tabs = tabs.filter { it.restorable }
+    val ids = tabs.mapTo(HashSet()) { it.id }
+    return copy(
+        tabs = tabs,
+        activeTabId = activeTabId?.takeIf { it in ids },
+        tabStates = tabStates.filterKeys { it in ids },
+    )
+}
+
+// Read through nullable views: Gson can null any persisted field despite the
+// non-null declarations (see withRestorableTabs).
+private val PanelTab.restorable: Boolean
+    get() = persistedFields().all { it != null }
+
+private fun PanelTab.persistedFields(): List<Any?> = listOf(id, type, title)
 
 /** Central tuning values (§7.4/§7.7); no magic numbers scattered in the views. */
 internal object PanelMetrics {
@@ -214,6 +244,9 @@ internal object PanelTitles {
         PanelTabType.PROJECT_FILES -> MyMessageBundle.message("panel.tab.files")
         PanelTabType.ARTIFACTS -> MyMessageBundle.message("panel.tab.artifacts")
         PanelTabType.SUBAGENTS -> MyMessageBundle.message("panel.tab.subagents")
+        // FILE tabs carry the file name as their title; this is only the
+        // type→label fallback for restored states without one.
+        PanelTabType.FILE -> MyMessageBundle.message("panel.tab.files")
     }
 }
 

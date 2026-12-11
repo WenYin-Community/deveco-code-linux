@@ -57,6 +57,14 @@ fun Project.resolveVirtualFileWithRefresh(path: String): VirtualFile? {
         val base = basePath ?: return null
         Path.of(base).resolve(rawPath)
     }.normalize().toString().replace('\\', '/')
+    // A directory must never reach the sync refresh below: refreshing one
+    // rescans its subtree inside the EDT write action, freezing the IDE for
+    // the whole scan. The io stat is authoritative for the kind, and no caller
+    // needs a directory's children (they only preview or open the entry
+    // itself), so the cached VirtualFile is all a directory ever yields.
+    if (java.io.File(resolved).isDirectory) {
+        return LocalFileSystem.getInstance().findFileByPathIfCached(resolved)
+    }
     // The sync VFS refresh must run on the EDT inside a full write action: on a background
     // thread it deadlocks with the EDT, and a write-intent read action is not write-safe —
     // when the refresh has to fire VFS events for a file missing from the VFS,
