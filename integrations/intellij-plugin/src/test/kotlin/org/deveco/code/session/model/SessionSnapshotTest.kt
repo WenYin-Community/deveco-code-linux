@@ -457,6 +457,58 @@ internal class SessionSnapshotTest {
     }
 
     @Test
+    fun `parentless assistant keeps chronological order before a later parented assistant`() {
+        val rendered = renderSessionSnapshot(
+            listOf(
+                user("u1", 10),
+                assistant("early", null, 20, 21, parts = listOf(text("p1", "early", "early answer"))),
+                assistant("late", "u1", 30, 31, parts = listOf(text("p2", "late", "late answer"))),
+            ),
+        )
+
+        assertEquals(listOf("USER-u1", "early", "late"), rendered.map { it.id })
+        assertEquals(
+            listOf("early answer", "late answer"),
+            rendered.filterIsInstance<ConversationItem.Assistant.Text>().map { it.text },
+        )
+    }
+
+    @Test
+    fun `parentless assistant between users stays with the earlier turn`() {
+        val rendered = renderSessionSnapshot(
+            listOf(
+                user("u1", 10),
+                user("u2", 30),
+                assistant("early", null, 20, 21, parts = listOf(text("p1", "early", "early answer"))),
+                assistant("late", "u2", 40, 41, parts = listOf(text("p2", "late", "late answer"))),
+            ),
+        )
+
+        assertEquals(listOf("USER-u1", "early", "USER-u2", "late"), rendered.map { it.id })
+    }
+
+    @Test
+    fun `live to snapshot handover preserves parentless assistant order`() {
+        val localUser = ConversationItem.user("USER-live", "prompt", createdAt = 10)
+        val early = ConversationItem.agent("early", "early answer", createdAt = 20, completedAt = 21)
+        val late = ConversationItem.agent("late", "late answer", createdAt = 30, completedAt = 31)
+        val plan = planSessionSnapshot(
+            snapshot = listOf(
+                user("u1", 10),
+                assistant("early", null, 20, 21, parts = listOf(text("p1", "early", "early answer"))),
+                assistant("late", "u1", 30, 31, parts = listOf(text("p2", "late", "late answer"))),
+            ),
+            previousItems = listOf(localUser, early, late),
+            previousOrigins = mapOf(localUser.id to "u1"),
+        )
+
+        assertEquals(
+            listOf("early answer", "late answer"),
+            plan.merged.filterIsInstance<ConversationItem.Assistant.Text>().map { it.text },
+        )
+    }
+
+    @Test
     fun `assistant parts keep their durable reasoning text and tool order`() {
         val rendered = renderSessionSnapshot(
             listOf(
@@ -1041,7 +1093,7 @@ internal class SessionSnapshotTest {
 
     private fun assistant(
         id: String,
-        parentID: String,
+        parentID: String?,
         created: Long,
         completed: Long?,
         errorName: String? = null,

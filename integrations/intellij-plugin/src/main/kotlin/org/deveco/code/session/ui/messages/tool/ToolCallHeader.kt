@@ -20,6 +20,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -77,6 +78,7 @@ internal fun ToolCallStatusLabel(
     detail: String?,
     modifier: Modifier,
     maxLines: Int = 1,
+    style: TextStyle? = null,
     onOpenSubagentDetails: (() -> Unit)? = null,
 ) {
     ToolCallHeaderRow(
@@ -88,6 +90,7 @@ internal fun ToolCallStatusLabel(
         detail = detail,
         modifier = modifier,
         maxLines = maxLines,
+        style = style,
         onOpenSubagentDetails = onOpenSubagentDetails,
     )
 }
@@ -102,6 +105,7 @@ private fun ToolCallHeaderRow(
     detail: String?,
     modifier: Modifier,
     maxLines: Int = 1,
+    style: TextStyle? = null,
     onOpenSubagentDetails: (() -> Unit)? = null,
 ) {
     androidx.compose.foundation.layout.Row(
@@ -116,6 +120,7 @@ private fun ToolCallHeaderRow(
             failedLabel = failedLabel,
             detail = detail,
             maxLines = maxLines,
+            style = style,
             modifier = Modifier.weight(1f),
         )
         if (onOpenSubagentDetails != null) {
@@ -150,16 +155,9 @@ internal fun ToolCallStatusText(
     modifier: Modifier = Modifier,
     detail: String? = null,
     maxLines: Int = 1,
+    style: TextStyle? = null,
 ) {
-    var dots by remember(itemId) { mutableIntStateOf(1) }
-    if (state == ToolCallState.RUNNING) {
-        LaunchedEffect(itemId) {
-            while (true) {
-                delay(1000)
-                dots = dots % 3 + 1
-            }
-        }
-    }
+    val dots = rememberRunningDots(itemId, state == ToolCallState.RUNNING)
     Text(
         buildAnnotatedString {
             when (state) {
@@ -178,10 +176,30 @@ internal fun ToolCallStatusText(
                 append(it)
             }
         },
-        color = DevEcoTheme.muted,
-        fontSize = DevEcoTheme.toolLabelSize.sp,
+        style = style ?: toolCallStatusStyle(),
         maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
         modifier = modifier,
     )
 }
+
+@Composable
+private fun rememberRunningDots(itemId: String, running: Boolean): Int {
+    var dots by remember(itemId, running) {
+        mutableIntStateOf(if (running) 1 else 3)
+    }
+    LaunchedEffect(itemId, running) {
+        if (!running) return@LaunchedEffect
+        while (true) {
+            delay(1000)
+            dots = dots % 3 + 1
+        }
+    }
+    return dots
+}
+
+@Composable
+private fun toolCallStatusStyle(): TextStyle = TextStyle(
+    color = DevEcoTheme.muted,
+    fontSize = DevEcoTheme.toolLabelSize.sp,
+)

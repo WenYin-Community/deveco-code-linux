@@ -34,6 +34,7 @@ internal class GlobToolModel(private val item: ToolItem) {
             .filterNot { it == "No files found" || it.startsWith("(Results are truncated:") }
             .distinct()
             .toList()
+    val presentation: ToolCallPresentation get() = item.toolCallPresentation()
 }
 
 @Composable
@@ -66,13 +67,5 @@ internal fun GlobToolCard(
 
 @Composable
 private fun GlobToolHeader(model: GlobToolModel, modifier: Modifier) {
-    ToolCallStatusLabel(
-        itemId = model.callId,
-        state = model.state,
-        runningLabel = { MyMessageBundle.message("search.files.running", it) },
-        completedLabel = MyMessageBundle.message("search.files.ran"),
-        failedLabel = MyMessageBundle.message("search.files.failed"),
-        detail = model.pattern,
-        modifier = modifier,
-    )
+    ToolCallPresentationLabel(model.presentation, modifier)
 }

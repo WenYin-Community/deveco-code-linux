@@ -109,6 +109,7 @@ object DevEcoTheme {
     val toolOutputPaddingV: Int get() = 10
 
     val thoughtTextColor: Color get() = Color(0xFF6F737A)
+    val treeLine: Color get() = muted.copy(alpha = 0.35f)
     val thoughtLabelSize: Float get() = 13f
     val thoughtIndent: Int get() = 20
 

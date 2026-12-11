@@ -28,7 +28,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -54,8 +53,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -80,9 +77,11 @@ import org.deveco.code.session.model.findSessionResults
 import org.deveco.code.session.panel.PanelTabType
 import org.deveco.code.session.panel.TurnChangeSnapshot
 import org.deveco.code.session.model.conversation.ConversationItem
+import org.deveco.code.session.model.conversation.ConversationRow
 import org.deveco.code.session.model.conversation.MessageGroup
 import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.TurnFooterAnchors
+import org.deveco.code.session.model.conversation.conversationRows
 import org.deveco.code.session.model.conversation.groupMessages
 import org.deveco.code.session.model.conversation.isTodoTool
 import org.deveco.code.session.model.conversation.promptAnchorsByGroupId
@@ -101,7 +100,6 @@ import org.deveco.code.session.ui.messages.ElicitationDialog
 import org.deveco.code.session.ui.messages.MessageTimeFormatter
 import org.deveco.code.session.ui.messages.SubagentCompletionCard
 import org.deveco.code.session.ui.messages.SubagentSummaryRow
-import org.deveco.code.session.ui.messages.SubagentsGroup
 import org.deveco.code.session.ui.messages.SubagentState
 import org.deveco.code.session.ui.messages.TurnFooter
 import org.deveco.code.session.ui.messages.allSubagentsSettled
@@ -112,7 +110,6 @@ import org.deveco.code.session.model.subagentChildId
 import org.deveco.code.session.model.subagentDisplayState
 import org.deveco.code.session.model.subagentListItems
 import org.deveco.code.session.model.subagentOrdinal
-import org.deveco.code.session.model.subagentStartedAt
 import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
@@ -278,6 +275,51 @@ private fun SessionContent(
                 parent.text.isBlank() &&
                 parent.id !in terminalAnchorIds)
     }
+    val activeActivityId = controller.conversationThread.activeActivityId
+    val activeTurnStartIndex = remember(
+        groups,
+        controller.responding,
+        controller.serverTurn,
+        activeActivityId,
+    ) {
+        if (!controller.responding && !controller.serverTurn) {
+            null
+        } else {
+            val activeItemIds = activeActivityId
+                ?.let(controller.conversationThread::activity)
+                ?.items
+                ?.mapTo(mutableSetOf()) { it.id }
+                .orEmpty()
+            groups.indexOfFirst { group ->
+                group.parent.id in activeItemIds ||
+                    group.children.any { it.id in activeItemIds }
+            }
+                .takeIf { it >= 0 }
+                ?: groups.indexOfLast { (it.parent as? ConversationItem.User)?.internalOnly == false }
+                    .takeIf { it >= 0 }
+                ?: 0
+        }
+    }
+    val standaloneSystemIds = remember(groups) {
+        derivedStateOf {
+            groups.mapNotNullTo(mutableSetOf()) { group ->
+                val system = group.parent as? ConversationItem.System ?: return@mapNotNullTo null
+                val permissionState = controller.permissionInteraction(system.id)?.state
+                system.id.takeIf {
+                    system.creditExhausted ||
+                        permissionState == InteractionState.PENDING ||
+                        permissionState == InteractionState.REJECTED
+                }
+            }
+        }
+    }
+    val rows = remember(groups, activeTurnStartIndex, standaloneSystemIds.value) {
+        conversationRows(
+            groups,
+            activeTurnStartIndex,
+            standaloneSystemIds = standaloneSystemIds.value,
+        )
+    }
     val findResults = remember(groups, findResultsQuery) { findSessionResults(groups, findResultsQuery) }
     LaunchedEffect(findResultsQuery, findResults.size) {
         if (findResults.isEmpty()) {
@@ -291,10 +333,10 @@ private fun SessionContent(
         findResultsQuery = findQuery
         onFindQueryChanged(findQuery)
     }
-    val viewportPromptId by remember(groups) {
+    val viewportPromptId by remember(rows) {
         derivedStateOf {
-            currentPromptIdAt(
-                groups = groups,
+            currentPromptIdAtRows(
+                rows = rows,
                 firstVisibleIndex = listState.firstVisibleItemIndex,
                 atBottom = listState.layoutInfo.visibleItemsInfo.isNotEmpty() &&
                     !listState.canScrollForward,
@@ -307,8 +349,27 @@ private fun SessionContent(
             pinnedPromptId = null
         }
     }
+    fun revealProcessGroup(rowIndex: Int, groupIndex: Int) {
+        when (val row = rows.getOrNull(rowIndex)) {
+            is ConversationRow.Activity -> controller.expandedTools[row.id] = true
+            is ConversationRow.Process -> {
+                controller.expandedTools[row.id] = true
+                agentProcessSections(row.activityGroups)
+                    .filterIsInstance<AgentProcessSection.Batch>()
+                    .firstOrNull { batch -> batch.groups.any { it.index == groupIndex } }
+                    ?.let { batch -> controller.expandedTools[activityBatchKey(batch.groups)] = true }
+            }
+
+            else -> Unit
+        }
+    }
     fun jumpToGroup(groupIndex: Int, thoughtId: String? = null, toolId: String? = null) {
         if (groupIndex !in groups.indices) return
+        val rowIndex = rows.indexOfFirst { row ->
+            row.groups.any { it.index == groupIndex }
+        }
+        if (rowIndex < 0) return
+        revealProcessGroup(rowIndex, groupIndex)
         thoughtId?.let { controller.expandedThoughts[it] = true }
         toolId?.let { controller.expandedTools[it] = true }
         toolId?.let { controller.expandedTools["${it}_plain"] = true }
@@ -319,7 +380,7 @@ private fun SessionContent(
                 withFrameNanos { }
                 autoScrolling.value += 1
                 try {
-                    listState.animateScrollToItem(groupIndex)
+                    listState.animateScrollToItem(rowIndex)
                 } finally {
                     autoScrolling.value -= 1
                 }
@@ -357,9 +418,11 @@ private fun SessionContent(
     LaunchedEffect(groups.map { it.parent.id }, viewedTurnIds) {
         val changed = promptByAnchor.entries.mapNotNull { (anchor, prompt) ->
             if (anchor in viewedTurnIds || prompt.id in viewedTurnIds) return@mapNotNull null
-            val index = groups.indexOfFirst { it.parent.id == anchor }
+            val rowIndex = rows.indexOfFirst { row ->
+                row.groups.any { it.group.parent.id == anchor }
+            }
             anchor.takeIf {
-                index >= 0 && index <= (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1)
+                rowIndex >= 0 && rowIndex <= (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1)
             }
         }.toSet()
         if (changed.isNotEmpty()) {
@@ -373,7 +436,7 @@ private fun SessionContent(
     // value is computed once and never invalidated, leaving the scrollbar adapter with a
     // 1-key list and a content height of ~30px forever (thumb never drawn).
     val itemKeys = buildList<Any> {
-        groups.forEach { add(it.parent.id) }
+        rows.forEach { add(it.id) }
         if (controller.responding || controller.serverTurn) add("loading-indicator")
         add("conversation-bottom-anchor")
     }
@@ -388,12 +451,12 @@ private fun SessionContent(
     // whether the user is currently interacting with the scrollbar.
     val scrollbarAdapter = rememberCachedScrollbarAdapter(listState, itemKeys)
 
-    SessionViewportTrackingEffect(listState, groups, followTail, onViewportChanged)
-    SessionFollowTailViewportEffect(listState, groups, followTail, onViewportChanged)
+    SessionViewportTrackingEffect(listState, rows, followTail, onViewportChanged)
+    SessionFollowTailViewportEffect(listState, rows, followTail, onViewportChanged)
     SessionScrollTrackingEffect(listState, autoScrolling) { followTail = it }
     SessionCanScrollForwardEffect(listState, autoScrolling, restoringPosition) { followTail = it }
     SessionTailAutoScrollEffect(
-        listState, messages, followTail, restoringPosition, contentLayoutVersion, autoScrolling,
+        listState, messages, rows, followTail, restoringPosition, contentLayoutVersion, autoScrolling,
         isScrollbarInteracting = { scrollbarAdapter.scrollbarInteracting },
     )
     SessionRestorePositionEffect(
@@ -403,7 +466,7 @@ private fun SessionContent(
         // turn. responding means the message list is live, so restoring now
         // is safe even while ready is false. A server-side turn streams too,
         // so it keeps the list live the same way.
-        listState, messages, groups, controller.ready || controller.responding || controller.serverTurn, controller.sessionLoading, restoredState, restoringPosition,
+        listState, messages, rows, controller.ready || controller.responding || controller.serverTurn, controller.sessionLoading, restoredState, restoringPosition,
         onRestoringPositionChanged = { restoringPosition = it },
         autoScrolling = autoScrolling,
     )
@@ -425,7 +488,7 @@ private fun SessionContent(
         withFrameNanos { }
         autoScrolling.value += 1
         try {
-            listState.animateScrollToItem(messages.size)
+            listState.animateScrollToItem(rows.size)
         } finally {
             autoScrolling.value -= 1
         }
@@ -558,6 +621,8 @@ private fun SessionContent(
                         MessageList(
                             projectBasePath = project.basePath,
                             groups = groups,
+                            rows = rows,
+                            activeTurnStartIndex = activeTurnStartIndex,
                             anchors = anchors,
                             anchorItemsById = anchorItemsById,
                             listState = listState,
@@ -630,7 +695,7 @@ private fun SessionContent(
                             ScrollToBottomButton(
                                 modifier = Modifier.align(Alignment.BottomCenter),
                                 listState = listState,
-                                messages = messages,
+                                itemCount = rows.size,
                                 card = card,
                                 muted = muted,
                                 onFollowTailChanged = { followTail = it },
@@ -651,7 +716,13 @@ private fun SessionContent(
                             val index = groups.indexOfFirst { group ->
                                 group.parent.id == toolItemId || group.children.any { it.id == toolItemId }
                             }
-                            if (index >= 0) scope.launch { listState.animateScrollToItem(index) }
+                            val rowIndex = rows.indexOfFirst { row ->
+                                row.groups.any { it.index == index }
+                            }
+                            if (rowIndex >= 0) {
+                                revealProcessGroup(rowIndex, index)
+                                scope.launch { listState.animateScrollToItem(rowIndex) }
+                            }
                         },
                     )
                     controller.questionInteractions.values
@@ -723,22 +794,22 @@ private fun SessionContent(
 @Composable
 private fun SessionViewportTrackingEffect(
     listState: LazyListState,
-    groups: List<MessageGroup>,
+    rows: List<ConversationRow>,
     followTail: Boolean,
     onViewportChanged: (SessionViewportState) -> Unit,
 ) {
     val currentFollowTail by rememberUpdatedState(followTail)
-    // groups is a new list instance on every change; capture the latest for the
+    // rows is a new list instance on every change; capture the latest for the
     // long-lived collector instead of the launch-time copy.
-    val currentGroups by rememberUpdatedState(groups)
+    val currentRows by rememberUpdatedState(rows)
     LaunchedEffect(listState) {
         snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
             .collect { (index, offset) ->
                 // The list renders grouped (and filtered) items, so the list index
-                // must be mapped through groups; a flat messages index would drift
+                // must be mapped through rows; a flat messages index would drift
                 // whenever tool children or filtered placeholders collapse the list.
                 onViewportChanged(
-                    SessionViewportState(currentGroups.getOrNull(index)?.parent?.id, index, offset, currentFollowTail),
+                    SessionViewportState(currentRows.getOrNull(index)?.id, index, offset, currentFollowTail),
                 )
             }
     }
@@ -747,15 +818,15 @@ private fun SessionViewportTrackingEffect(
 @Composable
 private fun SessionFollowTailViewportEffect(
     listState: LazyListState,
-    groups: List<MessageGroup>,
+    rows: List<ConversationRow>,
     followTail: Boolean,
     onViewportChanged: (SessionViewportState) -> Unit,
 ) {
-    val currentGroups by rememberUpdatedState(groups)
+    val currentRows by rememberUpdatedState(rows)
     LaunchedEffect(followTail) {
         onViewportChanged(
             SessionViewportState(
-                currentGroups.getOrNull(listState.firstVisibleItemIndex)?.parent?.id,
+                currentRows.getOrNull(listState.firstVisibleItemIndex)?.id,
                 listState.firstVisibleItemIndex,
                 listState.firstVisibleItemScrollOffset,
                 followTail,
@@ -804,6 +875,7 @@ private fun SessionCanScrollForwardEffect(
 private fun SessionTailAutoScrollEffect(
     listState: LazyListState,
     messages: List<ConversationItem>,
+    rows: List<ConversationRow>,
     followTail: Boolean,
     restoringPosition: Boolean,
     contentLayoutVersion: Int,
@@ -815,7 +887,7 @@ private fun SessionTailAutoScrollEffect(
     val currentLayoutVersion by rememberUpdatedState(contentLayoutVersion)
     // Long-lived collector: keying the effect on streaming values cancels the pending scroll on every chunk.
     LaunchedEffect(listState, messages) {
-        snapshotFlow { Triple(messages.size, messages.lastOrNull()?.text, currentLayoutVersion) }
+        snapshotFlow { Triple(rows.size, messages.lastOrNull()?.text, currentLayoutVersion) }
             .collect {
                 if (currentRestoringPosition || !currentFollowTail || messages.isEmpty()) return@collect
                 // Never preempt an in-flight user scroll: taking over the scroll MutatorMutex
@@ -827,7 +899,7 @@ private fun SessionTailAutoScrollEffect(
                 if (listState.isScrollInProgress || isScrollbarInteracting()) return@collect
                 autoScrolling.value += 1
                 try {
-                    listState.scrollToItem(messages.size)
+                    listState.scrollToItem(rows.size)
                     // Hold one frame so the instant scroll's isScrollInProgress isn't mistaken for a user scroll.
                     withFrameNanos { }
                 } catch (e: CancellationException) {
@@ -850,7 +922,7 @@ private fun SessionTailAutoScrollEffect(
 private fun SessionRestorePositionEffect(
     listState: LazyListState,
     messages: List<ConversationItem>,
-    groups: List<MessageGroup>,
+    rows: List<ConversationRow>,
     controllerReady: Boolean,
     loadInProgress: Boolean,
     restoredState: SessionViewState?,
@@ -876,15 +948,18 @@ private fun SessionRestorePositionEffect(
         autoScrolling.value += 1
         try {
             if (saved.followTail) {
-                listState.scrollToItem(groups.size)
+                listState.scrollToItem(rows.size)
             } else {
-                // Resolve the anchor in group space: the list indexes grouped
-                // items, so a flat messages index would land somewhere else
-                // whenever tool children or filtered placeholders collapse it.
+                // Resolve the anchor in row space: process folds change list
+                // indexes, and older state may still name a grouped item.
                 val anchoredIndex = saved.anchorMessageId
-                    ?.let { id -> groups.indexOfFirst { it.parent.id == id }.takeIf { it >= 0 } }
+                    ?.let { id ->
+                        rows.indexOfFirst { row ->
+                            row.id == id || row.groups.any { it.group.parent.id == id }
+                        }.takeIf { it >= 0 }
+                    }
                 listState.scrollToItem(
-                    (anchoredIndex ?: saved.firstVisibleItemIndex).coerceIn(0, groups.size),
+                    (anchoredIndex ?: saved.firstVisibleItemIndex).coerceIn(0, rows.size),
                     saved.firstVisibleItemOffset,
                 )
             }
@@ -899,6 +974,8 @@ private fun SessionRestorePositionEffect(
 private fun MessageList(
     projectBasePath: String?,
     groups: List<MessageGroup>,
+    rows: List<ConversationRow>,
+    activeTurnStartIndex: Int?,
     anchors: TurnFooterAnchors,
     anchorItemsById: Map<String, ConversationItem>,
     listState: LazyListState,
@@ -990,6 +1067,28 @@ private fun MessageList(
         }
     }
 
+    val activeActivityFallbacks = run {
+        if (activeTurnStartIndex == null) return@run emptyMap()
+        val fallbacks = mutableMapOf<String, Boolean>()
+        var previousExpanded: Boolean? = null
+        rows.forEach { row ->
+            when (row) {
+                is ConversationRow.Process -> previousExpanded = null
+                is ConversationRow.Activity -> {
+                    val explicit = controller.expandedTools[row.id]
+                    val prior = previousExpanded
+                    if (explicit == null && prior != null) {
+                        fallbacks[row.id] = prior
+                    }
+                    previousExpanded = explicit ?: prior ?: false
+                }
+
+                else -> Unit
+            }
+        }
+        fallbacks
+    }
+
     LazyColumn(
         state = listState,
         // Reserve a 20dp empty band above the composer: the viewport clips
@@ -998,29 +1097,71 @@ private fun MessageList(
         modifier = Modifier.fillMaxSize().padding(bottom = 20.dp),
         contentPadding = PaddingValues(bottom = 30.dp),
     ) {
-        itemsIndexed(groups, key = { _, group -> group.parent.id }) { groupIndex, group ->
-            val isFirstGroup = groupIndex == 0
-            val isLastGroup = groupIndex == groups.lastIndex
+        itemsIndexed(rows, key = { _, row -> row.id }) { rowIndex, row ->
+            if (row is ConversationRow.Activity) {
+                AgentActivityMessageRow(
+                    row = row,
+                    isFirstRow = rowIndex == 0,
+                    ownerThread = ownerThread,
+                    card = card,
+                    muted = muted,
+                    accent = accent,
+                    conversationBackground = conversationBackground,
+                    controller = controller,
+                    onOpenFile = onOpenFile,
+                    preserveScroll = preserveScroll,
+                    onOpenUrl = onOpenUrl,
+                    onOpenPanelView = onOpenPanelView,
+                    onContentLayoutChanged = onContentLayoutChanged,
+                    inheritedExpanded = activeActivityFallbacks[row.id],
+                )
+                return@itemsIndexed
+            }
+            if (row is ConversationRow.Process) {
+                AgentProcessMessageRow(
+                    row = row,
+                    isFirstRow = rowIndex == 0,
+                    projectBasePath = projectBasePath,
+                    anchors = anchors,
+                    anchorItemsById = anchorItemsById,
+                    ownerThread = ownerThread,
+                    promptByAnchor = promptByAnchor,
+                    promptOrdinalById = promptOrdinalById,
+                    turnChangesByPromptOrdinal = turnChangesByPromptOrdinal,
+                    completionBanners = completionBanners,
+                    turnSummarySlots = turnSummarySlots,
+                    card = card,
+                    muted = muted,
+                    accent = accent,
+                    conversationBackground = conversationBackground,
+                    controller = controller,
+                    onOpenFile = onOpenFile,
+                    preserveScroll = preserveScroll,
+                    onOpenUrl = onOpenUrl,
+                    onOpenPanelView = onOpenPanelView,
+                    liftedOverlayIds = liftedOverlayIds,
+                    onContentLayoutChanged = onContentLayoutChanged,
+                )
+                return@itemsIndexed
+            }
+            val indexedGroup = row.groups.single()
+            val group = indexedGroup.group
+            val groupIndex = indexedGroup.index
+            val isFirstGroup = rowIndex == 0
+            val isLastGroup = rowIndex == rows.lastIndex
             val footerAgent = anchors.agentByAnchorId[group.parent.id]
                 ?.let { agentId -> anchorItemsById[agentId] } as? ConversationItem.Assistant.Text
             val promptItem = promptByAnchor[group.parent.id]
             val changeSnapshot = promptItem?.id?.let(promptOrdinalById::get)?.let(turnChangesByPromptOrdinal::get)
             val terminalStatus = anchors.terminalStatusByAnchorId[group.parent.id]
             val showTurnFooter = terminalStatus != null ||
-                (footerAgent as? ConversationItem.Assistant.Text)?.isComplete == true
+                footerAgent?.isComplete == true
             // Only in-turn nodes use the tight rhythm. USER bubbles and SYSTEM cards
             // take messageSpacingTop above and contribute no bottom inset, so the gap
             // below them is just the next node's own top inset.
             val isNode = group.parent is ConversationItem.Assistant.Thought ||
                 group.parent is ToolItem ||
                 group.parent is ConversationItem.Assistant.Text
-            // Tool calls are never merged into a parent card.
-            val mergedChildren = emptyList<ConversationItem>()
-            val separateChildren = if (group.parent is ConversationItem.Assistant.Thought) {
-                emptyList()
-            } else {
-                group.children.filter { it !in mergedChildren }
-            }
             // Every non-TODO tool owns a visible row. Only a blank AGENT segment may
             // disappear, and its children are promoted so they cannot be swallowed.
             val parentRendersNothing by remember(group) {
@@ -1042,21 +1183,12 @@ private fun MessageList(
                 is ToolItem -> controller.expandedTools[group.parent.id] ?: false
                 else -> true
             }
-
-            val showsChildren = isParentExpanded && separateChildren.isNotEmpty()
-            // A run of consecutive subagent calls arrives as one THINK group with
-            // THINK children; render it as the collapsible coordinated block.
-            val subagentMembers = if (group.parent.toolCall() is ConversationItem.Assistant.ToolItem.Subagent) {
-                listOf(group.parent) + group.children.filter {
-                    it.toolCall() is ConversationItem.Assistant.ToolItem.Subagent
-                }
-            } else {
+            val separateChildren = if (group.parent is ConversationItem.Assistant.Thought) {
                 emptyList()
+            } else {
+                group.children
             }
-            // The coordinated block sits on the standard in-turn node rhythm
-            // (10dp top + 2dp bottom = 12dp to neighbors), identical in both
-            // expansion states so toggling never moves the header or neighbors.
-            val groupKey = "subagents:${group.parent.id}"
+            val showsChildren = isParentExpanded && separateChildren.isNotEmpty()
             Box(
                 Modifier.fillMaxWidth().onSizeChanged { onContentLayoutChanged() }
                     .zIndex(if (liftedOverlayIds[group.parent.id] == true) 1f else 0f)
@@ -1086,7 +1218,11 @@ private fun MessageList(
                         // Turn duration sits at the start of the reply (like Codex),
                         // not in the footer: it is a property of the whole turn, and
                         // the footer only sees the last assistant text message.
-                        anchors.turnDurationByAnchorId[group.parent.id]?.let { durationMs ->
+                        val showTurnDuration = activeTurnStartIndex == null ||
+                            groupIndex < activeTurnStartIndex
+                        anchors.turnDurationByAnchorId[group.parent.id]
+                            ?.takeIf { showTurnDuration }
+                            ?.let { durationMs ->
                             if (durationMs > 0) {
                                 Row(
                                     modifier = Modifier
@@ -1108,142 +1244,24 @@ private fun MessageList(
                                 }
                             }
                         }
-                        val hasChildren = separateChildren.isNotEmpty() || mergedChildren.isNotEmpty()
-
-                        if (subagentMembers.isNotEmpty()) {
-                            SubagentsGroup(
-                                members = subagentMembers,
-                                expandedTools = controller.expandedTools,
-                                onToggle = { newExpanded ->
-                                    // Same protocol as every other tool toggle: mute
-                                    // follow-tail and the tail auto-scroll across the
-                                    // height change, then re-pin the visible anchor, so
-                                    // the header never shifts on expand/collapse.
-                                    preserveScroll { controller.expandedTools[groupKey] = newExpanded }
-                                },
-                                onOpenDetails = {
-                                    onOpenPanelView(PanelTabType.SUBAGENTS, ownerThread.subagentChildId(it))
-                                },
-                                stateOf = ownerThread::subagentDisplayState,
-                                ordinalOf = ownerThread::subagentOrdinal,
-                                startedAt = ownerThread::subagentStartedAt,
-                            )
-                        } else if (parentRendersNothing) {
-                            // Invisible parent: render its children as standalone rows so
-                            // every file row keeps its own title instead of orphaning
-                            // under a parent that shows nothing.
-                            promotedChildren.forEachIndexed { childIndex, child ->
-                                if (childIndex > 0) {
-                                    Spacer(Modifier.height((DevEcoTheme.nodeGap + 2 * DevEcoTheme.nodePadding).dp))
-                                }
-                                SessionMessageItem(
-                                    child,
-                                    card,
-                                    muted,
-                                    accent,
-                                    conversationBackground,
-                                    controller.expandedThoughts,
-                                    controller.expandedTools,
-                                    onOpenFile,
-                                    preserveScroll,
-                                    controller = controller,
-                                    onOpenSubagentDetails = {
-                                        onOpenPanelView(PanelTabType.SUBAGENTS, ownerThread.subagentChildId(it))
-                                    },
-                                )
-                            }
-                        } else if (hasChildren) {
-                            // Draw vertical line for TOOL/THOUGHT parents to show scope
-                            val hasTreeLine = group.parent is ToolItem ||
-                                group.parent is ConversationItem.Assistant.Thought
-                            Column(
-                                Modifier.fillMaxWidth(),
-                            ) {
-                                // Parent row
-                                Box(Modifier.fillMaxWidth()) {
-                                    SessionMessageItem(
-                                        group.parent,
-                                        card,
-                                        muted,
-                                        accent,
-                                        conversationBackground,
-                                        controller.expandedThoughts,
-                                        controller.expandedTools,
-                                        onOpenFile,
-                                        preserveScroll,
-                                        controller = controller,
-                                        children = mergedChildren,
-                                        textOverride = group.displayText,
-                                        onOverlayLift = { lifted -> liftedOverlayIds[group.parent.id] = lifted },
-                                        onOpenSubagentDetails = {
-                                            onOpenPanelView(PanelTabType.SUBAGENTS, ownerThread.subagentChildId(it))
-                                        },
-                                    )
-                                }
-                                // Children rows - only show when expanded
-                                if (showsChildren) {
-                                    Spacer(Modifier.height((DevEcoTheme.nodeGap + DevEcoTheme.nodePadding).dp))
-                                    Column(
-                                        Modifier.fillMaxWidth()
-                                            .then(
-                                                if (hasTreeLine) {
-                                                    Modifier.drawBehind {
-                                                        val treeLineColor = Color(0xFF6F737A)
-                                                        val lineX = 7.dp.toPx()
-                                                        drawLine(
-                                                            color = treeLineColor,
-                                                            start = Offset(lineX, 0f),
-                                                            end = Offset(lineX, size.height),
-                                                            strokeWidth = 1f,
-                                                        )
-                                                    }
-                                                } else {
-                                                    Modifier
-                                                },
-                                            ),
-                                    ) {
-                                        separateChildren.forEachIndexed { childIndex, child ->
-                                            if (childIndex > 0) Spacer(Modifier.height(DevEcoTheme.nodeGap.dp))
-                                            GroupedChildItem(
-                                                item = child,
-                                                parentIsTool = group.parent is ToolItem,
-                                                card = card,
-                                                muted = muted,
-                                                accent = accent,
-                                                conversationBackground = conversationBackground,
-                                                expandedThoughts = controller.expandedThoughts,
-                                                expandedTools = controller.expandedTools,
-                                                onOpenFile = onOpenFile,
-                                                preserveScroll = preserveScroll,
-                                                onOpenUrl = onOpenUrl,
-                                                controller = controller,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            // No children - render parent without indent
-                            SessionMessageItem(
-                                group.parent,
-                                card,
-                                muted,
-                                accent,
-                                conversationBackground,
-                                controller.expandedThoughts,
-                                controller.expandedTools,
-                                onOpenFile,
-                                preserveScroll,
-                                onOpenUrl = onOpenUrl,
-                                controller = controller,
-                                children = mergedChildren,
-                                textOverride = group.displayText,
-                                onOverlayLift = { lifted -> liftedOverlayIds[group.parent.id] = lifted },
-                                onOpenSubagentDetails = {
-                                    onOpenPanelView(PanelTabType.SUBAGENTS, ownerThread.subagentChildId(it))
-                                },
-                            )
-                        }
+                        ConversationGroupBody(
+                            group = group,
+                            ownerThread = ownerThread,
+                            card = card,
+                            muted = muted,
+                            accent = accent,
+                            conversationBackground = conversationBackground,
+                            expandedThoughts = controller.expandedThoughts,
+                            expandedTools = controller.expandedTools,
+                            onOpenFile = onOpenFile,
+                            preserveScroll = preserveScroll,
+                            onOpenUrl = onOpenUrl,
+                            controller = controller,
+                            onOverlayLift = { lifted -> liftedOverlayIds[group.parent.id] = lifted },
+                            onOpenSubagentDetails = {
+                                onOpenPanelView(PanelTabType.SUBAGENTS, ownerThread.subagentChildId(it))
+                            },
+                        )
                         completionBanners[groupIndex]?.forEachIndexed { bannerIndex, bannerItem ->
                             val banners = completionBanners[groupIndex].orEmpty()
                             // First card keeps the 24dp breath after text (12dp
@@ -1366,10 +1384,6 @@ private fun MessageList(
     }
 }
 
-//  Grouped child item with tree connector line ────────────────────────────
-
-private val TREE_INDENT_DP = 20
-
 private fun isTodoDockSource(item: ConversationItem): Boolean =
     isTodoTool(item) && parseTodoDockItems(item.toolCall()?.rawInput(), item.id).isNotEmpty()
 
@@ -1406,100 +1420,6 @@ private fun QueueNoticeBar(notice: String?) {
 }
 
 @Composable
-private fun GroupedChildItem(
-    item: ConversationItem,
-    parentIsTool: Boolean,
-    card: Color,
-    muted: Color,
-    accent: Color,
-    conversationBackground: Color,
-    expandedThoughts: MutableMap<String, Boolean>,
-    expandedTools: MutableMap<String, Boolean>,
-    onOpenFile: (ToolFileLocation) -> Unit,
-    preserveScroll: ((() -> Unit) -> Unit),
-    onOpenUrl: (String) -> Unit,
-    controller: SessionController? = null,
-) {
-    val isThought = item is ConversationItem.Assistant.Thought
-    // Only indent TOOL children when parent is TOOL (not THOUGHT)
-    val shouldIndent = !isThought && parentIsTool
-
-    if (isThought) {
-        // No tree indent for THOUGHT — align with parent
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .padding(vertical = DevEcoTheme.nodePadding.dp),
-        ) {
-            SessionMessageItem(
-                item,
-                card,
-                muted,
-                accent,
-                conversationBackground,
-                expandedThoughts,
-                expandedTools,
-                onOpenFile,
-                preserveScroll,
-                onOpenUrl,
-                controller = controller,
-                showHeader = false,
-                isChild = true,
-            )
-        }
-    } else if (shouldIndent) {
-        // TOOL children indent when parent is TOOL
-        Row(Modifier.fillMaxWidth()) {
-            Spacer(Modifier.width(TREE_INDENT_DP.dp))
-            Box(
-                Modifier
-                    .weight(1f)
-                    .padding(vertical = DevEcoTheme.nodePadding.dp),
-            ) {
-                SessionMessageItem(
-                    item,
-                    card,
-                    muted,
-                    accent,
-                    conversationBackground,
-                    expandedThoughts,
-                    expandedTools,
-                    onOpenFile,
-                    preserveScroll,
-                    onOpenUrl,
-                    controller = controller,
-                    showHeader = true,
-                    isChild = true,
-                )
-            }
-        }
-    } else {
-        // TOOL children render without indent when parent is not TOOL (e.g., THOUGHT or AGENT)
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .padding(vertical = DevEcoTheme.nodePadding.dp),
-        ) {
-            SessionMessageItem(
-                item,
-                card,
-                muted,
-                accent,
-                conversationBackground,
-                expandedThoughts,
-                expandedTools,
-                onOpenFile,
-                preserveScroll,
-                onOpenUrl,
-                controller = controller,
-                showHeader = true,
-                isChild = true,
-            )
-        }
-    }
-}
-
-@Composable
 private fun BottomGradientOverlay(modifier: Modifier, background: Color) {
     Box(
         modifier.fillMaxWidth().height(18.dp)
@@ -1511,7 +1431,7 @@ private fun BottomGradientOverlay(modifier: Modifier, background: Color) {
 private fun ScrollToBottomButton(
     modifier: Modifier,
     listState: LazyListState,
-    messages: List<ConversationItem>,
+    itemCount: Int,
     card: Color,
     muted: Color,
     onFollowTailChanged: (Boolean) -> Unit,
@@ -1527,7 +1447,7 @@ private fun ScrollToBottomButton(
                 scope.launch {
                     autoScrolling.value += 1
                     try {
-                        listState.animateScrollToItem(messages.size)
+                        listState.animateScrollToItem(itemCount)
                     } finally {
                         autoScrolling.value -= 1
                     }

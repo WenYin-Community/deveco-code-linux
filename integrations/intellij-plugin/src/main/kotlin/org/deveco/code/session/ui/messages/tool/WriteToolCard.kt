@@ -5,7 +5,7 @@ import org.deveco.code.session.model.ToolFileLocation
 import org.deveco.code.session.model.conversation.ToolItem
 
 internal class WriteToolModel(item: ToolItem) {
-    internal val edit = EditToolModel(item, write = true)
+    internal val edit = EditToolModel(item)
 }
 
 @Composable

@@ -1,7 +1,6 @@
 package org.deveco.code.session.ui.messages.tool
 
 import androidx.compose.runtime.Composable
-import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.AcpToolInputParser
 import org.deveco.code.session.model.ToolFileLocation
 import org.deveco.code.session.model.conversation.ToolItem
@@ -18,6 +17,7 @@ internal class ReadToolModel(private val item: ToolItem) {
     val location: ToolFileLocation?
         get() = paths.lastOrNull()?.takeIf { it.isNotBlank() }?.let(item::displayLocation)
     val failureSummary: String? get() = item.failureSummary()
+    val presentation: ToolCallPresentation get() = item.toolCallPresentation()
 }
 
 @Composable
@@ -26,15 +26,7 @@ internal fun ReadToolCard(
     onOpenFile: (ToolFileLocation) -> Unit,
 ) {
     SingleFileToolCard(
-        callId = model.callId,
-        state = model.state,
-        runningLabel = { MyMessageBundle.message("read.running", it) },
-        completedLabel = if (model.paths.isEmpty()) {
-            MyMessageBundle.message("tool.ran")
-        } else {
-            MyMessageBundle.message("read.ran")
-        },
-        failedLabel = MyMessageBundle.message("read.failed"),
+        presentation = model.presentation,
         failureSummary = model.failureSummary,
         location = model.location,
         onOpenFile = onOpenFile,

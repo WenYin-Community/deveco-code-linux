@@ -6,7 +6,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import org.deveco.code.DevEcoTheme
-import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.callId
 import org.deveco.code.session.model.conversation.outputText
@@ -25,6 +24,7 @@ internal class GrepToolModel(private val item: ToolItem) {
             ?.let { (it as? JsonPrimitive)?.contentOrNull }
             ?.takeIf { it.isNotBlank() }
     val hit: String get() = item.outputText
+    val presentation: ToolCallPresentation get() = item.toolCallPresentation()
 }
 
 @Composable
@@ -44,15 +44,7 @@ internal fun GrepToolCard(
 
 @Composable
 private fun GrepToolHeader(model: GrepToolModel, modifier: Modifier) {
-    ToolCallStatusLabel(
-        itemId = model.callId,
-        state = model.state,
-        runningLabel = { MyMessageBundle.message("search.content.running", it) },
-        completedLabel = MyMessageBundle.message("search.content.ran"),
-        failedLabel = MyMessageBundle.message("search.content.failed"),
-        detail = model.pattern,
-        modifier = modifier,
-    )
+    ToolCallPresentationLabel(model.presentation, modifier)
 }
 
 @Composable

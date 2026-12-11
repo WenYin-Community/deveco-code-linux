@@ -12,11 +12,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.graphics.Color
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.session.ui.drawTreeLine
 
 @Composable
 internal fun ToolCallCard(
@@ -50,15 +48,7 @@ internal fun ToolCallCard(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .drawBehind {
-                        val lineX = 7.dp.toPx()
-                        drawLine(
-                            color = Color(0xFF6F737A),
-                            start = Offset(lineX, 0f),
-                            end = Offset(lineX, size.height),
-                            strokeWidth = 1f,
-                        )
-                    },
+                    .drawTreeLine(),
             ) {
                 Spacer(Modifier.height(4.dp))
                 content()

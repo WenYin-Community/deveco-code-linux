@@ -39,6 +39,7 @@ internal class BashToolModel(private val item: ToolItem) {
             ?.let { (it as? JsonPrimitive)?.content }
             ?.takeIf { it.isNotBlank() }
     val output: String get() = sanitizeToolOutput(stripAnsiCodes(item.outputText))
+    val presentation: ToolCallPresentation get() = item.toolCallPresentation()
 }
 
 @Composable
@@ -58,15 +59,7 @@ internal fun BashToolCard(
 
 @Composable
 private fun BashToolHeader(model: BashToolModel, modifier: Modifier) {
-    ToolCallStatusLabel(
-        itemId = model.callId,
-        state = model.state,
-        runningLabel = { MyMessageBundle.message("command.running", it) },
-        completedLabel = MyMessageBundle.message("command.ran"),
-        failedLabel = MyMessageBundle.message("command.failed"),
-        detail = model.command,
-        modifier = modifier,
-    )
+    ToolCallPresentationLabel(model.presentation, modifier)
 }
 
 @Composable

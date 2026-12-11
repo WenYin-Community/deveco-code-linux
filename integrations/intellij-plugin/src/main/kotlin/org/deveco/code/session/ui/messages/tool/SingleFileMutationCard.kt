@@ -24,7 +24,6 @@ import androidx.compose.ui.unit.sp
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import org.deveco.code.DevEcoTheme
-import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.ToolFileLocation
 import org.deveco.code.session.panel.DiffCounts
 import org.deveco.code.session.panel.resolvePanelPreviewPath
@@ -39,14 +38,9 @@ internal fun SingleFileMutationCard(
     model: EditToolModel,
     onOpenFile: (ToolFileLocation) -> Unit,
 ) {
-    val (runningKey, ranKey) = model.verbKeys
     val fileEdit = model.rows.singleOrNull()
     SingleFileToolCard(
-        callId = model.callId,
-        state = model.state,
-        runningLabel = { MyMessageBundle.message(runningKey, it) },
-        completedLabel = MyMessageBundle.message(ranKey),
-        failedLabel = MyMessageBundle.message(if (model.write) "write.failed" else "edit.failed"),
+        presentation = model.presentation,
         failureSummary = model.failureSummary,
         location = model.location,
         onOpenFile = onOpenFile,
@@ -57,11 +51,7 @@ internal fun SingleFileMutationCard(
 
 @Composable
 internal fun SingleFileToolCard(
-    callId: String,
-    state: ToolCallState,
-    runningLabel: (String) -> String,
-    completedLabel: String,
-    failedLabel: String,
+    presentation: ToolCallPresentation,
     failureSummary: String?,
     location: ToolFileLocation?,
     onOpenFile: (ToolFileLocation) -> Unit,
@@ -75,11 +65,11 @@ internal fun SingleFileToolCard(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ToolCallStatusText(
-            itemId = callId,
-            state = state,
-            runningLabel = runningLabel,
-            completedLabel = completedLabel,
-            failedLabel = failedLabel,
+            itemId = presentation.itemId,
+            state = presentation.state,
+            runningLabel = presentation.runningLabel,
+            completedLabel = presentation.completedLabel,
+            failedLabel = presentation.failedLabel,
         )
         if (location != null) {
             Spacer(Modifier.width(4.dp))
@@ -91,7 +81,7 @@ internal fun SingleFileToolCard(
             val project = LocalMarkdownProject.current
             val isDirectory = remember(location.path, project) { directoryCached(project, location.path) }
             ClickableFileName(
-                fileName = FileTreeParser.getFileName(location.path),
+                fileName = presentation.detail ?: FileTreeParser.getFileName(location.path),
                 filePath = location.path,
                 isDirectory = isDirectory,
                 onClick = { onOpenFile(location) },

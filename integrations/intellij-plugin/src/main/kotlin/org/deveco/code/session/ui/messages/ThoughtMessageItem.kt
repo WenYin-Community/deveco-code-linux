@@ -9,8 +9,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -25,7 +23,10 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.deveco.code.DevEcoTheme
+import org.deveco.code.MyMessageBundle
+import org.deveco.code.session.model.conversation.AssistantContentState
 import org.deveco.code.session.model.conversation.ConversationItem
+import org.deveco.code.session.ui.drawTreeLine
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.icon.PathIconKey
@@ -34,6 +35,25 @@ import org.jetbrains.jewel.ui.icons.AllIconsKeys
 internal val DropdownIconKey = PathIconKey("/icons/dropdown.svg", DevEcoTheme::class.java)
 
 internal val StopIconKey = PathIconKey("/icons/stop.svg", DevEcoTheme::class.java)
+
+internal fun ConversationItem.Assistant.Thought.headerText(): String {
+    val lines = text.lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .toList()
+    val content = if (state is AssistantContentState.Streaming) {
+        lines.lastOrNull()
+    } else {
+        lines.firstOrNull()
+    }
+    return content ?: MyMessageBundle.message(
+        if (state is AssistantContentState.Streaming) {
+            "session.process.thinking.active"
+        } else {
+            "message.thinking"
+        },
+    )
+}
 
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
@@ -84,7 +104,7 @@ internal fun ThoughtItem(
                 }
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    "Thinking",
+                    item.headerText(),
                     color = DevEcoTheme.thoughtTextColor,
                     fontSize = DevEcoTheme.thoughtLabelSize.sp,
                 )
@@ -95,20 +115,7 @@ internal fun ThoughtItem(
             val contentModifier = Modifier
                 .fillMaxWidth()
                 .then(
-                    if (showTreeLine) {
-                        Modifier.drawBehind {
-                            val treeLineColor = Color(0xFF6F737A)
-                            val lineX = 7.dp.toPx()
-                            drawLine(
-                                color = treeLineColor,
-                                start = Offset(lineX, 0f),
-                                end = Offset(lineX, size.height),
-                                strokeWidth = 1f,
-                            )
-                        }
-                    } else {
-                        Modifier
-                    },
+                    if (showTreeLine) Modifier.drawTreeLine() else Modifier,
                 )
             Box(contentModifier) {
                 Box(Modifier.padding(start = DevEcoTheme.thoughtIndent.dp)) {

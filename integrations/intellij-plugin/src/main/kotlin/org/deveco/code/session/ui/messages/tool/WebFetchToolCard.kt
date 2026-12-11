@@ -27,6 +27,7 @@ internal class WebFetchToolModel(private val item: ToolItem) {
     val running: Boolean get() = state == ToolCallState.RUNNING
     val url: String? get() = toolString(item.rawInput(), "url")
     val text: String get() = item.outputText
+    val presentation: ToolCallPresentation get() = item.toolCallPresentation()
 }
 
 @Composable
@@ -46,15 +47,7 @@ internal fun WebFetchToolCard(
 
 @Composable
 private fun WebFetchToolHeader(model: WebFetchToolModel, modifier: Modifier) {
-    ToolCallStatusLabel(
-        itemId = model.callId,
-        state = model.state,
-        runningLabel = { MyMessageBundle.message("fetch.running", it) },
-        completedLabel = MyMessageBundle.message("fetch.ran"),
-        failedLabel = MyMessageBundle.message("fetch.failed"),
-        detail = model.url,
-        modifier = modifier,
-    )
+    ToolCallPresentationLabel(model.presentation, modifier)
 }
 
 @Composable

@@ -25,6 +25,7 @@ internal class GenericToolModel(
         get() = toolName?.takeIf { it.isNotBlank() }
             ?: item.native.title
     val output: String get() = genericOutput(item.outputText, item.rawOutput())
+    val presentation: ToolCallPresentation get() = item.toolCallPresentation()
 }
 
 private data class StructuredGenericOutput(
@@ -88,13 +89,5 @@ internal fun GenericToolCard(
 
 @Composable
 private fun GenericToolHeader(model: GenericToolModel, modifier: Modifier) {
-    ToolCallStatusLabel(
-        itemId = model.callId,
-        state = model.state,
-        runningLabel = { org.deveco.code.MyMessageBundle.message("tool.running", it) },
-        completedLabel = org.deveco.code.MyMessageBundle.message("tool.ran"),
-        failedLabel = org.deveco.code.MyMessageBundle.message("tool.failed"),
-        detail = model.name,
-        modifier = modifier,
-    )
+    ToolCallPresentationLabel(model.presentation, modifier)
 }

@@ -38,6 +38,7 @@ internal class SubagentToolModel(private val item: ToolItem) {
                 if (running && body.isBlank()) null else body
             }
         }
+    val presentation: ToolCallPresentation get() = item.toolCallPresentation()
 }
 
 @Composable
@@ -63,13 +64,8 @@ private fun SubagentToolHeader(
     modifier: Modifier,
     onOpenSubagentDetails: (() -> Unit)?,
 ) {
-    ToolCallStatusLabel(
-        itemId = model.callId,
-        state = model.state,
-        runningLabel = { MyMessageBundle.message("subagent.running", it) },
-        completedLabel = MyMessageBundle.message("subagent.completed"),
-        failedLabel = MyMessageBundle.message("subagent.failed"),
-        detail = model.description,
+    ToolCallPresentationLabel(
+        presentation = model.presentation,
         maxLines = 2,
         modifier = modifier,
         onOpenSubagentDetails = onOpenSubagentDetails,

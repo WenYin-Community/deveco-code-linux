@@ -25,7 +25,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.deveco.code.DevEcoTheme
-import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.AcpToolInputParser
 import org.deveco.code.session.model.ToolFileLocation
 import org.deveco.code.session.model.conversation.ToolItem
@@ -47,7 +46,6 @@ internal data class EditRowData(
 
 internal class EditToolModel(
     private val item: ToolItem,
-    val write: Boolean = false,
 ) {
     val callId: String get() = item.callId()
     val state: ToolCallState get() = item.toolCallState()
@@ -60,12 +58,11 @@ internal class EditToolModel(
     val location: ToolFileLocation?
         get() = path?.let { filePath -> ToolFileLocation(path = filePath, line = item.displayLine()) }
     val failureSummary: String? get() = item.failureSummary()
-    val verbKeys: Pair<String, String>
-        get() = if (write) "write.running" to "write.ran" else "edit.running" to "edit.ran"
     val rows: List<EditRowData>
         get() = toolChangeEntriesForItem(item).map { change ->
             EditRowData(item, change.path, change.additions, change.deletions)
         }
+    val presentation: ToolCallPresentation get() = item.toolCallPresentation()
 }
 
 @Composable
@@ -73,21 +70,7 @@ private fun EditToolHeader(
     model: EditToolModel,
     modifier: Modifier,
 ) {
-    val (runningKey, ranKey) = model.verbKeys
-    val fileCount = model.rows.size
-    ToolCallStatusLabel(
-        itemId = model.callId,
-        state = model.state,
-        runningLabel = { MyMessageBundle.message(runningKey, it) },
-        completedLabel = MyMessageBundle.message(ranKey),
-        failedLabel = MyMessageBundle.message(if (model.write) "write.failed" else "edit.failed"),
-        detail = if (!model.write && fileCount > 1) {
-            MyMessageBundle.message("tool.files.count", fileCount)
-        } else {
-            model.path
-        },
-        modifier = modifier,
-    )
+    ToolCallPresentationLabel(model.presentation, modifier)
 }
 
 @Composable

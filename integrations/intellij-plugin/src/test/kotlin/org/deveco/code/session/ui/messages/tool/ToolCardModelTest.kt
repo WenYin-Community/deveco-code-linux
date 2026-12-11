@@ -5,6 +5,8 @@ import com.agentclientprotocol.model.ToolCallStatus
 import com.agentclientprotocol.model.ToolKind
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import org.deveco.code.MyMessageBundle
+import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.failureSummary
 import org.deveco.code.session.tool.ToolEditTracker
 import org.junit.Assert.assertEquals
@@ -180,7 +182,7 @@ internal class ToolCardModelTest {
             ),
         )
 
-        val row = EditToolModel(item, write = true).rows.single()
+        val row = EditToolModel(item).rows.single()
 
         assertEquals(0, row.additions)
         assertEquals(0, row.deletions)
@@ -210,7 +212,7 @@ internal class ToolCardModelTest {
             ),
         )
 
-        val row = EditToolModel(item, write = true).rows.single()
+        val row = EditToolModel(item).rows.single()
 
         assertEquals(15, row.additions)
         assertEquals(0, row.deletions)
@@ -228,5 +230,158 @@ internal class ToolCardModelTest {
         val location = EditToolModel(item).location
 
         assertEquals("entry/Index.ets", location?.path)
+    }
+
+    @Test
+    fun `tool presentation preserves baseline details and fallbacks`() {
+        val shell = ToolItemTestFactory.create(
+            name = "bash",
+            title = "Run command",
+            status = ToolCallStatus.IN_PROGRESS,
+            rawInput = JsonObject(mapOf("command" to JsonPrimitive("deveccoli build"))),
+        )
+        val read = ToolItemTestFactory.create(
+            name = "read",
+            title = "Read file",
+            rawInput = JsonObject(mapOf("filePath" to JsonPrimitive("/project/Main.ets"))),
+        )
+        val grep = ToolItemTestFactory.create(
+            name = "grep",
+            title = "Search content",
+            kind = ToolKind.SEARCH,
+            rawInput = JsonObject(mapOf("pattern" to JsonPrimitive("TodoCrud"))),
+        )
+        val glob = ToolItemTestFactory.create(
+            name = "glob",
+            title = "Search files",
+            kind = ToolKind.SEARCH,
+            rawInput = JsonObject(mapOf("pattern" to JsonPrimitive("**/*.ets"))),
+        )
+        val generic = ToolItemTestFactory.create(
+            name = "custom_tool",
+            title = "Custom action",
+        )
+        val fallbackToTitle = ToolItemTestFactory.create(
+            name = "read",
+            title = "Read file",
+        )
+        val fallbackToName = ToolItemTestFactory.create(
+            name = "custom_tool",
+            title = "",
+        )
+
+        assertEquals("deveccoli build", shell.toolCallPresentation().detail)
+        assertEquals("Main.ets", read.toolCallPresentation().detail)
+        assertEquals("TodoCrud", grep.toolCallPresentation().detail)
+        assertEquals("**/*.ets", glob.toolCallPresentation().detail)
+        assertEquals("custom_tool", generic.toolCallPresentation().detail)
+        assertNull(fallbackToTitle.toolCallPresentation().detail)
+        assertEquals("custom_tool", fallbackToName.toolCallPresentation().detail)
+    }
+
+    @Test
+    fun `activity and card titles share the same tool presentation`() {
+        val running = ToolItemTestFactory.create(
+            name = "bash",
+            title = "Run command",
+            status = ToolCallStatus.IN_PROGRESS,
+            rawInput = JsonObject(mapOf("command" to JsonPrimitive("deveccoli build"))),
+        )
+        val completed = ToolItemTestFactory.create(
+            name = "read",
+            title = "Read file",
+            status = ToolCallStatus.COMPLETED,
+            rawInput = JsonObject(mapOf("filePath" to JsonPrimitive("/project/Main.ets"))),
+        )
+        val failed = ToolItemTestFactory.create(
+            name = "custom_tool",
+            title = "Custom action",
+            status = ToolCallStatus.FAILED,
+        )
+        val glob = ToolItemTestFactory.create(
+            name = "glob",
+            title = "Search files",
+            status = ToolCallStatus.COMPLETED,
+            rawInput = JsonObject(mapOf("pattern" to JsonPrimitive("TodoCrud"))),
+        )
+
+        assertEquals(ToolCallState.RUNNING, running.toolCallPresentation().state)
+        assertEquals(
+            "${MyMessageBundle.message("command.running", "...")} deveccoli build",
+            running.toolCallTitle(),
+        )
+        assertEquals(
+            "${MyMessageBundle.message("read.ran")} Main.ets",
+            completed.toolCallTitle(),
+        )
+        assertEquals(
+            "${MyMessageBundle.message("tool.failed")} custom_tool",
+            failed.toolCallTitle(),
+        )
+        assertEquals(
+            "${MyMessageBundle.message("search.files.ran")} TodoCrud",
+            glob.toolCallTitle(),
+        )
+        listOf(running, completed, failed, glob).forEach { item ->
+            assertEquals(item.toolCallPresentation().displayText(), item.toolCallTitle())
+        }
+    }
+
+    @Test
+    fun `representative tools preserve running completed and failed baseline prefixes`() {
+        fun create(name: String, status: ToolCallStatus, detail: String): ToolItem {
+            val rawInput = when (name) {
+                "bash" -> JsonObject(mapOf("command" to JsonPrimitive(detail)))
+                "read" -> JsonObject(mapOf("filePath" to JsonPrimitive("/project/$detail")))
+                "glob" -> JsonObject(mapOf("pattern" to JsonPrimitive(detail)))
+                else -> null
+            }
+            return ToolItemTestFactory.create(
+                name = name,
+                title = if (name == "glob") "Search files" else name,
+                status = status,
+                rawInput = rawInput,
+            )
+        }
+
+        val cases = buildList<Triple<ToolItem, String, String>> {
+            listOf(
+                ToolCallStatus.IN_PROGRESS to "command.running",
+                ToolCallStatus.COMPLETED to "command.ran",
+                ToolCallStatus.FAILED to "command.failed",
+            ).forEach { (status, key) ->
+                add(Triple(create("bash", status, "deveccoli build"), key, "deveccoli build"))
+            }
+            listOf(
+                ToolCallStatus.IN_PROGRESS to "read.running",
+                ToolCallStatus.COMPLETED to "read.ran",
+                ToolCallStatus.FAILED to "read.failed",
+            ).forEach { (status, key) ->
+                add(Triple(create("read", status, "Main.ets"), key, "Main.ets"))
+            }
+            listOf(
+                ToolCallStatus.IN_PROGRESS to "search.files.running",
+                ToolCallStatus.COMPLETED to "search.files.ran",
+                ToolCallStatus.FAILED to "search.files.failed",
+            ).forEach { (status, key) ->
+                add(Triple(create("glob", status, "TodoCrud"), key, "TodoCrud"))
+            }
+            listOf(
+                ToolCallStatus.IN_PROGRESS to "tool.running",
+                ToolCallStatus.COMPLETED to "tool.ran",
+                ToolCallStatus.FAILED to "tool.failed",
+            ).forEach { (status, key) ->
+                add(Triple(create("custom_tool", status, ""), key, "custom_tool"))
+            }
+        }
+
+        cases.forEach { (item, messageKey, detail) ->
+            val prefix = if (item.toolCallPresentation().state == ToolCallState.RUNNING) {
+                MyMessageBundle.message(messageKey, "...")
+            } else {
+                MyMessageBundle.message(messageKey)
+            }
+            assertEquals("$prefix $detail", item.toolCallTitle())
+        }
     }
 }

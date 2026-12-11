@@ -25,6 +25,7 @@ internal class SwitchCwdToolModel(private val item: ToolItem) {
             ?.let { (it as? JsonPrimitive)?.contentOrNull }
             ?.takeIf { it.isNotBlank() }
     val text: String get() = item.outputText
+    val presentation: ToolCallPresentation get() = item.toolCallPresentation()
 }
 
 @Composable
@@ -44,15 +45,7 @@ internal fun SwitchCwdToolCard(
 
 @Composable
 private fun SwitchCwdToolHeader(model: SwitchCwdToolModel, modifier: Modifier) {
-    ToolCallStatusLabel(
-        itemId = model.callId,
-        state = model.state,
-        runningLabel = { MyMessageBundle.message("switchcwd.running", it) },
-        completedLabel = MyMessageBundle.message("switchcwd.ran"),
-        failedLabel = MyMessageBundle.message("switchcwd.failed"),
-        detail = model.target,
-        modifier = modifier,
-    )
+    ToolCallPresentationLabel(model.presentation, modifier)
 }
 
 @Composable

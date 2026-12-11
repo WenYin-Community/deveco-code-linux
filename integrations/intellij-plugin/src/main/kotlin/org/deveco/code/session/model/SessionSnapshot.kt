@@ -192,21 +192,40 @@ private fun orderSnapshotMessages(
 ): List<DevEcoHttpApi.SessionMessageTime> {
     val byTime = compareBy<DevEcoHttpApi.SessionMessageTime>({ it.createdAt }, { it.id })
     val users = messages.filter { it.role == "user" }.sortedWith(byTime)
-    val children = messages.filter { it.role != "user" && it.parentID != null }.groupBy { it.parentID!! }
-    val emitted = mutableSetOf<String>()
+    val byId = messages.associateBy { it.id }
+    val userIds = users.mapTo(mutableSetOf()) { it.id }
 
-    val result = buildList {
-        for (user in users) {
+    fun ownerUserId(message: DevEcoHttpApi.SessionMessageTime): String? {
+        if (message.role == "user") return message.id
+        val visited = mutableSetOf<String>()
+        var parentId = message.parentID
+        while (parentId != null && visited.add(parentId)) {
+            if (parentId in userIds) return parentId
+            parentId = byId[parentId]?.parentID
+        }
+        return users.lastOrNull { it.createdAt <= message.createdAt }?.id
+    }
+
+    val owned = mutableMapOf<String, MutableList<DevEcoHttpApi.SessionMessageTime>>()
+    val unowned = mutableListOf<DevEcoHttpApi.SessionMessageTime>()
+    messages.filter { it.role != "user" }.forEach { message ->
+        val ownerId = ownerUserId(message)
+        if (ownerId == null) {
+            unowned += message
+        } else {
+            owned.getOrPut(ownerId, ::mutableListOf) += message
+        }
+    }
+
+    return buildList {
+        addAll(unowned.sortedWith(byTime))
+        users.forEach { user ->
             add(user)
-            emitted += user.id
-            children[user.id].orEmpty().sortedWith(byTime).forEach { child ->
+            owned[user.id].orEmpty().sortedWith(byTime).forEach { child ->
                 add(child)
-                emitted += child.id
             }
         }
-        addAll(messages.filter { it.id !in emitted }.sortedWith(byTime))
     }
-    return result
 }
 
 private fun renderUserSnapshot(
