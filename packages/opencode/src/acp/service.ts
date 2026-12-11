@@ -293,7 +293,7 @@ export function make(input: {
     )
     const serverEntries = sessions
       // A side chat is a temporary branch owned by one main conversation. It
-      // stays addressable by id, but must never surface as a root conversation
+      // stays addressable by id, but must never appear as a root conversation
       // in the sidebar. Keep the filter at this list boundary so get/load/fork
       // and the underlying session record stay unchanged.
       .filter((item) => !SideChat.fromMetadata(item.metadata))

@@ -316,7 +316,7 @@ describe("Session", () => {
       )
 
       // The full identity is on the record from creation, not only after the
-      // copy loop: a partial fork can never surface as a root conversation.
+      // copy loop: a partial fork can never appear as a root conversation.
       expect(sideChat.metadata?.sideChat).toEqual({
         inheritedMessages: 2,
         parentThreadId: parent.id,
