@@ -9,7 +9,7 @@ SKILL.md
 scripts/workflow.mjs
 # @note adaptation-contract.mjs 是 设备范围与多设备适配 共享纯函数与受限 JSON Schema 校验器：deviceScope 规范化、默认五类覆盖、会话列表/安装根双来源解析、多设备适配 真值和稳定错误路径均由它提供；Controller 只校验存在的 deviceScope，上线前缺字段保持 响应式基线
 scripts/adaptation-contract.mjs
-# @note scripts/device-scope.mjs 是 deviceScope 的唯一写入口：读 answers.json（user/skillRoots/availableSkills/dependencyChoice/installResult），内部调 resolveDeviceScope，把 deviceScope 合并进 requirement-clarification.json，并回吐唯一的技能问题冻结文案；拒绝在 preCheckCompleted=true 之后改写范围
+# @note scripts/device-scope.mjs 是 deviceScope 的唯一写入口：读 answers.json（user/skillRoots/availableSkills/dependencyChoice/installResult），内部调 resolveDeviceScope，把 deviceScope 合并进 requirement-clarification.json，并回吐唯一的技能问题冻结文案与 nextAction（ask-dependency-choice / await-manual-install / proceed）；拒绝改写已结算范围，pending 期间允许重写以便手动安装装完回填
 scripts/device-scope.mjs
 # @note adaptation-matrix-audit.mjs 是 多设备适配 确定性只读审计器：schema/引用/路由/规则闭环/代码定位与稳定 JSON+MD review；支持 --pages-from 页面发现，无时间戳、无 --gate、不改矩阵或代码，warning 只提醒建议
 scripts/adaptation-matrix-audit.mjs
