@@ -47,6 +47,11 @@ class SideChatControllersTest : LightPlatformTestCase() {
             testRootDisposable,
         )
         modelStore = SessionModelStore(getProject())
+        (getProject() as ComponentManagerImpl).replaceServiceInstance(
+            SessionModelStore::class.java,
+            modelStore,
+            testRootDisposable,
+        )
         sideChats = SideChatControllers(getProject())
         registry = SessionControllerRegistry(getProject())
         (getProject() as ComponentManagerImpl).replaceServiceInstance(
