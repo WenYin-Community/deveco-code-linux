@@ -101,6 +101,9 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
     // session switch re-binds this editor instead of closing and reopening the tab.
     private var boundSessionId = file.sessionId
 
+    /** The main conversation this editor renders; split view may hold several. */
+    internal val boundSession: String get() = boundSessionId
+
     // The handoff this editor took over, before restoredViewState is read: its draft and
     // file reference are already merged into the view state, its prompt delivery and mode
     // mirror apply when the controller attaches.
@@ -174,9 +177,9 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
     private val panelRenderState = mutableStateOf(panelState.value)
     private val panelFullscreen = PanelFullscreen(project)
 
-    // Side chats of the bound session (§7.8). A switch closes them exactly like
-    // closing their tabs; the incoming session lazily creates its own.
-    private val sideChats = mutableStateOf(newSideChats())
+    // Side-chat controllers are project-owned so a main-session switch only
+    // detaches them; an in-flight turn keeps running until its tab is closed.
+    private val sideChats = SideChatControllers.getInstance(project)
     private val panelHosts = mutableStateOf(newPanelHosts())
 
     // Created eagerly (not during composition) so no listener registration or
@@ -198,12 +201,6 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         com.intellij.openapi.editor.colors.EditorColorsManager.getInstance().globalScheme.defaultBackground
 
     private fun newPanelId(): String = "tab-" + java.util.UUID.randomUUID().toString()
-
-    /**
-     * Side-chat controllers live outside SessionControllerRegistry (§13.2) so
-     * the main chat's single-tab cache can never dispose one the panel renders.
-     */
-    private fun newSideChats(): SideChatControllers = SideChatControllers(project).also { Disposer.register(this, it) }
 
     private fun newPanelHosts(): PanelTabHosts = PanelTabHosts().also { Disposer.register(this, it) }
 
@@ -234,7 +231,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         previous.tabs.filter { it.type == PanelTabType.SIDE_CHAT }
             .mapNotNull { previous.tabState(it.id).sideChatSessionId }
             .filterNot { it in surviving }
-            .forEach { sideChats.value.close(it) }
+            .forEach { sideChats.close(it) }
     }
 
     /**
@@ -383,7 +380,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                     PanelHeaderActions(
                         state = panelState.value,
                         onOpenChanges = {
-                            updatePanel { PanelStateMachine.openView(it, PanelTabType.CHANGES, ::newPanelId) }
+                            updatePanel { PanelStateMachine.openChangesView(it, ::newPanelId) }
                         },
                         onOpenSubagents = {
                             updatePanel { PanelStateMachine.openSubagentList(it, ::newPanelId) }
@@ -484,7 +481,8 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                         project = project,
                         controller = controller,
                         store = ensurePanelStore(),
-                        sideChats = sideChats.value,
+                        sideChats = sideChats,
+                        sideChatStore = { id -> sideChats.store(id.takeIf { it.isNotBlank() }) },
                         hosts = panelHosts.value,
                         state = state,
                         onState = ::updatePanel,
@@ -696,7 +694,21 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         val state = panelRenderState.value
         val tab = state.activeTab ?: return null
         if (tab.type != PanelTabType.SIDE_CHAT) return null
-        return sideChats.value.controller(state.tabState(tab.id).sideChatSessionId)
+        return sideChats.controller(state.tabState(tab.id).sideChatSessionId)
+    }
+
+    /** Session id of the side chat this editor's active panel tab renders, if any. */
+    internal fun activeSideChatSessionId(): String? {
+        val state = panelState.value
+        if (!state.opened) return null
+        val tab = state.activeTab ?: return null
+        if (tab.type != PanelTabType.SIDE_CHAT) return null
+        return state.tabState(tab.id).sideChatSessionId
+    }
+
+    /** Notification navigation: activate this editor's side-chat tab by id. */
+    internal fun activateSideChatTab(tabId: String) {
+        updatePanel { PanelStateMachine.activate(it, tabId) }
     }
 
     // Runs when a side chat session composes: components that arrived while
@@ -770,8 +782,9 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         file.sessionId = sessionId
         Disposer.dispose(panelHosts.value)
         panelHosts.value = newPanelHosts()
-        Disposer.dispose(sideChats.value)
-        sideChats.value = newSideChats()
+        // Side chats belong to the outgoing main conversation: detach them so
+        // their controllers keep receiving the running turn, but do not cancel.
+        sideChats.releaseOwner(boundSessionId)
         boundSessionId = sessionId
         pendingHandoff = consumePending()
         restoredViewState = viewStateStore.get(sessionId)
@@ -786,8 +799,6 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         resetPreview()
         panelState.value = restoredViewState?.panel ?: PanelState()
         panelRenderState.value = panelState.value
-        // §7.8: side chats belong to the outgoing session; closing them here is
-        // the same teardown closing their tabs would do.
         controller = SessionControllerRegistry.getInstance(project).acquire(sessionId) {
             createController(sessionId, restoredViewState)
         }
@@ -1071,7 +1082,15 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         panelFullscreen.exit()
         releasePanelStore()
         editorPreview.dispose()
-        project.getService(SessionEditorRegistry::class.java).unregister(this)
+        val editors = project.getService(SessionEditorRegistry::class.java)
+        editors?.unregister(this)
+        // Split view can keep the same conversation open in another editor. Only the
+        // last editor for this session owns the teardown; closing one pane must not
+        // cancel a side chat the other pane still renders.
+        val stillOpen = editors?.editors()?.any { it.boundSession == boundSessionId } == true
+        if (!stillOpen) {
+            project.getService(SideChatControllers::class.java)?.closeOwner(boundSessionId)
+        }
         // Release, not dispose: stays headless in the registry while still generating.
         // Null-safe lookup: during a plugin unload/disable the registry service may already
         // be unregistered when this editor is disposed — its own dispose() then owns the

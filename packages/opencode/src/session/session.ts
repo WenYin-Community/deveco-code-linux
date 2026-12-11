@@ -689,6 +689,21 @@ export const layer: Layer.Layer<
       return rows.map(fromRow)
     })
 
+    const sideChats = Effect.fn("Session.sideChats")(function* (parentID: SessionID, projectID: ProjectV2.ID) {
+      const rows = yield* db
+        .select({ id: SessionTable.id })
+        .from(SessionTable)
+        .where(
+          and(
+            eq(SessionTable.project_id, projectID),
+            sql`json_extract(${SessionTable.metadata}, '$.sideChat.parentThreadId') = ${parentID}`,
+          ),
+        )
+        .all()
+        .pipe(Effect.orDie)
+      return rows.map((row) => row.id).filter((id) => id !== parentID)
+    })
+
     const remove: Interface["remove"] = Effect.fnUntraced(function* (sessionID: SessionID) {
       const session = yield* get(sessionID)
       try {
@@ -703,6 +718,13 @@ export const layer: Layer.Layer<
         const kids = yield* children(sessionID)
         for (const child of kids) {
           yield* remove(child.id)
+        }
+        // A side chat is a separate session linked only by metadata, so the
+        // parent_id cascade above cannot see it. Delete those branches only
+        // when their owning conversation is actually deleted.
+        const branches = yield* sideChats(sessionID, session.projectID)
+        for (const branch of branches) {
+          yield* remove(branch)
         }
 
         yield* events.publish(SessionV1.Event.Deleted, { sessionID, info: session })
@@ -784,6 +806,18 @@ export const layer: Layer.Layer<
       }
       const copied = msgs.slice(0, target < 0 ? msgs.length : target)
       const title = getForkedTitle(original.title)
+      // A side chat's identity (owner + boundary) is written at creation, not
+      // after the copy loop: a crash mid-copy must never leave a branch that
+      // the session list shows as a root conversation. The boundary equals the
+      // prefix length from the start, so a partial copy fails the boundary
+      // check on load instead of exposing parent history as new messages.
+      const sideChatMeta = input.sideChat
+        ? {
+            inheritedMessages: copied.length,
+            parentThreadId: input.sessionID,
+            ...(input.messageID ? { anchorMessageId: input.messageID } : {}),
+          }
+        : undefined
       const session = yield* createNext({
         directory: ctx.directory,
         path: sessionPath(ctx.worktree, ctx.directory),
@@ -791,49 +825,42 @@ export const layer: Layer.Layer<
         title,
         metadata: {
           ...forkMetadata(original.metadata),
-          ...(input.sideChat ? { sideChat: { inheritedMessages: 0 } } : {}),
+          ...(sideChatMeta ? { sideChat: sideChatMeta } : {}),
         },
       })
       const idMap = new Map<string, MessageID>()
 
-      for (const msg of copied) {
-        const newID = MessageID.ascending()
-        idMap.set(msg.info.id, newID)
+      // The copy is all-or-nothing: on failure the half-written fork is removed
+      // so no orphan (listed or unlisted) survives a failed creation.
+      yield* Effect.gen(function* () {
+        for (const msg of copied) {
+          const newID = MessageID.ascending()
+          idMap.set(msg.info.id, newID)
 
-        const parentID = msg.info.role === "assistant" && msg.info.parentID ? idMap.get(msg.info.parentID) : undefined
-        const cloned = yield* updateMessage({
-          ...msg.info,
-          sessionID: session.id,
-          id: newID,
-          ...(parentID && { parentID }),
-        })
-
-        for (const part of msg.parts) {
-          const p: SessionV1.Part = {
-            ...part,
-            id: PartID.ascending(),
-            messageID: cloned.id,
+          const parentID = msg.info.role === "assistant" && msg.info.parentID ? idMap.get(msg.info.parentID) : undefined
+          const cloned = yield* updateMessage({
+            ...msg.info,
             sessionID: session.id,
+            id: newID,
+            ...(parentID && { parentID }),
+          })
+
+          for (const part of msg.parts) {
+            const p: SessionV1.Part = {
+              ...part,
+              id: PartID.ascending(),
+              messageID: cloned.id,
+              sessionID: session.id,
+            }
+            if (p.type === "compaction" && p.tail_start_id) {
+              p.tail_start_id = idMap.get(p.tail_start_id)
+            }
+            yield* updatePart(p)
           }
-          if (p.type === "compaction" && p.tail_start_id) {
-            p.tail_start_id = idMap.get(p.tail_start_id)
-          }
-          yield* updatePart(p)
         }
-      }
-      if (input.sideChat) {
-        yield* setMetadata({
-          sessionID: session.id,
-          metadata: {
-            ...structuredClone(session.metadata),
-            sideChat: {
-              inheritedMessages: copied.length,
-              parentThreadId: input.sessionID,
-              ...(input.messageID ? { anchorMessageId: input.messageID } : {}),
-            },
-          },
-        })
-      }
+      }).pipe(
+        Effect.onError(() => remove(session.id).pipe(Effect.ignore)),
+      )
 
       if (input.btw) {
         const lastAssistant = msgs.findLast((msg): msg is SessionV1.WithParts & { info: SessionV1.Assistant } => msg.info.role === "assistant")

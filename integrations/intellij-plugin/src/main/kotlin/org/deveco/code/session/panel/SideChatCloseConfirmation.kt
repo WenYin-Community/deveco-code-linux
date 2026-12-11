@@ -27,31 +27,13 @@ internal object SideChatCloseConfirmation {
         project.putUserData(DONT_ASK_KEY, true)
     }
 
-    /**
-     * Returns true when the tab may be closed. [deleteOnConfirm] runs on a
-     * pooled thread after the user confirmed (it hits the HTTP sidecar).
-     */
-    fun confirm(project: Project, sessionId: String?, delete: (String) -> Unit): Boolean {
-        if (dontAsk(project)) {
-            sessionId?.let { scheduleDelete(it, delete) }
-            return true
-        }
+    /** Returns true when the user confirmed the close; deletion is the caller's job. */
+    fun confirm(project: Project): Boolean {
+        if (dontAsk(project)) return true
         val dialog = Dialog(project)
         val confirmed = dialog.showAndGet()
-        if (!confirmed) return false
-        if (dialog.dontAskAgain) rememberDontAsk(project)
-        sessionId?.let { scheduleDelete(it, delete) }
-        return true
-    }
-
-    private fun scheduleDelete(sessionId: String, delete: (String) -> Unit) {
-        com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
-            runCatching { delete(sessionId) }
-                .onFailure {
-                    com.intellij.openapi.diagnostic.Logger.getInstance(SideChatCloseConfirmation::class.java)
-                        .warn("panel: side chat deletion failed for $sessionId", it)
-                }
-        }
+        if (confirmed && dialog.dontAskAgain) rememberDontAsk(project)
+        return confirmed
     }
 
     private class Dialog(project: Project) : DialogWrapper(project) {

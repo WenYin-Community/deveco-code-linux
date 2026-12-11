@@ -358,7 +358,7 @@ internal class ConversationLoader(
                 }
                 val localReadsAt = System.currentTimeMillis()
                 sessionOptions.updateConfigOptions(
-                    service.loadSession(chatSession.id, replay = !isNew || isSideChat()),
+                    service.loadSession(chatSession.id, replay = !isNew || isSideChat(), sideChat = isSideChat()),
                     isNew,
                 )
                 val loadRpcAt = System.currentTimeMillis()

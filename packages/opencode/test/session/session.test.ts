@@ -3,7 +3,7 @@ import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { Database } from "@opencode-ai/core/database/database"
 import { EventV2 } from "@opencode-ai/core/event"
 import { SessionProjector } from "@opencode-ai/core/session/projector"
-import { Deferred, Effect, Exit, Layer } from "effect"
+import { Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import { Session as SessionNs } from "@/session/session"
 import { MessageV2 } from "../../src/session/message-v2"
 import { MessageID, PartID, type SessionID } from "../../src/session/schema"
@@ -233,6 +233,34 @@ describe("Session", () => {
     }),
   )
 
+  it.instance("removing a conversation also removes its side-chat branches", () =>
+    Effect.gen(function* () {
+      const session = yield* SessionNs.Service
+      const parent = yield* Effect.acquireRelease(session.create({ title: "parent" }), (info) =>
+        session.remove(info.id).pipe(Effect.ignore),
+      )
+      const other = yield* Effect.acquireRelease(session.create({ title: "other" }), (info) =>
+        session.remove(info.id).pipe(Effect.ignore),
+      )
+      const fork = yield* Effect.acquireRelease(session.fork({ sessionID: parent.id }), (info) =>
+        session.remove(info.id).pipe(Effect.ignore),
+      )
+      const sideChat = yield* Effect.acquireRelease(session.fork({ sessionID: parent.id, sideChat: true }), (info) =>
+        session.remove(info.id).pipe(Effect.ignore),
+      )
+      const otherSideChat = yield* Effect.acquireRelease(
+        session.fork({ sessionID: other.id, sideChat: true }),
+        (info) => session.remove(info.id).pipe(Effect.ignore),
+      )
+
+      yield* session.remove(parent.id)
+
+      expect(Exit.isFailure(yield* session.get(sideChat.id).pipe(Effect.exit))).toBe(true)
+      expect(Exit.isSuccess(yield* session.get(fork.id).pipe(Effect.exit))).toBe(true)
+      expect(Exit.isSuccess(yield* session.get(otherSideChat.id).pipe(Effect.exit))).toBe(true)
+    }),
+  )
+
   it.instance("forks the chronological prefix across mixed message ID ordering", () =>
     Effect.gen(function* () {
       const session = yield* SessionNs.Service
@@ -262,6 +290,81 @@ describe("Session", () => {
 
       expect((yield* session.messages({ sessionID: beforeWrap.id })).map((msg) => msg.info.time.created)).toEqual([1])
       expect((yield* session.messages({ sessionID: afterWrap.id })).map((msg) => msg.info.time.created)).toEqual([1, 2])
+    }),
+  )
+
+  it.instance("side-chat fork persists owner and boundary at creation", () =>
+    Effect.gen(function* () {
+      const session = yield* SessionNs.Service
+      const parent = yield* Effect.acquireRelease(session.create({ title: "parent" }), (info) =>
+        session.remove(info.id).pipe(Effect.ignore),
+      )
+      for (const [index, id] of ["msg_a", "msg_b"].entries()) {
+        yield* session.updateMessage({
+          id: MessageID.make(id),
+          sessionID: parent.id,
+          role: "user",
+          time: { created: index + 1 },
+          agent: "user",
+          model: { providerID: "test", modelID: "test" },
+        } as SessionV1.User)
+      }
+
+      const sideChat = yield* Effect.acquireRelease(
+        session.fork({ sessionID: parent.id, sideChat: true }),
+        (info) => session.remove(info.id).pipe(Effect.ignore),
+      )
+
+      // The full identity is on the record from creation, not only after the
+      // copy loop: a partial fork can never surface as a root conversation.
+      expect(sideChat.metadata?.sideChat).toEqual({
+        inheritedMessages: 2,
+        parentThreadId: parent.id,
+      })
+      expect((yield* session.messages({ sessionID: sideChat.id })).length).toBe(2)
+    }),
+  )
+
+  it.instance("a failed side-chat copy removes the half-written fork", () =>
+    Effect.gen(function* () {
+      const session = yield* SessionNs.Service
+      const parent = yield* Effect.acquireRelease(session.create({ title: "parent" }), (info) =>
+        session.remove(info.id).pipe(Effect.ignore),
+      )
+      // Enough history that the copy loop spans several event publishes; the
+      // interrupt lands inside it, after the fork record already exists.
+      for (let index = 0; index < 40; index++) {
+        yield* session.updateMessage({
+          id: MessageID.make(`msg_${String(index).padStart(3, "0")}`),
+          sessionID: parent.id,
+          role: "user",
+          time: { created: index + 1 },
+          agent: "user",
+          model: { providerID: "test", modelID: "test" },
+        } as SessionV1.User)
+      }
+      const events = yield* EventV2Bridge.Service
+      const forkCreated = yield* Deferred.make<SessionID>()
+      const unsub = yield* events.listen((event) => {
+        if (event.type === SessionNs.Event.Created.type) {
+          const info = (event.data as typeof SessionNs.Event.Created.data.Type).info as SessionNs.Info
+          if (info.id !== parent.id) Deferred.doneUnsafe(forkCreated, Effect.succeed(info.id))
+        }
+        return Effect.void
+      })
+      yield* Effect.addFinalizer(() => unsub)
+
+      const fiber = yield* session
+        .fork({ sessionID: parent.id, sideChat: true })
+        .pipe(Effect.forkScoped({ startImmediately: true }))
+      const forkId = yield* awaitDeferred(forkCreated, "timed out waiting for fork creation")
+      yield* Fiber.interrupt(fiber)
+
+      // The interrupted fork must not survive as an orphan: neither addressable
+      // by id nor listed as a root conversation.
+      expect(Exit.isFailure(yield* session.get(forkId).pipe(Effect.exit))).toBe(true)
+      const listed = yield* session.list({})
+      expect(listed.some((info) => info.id === forkId)).toBe(false)
     }),
   )
 

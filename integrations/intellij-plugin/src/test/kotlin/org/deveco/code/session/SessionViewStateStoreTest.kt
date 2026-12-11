@@ -198,6 +198,24 @@ class SessionViewStateStoreTest {
     }
 
     @Test
+    fun sideChatOwnerRestoresFromPersistedPanel() {
+        val locationHash = "view-state-side-chat-owner-${projectSequence++}"
+        val tab = PanelTab("side-tab", PanelTabType.SIDE_CHAT, "Side chat")
+        val panel = PanelState(
+            tabs = listOf(tab),
+            activeTabId = tab.id,
+            tabStates = mapOf(tab.id to PanelTabState(sideChatSessionId = "side-1")),
+        )
+        val first = store(locationHash)
+        first.save("owner", state().copy(panel = panel))
+        first.dispose()
+
+        val restored = store(locationHash)
+        assertEquals("owner", restored.sideChatOwner("side-1"))
+        assertNull(restored.sideChatOwner("unknown"))
+    }
+
+    @Test
     fun collapsedPanelKeepsTabsAcrossStoreInstances() {
         val locationHash = "view-state-collapsed-panel-${projectSequence++}"
         val panel = PanelState(

@@ -2,6 +2,8 @@ package org.deveco.code.session.panel
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -22,6 +24,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,6 +44,7 @@ import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.editor.SessionEditorPreview
 import org.deveco.code.session.model.ToolFileLocation
+import org.deveco.code.session.ui.TooltipPopup
 import org.deveco.code.session.ui.composer.isSupportedImageFile
 import org.deveco.code.session.ui.messages.ActionButton
 import org.deveco.code.session.ui.messages.DropdownIconKey
@@ -63,6 +67,8 @@ internal fun PanelFilePreview(
     line: Int? = null,
     limit: Int? = null,
     allowProjectFileSelection: Boolean = false,
+    startInReadMode: Boolean = true,
+    showMarkdownModeToggle: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     // SwingPanel recreates its underlying Swing hierarchy when the factory's
@@ -71,6 +77,10 @@ internal fun PanelFilePreview(
     val host = remember(project) { JPanel(BorderLayout()) }
     var failed by remember(path, line, limit) { mutableStateOf(false) }
     var attempt by remember(path, line, limit) { mutableStateOf(0) }
+    val isMarkdown = remember(path) { path.endsWith(".md", ignoreCase = true) }
+    var readMode by remember(path) { mutableStateOf(isMarkdown && startInReadMode) }
+    val currentReadMode by rememberUpdatedState(readMode)
+    val previewRef = remember { mutableStateOf<SessionEditorPreview?>(null) }
     DisposableEffect(project, path, line, limit, attempt) {
         failed = false
         val preview = SessionEditorPreview(
@@ -117,11 +127,16 @@ internal fun PanelFilePreview(
             },
             onOpenFailed = { failed = true },
             showHeader = false,
+            startInReadMode = currentReadMode,
         )
+        previewRef.value = preview
         preview.open(ToolFileLocation(path = path, line = line, limit = limit))
         // A new file's editor may already be mounted in the shared host when
         // the previous effect is disposed. Release only the old editor.
-        onDispose { preview.dispose(clearHost = false) }
+        onDispose {
+            if (previewRef.value === preview) previewRef.value = null
+            preview.dispose(clearHost = false)
+        }
     }
     DisposableEffect(project) {
         onDispose { host.removeAll() }
@@ -155,6 +170,37 @@ internal fun PanelFilePreview(
             }
             // The only elastic element in the header (v8).
             Spacer(Modifier.weight(1f))
+            if (isMarkdown && showMarkdownModeToggle && !failed) {
+                val modeLabel = MyMessageBundle.message(
+                    if (readMode) "panel.file.markdown.edit" else "panel.file.markdown.read",
+                )
+                val modeInteraction = remember { MutableInteractionSource() }
+                val modeHovered by modeInteraction.collectIsHoveredAsState()
+                Box {
+                    ActionButton(
+                        onClick = {
+                            val next = !readMode
+                            readMode = next
+                            previewRef.value?.setMarkdownReadMode(next)
+                        },
+                        tint = DevEcoTheme.muted,
+                        hoverTint = DevEcoTheme.linkAccent,
+                        contentDescription = modeLabel,
+                        interactionSource = modeInteraction,
+                    ) { color ->
+                        Icon(
+                            if (readMode) AllIconsKeys.Actions.Edit else AllIconsKeys.General.ReaderMode,
+                            modeLabel,
+                            Modifier.size(16.dp),
+                            tint = color,
+                        )
+                    }
+                    if (modeHovered) {
+                        TooltipPopup(modeLabel)
+                    }
+                }
+                Spacer(Modifier.width(2.dp))
+            }
             PanelTextButton(MyMessageBundle.message("panel.file.open.ide")) { onOpenInIde(path) }
         }
         PanelDivider()

@@ -679,8 +679,8 @@ class AcpClientService(val project: Project) : Disposable {
     // replay=true re-sends session/load even when the connection has the session cached,
     // because the backend replays the full history on every load — callers whose message
     // list is empty (a re-opened editor tab) depend on that replay for their content.
-    fun loadSession(sessionId: String, replay: Boolean = false): List<SessionConfigOption> =
-        shared.loadSessionFor(this, sessionId, workingDirectory(), { ideMcpSession.acquire() }, replay)
+    fun loadSession(sessionId: String, replay: Boolean = false, sideChat: Boolean = false): List<SessionConfigOption> =
+        shared.loadSessionFor(this, sessionId, workingDirectory(), { ideMcpSession.acquire() }, replay, sideChat)
 
     internal fun getAvailableCommands(sessionId: String): List<org.deveco.code.session.model.command.CommandChoice> =
         requireClient().getAvailableCommands(sessionId)

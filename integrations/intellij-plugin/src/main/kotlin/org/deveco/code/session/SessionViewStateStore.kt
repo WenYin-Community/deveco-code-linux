@@ -91,6 +91,18 @@ internal class SessionViewStateStore(private val project: Project) : Disposable 
         return states.putIfAbsent(sessionId, restored) ?: restored
     }
 
+    /** A side chat's owner is already recorded in its owner's persisted panel tabs. */
+    fun sideChatOwner(sessionId: String): String? {
+        fun PanelState?.containsSideChat(): Boolean = this?.tabs?.any { tab ->
+            tab.type == org.deveco.code.session.panel.PanelTabType.SIDE_CHAT &&
+                tabState(tab.id).sideChatSessionId == sessionId
+        } == true
+        states.entries.firstOrNull { it.value.panel.containsSideChat() }?.key?.let { return it }
+        synchronized(persistenceLock) {
+            return persistedSessions.entries.firstOrNull { it.value.panel.containsSideChat() }?.key
+        }
+    }
+
     fun save(sessionId: String, state: SessionViewState) {
         update(sessionId) { state }
     }

@@ -36,6 +36,8 @@ import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
@@ -74,6 +76,7 @@ import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.Tooltip
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
 import java.awt.BorderLayout
+import java.awt.Cursor
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
 
@@ -104,6 +107,9 @@ internal fun ProjectFilesTab(
         val loFraction = minListPx / available
         val hiFraction = ((available - previewMinPx) / available).coerceAtLeast(loFraction)
         val previewPath = tabState.previewPath
+        val dividerInteraction = remember { MutableInteractionSource() }
+        val dividerHovered by dividerInteraction.collectIsHoveredAsState()
+        val resizeCursor = remember { PointerIcon(Cursor.getPredefinedCursor(Cursor.W_RESIZE_CURSOR)) }
 
         Row(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).fillMaxHeight().background(panelBackground)) {
@@ -132,6 +138,8 @@ internal fun ProjectFilesTab(
                         line = tabState.previewLine,
                         limit = tabState.previewLimit,
                         allowProjectFileSelection = false,
+                        startInReadMode = false,
+                        showMarkdownModeToggle = true,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -140,6 +148,8 @@ internal fun ProjectFilesTab(
                 Modifier
                     .width(5.dp)
                     .fillMaxHeight()
+                    .pointerHoverIcon(resizeCursor)
+                    .hoverable(dividerInteraction)
                     .draggable(
                         state = rememberDraggableState { delta ->
                             val next = (listPx - delta) / available
@@ -149,7 +159,11 @@ internal fun ProjectFilesTab(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Box(Modifier.width(1.dp).fillMaxHeight().background(DevEcoTheme.lightOverlay.copy(alpha = 0.16f)))
+                Box(
+                    Modifier.width(1.dp).fillMaxHeight().background(
+                        DevEcoTheme.lightOverlay.copy(alpha = if (dividerHovered) 1f else 0.6f),
+                    ),
+                )
             }
             ProjectFilesView(
                 project = project,

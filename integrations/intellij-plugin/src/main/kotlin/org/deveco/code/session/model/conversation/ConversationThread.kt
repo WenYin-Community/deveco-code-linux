@@ -33,6 +33,7 @@ import org.deveco.code.session.model.hasVisibleUserParts
 import org.deveco.code.session.model.interaction.PermissionInteraction
 import org.deveco.code.session.model.interaction.QuestionInteraction
 import org.deveco.code.session.model.isCreditExhaustedItem
+import org.deveco.code.session.model.isCreditExhaustionSurface
 import org.deveco.code.session.model.prompt.Prompt
 import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.model.prompt.toFileReferences
@@ -111,6 +112,34 @@ internal class ConversationThread(
     val isPrompting: Boolean get() = activeTurnId != null
 
     fun items(): List<ConversationItem> = activities.flatMap { it.items.toList() }
+
+    internal data class CreditExhaustionNotice(val message: String?)
+
+    /**
+     * The newest visible user turn's credit-exhaustion message, or null when
+     * that turn ended normally. The composer-top notice uses this instead of
+     * scanning the whole thread so an old exhausted turn does not keep the
+     * banner after a newer turn starts.
+     */
+    fun latestTurnCreditExhaustionNotice(): CreditExhaustionNotice? {
+        val messages = items()
+        val lastUserIndex = messages.indexOfLast { it is ConversationItem.User && !it.internalOnly }
+        val turnItems = if (lastUserIndex >= 0) {
+            messages.subList(lastUserIndex + 1, messages.size)
+        } else {
+            messages
+        }
+        val exhausted = turnItems.filter(::isCreditExhaustionSurface)
+        if (exhausted.isEmpty()) return null
+        val message = exhausted.asReversed().firstNotNullOfOrNull { item ->
+            when (item) {
+                is ConversationItem.System -> item.text.takeIf { it.isNotBlank() }
+                is ConversationItem.Assistant.Text -> item.errorText?.takeIf { it.isNotBlank() }
+                else -> null
+            }
+        }
+        return CreditExhaustionNotice(message)
+    }
 
     fun activityForItem(itemId: String): ConversationActivity? = locate(itemId)?.activity
 

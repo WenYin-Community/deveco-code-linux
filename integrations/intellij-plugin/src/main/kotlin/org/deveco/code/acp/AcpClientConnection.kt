@@ -87,6 +87,7 @@ internal class AcpClientConnection(
     }
     private val sessions = ConcurrentHashMap<String, ClientSession>()
     private val sessionCwds = ConcurrentHashMap<String, String>()
+    private val sideChatSessions = ConcurrentHashMap.newKeySet<String>()
     private val ideMcpHandles = ConcurrentHashMap<String, IdeMcpHandle>()
     private val cachedCommands = ConcurrentHashMap<String, List<Triple<String, String, String?>>>()
     private val cachedUsage = ConcurrentHashMap<String, Pair<Long, Long>>()
@@ -290,7 +291,11 @@ internal class AcpClientConnection(
             // Local fallback sessions must be filtered by cwd — one project's
             // sessions must never leak into another project's list.
             val extra = sessions.values
-                .filter { it.sessionId.value !in backendIds && sessionCwds[it.sessionId.value] == cwd }
+                .filter {
+                    it.sessionId.value !in backendIds &&
+                        it.sessionId.value !in sideChatSessions &&
+                        sessionCwds[it.sessionId.value] == cwd
+                }
                 .map { session ->
                     SessionInfo(
                         sessionId = session.sessionId,
@@ -329,6 +334,7 @@ internal class AcpClientConnection(
         cwd: String,
         acquireIdeMcp: () -> IdeMcpHandle?,
         replay: Boolean = false,
+        sideChat: Boolean = false,
         onSessionEstablished: (String) -> Unit,
     ): List<SessionConfigOption> = runBlocking {
         withTimeout(ACP_TIMEOUT_MS) {
@@ -361,6 +367,7 @@ internal class AcpClientConnection(
                 log.debug("loadSession: ${if (cached != null) "re-" else ""}loaded $sessionId in cwd=${Paths.get(cwd).fileName}; ideMcp=${if (handle != null) "on(${handle.endpoint.sseUrl})" else "off"}")
                 loaded
             }
+            if (sideChat) sideChatSessions.add(sessionId) else sideChatSessions.remove(sessionId)
             session.configOptions.value
         }
     }
@@ -572,6 +579,7 @@ internal class AcpClientConnection(
         ideMcpHandles.remove(sessionId)?.stop()
         cachedCommands.remove(sessionId)
         cachedUsage.remove(sessionId)
+        sideChatSessions.remove(sessionId)
         if (session != null) {
             // Cancel first — closing alone may not terminate an executing turn.
             // The marker filters the SDK's cancel-time pseudo-event and makes
@@ -834,6 +842,7 @@ internal class AcpClientConnection(
         ideMcpHandles.clear()
         sessions.clear()
         sessionCwds.clear()
+        sideChatSessions.clear()
         cachedCommands.clear()
         cachedUsage.clear()
         lastNotifyAtMs.clear()

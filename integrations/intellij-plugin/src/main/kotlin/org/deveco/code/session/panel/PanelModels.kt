@@ -60,6 +60,10 @@ internal data class PanelTabState(
     val subagentSessionId: String? = null,
     val subagentOwnerSessionId: String? = null,
     val subagentLastSessionId: String? = null,
+    // Changes view: null owner reads the main chat's store; a side-chat
+    // session id reads that side chat's own store, so its turns' cards and
+    // ranges never describe another conversation's edits.
+    val changesOwnerSessionId: String? = null,
     val sideChatInheritedMessages: Int? = null,
     val previewPath: String? = null,
     val previewLine: Int? = null,

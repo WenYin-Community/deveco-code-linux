@@ -11,6 +11,8 @@ import org.deveco.code.platform.LocalDevEcoComposeFocusLost
 import org.deveco.code.settings.ComposerSettingsStore
 import org.deveco.code.settings.RunningPromptMode
 import org.deveco.code.session.SessionController
+import org.deveco.code.session.ui.messages.CreditExhaustedBanner
+import org.deveco.code.util.openProductSettings
 import com.intellij.openapi.project.Project
 import androidx.compose.ui.graphics.Color
 
@@ -45,6 +47,7 @@ internal fun SessionComposer(
     var slashCommand by remember(controller.sessionId) { mutableStateOf<ComposerSlashCommand?>(null) }
     var viewerBytes by remember(controller.sessionId) { mutableStateOf<ByteArray?>(null) }
     val draft = controller.chatSession.draft
+    val creditNotice = controller.conversationThread.latestTurnCreditExhaustionNotice()
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val composeFocusLost = LocalDevEcoComposeFocusLost.current
@@ -179,6 +182,17 @@ internal fun SessionComposer(
         selectedSlashCommand = slashCommand,
         onSlashCommandSelected = { slashCommand = it },
         onClearSlashCommand = { slashCommand = null },
+        topNotice = if (creditNotice != null) {
+            {
+                CreditExhaustedBanner(
+                    cloudMessage = creditNotice.message,
+                    onViewBenefits = { controller.openAiBenefits() },
+                    onConfigureModel = { project.openProductSettings("ai.coding.models") },
+                )
+            }
+        } else {
+            null
+        },
     )
 
     // Image viewer popup —shown when user clicks a thumbnail (in composer or chat messages).

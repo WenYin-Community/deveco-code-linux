@@ -25,7 +25,7 @@ const statsFixture = {
   daily: [{ date: dayIso(0), messages: 1, tokens: 1_000 }],
 }
 
-test("clicking the details link opens the credit details URL", async () => {
+test("clicking the benefits link opens the credit details URL", async () => {
   const opened: string[] = []
   // The component imports `open` as a default binding, so the spy has to be
   // installed on the module namespace before the first render.
@@ -41,10 +41,10 @@ test("clicking the details link opens the credit details URL", async () => {
     quotaFixture: { credits: { status: "ok", balance: 1680, used: 320, total: 2000 } },
   })
   try {
-    const frame = await panel.frameWith("View details")
+    const frame = await panel.frameWith("View benefits")
     const lines = frame.split("\n")
-    const y = lines.findIndex((line) => line.includes("View details"))
-    const x = Bun.stringWidth(lines[y].slice(0, lines[y].indexOf("View details"))) + 1
+    const y = lines.findIndex((line) => line.includes("View benefits"))
+    const x = Bun.stringWidth(lines[y].slice(0, lines[y].indexOf("View benefits"))) + 1
     await panel.setup.mockMouse.click(x, y)
     await Bun.sleep(20)
     expect(opened).toEqual([links.DEVECO_CREDIT_DETAILS_URL])

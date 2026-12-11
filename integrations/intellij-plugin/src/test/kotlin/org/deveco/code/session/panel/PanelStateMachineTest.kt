@@ -3,6 +3,7 @@ package org.deveco.code.session.panel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -46,6 +47,64 @@ internal class PanelStateMachineTest {
         assertTrue(twice.opened)
         assertEquals(1, twice.tabs.size)
         assertEquals(once.tabs.single().id, twice.activeTabId)
+    }
+
+    @Test
+    fun `changes tabs are scoped to their owner session`() {
+        val main = PanelStateMachine.openChangesView(PanelState(), newId)
+        val mainTabId = main.activeTabId!!
+        assertNull(main.tabState(mainTabId).changesOwnerSessionId)
+
+        // A side chat opening Changes gets its own tab, never the main chat's.
+        val side = PanelStateMachine.openChangesView(main, newId, owner = "ses-side")
+        assertEquals(2, side.tabs.size)
+        assertEquals("ses-side", side.tabState(side.activeTabId!!).changesOwnerSessionId)
+
+        // Reopening for the same owner activates the existing tab.
+        val again = PanelStateMachine.openChangesView(side, newId, owner = "ses-side")
+        assertEquals(2, again.tabs.size)
+        assertEquals(side.activeTabId, again.activeTabId)
+
+        // The main chat's button still lands on its own tab.
+        val backToMain = PanelStateMachine.openChangesView(again, newId)
+        assertEquals(2, backToMain.tabs.size)
+        assertEquals(mainTabId, backToMain.activeTabId)
+    }
+
+    @Test
+    fun `routing changes through a side chat carries the owner`() {
+        val state = PanelState(opened = true, tabs = listOf(PanelTab("t1", PanelTabType.SIDE_CHAT, "Side")))
+        val routed = routePanelView(state, PanelTabType.CHANGES, "src/a.kt", newId, owner = "ses-side")
+
+        assertEquals("ses-side", routed.tabState(routed.activeTabId!!).changesOwnerSessionId)
+        assertEquals(PanelTabType.CHANGES, routed.tabs.last().type)
+    }
+
+    @Test
+    fun `failed close restores the tab and keeps a present tab untouched`() {
+        val tab = PanelTab("side-tab", PanelTabType.SIDE_CHAT, "Side")
+        val tabState = PanelTabState(sideChatSessionId = "ses-side")
+        val closed = PanelState(opened = false)
+
+        val restored = restoreClosedSideChatTab(closed, tab, tabState)
+        assertTrue(restored.opened)
+        assertEquals(listOf(tab), restored.tabs)
+        assertEquals("side-tab", restored.activeTabId)
+        assertEquals("ses-side", restored.tabState("side-tab").sideChatSessionId)
+
+        // A retry that races a restored tab must not duplicate it.
+        assertSame(restored, restoreClosedSideChatTab(restored, tab, tabState))
+
+        // Restoring into a panel that moved on keeps the current activation.
+        val other =
+            PanelState(
+                opened = true,
+                tabs = listOf(PanelTab("browser", PanelTabType.BROWSER, "Web")),
+                activeTabId = "browser",
+            )
+        val merged = restoreClosedSideChatTab(other, tab, tabState)
+        assertEquals("browser", merged.activeTabId)
+        assertEquals(2, merged.tabs.size)
     }
 
     @Test

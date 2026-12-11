@@ -24,6 +24,7 @@ import org.deveco.code.session.SESSION_REFRESH_TOPIC
 import org.deveco.code.session.SessionControllerRegistry
 import org.deveco.code.session.SessionStorage
 import org.deveco.code.session.editor.SessionVirtualFile
+import org.deveco.code.session.panel.SideChatControllers
 import org.deveco.code.util.runInEdt
 import java.awt.BorderLayout
 import java.awt.Component
@@ -353,6 +354,7 @@ class ArchivedSessionsConfigurable(private val project: Project) : Configurable 
                 .forEach { mgr.closeFile(it) }
             // Permanently deleted here; drop any cached controller so it is not re-attached.
             SessionControllerRegistry.getInstance(project).evict(sessionId)
+            project.getService(SideChatControllers::class.java)?.closeOwner(sessionId)
         }
     }
 

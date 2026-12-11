@@ -1273,6 +1273,44 @@ internal class ConversationThreadTest {
     }
 
     @Test
+    fun `composer credit notice follows only the latest user turn`() {
+        val thread = ConversationThread("session-1")
+        assertNull(thread.latestTurnCreditExhaustionNotice())
+
+        val first = thread.admitTurn(
+            ConversationInput.text(id = "USER-1", text = "hello", createdAt = 1),
+            ready = true,
+            memoryLimitReached = false,
+        ) as TurnAdmissionResult.Accepted
+        thread.showCreditExhaustedForTurn(
+            null,
+            errorText = "积分已耗尽，充值后可继续使用",
+            cloudMessage = "您的AI积分不足，请领取权益后重试",
+        )
+        assertEquals(
+            "您的AI积分不足，请领取权益后重试",
+            thread.latestTurnCreditExhaustionNotice()?.message,
+        )
+
+        thread.settleTurn(
+            first.activityId,
+            ActivityResult.Failed(
+                ActivityError(
+                    message = "您的AI积分不足，请领取权益后重试",
+                    type = CREDIT_INSUFFICIENT_ERROR_TYPE,
+                ),
+            ),
+            stopped = false,
+        )
+        thread.admitTurn(
+            ConversationInput.text(id = "USER-2", text = "try again", createdAt = 2),
+            ready = true,
+            memoryLimitReached = false,
+        )
+        assertNull(thread.latestTurnCreditExhaustionNotice())
+    }
+
+    @Test
     fun `credit exhaustion with generated text uses the assistant footer only`() {
         val thread = ConversationThread("session-1")
         val admitted = thread.admitTurn(
@@ -1289,6 +1327,10 @@ internal class ConversationThreadTest {
         assertTrue(assistant.state is AssistantContentState.Failed)
         assertTrue(assistant.creditExhausted)
         assertTrue(thread.items().none(::isCreditExhaustedItem))
+        assertEquals(
+            "积分已耗尽，充值后可继续使用",
+            thread.latestTurnCreditExhaustionNotice()?.message,
+        )
         assertEquals(
             ActivityState.Finished(
                 ActivityResult.Failed(

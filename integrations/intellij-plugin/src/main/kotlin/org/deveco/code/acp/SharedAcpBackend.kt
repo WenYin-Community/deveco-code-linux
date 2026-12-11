@@ -390,8 +390,9 @@ class SharedAcpBackend : Disposable {
         cwd: String,
         acquireIdeMcp: () -> IdeMcpHandle?,
         replay: Boolean = false,
+        sideChat: Boolean = false,
     ): List<SessionConfigOption> {
-        val options = requireConnection().loadSession(sessionId, cwd, acquireIdeMcp, replay) {
+        val options = requireConnection().loadSession(sessionId, cwd, acquireIdeMcp, replay, sideChat) {
             routes[sessionId] =
                 facade
         }

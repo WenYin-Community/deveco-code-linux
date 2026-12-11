@@ -558,6 +558,10 @@ internal class SessionController(
     // of being served stale — reopening the tab then rebuilds and retries the load.
     @Volatile
     private var loadSucceeded = false
+    // A detached controller keeps receiving live ACP updates. Only remember an
+    // explicit catalog refresh that arrived while it had no UI; reattaching the
+    // tab itself must not turn every switch into backend work.
+    private val attachRefreshPending = AtomicBoolean(false)
     // Headless mode: the editor closed while a turn is in flight; the registry keeps
     // this controller alive so the response keeps streaming and persisting.
     internal val detached: Boolean get() = chatSession.lifecycle.isHeadless
@@ -715,9 +719,12 @@ internal class SessionController(
         serverTurn = service.hasServerTurn(sessionId)
         sessionOptions.start()
         messageBusConnection.subscribe(SESSION_REFRESH_TOPIC, SessionRefreshListener {
-            // A headless cached controller has no UI to update; skip the backend-hitting
-            // skill/catalog refresh and catch up in markAttached when it is shown again.
-            if (detached) return@SessionRefreshListener
+            // A headless cached controller has no UI to update; catch up once on the
+            // next attach instead of hammering the backend for every hidden switch.
+            if (detached) {
+                attachRefreshPending.set(true)
+                return@SessionRefreshListener
+            }
             refreshCommands()
             sessionOptions.refreshModels()
         })
@@ -2243,15 +2250,6 @@ internal class SessionController(
         }
     }
 
-    internal fun canReloadForReattachment(): Boolean =
-        !disposed && loadSucceeded && isSideChat && !sessionLoading && !isTurnActive && !serverTurn
-
-    /** Reopening an idle side chat replays its own messages without replacing an active ACP turn. */
-    internal fun reloadForReattachment() {
-        if (!canReloadForReattachment()) return
-        loadSession()
-    }
-
     /** True while a prompt round-trip is in flight (sendPrompt). */
     internal val isTurnActive: Boolean
         get() = prompting
@@ -2267,6 +2265,7 @@ internal class SessionController(
     /** The session's editor was (re)opened: leave headless mode. */
     internal fun markAttached() {
         val reattached = detached
+        val catchUpAttachRefresh = reattached && attachRefreshPending.getAndSet(false)
         sessionLifecycle.attach()
         completionNotifier?.clear(sessionId)
         if (editUncertain) {
@@ -2284,11 +2283,13 @@ internal class SessionController(
             }
         }
         // While headless we skipped SESSION_REFRESH_TOPIC refreshes and the global-model
-        // preference write (no UI to show them, and they hit the backend for a session nobody
-        // is viewing). Catch up now so the `/` list, model dropdown and model choice are current.
+        // preference write. Catch up only when something actually changed, not merely
+        // because a side-chat tab became visible again.
         if (reattached) {
-            refreshCommands()
-            sessionOptions.refreshModels()
+            if (catchUpAttachRefresh) {
+                refreshCommands()
+                sessionOptions.refreshModels()
+            }
             sessionOptions.applyGlobalModelPreference()
         }
         // claimRoute takes the backend monitor; never on the EDT (editor open path).
@@ -2593,6 +2594,11 @@ internal class SessionController(
     }
 
     fun dispose() {
+        // A controller can reach dispose twice: its panel owner releases it and
+        // the main-chat registry adopts then evicts the same instance. Keep the
+        // teardown single-shot so listeners and pending requests are not torn
+        // down twice (cancelPending would answer a settled request again).
+        if (disposed) return
         disposed = true
         if (!project.isDisposed) {
             val store = SubagentStore.getInstance(project)

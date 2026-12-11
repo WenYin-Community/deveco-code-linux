@@ -291,15 +291,22 @@ export function make(input: {
         ),
       "session",
     )
-    const serverEntries = sessions.map(
-      (item): SessionInfo => ({
-        sessionId: item.id,
-        cwd: item.directory,
-        title: item.title,
-        updatedAt: new Date(item.time.updated).toISOString(),
-      }),
-    )
+    const serverEntries = sessions
+      // A side chat is a temporary branch owned by one main conversation. It
+      // stays addressable by id, but must never surface as a root conversation
+      // in the sidebar. Keep the filter at this list boundary so get/load/fork
+      // and the underlying session record stay unchanged.
+      .filter((item) => !SideChat.fromMetadata(item.metadata))
+      .map(
+        (item): SessionInfo => ({
+          sessionId: item.id,
+          cwd: item.directory,
+          title: item.title,
+          updatedAt: new Date(item.time.updated).toISOString(),
+        }),
+      )
     const liveEntries = (yield* session.list(params.cwd ?? undefined))
+      .filter((item) => !item.sideChat)
       .filter((item) => !serverEntries.some((entry) => entry.sessionId === item.id))
       .map(
         (item): SessionInfo => ({
@@ -550,9 +557,7 @@ export function make(input: {
       // Command-not-found, which the client only sees as a generic service
       // failure. "compact" skips validation: ACP summarizes it directly.
       const command =
-        detected && detected.name !== "compact"
-          ? yield* knownSlashCommand(input.sdk, current.cwd, detected)
-          : detected
+        detected && detected.name !== "compact" ? yield* knownSlashCommand(input.sdk, current.cwd, detected) : detected
       // The editor asks for an early acceptance signal by supplying the id it
       // will use for the resent user message. Compact bypasses a normal user
       // prompt (it creates a synthetic compaction message), so it keeps the

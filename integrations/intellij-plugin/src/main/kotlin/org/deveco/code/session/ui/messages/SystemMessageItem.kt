@@ -10,7 +10,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -21,11 +25,9 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import org.deveco.code.DevEcoIcons
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
-import org.deveco.code.session.SessionController
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.interaction.InteractionState
 import org.deveco.code.session.model.interaction.PermissionInteraction
-import org.deveco.code.util.openProductSettings
 import org.jetbrains.jewel.markdown.Markdown
 import org.jetbrains.jewel.markdown.extensions.LocalMarkdownBlockRenderer
 import org.jetbrains.jewel.ui.component.Icon
@@ -33,8 +35,8 @@ import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.icon.PathIconKey
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
 
-private val CreditWarningIconKey = PathIconKey("/icons/credit-warning.svg", DevEcoTheme::class.java)
-private val CreditWarningLightIconKey = PathIconKey("/icons/credit-warning-light.svg", DevEcoTheme::class.java)
+private val CreditNoticeIconKey = PathIconKey("/icons/credit-notice.svg", DevEcoTheme::class.java)
+private val CreditNoticeLightIconKey = PathIconKey("/icons/credit-notice-light.svg", DevEcoTheme::class.java)
 
 /**
  * Permission card state.
@@ -52,66 +54,114 @@ internal enum class PermissionCardState {
     SYSTEM,
 }
 
+private fun creditExhaustionText(cloudMessage: String?): String = cloudMessage
+    ?.replace("\\n", "\n")
+    ?.takeIf { it.isNotBlank() }
+    ?: MyMessageBundle.message("session.error.creditExhausted.description")
+
 @Composable
-internal fun CreditExhaustedItem(controller: SessionController?, cloudMessage: String? = null) {
-    val description = cloudMessage ?: MyMessageBundle.message("session.error.creditExhausted.description")
-    val descriptionLines = description.replace("\\n", "\n").split('\n')
+internal fun CreditExhaustedDivider(cloudMessage: String?, muted: Color) {
+    val message = creditExhaustionText(cloudMessage)
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        val line = Modifier.weight(1f).height(1.dp).background(muted.copy(alpha = 0.35f))
+        Box(line)
+        Text(
+            message,
+            color = muted,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            softWrap = true,
+        )
+        Box(line)
+    }
+}
+
+@Composable
+internal fun CreditExhaustedBanner(
+    cloudMessage: String?,
+    onViewBenefits: () -> Unit,
+    onConfigureModel: () -> Unit,
+) {
     val isLightTheme = DevEcoTheme.panel.luminance() >= 0.5f
-    val textColor = if (isLightTheme) Color(0xFF333333) else Color(0xFFF2F2F2)
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-        Column(
+    val background = if (isLightTheme) Color(0xFFFFFAEB) else Color(0xFF3D3223)
+    val border = if (isLightTheme) Color(0xFFFBE3B2) else Color(0xFF5D4C33)
+    val textColor = if (isLightTheme) Color(0xFF333333) else Color(0xFFDFE1E6)
+    val shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)
+    val message = creditExhaustionText(cloudMessage)
+    // Keep the banner edges on the straight part of the 20.dp composer card corners.
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+        Row(
             Modifier
-                .widthIn(max = DevEcoTheme.userBubbleMaxWidth.dp)
-                .wrapContentWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(if (isLightTheme) Color(0xFFFFFAEB) else Color(0xFF3D3223))
-                .border(
-                    1.dp,
-                    if (isLightTheme) Color(0xFFFBE3B2) else Color(0xFF55472F),
-                    RoundedCornerShape(10.dp),
-                )
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .fillMaxWidth()
+                .heightIn(min = 36.dp)
+                .clip(shape)
+                .background(background)
+                .creditBannerBorder(border)
+                .padding(start = 14.dp, top = 14.dp, end = 12.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.Top,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    if (isLightTheme) CreditWarningLightIconKey else CreditWarningIconKey,
-                    null,
-                    Modifier.size(16.dp),
-                    tint = Color.Unspecified,
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    MyMessageBundle.message("session.error.creditExhausted.title"),
-                    color = textColor,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            descriptionLines.forEach { line ->
-                Text(
-                    line,
-                    color = textColor,
-                    fontSize = 12.sp,
-                    lineHeight = 20.sp,
-                    softWrap = cloudMessage != null,
-                    modifier = Modifier.padding(start = 24.dp),
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-            Row(
-                Modifier.padding(start = 24.dp),
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
-            ) {
-                CreditActionLink(MyMessageBundle.message("session.error.creditExhausted.viewBenefits"), isLightTheme) {
-                    controller?.openAiBenefits()
-                }
-                CreditActionLink(MyMessageBundle.message("session.error.creditExhausted.configureModel"), isLightTheme) {
-                    controller?.project?.openProductSettings("ai.coding.models")
-                }
-            }
+            Icon(
+                if (isLightTheme) CreditNoticeLightIconKey else CreditNoticeIconKey,
+                null,
+                Modifier.size(15.dp),
+                tint = Color.Unspecified,
+            )
+            Spacer(Modifier.width(7.dp))
+            Text(
+                message,
+                color = textColor,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(16.dp))
+            CreditActionLink(
+                MyMessageBundle.message("session.error.creditExhausted.viewBenefits"),
+                isLightTheme,
+                onViewBenefits,
+            )
+            Spacer(Modifier.width(16.dp))
+            CreditActionLink(
+                MyMessageBundle.message("session.error.creditExhausted.configureModel"),
+                isLightTheme,
+                onConfigureModel,
+            )
         }
     }
+}
+
+private fun Modifier.creditBannerBorder(color: Color): Modifier = drawBehind {
+    val strokeWidth = 1.dp.toPx()
+    val cornerRadius = 8.dp.toPx()
+    val inset = strokeWidth / 2
+    val path = Path().apply {
+        moveTo(inset, size.height)
+        lineTo(inset, inset + cornerRadius)
+        arcTo(
+            Rect(inset, inset, inset + cornerRadius * 2, inset + cornerRadius * 2),
+            startAngleDegrees = 180f,
+            sweepAngleDegrees = 90f,
+            forceMoveTo = false,
+        )
+        lineTo(size.width - inset - cornerRadius, inset)
+        arcTo(
+            Rect(
+                size.width - inset - cornerRadius * 2,
+                inset,
+                size.width - inset,
+                inset + cornerRadius * 2,
+            ),
+            startAngleDegrees = 270f,
+            sweepAngleDegrees = 90f,
+            forceMoveTo = false,
+        )
+        lineTo(size.width - inset, size.height)
+    }
+    drawPath(path, color, style = Stroke(width = strokeWidth))
 }
 
 @Composable
@@ -120,13 +170,15 @@ private fun CreditActionLink(label: String, isLightTheme: Boolean, onClick: () -
         Modifier
             .clickable(onClick = onClick)
             .pointerHoverIcon(PointerIcon.Hand)
-            .padding(vertical = 2.dp),
+            .heightIn(min = 20.dp),
     ) {
         DisableSelection {
             Text(
                 label,
-                color = if (isLightTheme) Color(0xFF2470B2) else Color(0xFF6894ED),
-                fontSize = 13.sp,
+                color = if (isLightTheme) Color(0xFF315FBD) else Color(0xFF6B9BFA),
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                maxLines = 1,
             )
         }
     }

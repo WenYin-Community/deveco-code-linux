@@ -63,10 +63,18 @@ internal class SessionEditorPreview(
     private val binaryPreview: EmbeddedBinaryPreview? = null,
     private val onOpenFailed: () -> Unit = {},
     private val showHeader: Boolean = true,
+    private val startInReadMode: Boolean = true,
 ) {
     private val log = Logger.getInstance(SessionEditorPreview::class.java)
     private var editor: EditorEx? = null
     private var editorFile: VirtualFile? = null
+    private var previewDocument: Document? = null
+    private var previewFile: VirtualFile? = null
+    private var readMode = startInReadMode
+
+    // Only the editable file tab opts out of the platform preview editor. Chat
+    // and artifact previews keep their existing PREVIEW kind and actions.
+    private val editorKind = if (startInReadMode) EditorKind.PREVIEW else EditorKind.UNTYPED
     var location: ToolFileLocation? = null
         private set
     private val openVersion = AtomicLong(0)
@@ -130,6 +138,7 @@ internal class SessionEditorPreview(
                     UIUtil.invokeAndWaitIfNeeded {
                         if (myVersion != openVersion.get()) return@invokeAndWaitIfNeeded
                         releaseEditor()
+                        clearPreviewContent()
                         if (binaryPreview.invoke(virtualFile, bytes, location)) {
                             this.location = location
                             onPreviewChanged(location.path)
@@ -162,8 +171,10 @@ internal class SessionEditorPreview(
                 if (myVersion != openVersion.get()) return@invokeAndWaitIfNeeded
                 releaseEditor()
                 this.location = location
-                val isMarkdown = virtualFile.name.lowercase().endsWith(".md")
-                if (isMarkdown) {
+                previewDocument = document
+                previewFile = virtualFile
+                val isMarkdown = virtualFile.name.endsWith(".md", ignoreCase = true)
+                if (isMarkdown && readMode) {
                     mountMarkdownPreview(document.text, location, background)
                     onPreviewChanged(location.path)
                     onMounted()
@@ -188,6 +199,40 @@ internal class SessionEditorPreview(
         return true
     }
 
+    fun setMarkdownReadMode(read: Boolean) {
+        if (readMode == read) return
+        readMode = read
+        val version = openVersion.get()
+        UIUtil.invokeLaterIfNeeded {
+            if (version != openVersion.get()) return@invokeLaterIfNeeded
+            val document = previewDocument ?: return@invokeLaterIfNeeded
+            val virtualFile = previewFile ?: return@invokeLaterIfNeeded
+            if (!virtualFile.name.endsWith(".md", ignoreCase = true)) return@invokeLaterIfNeeded
+            val currentLocation = location ?: return@invokeLaterIfNeeded
+            val scheme = EditorColorsManager.getInstance().schemeForCurrentUITheme
+            val background = scheme.defaultBackground
+            host.background = background
+            releaseEditor()
+            host.removeAll()
+            if (readMode) {
+                mountMarkdownPreview(document.text, currentLocation, background)
+                return@invokeLaterIfNeeded
+            }
+            val createdEditor = try {
+                createEditorFromDocument(document, virtualFile, scheme, background)
+            } catch (e: Throwable) {
+                log.error("Preview: editor creation failed for '${virtualFile.name}'", e)
+                null
+            } ?: run {
+                reportOpenFailure(version)
+                return@invokeLaterIfNeeded
+            }
+            editor = createdEditor
+            editorFile = virtualFile
+            mountEditor(createdEditor, currentLocation, background)
+        }
+    }
+
     private fun createEditorFromDocument(
         document: com.intellij.openapi.editor.Document,
         virtualFile: VirtualFile,
@@ -198,7 +243,7 @@ internal class SessionEditorPreview(
             EditorFactory.getInstance().createEditor(
                 document,
                 project,
-                EditorKind.PREVIEW,
+                editorKind,
             ) as EditorEx
             ).apply {
             colorsScheme = scheme
@@ -335,6 +380,7 @@ internal class SessionEditorPreview(
         host.border = null
         host.minimumSize = Dimension(0, 0)
         releaseEditor()
+        clearPreviewContent()
         location = null
         onPreviewChanged(null)
         host.revalidate()
@@ -344,6 +390,7 @@ internal class SessionEditorPreview(
     fun dispose(clearHost: Boolean = true) {
         openVersion.incrementAndGet()
         releaseEditor()
+        clearPreviewContent()
         location = null
         if (clearHost) {
             host.removeAll()
@@ -353,6 +400,11 @@ internal class SessionEditorPreview(
             host.repaint()
         }
         colorsConnection.disconnect()
+    }
+
+    private fun clearPreviewContent() {
+        previewDocument = null
+        previewFile = null
     }
 
     private fun releaseEditor() {
@@ -371,6 +423,7 @@ internal class SessionEditorPreview(
         UIUtil.invokeAndWaitIfNeeded {
             if (version != openVersion.get()) return@invokeAndWaitIfNeeded
             releaseEditor()
+            clearPreviewContent()
             host.removeAll()
             host.revalidate()
             host.repaint()
