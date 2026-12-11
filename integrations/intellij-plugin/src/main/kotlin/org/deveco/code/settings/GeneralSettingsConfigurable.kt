@@ -10,6 +10,7 @@ import com.intellij.openapi.util.IconLoader
 import com.intellij.ui.JBColor
 import com.intellij.ui.TitledSeparator
 import com.intellij.ui.components.JBLabel
+import com.intellij.util.ui.UIUtil
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.attention.AttentionSettings
 import java.awt.Cursor
@@ -20,7 +21,11 @@ import java.awt.Graphics2D
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
 import java.awt.Insets
+import java.awt.LayoutManager
+import java.awt.Rectangle
 import java.awt.RenderingHints
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 import java.io.IOException
 import javax.swing.Box
 import javax.swing.BoxLayout
@@ -28,7 +33,10 @@ import javax.swing.Icon
 import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JPanel
+import javax.swing.JTextArea
 import javax.swing.JToggleButton
+import javax.swing.Scrollable
+import javax.swing.SwingConstants
 import javax.swing.border.EmptyBorder
 
 /**
@@ -43,6 +51,8 @@ import javax.swing.border.EmptyBorder
 class GeneralSettingsConfigurable : Configurable {
     private companion object {
         const val CONTROL_RIGHT_INSET = 12
+        const val DEFAULT_WRAP_WIDTH = 480
+        const val MIN_WRAP_WIDTH = 80
     }
 
     private var runningModeSelector: RunningPromptModeSelector? = null
@@ -76,7 +86,7 @@ class GeneralSettingsConfigurable : Configurable {
         attentionModeSelector = attentionMode
         analyticsSwitch = analytics
         improvementSwitch = improvement
-        panel = JPanel().apply {
+        panel = SettingsContentPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             border = EmptyBorder(0, 0, 0, 0)
             add(
@@ -261,13 +271,12 @@ class GeneralSettingsConfigurable : Configurable {
             )
             add(Box.createVerticalStrut(3))
             add(
-                JBLabel(MyMessageBundle.message("settings.runningPrompt.description")).apply {
+                WrappingDescription(MyMessageBundle.message("settings.runningPrompt.description")).apply {
                     foreground = JBColor.namedColor("Label.infoForeground", 0x6C707E)
-                    alignmentX = JPanel.LEFT_ALIGNMENT
                 },
             )
         }
-        return JPanel(GridBagLayout()).apply {
+        return SettingsRowPanel(GridBagLayout()).apply {
             isOpaque = false
             border = EmptyBorder(14, 10, 14, 0)
             alignmentX = JPanel.LEFT_ALIGNMENT
@@ -288,7 +297,6 @@ class GeneralSettingsConfigurable : Configurable {
             constraints.fill = GridBagConstraints.NONE
             constraints.insets = Insets(0, 0, 0, CONTROL_RIGHT_INSET)
             add(selector, constraints)
-            maximumSize = Dimension(Int.MAX_VALUE, preferredSize.height)
         }
     }
 
@@ -311,13 +319,12 @@ class GeneralSettingsConfigurable : Configurable {
             )
             add(Box.createVerticalStrut(3))
             add(
-                JBLabel(description).apply {
+                WrappingDescription(description).apply {
                     foreground = JBColor.namedColor("Label.infoForeground", 0x6C707E)
-                    alignmentX = JPanel.LEFT_ALIGNMENT
                 },
             )
         }
-        return JPanel(GridBagLayout()).apply {
+        return SettingsRowPanel(GridBagLayout()).apply {
             isOpaque = false
             border = EmptyBorder(10, 10, 10, 0)
             alignmentX = JPanel.LEFT_ALIGNMENT
@@ -338,7 +345,83 @@ class GeneralSettingsConfigurable : Configurable {
             constraints.fill = GridBagConstraints.NONE
             constraints.insets = Insets(0, 0, 0, CONTROL_RIGHT_INSET)
             add(control, constraints)
-            maximumSize = Dimension(Int.MAX_VALUE, preferredSize.height)
+        }
+    }
+
+    private class SettingsContentPanel :
+        JPanel(),
+        Scrollable {
+        override fun getPreferredScrollableViewportSize(): Dimension = preferredSize
+
+        override fun getScrollableUnitIncrement(visibleRect: Rectangle, orientation: Int, direction: Int): Int = 16
+
+        override fun getScrollableBlockIncrement(visibleRect: Rectangle, orientation: Int, direction: Int): Int =
+            if (orientation == SwingConstants.VERTICAL) visibleRect.height else visibleRect.width
+
+        override fun getScrollableTracksViewportWidth(): Boolean = true
+
+        override fun getScrollableTracksViewportHeight(): Boolean = false
+    }
+
+    private class SettingsRowPanel(layout: LayoutManager) : JPanel(layout) {
+        override fun getMaximumSize(): Dimension = Dimension(Int.MAX_VALUE, preferredSize.height)
+    }
+
+    private class WrappingDescription(text: String) : JTextArea(text) {
+        private val measure = JTextArea(text).apply {
+            lineWrap = true
+            wrapStyleWord = true
+            isEditable = false
+            isOpaque = false
+            border = null
+            margin = Insets(0, 0, 0, 0)
+        }
+        private var measuredWidth = -1
+        private var measuredHeight = 0
+        private var lastResizeWidth = -1
+
+        init {
+            lineWrap = true
+            wrapStyleWord = true
+            isEditable = false
+            isOpaque = false
+            isFocusable = false
+            border = null
+            margin = Insets(0, 0, 0, 0)
+            cursor = Cursor.getDefaultCursor()
+            font = UIUtil.getLabelFont()
+            measure.font = font
+            alignmentX = JPanel.LEFT_ALIGNMENT
+            addComponentListener(
+                object : ComponentAdapter() {
+                    override fun componentResized(e: ComponentEvent) {
+                        if (width == lastResizeWidth) return
+                        lastResizeWidth = width
+                        measuredWidth = -1
+                        revalidate()
+                    }
+                },
+            )
+        }
+
+        override fun getPreferredSize(): Dimension {
+            val width = textWidth()
+            if (width != measuredWidth) {
+                measure.font = font
+                measure.setSize(width, Int.MAX_VALUE)
+                measuredHeight = measure.preferredSize.height
+                measuredWidth = width
+            }
+            return Dimension(0, measuredHeight)
+        }
+
+        override fun getMinimumSize(): Dimension = Dimension(0, preferredSize.height)
+
+        override fun getMaximumSize(): Dimension = Dimension(Int.MAX_VALUE, preferredSize.height)
+
+        private fun textWidth(): Int {
+            val availableWidth = parent?.width?.takeIf { it > 0 } ?: DEFAULT_WRAP_WIDTH
+            return (availableWidth - insets.left - insets.right).coerceAtLeast(MIN_WRAP_WIDTH)
         }
     }
 
