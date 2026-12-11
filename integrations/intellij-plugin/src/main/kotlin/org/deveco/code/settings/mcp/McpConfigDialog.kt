@@ -1,5 +1,7 @@
 package org.deveco.code.settings.mcp
 
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.editor.event.DocumentEvent
 import com.intellij.openapi.editor.event.DocumentListener
 import com.intellij.openapi.progress.ProgressManager
@@ -149,6 +151,9 @@ internal class McpConfigDialog(
     /** Focus target on dialog open for add mode (see createSouthPanel). */
     private var initialFocusTarget: JComponent? = null
 
+    /** One-shot guard for [reassertInitialFocusOnActivation]. */
+    private var initialFocusReasserted = false
+
     /** Clicks on dialog chrome (outer margins, button-row gaps) hand focus
      *  to the cancel button so the empty editor's sample comes back. */
     private val releaseEditorFocus = object : java.awt.event.MouseAdapter() {
@@ -226,6 +231,7 @@ internal class McpConfigDialog(
             // chrome too ("below" the box) — clicks there must also release
             // the editor focus so the sample reappears.
             attachFocusReleaseToChrome(south)
+            reassertInitialFocusOnActivation()
         }
         return south
     }
@@ -238,6 +244,24 @@ internal class McpConfigDialog(
             if (child is javax.swing.JButton || child !is java.awt.Container) continue
             attachFocusReleaseToChrome(child)
         }
+    }
+
+    /** The platform's one-shot initial focus request can be dropped by macOS
+     *  activation timing; re-assert it once the dialog window is activated. */
+    private fun reassertInitialFocusOnActivation() {
+        window.addWindowListener(object : java.awt.event.WindowAdapter() {
+            override fun windowActivated(e: java.awt.event.WindowEvent) {
+                if (initialFocusReasserted) return
+                ApplicationManager.getApplication().invokeLater(
+                    {
+                        if (initialFocusTarget?.requestFocusInWindow() == true) {
+                            initialFocusReasserted = true
+                        }
+                    },
+                    ModalityState.stateForComponent(window),
+                )
+            }
+        })
     }
 
     private fun enabledButtons(container: java.awt.Container): List<javax.swing.JButton> =
