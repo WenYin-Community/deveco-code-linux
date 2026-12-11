@@ -70,6 +70,10 @@ class SubagentStore(private val project: Project) : Disposable {
         ApplicationManager.getApplication().executeOnPooledThread {
             if (project.isDisposed) return@executeOnPooledThread
             runCatching { service().abortSession(childSessionId) }
+            // A child the backend already settled emits no idle event, so a stop on
+            // its stale running card would otherwise change nothing; the reconcile
+            // probe converges such not-busy children with one final-state read.
+            service().reconcileBackgroundCards(setOf(childSessionId))
         }
     }
 

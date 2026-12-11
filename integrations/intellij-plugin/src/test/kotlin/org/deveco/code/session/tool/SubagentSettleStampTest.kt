@@ -76,4 +76,20 @@ internal class SubagentSettleStampTest {
         assertEquals(0, card.completedAt)
         assertEquals(ToolCallStatus.IN_PROGRESS, card.status())
     }
+
+    @Test
+    fun `settle converges a running card an earlier settle already merged`() {
+        // A snapshot rebuild can regress a merged background card to running while
+        // keeping its merged stamp; a later settle (the stop-triggered reconcile
+        // among them) must still converge it instead of skipping the merged card.
+        val card = backgroundCard("tool-1", "ses-child")
+        card.setEnvelope(completedAt = 1_500, backgroundMerged = true)
+
+        val index = mergeBackgroundCardInto(listOf(card), "ses-child", "done", "completed", now = 9_000)
+
+        assertEquals(0, index)
+        assertEquals(ToolCallStatus.COMPLETED, card.status())
+        assertEquals(1_500, card.completedAt)
+        assertTrue(card.backgroundMerged)
+    }
 }
