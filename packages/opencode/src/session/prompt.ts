@@ -1568,7 +1568,14 @@ export const layer = Layer.effect(
             Effect.ensuring(instruction.clear(handle.message.id)),
             Effect.onInterrupt(() => finalizeInterruptedAssistant),
           )
-          if (outcome === "break") break
+          if (outcome === "break") {
+            const pending = yield* MessageV2.filterCompactedEffect(sessionID).pipe(
+              Effect.provideService(Database.Service, database),
+            )
+            const latest = MessageV2.latest(pending)
+            if (latest.user && latest.user.id !== lastUser.id) continue
+            break
+          }
           continue
         }
 

@@ -18,6 +18,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.search.GlobalSearchArtifactHit
 import org.deveco.code.search.GlobalSearchGroupHit
@@ -301,6 +302,36 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
     fun unrevertSession(sessionId: String, directory: String) {
         val path = "session/${encode(sessionId)}/unrevert?directory=${encQuery(directory)}"
         postEmpty(path, "message unrevert")
+    }
+
+    fun steerSession(
+        sessionId: String,
+        directory: String,
+        messageId: String,
+        parts: JsonArray,
+        agent: String?,
+        providerId: String?,
+        modelId: String?,
+        variant: String?,
+    ) {
+        val body = buildJsonObject {
+            put("messageID", messageId)
+            put("parts", parts)
+            agent?.takeIf { it.isNotBlank() }?.let { put("agent", it) }
+            variant?.takeIf { it.isNotBlank() }?.let { put("variant", it) }
+            if (!providerId.isNullOrBlank() && !modelId.isNullOrBlank()) {
+                putJsonObject("model") {
+                    put("providerID", providerId)
+                    put("modelID", modelId)
+                }
+            }
+        }
+        sendJson(
+            "session/${encode(sessionId)}/steer?directory=${encQuery(directory)}",
+            "POST",
+            body,
+            "session steer",
+        )
     }
 
     /** True while the session has a revert pending cleanup by the next prompt. */

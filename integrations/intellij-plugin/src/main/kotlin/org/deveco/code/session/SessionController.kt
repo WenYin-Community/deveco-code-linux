@@ -36,6 +36,8 @@ import org.deveco.code.session.command.SessionCommands
 import org.deveco.code.session.SESSION_REFRESH_TOPIC
 import org.deveco.code.session.SessionRefreshListener
 import org.deveco.code.session.model.conversation.ConversationItem
+import org.deveco.code.session.model.conversation.ConversationInput
+import org.deveco.code.session.model.conversation.PromptDelivery
 import org.deveco.code.session.model.conversation.ConversationThread
 import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.ToolBusEvent
@@ -402,7 +404,6 @@ internal class SessionController(
         private set
 
     val queuedPrompts = mutableStateListOf<QueuedPrompt>()
-    private val pendingInterjects = mutableListOf<QueuedPrompt>()
     var queuedPromptToEdit by mutableStateOf<QueuedPrompt?>(null)
     private val queuedPromptSequence = AtomicLong()
     @Volatile
@@ -2404,16 +2405,50 @@ internal class SessionController(
                 },
             )
         }
-        // Interject never enters the visible queue: stop the active turn and resend
-        // this prompt as the next turn once the interruption settles.
-        pendingInterjects.add(
-            QueuedPrompt(
-                id = "interject-${System.nanoTime()}-${queuedPromptSequence.incrementAndGet()}",
-                text = promptText,
-                parts = parts,
-            ),
+        val sequence = queuedPromptSequence.incrementAndGet()
+        val messageId = "msg_steer_${System.nanoTime()}_$sequence"
+        val prompt = PromptDraft.promptOf(promptText, parts, expandedTextSnapshot = null)
+        val input = ConversationInput.fromPrompt(
+            id = "USER-steer-$sequence",
+            prompt = prompt,
+            delivery = PromptDelivery.STEER,
         )
-        stopSession()
+        enqueueSessionUiUpdate {
+            if (!disposed) {
+                conversationThread.appendUser(
+                    input = input,
+                    delivery = PromptDelivery.STEER,
+                    sourceMessageId = messageId,
+                )
+            }
+        }
+        ApplicationManager.getApplication().executeOnPooledThread {
+            runCatching {
+                service.steerPrompt(
+                    sessionId = sessionId,
+                    prompt = prompt,
+                    messageId = messageId,
+                    agent = selectedMode?.id,
+                    providerId = selectedModel?.providerId,
+                    modelId = selectedModel?.modelId,
+                    variant = selectedEffort?.id,
+                )
+            }.onFailure { failure ->
+                log.warn("Steer request failed, sessionId=$sessionId", failure)
+                enqueueSessionUiUpdate {
+                    if (disposed) return@enqueueSessionUiUpdate
+                    conversationThread.removeMessage(input.id)
+                    if (!chatSession.draft.hasContent && chatSession.pendingPromptDraft == null) {
+                        chatSession.draft.text = promptText
+                        parts.forEach(chatSession.draft::addContextPart)
+                        chatSession.restoreDraft = promptText.takeIf { it.isNotEmpty() }
+                    } else {
+                        enqueuePrompt(promptText, parts)
+                    }
+                    appendMessageActionError("session.error.steer", errorMessage(failure))
+                }
+            }
+        }
         return true
     }
 
@@ -2440,16 +2475,27 @@ internal class SessionController(
     fun sendQueuedPromptNow(id: String) {
         val index = queuedPrompts.indexOfFirst { it.id == id }
         if (index < 0) return
+        if (responding || serverTurn) {
+            if (index > 0) {
+                val item = queuedPrompts.removeAt(index)
+                queuedPrompts.add(0, item)
+                persistQueuedPrompts()
+                return
+            }
+            val item = queuedPrompts.removeAt(0)
+            persistQueuedPrompts()
+            if (!interjectPrompt(item.text, item.parts)) {
+                queuedPrompts.add(0, item)
+                persistQueuedPrompts()
+            }
+            return
+        }
         if (index > 0) {
             val item = queuedPrompts.removeAt(index)
             queuedPrompts.add(0, item)
             persistQueuedPrompts()
         }
-        if (responding || serverTurn) {
-            stopSession()
-        } else {
-            dispatchNextQueuedPrompt()
-        }
+        dispatchNextQueuedPrompt()
     }
 
     private fun persistQueuedPrompts() {
@@ -2464,8 +2510,7 @@ internal class SessionController(
         ) {
             return
         }
-        val fromInterject = pendingInterjects.isNotEmpty()
-        val item = pendingInterjects.firstOrNull() ?: queuedPrompts.firstOrNull() ?: return
+        val item = queuedPrompts.firstOrNull() ?: return
         val draft = PromptDraft().apply {
             text = item.text
             parts.addAll(item.parts)
@@ -2473,12 +2518,8 @@ internal class SessionController(
         dispatchingQueuedPrompt = true
         try {
             if (promptTurn.submit(draft)) {
-                if (fromInterject) {
-                    pendingInterjects.removeAt(0)
-                } else {
-                    queuedPrompts.removeAt(0)
-                    persistQueuedPrompts()
-                }
+                queuedPrompts.removeAt(0)
+                persistQueuedPrompts()
             }
         } finally {
             dispatchingQueuedPrompt = false

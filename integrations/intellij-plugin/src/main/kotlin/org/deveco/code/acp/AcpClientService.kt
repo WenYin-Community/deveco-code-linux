@@ -18,6 +18,7 @@ import org.deveco.code.search.GlobalSearchResult
 import org.deveco.code.session.SessionStorage
 import org.deveco.code.session.SessionTitlePolicy
 import org.deveco.code.session.model.conversation.ActivityResult
+import org.deveco.code.session.model.prompt.Prompt
 import org.deveco.code.settings.ImprovementConsentSync
 import org.deveco.code.sidebar.SessionStatusTracker
 import java.io.IOException
@@ -768,6 +769,27 @@ class AcpClientService(val project: Project) : Disposable {
         promptTracked(sessionId, onDone, notifyOutcome) { connection, done ->
             connection.prompt(sessionId, blocks, onUserId, done, messageId)
         }
+    }
+
+    internal fun steerPrompt(
+        sessionId: String,
+        prompt: Prompt,
+        messageId: String,
+        agent: String?,
+        providerId: String?,
+        modelId: String?,
+        variant: String?,
+    ) {
+        requireHttpApi().steerSession(
+            sessionId = sessionId,
+            directory = workingDirectory(),
+            messageId = messageId,
+            parts = prompt.toHttpPromptParts(),
+            agent = agent,
+            providerId = providerId,
+            modelId = modelId,
+            variant = variant,
+        )
     }
 
     private fun promptTracked(

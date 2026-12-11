@@ -118,6 +118,7 @@ export const SessionPaths = {
   summarize: `${root}/:sessionID/summarize`,
   prompt: `${root}/:sessionID/message`,
   promptAsync: `${root}/:sessionID/prompt_async`,
+  steer: `${root}/:sessionID/steer`,
   command: `${root}/:sessionID/command`,
   goal: `${root}/:sessionID/goal`,
   shell: `${root}/:sessionID/shell`,
@@ -376,6 +377,20 @@ export const SessionApi = HttpApi.make("session")
             summary: "Send async message",
             description:
               "Create and send a new message to a session asynchronously, starting the session if needed and returning immediately.",
+          }),
+        ),
+        HttpApiEndpoint.post("steer", SessionPaths.steer, {
+          params: { sessionID: SessionID },
+          query: WorkspaceRoutingQuery,
+          payload: PromptPayload,
+          success: HttpApiSchema.NoContent,
+          error: [HttpApiError.BadRequest, ApiNotFoundError],
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "session.steer",
+            summary: "Steer a running session",
+            description:
+              "Persist a user message without interrupting the active turn and let it continue at the next turn boundary.",
           }),
         ),
         HttpApiEndpoint.post("command", SessionPaths.command, {
