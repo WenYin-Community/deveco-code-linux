@@ -5,11 +5,13 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.impl.FileEditorManagerImpl
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.openapi.ui.Messages
+import com.intellij.openapi.ui.popup.JBPopup
+import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.wm.WindowManager
 import com.intellij.ui.JBColor
+import com.intellij.ui.awt.RelativePoint
 import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
@@ -28,72 +30,47 @@ import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.GridBagLayout
 import java.awt.LayoutManager
+import java.awt.Point
 import java.awt.RenderingHints
-import java.awt.event.MouseAdapter
-import java.awt.event.MouseEvent
 import java.awt.geom.RoundRectangle2D
 import java.util.Collections
 import java.util.WeakHashMap
-import javax.swing.Action
 import javax.swing.BorderFactory
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JPanel
-import javax.swing.KeyStroke
-import javax.swing.SwingUtilities
 
 private const val WINDOW_ARC = 24f
 
-internal class GlobalSearchDialog private constructor(private val hostProject: Project) :
-    DialogWrapper(hostProject, null, true, DialogWrapper.IdeModalityType.IDE, false, false) {
-    init {
-        title = MyMessageBundle.message("search.global.title")
-        isModal = true
-        isResizable = false
-        setUndecorated(true)
-        init()
-        setOnDeactivationAction { close(CANCEL_EXIT_CODE) }
-        rootPane.isOpaque = false
-        (rootPane.contentPane as? JComponent)?.apply {
-            isOpaque = false
-            background = Color(0, 0, 0, 0)
-        }
-        window?.background = Color(0, 0, 0, 0)
-        rootPane.registerKeyboardAction(
-            {
-                close(CANCEL_EXIT_CODE)
-            },
-            KeyStroke.getKeyStroke("ESCAPE"),
-            JComponent.WHEN_IN_FOCUSED_WINDOW,
-        )
-    }
+internal class GlobalSearchDialog private constructor(private val hostProject: Project) {
+    private lateinit var popup: JBPopup
 
-    override fun createActions(): Array<Action> = emptyArray()
-
-    override fun createSouthPanel(): JComponent? = null
-
-    override fun createContentPaneBorder() = JBUI.Borders.empty()
-
-    override fun createCenterPanel(): JComponent {
+    private fun show() {
+        val frame = WindowManager.getInstance().getFrame(hostProject)
+            ?.takeIf { it.isShowing && it.width > 0 && it.height > 0 }
+            ?: return
         val service = hostProject.getService(AcpClientService::class.java)
         val content = devEcoComposePanel {
             GlobalSearchScreen(
                 project = hostProject,
                 service = service,
-                onClose = { close(CANCEL_EXIT_CODE) },
+                onClose = ::close,
                 onOpenSession = { id, title ->
-                    close(CANCEL_EXIT_CODE)
+                    close()
                     DevEcoSessionActions.forProject(hostProject).ops.openSession(id, title)
                 },
                 onOpenArtifact = { file ->
-                    close(CANCEL_EXIT_CODE)
+                    close()
                     openArtifact(file)
                 },
                 onOpenSettings = { id, filter ->
-                    close(CANCEL_EXIT_CODE)
+                    close()
                     hostProject.openProductSettings(id, filter)
                 },
             )
+        }.apply {
+            isOpaque = false
+            background = Color(0, 0, 0, 0)
         }
         content.preferredSize = Dimension(DEFAULT_WIDTH, DEFAULT_HEIGHT)
         val card = SearchDialogSurfacePanel(BorderLayout()).apply {
@@ -102,13 +79,47 @@ internal class GlobalSearchDialog private constructor(private val hostProject: P
             preferredSize = Dimension(DEFAULT_WIDTH, DEFAULT_HEIGHT + HEADER_HEIGHT)
             minimumSize = Dimension(520, 400)
         }
-        val ownerSize = WindowManager.getInstance().getFrame(hostProject)
-            ?.takeIf { it.isShowing && it.width > 0 && it.height > 0 }
-            ?.size
-        return SearchModalOverlayPanel(card) { close(CANCEL_EXIT_CODE) }.apply {
-            preferredSize = ownerSize ?: Dimension(DEFAULT_WIDTH, DEFAULT_HEIGHT + HEADER_HEIGHT)
+        val container = JPanel(BorderLayout()).apply {
+            isOpaque = false
+            background = Color(0, 0, 0, 0)
+            preferredSize = Dimension(DEFAULT_WIDTH, DEFAULT_HEIGHT + HEADER_HEIGHT)
             add(card)
         }
+        popup = JBPopupFactory.getInstance()
+            .createComponentPopupBuilder(container, content)
+            .setRequestFocus(true)
+            .setFocusable(true)
+            .setResizable(false)
+            .setMovable(false)
+            .setShowBorder(false)
+            .setShowShadow(false)
+            .setCancelOnClickOutside(true)
+            .setCancelOnOtherWindowOpen(true)
+            .setCancelOnWindowDeactivation(true)
+            .setNormalWindowLevel(true)
+            .setCancelKeyEnabled(false)
+            .setFocusOwners(arrayOf(frame.rootPane))
+            .setCancelCallback {
+                removeFromOpenDialogs()
+                true
+            }
+            .createPopup()
+        synchronized(openDialogs) {
+            openDialogs[hostProject] = this
+        }
+        val size = Dimension(DEFAULT_WIDTH, DEFAULT_HEIGHT + HEADER_HEIGHT)
+        popup.setSize(size)
+        val host = frame.rootPane
+        popup.show(
+            RelativePoint(
+                host,
+                Point(
+                    ((host.width - size.width) / 2).coerceAtLeast(0),
+                    ((host.height - size.height) / 2).coerceAtLeast(0),
+                ),
+            ),
+        )
+        content.requestFocusInWindow()
     }
 
     private fun createHeader(): JComponent {
@@ -127,7 +138,7 @@ internal class GlobalSearchDialog private constructor(private val hostProject: P
             isRolloverEnabled = true
             border = JBUI.Borders.empty(4)
             preferredSize = Dimension(28, 28)
-            addActionListener { close(CANCEL_EXIT_CODE) }
+            addActionListener { close() }
         }
         val closeButtonHolder = JPanel(GridBagLayout()).apply {
             isOpaque = false
@@ -146,11 +157,20 @@ internal class GlobalSearchDialog private constructor(private val hostProject: P
         }
     }
 
-    override fun dispose() {
+    private fun close() {
+        if (::popup.isInitialized) popup.cancel()
+    }
+
+    private fun isShowing(): Boolean = ::popup.isInitialized && popup.content.isShowing
+
+    private fun focusContent() {
+        if (::popup.isInitialized) popup.content.requestFocusInWindow()
+    }
+
+    private fun removeFromOpenDialogs() {
         synchronized(openDialogs) {
             if (openDialogs[hostProject] === this) openDialogs.remove(hostProject)
         }
-        super.dispose()
     }
 
     private fun openArtifact(path: String) {
@@ -181,32 +201,16 @@ internal class GlobalSearchDialog private constructor(private val hostProject: P
         fun open(project: Project) {
             ApplicationManager.getApplication().invokeLater {
                 val existing = synchronized(openDialogs) { openDialogs[project] }
-                if (existing != null && existing.isShowing) {
-                    existing.toFront()
-                    existing.rootPane.requestFocusInWindow()
+                if (existing != null && existing.isShowing()) {
+                    existing.focusContent()
                     return@invokeLater
                 }
-                val dialog = GlobalSearchDialog(project)
                 synchronized(openDialogs) {
-                    openDialogs[project] = dialog
+                    if (openDialogs[project] === existing) openDialogs.remove(project)
                 }
-                dialog.show()
+                GlobalSearchDialog(project).show()
             }
         }
-    }
-}
-
-private class SearchModalOverlayPanel(private val card: JComponent, onDismiss: () -> Unit) : JPanel(GridBagLayout()) {
-    init {
-        isOpaque = false
-        addMouseListener(
-            object : MouseAdapter() {
-                override fun mousePressed(event: MouseEvent) {
-                    if (SwingUtilities.isDescendingFrom(event.component, card)) return
-                    onDismiss()
-                }
-            },
-        )
     }
 }
 
