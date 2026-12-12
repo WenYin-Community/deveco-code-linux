@@ -287,6 +287,22 @@ test("permission toasts carry the request id and reply buttons", async () => {
   expect(delivered[0]?.choices?.map((choice) => choice.id)).toEqual(["once", "reject"])
 })
 
+test("a credential in the full session title hides both fields and disables quick approval", async () => {
+  const { api, delivered, emit } = fakeApi({ session: { title: "Review ".repeat(10) + "a".repeat(48) } })
+  await plugin.tui(api, undefined, meta)
+  emit("permission.asked", {
+    properties: { id: "perm-title", sessionID: "s", permission: "bash", patterns: ["git status"], always: ["git *"] },
+  })
+  await until(() => delivered.length === 1)
+  expect(delivered[0]).toMatchObject({
+    title: "DevEco Code",
+    message: translate("notify.permission_review"),
+    requestId: "perm-title",
+    sessionId: "s",
+    choices: [{ id: "details", label: translate("dialog.action_view_detail") }],
+  })
+})
+
 test("permission toasts add always-allow only when a rule can be persisted", async () => {
   const { api, delivered, emit } = fakeApi({ serverPlugins: ["other-plugin"], session: { title: "S" } })
   await plugin.tui(api, undefined, meta)

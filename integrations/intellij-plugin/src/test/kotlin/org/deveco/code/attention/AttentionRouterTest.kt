@@ -37,4 +37,21 @@ class AttentionRouterTest {
         assertEquals("permission-1", parsed?.first?.requestId)
         assertEquals(AttentionAction.Answer("allow_once"), parsed?.second)
     }
+
+    @Test
+    fun `view details button opens without answering`() {
+        val xml =
+            buildWindowsToastXml(
+                "t",
+                "m",
+                "permission",
+                "deveco-attention://open?sessionId=ses1&requestId=permission-1",
+                listOf(AttentionChoice("details", "View details", false, AttentionAction.Open)),
+            )
+        val arguments = Regex("arguments=\"([^\"]*)\"").find(xml)!!.groupValues[1]
+        val parsed = AttentionActivation.parseAction(arguments.replace("&amp;", "&"))
+
+        assertEquals("permission-1", parsed?.first?.requestId)
+        assertEquals(AttentionAction.Open, parsed?.second)
+    }
 }

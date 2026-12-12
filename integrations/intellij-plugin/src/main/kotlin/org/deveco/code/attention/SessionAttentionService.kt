@@ -94,10 +94,9 @@ class SessionAttentionService(private val project: Project) : Disposable {
     private fun deliver(request: AttentionRequest) {
         if (disposed) return
         val sessionTitle = acp.sessionTitle(request.sessionId)
-        val plainTitle = normalizeText(
+        val plainTitle = normalizeTitle(
             sessionTitle ?: SessionStorage.customTitle(project, request.sessionId)
                 ?: MyMessageBundle.message("attention.title"),
-            TITLE_LIMIT,
         )
         val state = request.event.name.lowercase()
         val detail = request.detail?.takeIf { it.isNotBlank() }
@@ -110,11 +109,15 @@ class SessionAttentionService(private val project: Project) : Disposable {
                 MyMessageBundle.message("attention.message.$state") + (detail?.let { " $it" } ?: "")
         }
         val plainBody = normalizeBody(body)
+        // Hidden operations must be reviewed in the IDE before answering.
+        val privatePrompt = request.event == AttentionEvent.PERMISSION &&
+            (hasPermissionCredentials(plainBody) || hasPermissionCredentials(plainTitle))
+        val title = if (privatePrompt) MyMessageBundle.message("attention.title") else plainTitle.take(TITLE_LIMIT)
         val target =
             AttentionTarget(
                 sessionId = request.sessionId,
                 projectPath = project.basePath,
-                title = plainTitle,
+                title = title,
                 requestId = request.requestId,
             )
         log.info(
@@ -122,7 +125,24 @@ class SessionAttentionService(private val project: Project) : Disposable {
                 "request=${target.requestId} titleChars=${target.title?.length ?: 0}",
         )
         log.debug("attention target path=${target.projectPath}")
-        val enqueued = desktop.notify(plainTitle, plainBody, target, request.event, request.choices)
+        val enqueued = desktop.notify(
+            title,
+            if (privatePrompt) MyMessageBundle.message("attention.message.permission.private") else plainBody,
+            target,
+            request.event,
+            if (privatePrompt) {
+                listOf(
+                    AttentionChoice(
+                        id = "details",
+                        label = MyMessageBundle.message("attention.action.view_details"),
+                        isReject = false,
+                        action = AttentionAction.Open,
+                    ),
+                )
+            } else {
+                request.choices
+            },
+        )
         log.info(
             "attention event=$state session=${request.sessionId} " +
                 "request=${request.requestId ?: "none"} backend=desktop " +
@@ -137,11 +157,10 @@ class SessionAttentionService(private val project: Project) : Disposable {
         }
     }
 
-    private fun normalizeText(value: String, limit: Int): String = stripXmlControlChars(value)
+    private fun normalizeTitle(value: String): String = stripXmlControlChars(value)
         .replace(ANSI_ESCAPE, "")
         .replace(Regex("\\s+"), " ")
         .trim()
-        .take(limit)
 
     /**
      * Bodies may be multi-line (the permission toast keeps the rule title and the

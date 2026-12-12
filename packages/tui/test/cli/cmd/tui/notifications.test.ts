@@ -670,9 +670,27 @@ describe("internal notifications TUI plugin", () => {
     }
   })
 
-  test("keeps ordinary short flags and unauthenticated Redis commands actionable", async () => {
+  test("keeps ordinary short flags and URL queries actionable", async () => {
     const harness = await setup()
-    const commands = ["git commit -a", "ls -a", "redis-cli ping", "curl -k example.org"]
+    const commands = [
+      "git commit -a",
+      "ls -a",
+      "redis-cli ping",
+      "curl -k example.org",
+      "curl 'https://example.org/?status_code=200'",
+      "curl 'https://example.org/?page=1'",
+      "curl 'https://example.org/?q=hello&lang=zh'",
+      "git show " + "0123456789abcdefabcd".repeat(2),
+      "echo " + "a".repeat(47),
+      "mkdir -p build",
+      "git add -p",
+      "python -u script.py",
+      "ssh -p 2222 host",
+      "curl -fsSL example.org",
+      "curl -o build.zip example.org",
+      "mysql -P 3306",
+      "docker run -p 8080:80 web",
+    ]
     commands.forEach((command) => {
       harness.askPermission(command, "session", { permission: "bash", patterns: [command], always: [] })
     })
@@ -683,30 +701,92 @@ describe("internal notifications TUI plugin", () => {
     }
   })
 
+  test("keeps short shell commands actionable when there is only one target and rule", async () => {
+    const harness = await setup()
+    const commands = ["git status && git diff", "cat file.txt | grep error", "echo hello > test.txt", "echo $HOME"]
+    commands.forEach((command) => {
+      harness.askPermission(command, "session", {
+        permission: "bash",
+        metadata: { command },
+        patterns: [command],
+        always: [command],
+      })
+    })
+    await settlePermission()
+    expect(harness.notifications).toHaveLength(commands.length)
+    for (const command of commands) {
+      const notification = harness.notifications.find((item) => item.requestId === command)
+      expect(notification?.message).toContain(command)
+      expect(notification?.choices?.map((choice) => choice.id)).toEqual(["once", "always", "reject"])
+    }
+  })
+
+  test("undisplayed allow rules do not affect preview filtering or appear in the toast", async () => {
+    const harness = await setup()
+    const rules = ["redis-cli -a demo123 *", "git status --password abc", "git status " + "more ".repeat(20)]
+    rules.forEach((rule, index) => {
+      harness.askPermission(`rule-${index}`, "session", {
+        permission: "bash",
+        patterns: ["git status"],
+        always: [rule],
+      })
+    })
+    await settlePermission()
+    expect(harness.notifications).toHaveLength(rules.length)
+    for (const notification of harness.notifications) {
+      expect(notification.message).toBe("Permission required: $ git status")
+      expect(notification.choices?.map((choice) => choice.id)).toEqual(["once", "always", "reject"])
+    }
+  })
+
   test("offers only details when a permission cannot be safely previewed in full", async () => {
     const harness = await setup()
     const cases = [
-      { metadata: { command: "git status && git push" } },
+      { metadata: { command: "git status && git push" }, patterns: ["git status", "git push"] },
+      { metadata: { command: "echo ready && deploy --token abc" } },
       { metadata: { command: "git status\ngit push" } },
       { metadata: { command: "echo " + "long argument ".repeat(20) } },
       { metadata: { command: "echo " + "宽".repeat(45) } },
       { metadata: { command: "deploy --token abc", description: "Deploy" } },
+      { metadata: { command: "curl 'https://example.org/?page=1&Signature=demo123'" } },
+      { metadata: { command: "curl 'https://example.org/?X-Amz-Signature=demo123'" } },
+      { metadata: { command: "curl 'https://example.org/?auth_code=demo123'" } },
+      { metadata: { command: "curl 'https://example.org/?sid=demo123'" } },
+      { metadata: { command: "curl 'https://example.org/?session_id=demo123'" } },
+      { metadata: { command: "curl 'https://example.org/?code=demo123'" } },
+      { metadata: { command: "curl 'https://example.org/?token=demo123'" } },
+      { metadata: { command: "curl 'https://example.org/?api_key=demo123'" } },
+      { metadata: { command: "curl 'https://example.org/?auth=demo123'" } },
+      { metadata: { command: "curl 'https://example.org/?sig=demo123'" } },
+      { metadata: { command: "curl 'https://example.org/?session=demo123'" } },
+      { metadata: { command: "curl 'https://example.org/?key=demo123'" } },
+      { metadata: { command: "curl -su alice:demo123 example.org" } },
+      { metadata: { command: "curl -sb sid=demo123 example.org" } },
+      { metadata: { command: "curl -sSH X:demo123 example.org" } },
+      { metadata: { command: "curl -x proxy -U alice:demo123" } },
+      { metadata: { command: "echo ok && CURL.exe -su alice:demo123" } },
+      { metadata: { command: "mysql -pdemo123" } },
+      { metadata: { command: "docker login -p demo123" } },
+      { metadata: { command: "sshpass -p demo123 ssh host" } },
+      { metadata: { command: "sqlcmd -P demo123" } },
+      { metadata: { command: "deploy --user alice:demo123" } },
+      { metadata: { command: "echo " + "a".repeat(48) } },
       { metadata: { command: "curl -u alice:abc example.org" } },
       { metadata: { command: "redis-cli -a demo123 ping" } },
       { metadata: { command: '"/opt/bin/redis-cli" -n 1 "-a" demo123 ping' } },
       { metadata: { command: "REDISCLI_AUTH=demo123 redis-cli ping" } },
+      { metadata: { command: "DEPLOY_AUTH=demo123 deploy" } },
+      { permission: "secret_tool" },
       { metadata: { command: "curl -b sid=demo123 example.org" } },
       { metadata: { command: "curl --proxy-user=alice:demo123 example.org" } },
       { metadata: { command: "openssl enc -aes-256-cbc -k demo123" } },
       { metadata: { command: "openssl rsa -passin pass:demo123" } },
       { patterns: ["valkey-cli.exe -a demo123 ping"] },
-      { always: ["redis-cli -a demo123 *"] },
       { metadata: { command: "git clone https://alice:abc@example.org/repo" } },
       { patterns: ["git status", "git push"] },
       { patterns: [] },
       { always: ["git status *", "git push *"] },
-      { always: ["git status --password abc"] },
-      { always: ["git status " + "more ".repeat(20)] },
+      { always: ["  "] },
     ]
     cases.forEach((input, index) => {
       harness.askPermission(`private-${index}`, "session", {

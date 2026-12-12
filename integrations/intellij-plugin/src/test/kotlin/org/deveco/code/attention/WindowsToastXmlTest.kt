@@ -41,6 +41,23 @@ class WindowsToastXmlTest {
     }
 
     @Test
+    fun `view details opens the session without answering`() {
+        val xml =
+            buildWindowsToastXml(
+                "t",
+                "m",
+                "permission",
+                "deveco-attention://open?sessionId=ses1",
+                listOf(
+                    AttentionChoice("details", "View details", false, AttentionAction.Open),
+                ),
+            )
+        assertTrue(xml.contains("content=\"View details\""))
+        assertTrue(xml.contains("arguments=\"deveco-attention://open?sessionId=ses1\""))
+        assertFalse(xml.contains("answer="))
+    }
+
+    @Test
     fun `more than five choices keep a reject option`() {
         val choices =
             (1..6).map { AttentionChoice("a$it", "A$it", false) } +

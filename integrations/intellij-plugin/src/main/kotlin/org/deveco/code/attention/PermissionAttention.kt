@@ -37,3 +37,22 @@ internal fun permissionAttentionChoices(
  */
 internal fun permissionToastDetail(requestTitle: String, detail: String): String =
     if (detail.isBlank()) requestTitle else "$requestTitle\n$detail"
+
+private val credentialMarkers = listOf(
+    Regex(
+        """(?i)pass(word|wd|phrase)|token|secret|(?:api|private|access)[-_]?key|authorization|bearer|cookie|credential""",
+    ),
+    Regex("""(?i)[?&](?:auth(?:[_-]?code)?|key|(?:[\w-]+[-_])?sig(?:nature)?|session(?:[_-]?id)?|sid|code)="""),
+    Regex("""(?i)://[^\s/]*@|[\w-]{48,}|\b\w*(?:PASS|PWD|KEY|_AUTH)="""),
+    Regex("""(?:^|\s)["']?--(?:auth|user|pass|pwd|key|header|proxy-user)\b"""),
+    // Short flags are tool-specific and case-sensitive. curl accepts clusters such as -su.
+    Regex("""(?i:\bcurl\b)[^\n]*\s["']?-[a-zA-Z0-9#]*[uUHb]"""),
+    Regex(
+        """(?i:\b(?:mysql|mysqldump|mariadb|mariadb-dump|sshpass|(?:docker|podman)(?:\.exe)?\s+login)\b)[^\n]*\s["']?-p""",
+    ),
+    Regex("""(?i:\bsqlcmd\b)[^\n]*\s["']?-P"""),
+    Regex("""(?i:\b(?:redis|valkey|keydb)-cli\b)[^\n]*\s["']?-a"""),
+    Regex("""(?i:\bopenssl\b)[^\n]*\s["']?-(?:k|pass(?:in|out)?)\b"""),
+)
+
+internal fun hasPermissionCredentials(text: String): Boolean = credentialMarkers.any { it.containsMatchIn(text) }

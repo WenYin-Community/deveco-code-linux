@@ -26,6 +26,9 @@ internal const val MAC_ACTION_DISMISS = "com.apple.UNNotificationDismissActionId
 /** Prefix for a permission/question answer button; the ACP option id follows. */
 private const val MAC_ACTION_ANSWER = "answer:"
 
+/** Prefix for a button that only reopens the session. */
+private const val MAC_ACTION_OPEN = "open:"
+
 /** macOS renders at most four actions per notification. */
 private const val MAX_ACTIONS = 4
 
@@ -73,7 +76,10 @@ internal fun interface MacNotifyCallback : Callback {
 internal fun macNotifyPayload(key: String, title: String, body: String, choices: List<AttentionChoice>): String {
     val actions = truncateActions(validChoices(choices), MAX_ACTIONS)
     val actionsJson = actions.joinToString(",") { choice ->
-        val id = jsonEscape(MAC_ACTION_ANSWER + choice.id)
+        val id = when (val action = choice.action) {
+            AttentionAction.Open -> MAC_ACTION_OPEN + choice.id
+            is AttentionAction.Answer -> MAC_ACTION_ANSWER + action.optionId
+        }.let(::jsonEscape)
         val label = jsonEscape(choice.label)
         "{\"id\":\"$id\",\"label\":\"$label\",\"destructive\":${choice.isReject}}"
     }
@@ -116,6 +122,8 @@ private fun truncateActions(choices: List<AttentionChoice>, budget: Int): List<A
  */
 internal fun macAction(action: String): AttentionAction? = when {
     action == MAC_ACTION_DEFAULT -> AttentionAction.Open
+
+    action.startsWith(MAC_ACTION_OPEN) && action.length > MAC_ACTION_OPEN.length -> AttentionAction.Open
 
     action.startsWith(MAC_ACTION_ANSWER) && action.length > MAC_ACTION_ANSWER.length ->
         AttentionAction.Answer(action.removePrefix(MAC_ACTION_ANSWER))
@@ -313,6 +321,10 @@ internal class MacToastNotifier(
         delivered.remove(key)
         log.info("mac notify activation action=${parsed::class.simpleName} session=${target.sessionId}")
         dispatch(target, parsed)
+        // A click already dismisses the banner; remove the entry from Notification
+        // Center too so an activated request does not linger there. The legacy
+        // backend has no "remove on activation" flag, so close it explicitly.
+        close(key)
     }
 
     /** Returns null when the shim is unusable for this delivery. */

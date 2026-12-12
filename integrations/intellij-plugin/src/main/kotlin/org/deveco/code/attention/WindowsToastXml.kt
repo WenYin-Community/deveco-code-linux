@@ -29,7 +29,7 @@ internal fun splitToastBody(text: String): Pair<String, String?> {
  *
  * Completion and error toasts are informational: they carry no input box and no
  * send button, so the only way to act on them is clicking through to the
- * session. Only permission toasts render answer buttons.
+ * session. Only permission toasts render action buttons.
  */
 internal fun buildWindowsToastXml(
     title: String?,
@@ -69,9 +69,13 @@ internal fun buildWindowsToastXml(
 private fun toastActions(launchUri: String, choices: List<AttentionChoice>): List<String> {
     val out = mutableListOf<String>()
     for (choice in truncateChoices(choices, MAX_ACTIONS)) {
+        val arguments = when (val action = choice.action) {
+            AttentionAction.Open -> launchUri
+            is AttentionAction.Answer -> "$launchUri&answer=${percentEncode(action.optionId)}"
+        }
         out +=
             "<action content=\"${escapeXmlText(choice.label)}\" activationType=\"foreground\" " +
-            "arguments=\"${escapeXmlText("$launchUri&answer=${percentEncode(choice.id)}")}\"/>"
+            "arguments=\"${escapeXmlText(arguments)}\"/>"
     }
     return out
 }

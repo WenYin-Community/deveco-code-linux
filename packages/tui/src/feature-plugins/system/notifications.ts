@@ -39,16 +39,21 @@ function notify(
   if (isOpencodeNotifierActive(api.state.config)) return Promise.resolve()
   const session = sessionID ? api.state.session.get(sessionID) : undefined
   if (isBackgroundSession(session)) return Promise.resolve()
+  const title = session?.title || NOTIFIER_DEFAULT_TITLE
+  // Check the complete preview before the host truncates either field.
+  const review = sound === "permission" && (needsPrivateReview(title) || needsPrivateReview(message))
+    ? permissionReview()
+    : undefined
   return api.attention
     .notify({
-      title: session?.title || NOTIFIER_DEFAULT_TITLE,
-      message,
+      title: review ? NOTIFIER_DEFAULT_TITLE : title,
+      message: review?.message ?? message,
       notification,
       sound: sound === false ? false : { name: sound },
       hostControlled: true,
       sessionId: sessionID,
       requestId: extra?.requestId,
-      choices: extra?.choices,
+      choices: review?.choices ?? extra?.choices,
     })
     .then(
       () => undefined,
@@ -230,7 +235,7 @@ async function notifyPermission(api: TuiPluginApi, state: NotifyState, request: 
   if (!state.requestSessions.has(request.id)) api.attention.closeNotification?.(request.id)
 }
 
-// Keep the full allow rule within a compact banner.
+// Keep the displayed permission target within a compact banner.
 const PERMISSION_PREVIEW_WIDTH = 96
 
 function permissionReview() {
@@ -268,13 +273,15 @@ function needsPrivateReview(text: string) {
   if (/pass(word|wd|phrase)|token|secret|(?:api|private|access)[-_]?key|authorization|bearer|cookie|credential/i.test(text)) {
     return true
   }
-  if (/(?:^|\s)["']?(?:-[pPuUH]|--(?:auth|user|pass|pwd|key|header|proxy-user)\b)/.test(text)) return true
-  if (/\b(?:REDISCLI|VALKEYCLI|KEYDBCLI)_AUTH=/i.test(text)) return true
-  // Short options can be harmless on other tools (ls -a, curl -k).
+  if (/(?:^|\s)["']?--(?:auth|user|pass|pwd|key|header|proxy-user)\b/.test(text)) return true
+  // Short flags are tool-specific and case-sensitive. curl accepts clusters such as -su.
+  if (/\bcurl\b/i.test(text) && /\s["']?-[a-zA-Z0-9#]*[uUHb]/.test(text)) return true
+  if (/\b(?:mysql|mysqldump|mariadb|mariadb-dump|sshpass|(?:docker|podman)(?:\.exe)?\s+login)\b/i.test(text) && /\s["']?-p/.test(text)) return true
+  if (/\bsqlcmd\b/i.test(text) && /\s["']?-P/.test(text)) return true
   if (/\b(?:redis|valkey|keydb)-cli\b/i.test(text) && /\s["']?-a/.test(text)) return true
-  if (/\bcurl\b/i.test(text) && /\s["']?-b/.test(text)) return true
   if (/\bopenssl\b/i.test(text) && /\s["']?-(?:k|pass(?:in|out)?)\b/.test(text)) return true
-  return /:\/\/[^\s/]*@|[?&]\w+=|[\w-]{32,}|\b\w*(?:PASS|PWD|KEY)=/i.test(text)
+  if (/[?&](?:auth(?:[_-]?code)?|key|(?:[\w-]+[-_])?sig(?:nature)?|session(?:[_-]?id)?|sid|code)=/i.test(text)) return true
+  return /:\/\/[^\s/]*@|[\w-]{48,}|\b\w*(?:PASS|PWD|KEY|_AUTH)=/i.test(text)
 }
 
 // Pending requests are instance-local. If the lookup fails, keep the alert.
@@ -302,9 +309,6 @@ function permissionPrompt(request: PermissionRequest) {
   const detail = permissionTarget(request)
   const rule = request.always[0]
   if (!detail?.trim() || (request.always.length > 0 && !rule?.trim())) return review
-  if (shell && /[;&|<>`$()]/.test(detail)) return review
-  if (needsPrivateReview(detail) || (rule && needsPrivateReview(rule))) return review
-  if (rule && (rule.length > PERMISSION_PREVIEW_WIDTH || Bun.stringWidth(rule) > PERMISSION_PREVIEW_WIDTH)) return review
 
   const message = permissionPreviewMessage(request, shell, detail)
   if (message.length > PERMISSION_PREVIEW_WIDTH || Bun.stringWidth(message) > PERMISSION_PREVIEW_WIDTH) return review

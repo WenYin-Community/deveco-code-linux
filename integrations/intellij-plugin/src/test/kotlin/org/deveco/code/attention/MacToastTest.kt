@@ -54,6 +54,18 @@ class MacToastTest {
     }
 
     @Test
+    fun `maps view details to an open action`() {
+        val payload = macNotifyPayload(
+            key = "k",
+            title = "t",
+            body = "b",
+            choices = listOf(AttentionChoice("details", "View details", false, AttentionAction.Open)),
+        )
+        assertTrue(payload.contains("\"id\":\"open:details\""))
+        assertFalse(payload.contains("answer:"))
+    }
+
+    @Test
     fun `uses the full action budget when there is no reply box`() {
         val payload = macNotifyPayload(
             key = "k",
@@ -106,12 +118,14 @@ class MacToastTest {
     @Test
     fun `parses the supported activation ids`() {
         assertEquals(AttentionAction.Open, macAction(MAC_ACTION_DEFAULT))
+        assertEquals(AttentionAction.Open, macAction("open:details"))
         assertEquals(AttentionAction.Answer("once"), macAction("answer:once"))
     }
 
     @Test
     fun `ignores unknown activation ids`() {
         assertNull(macAction(MAC_ACTION_DISMISS))
+        assertNull(macAction("open:"))
         assertNull(macAction("answer:"))
         assertNull(macAction(""))
         // A reply action from an older build is ignored, not routed.
@@ -242,6 +256,8 @@ class MacToastTest {
         fake.callback!!.invoke("req-1", "answer:once", null, null)
 
         assertEquals(listOf(AttentionAction.Answer("once")), routed)
+        // An activated notification is also removed from Notification Center.
+        assertEquals(listOf("req-1"), fake.closed)
     }
 
     @Test
