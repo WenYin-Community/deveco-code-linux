@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-12 (Linux x64)
+
+### DevEco Code Linux
+
+#### 新特性
+
+- 新增项目级搜索：会话、文件与设置统一检索
+- Side chat 面板与测试隔离完善，搜索弹层保持在 IDE 上层
+- steer 提示不再中断当前轮次，可引导进行中的回复
+- 记忆插件统一使用 memory Agent 标识
+- 折叠 dock 头部显示当前 todo，credit banner 与设置页长描述优化
+
+#### 缺陷修复
+
+- 鸿蒙安装不再落位冗余 `bin/deveco.exe`，其他平台使用平台命名的二进制
+- 修复 subagent 卡片残留、未加载会话直接提问、侧边聊天测试状态隔离
+- CI 测试并发上限 8、超时提升至 180s，IntelliJ 发布 workflow 改在 ubuntu-latest
+
 ## 2026-12-10 (Linux x64)
 
 ### DevEco Code Linux
