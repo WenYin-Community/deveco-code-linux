@@ -12,6 +12,24 @@ import java.time.format.DateTimeFormatter
 
 internal fun sessionUpdatedLabel(updatedAt: String?, now: Instant = Instant.now()): String? {
     val instant = parseSessionInstant(updatedAt) ?: return null
+    return sessionUpdatedLabel(instant, now)
+}
+
+internal fun sessionUpdatedLabel(updatedAt: Long, now: Instant = Instant.now()): String =
+    sessionUpdatedLabel(Instant.ofEpochMilli(updatedAt), now)
+
+internal fun searchResultTimestamp(updatedAt: Long, now: Instant = Instant.now()): String {
+    val zone = ZoneId.systemDefault()
+    val instant = Instant.ofEpochMilli(updatedAt)
+    val date = instant.atZone(zone).toLocalDate()
+    return if (date == now.atZone(zone).toLocalDate()) {
+        instant.atZone(zone).format(SEARCH_TIME)
+    } else {
+        date.format(SEARCH_DATE)
+    }
+}
+
+private fun sessionUpdatedLabel(instant: Instant, now: Instant): String {
     val elapsed = Duration.between(instant, now).let { if (it.isNegative) Duration.ZERO else it }
     val minutes = elapsed.toMinutes()
     val hours = elapsed.toHours()
@@ -40,6 +58,8 @@ private fun parseSessionInstant(updatedAt: String?): Instant? {
 }
 
 private val SESSION_TOOLTIP_TIMESTAMP = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm:ss")
+private val SEARCH_TIME = DateTimeFormatter.ofPattern("HH:mm")
+private val SEARCH_DATE = DateTimeFormatter.ofPattern("yyyy/MM/dd")
 
 private fun formatDate(instant: Instant, now: Instant): String {
     val locale = DynamicBundle.getLocale()

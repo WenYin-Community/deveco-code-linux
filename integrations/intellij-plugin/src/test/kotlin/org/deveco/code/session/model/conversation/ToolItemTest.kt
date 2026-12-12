@@ -263,6 +263,64 @@ internal class ToolItemTest {
     }
 
     @Test
+    fun `merged subagent card keeps its settled status across a receipt rebuild`() {
+        val receipt = """
+            <task id="child-1" state="running"><task_result>started</task_result></task>
+        """.trimIndent()
+        val receiptNative = SessionUpdate.ToolCall(
+            toolCallId = ToolCallId("call-1"),
+            title = "think",
+            kind = ToolKind.THINK,
+            status = ToolCallStatus.COMPLETED,
+            content = listOf(ToolCallContent.Content(ContentBlock.Text(receipt))),
+            rawOutput = JsonObject(
+                mapOf(
+                    "metadata" to JsonObject(
+                        mapOf("background" to JsonPrimitive(true), "jobId" to JsonPrimitive("child-1")),
+                    ),
+                ),
+            ),
+            _meta = JsonObject(mapOf("toolName" to JsonPrimitive("task"))),
+        )
+
+        assertEquals(ToolCallStatus.COMPLETED, toolItemFrom(receiptNative, backgroundMerged = true).status())
+        assertEquals(ToolCallStatus.IN_PROGRESS, toolItemFrom(receiptNative).status())
+    }
+
+    @Test
+    fun `a settled subagent card ignores a later receipt update`() {
+        val previous = ConversationItem.Assistant.ToolItem.Subagent(
+            native = SessionUpdate.ToolCall(
+                toolCallId = ToolCallId("call-1"),
+                title = "think",
+                kind = ToolKind.THINK,
+                status = ToolCallStatus.COMPLETED,
+                _meta = JsonObject(mapOf("toolName" to JsonPrimitive("task"))),
+            ),
+        )
+        previous.setEnvelope(backgroundMerged = true)
+        val receipt = """
+            <task id="child-1" state="running"><task_result>started</task_result></task>
+        """.trimIndent()
+        val update = SessionUpdate.ToolCallUpdate(
+            toolCallId = ToolCallId("call-1"),
+            status = ToolCallStatus.COMPLETED,
+            content = listOf(ToolCallContent.Content(ContentBlock.Text(receipt))),
+            rawOutput = JsonObject(
+                mapOf(
+                    "metadata" to JsonObject(
+                        mapOf("background" to JsonPrimitive(true), "jobId" to JsonPrimitive("child-1")),
+                    ),
+                ),
+            ),
+        )
+
+        val merged = reduceConversationToolItem(previous, update)
+
+        assertEquals(ToolCallStatus.COMPLETED, merged.status())
+    }
+
+    @Test
     fun `same subtype mutates in place and retains tracked file edits`() {
         val tracked = listOf(ToolEditTracker.FileEdit("/project/Main.kt", 3, 1))
         val previous = ConversationItem.Assistant.ToolItem.FileMutation(

@@ -93,7 +93,7 @@ describe("parseCredits — 网关响应到积分状态机", () => {
     expect(parseCredits(200, badAsOf).updatedAt).toBeUndefined()
   })
 
-  test("HTTP 200 下的业务状态：409 关闭、401/网关鉴权、其余失败透传 message", () => {
+  test("HTTP 200 下的业务状态：403 按零余额展示，409 关闭、401/网关鉴权、其余失败透传 message", () => {
     expect(parseCredits(200, { code: 409, message: "AI积分权益功能暂未启用" })).toEqual({ status: "disabled" })
     for (const body of [
       { code: 401, message: "登录失效，请重新登录" },
@@ -102,11 +102,20 @@ describe("parseCredits — 网关响应到积分状态机", () => {
     ]) {
       expect(parseCredits(200, body)).toEqual({ status: "unauthenticated" })
     }
-    // 403 三种引导文案 / 503 稍后重试 / 其他业务码：原样保留 message，不压成无信息的 unavailable
+    // 403 准入失败（余额不足 / 未开通 / 黑名单）统一按积分耗尽处理，不再展示云端报错
+    for (const message of [
+      "当前账号尚未开通AI积分权益或已注销，请先领取积分或联系管理员",
+      "当前账号的AI积分权益不可用，请联系管理员处理",
+      "您的AI积分余额不足，请领取积分或联系管理员后再试",
+    ]) {
+      expect(parseCredits(200, { code: 403, message, data: null })).toEqual({
+        status: "ok",
+        balance: 0,
+        precision: 2,
+      })
+    }
+    // 503 稍后重试 / 其他业务码：原样保留 message，不压成无信息的 unavailable
     for (const [code, message] of [
-      [403, "当前账号尚未开通AI积分权益或已注销，请先领取积分或联系管理员"],
-      [403, "当前账号的AI积分权益不可用，请联系管理员处理"],
-      [403, "您的AI积分余额不足，请领取积分或联系管理员后再试"],
       [503, "AI积分权益服务暂不可用，请稍后重试"],
       [88900217, "account locked"],
       [0, ""],
@@ -138,10 +147,11 @@ describe("parseCredits — 网关响应到积分状态机", () => {
       status: "unavailable",
       message: "用户修改的审核状态非法",
     })
-    // 中控业务错误理论上 HTTP 200，但网关可能透传非 200；引导文案必须保留
+    // 中控业务错误理论上 HTTP 200，但网关可能透传非 200；403 仍按零余额展示
     expect(parseCredits(403, { code: 403, message: "当前账号尚未开通AI积分权益" })).toEqual({
-      status: "unavailable",
-      message: "当前账号尚未开通AI积分权益",
+      status: "ok",
+      balance: 0,
+      precision: 2,
     })
     expect(parseCredits(503, { code: 503, message: "AI积分权益服务暂不可用，请稍后重试" })).toEqual({
       status: "unavailable",

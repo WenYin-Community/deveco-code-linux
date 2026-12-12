@@ -7,7 +7,7 @@ import { NodeHttpServer, NodeServices } from "@effect/platform-node"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
-import { Cause, Config, Effect, Exit, Layer } from "effect"
+import { Cause, Config, Effect, Exit, Fiber, Layer } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse, HttpRouter, HttpServer } from "effect/unstable/http"
 import { layerWebSocketConstructorGlobal } from "effect/unstable/socket/Socket"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
@@ -601,6 +601,75 @@ describe("session HttpApi", () => {
         root: sessionDirectory,
       })
     }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(CrossSpawnSpawner.defaultLayer)),
+  )
+
+  it.live(
+    "steers a prompt into the active turn without interrupting it",
+    () =>
+      Effect.gen(function* () {
+        const llm = yield* TestLLMServer
+        const directory = yield* tmpdirScoped({ git: true, config: testProviderConfig(llm.url) })
+        const headers = { "content-type": "application/json" }
+        const session = yield* createSession({ title: "steer active turn" }).pipe(provideInstanceEffect(directory))
+        let release!: () => void
+        const gate = new Promise<void>((resolve) => {
+          release = resolve
+        })
+        yield* llm.hold("first answer", gate)
+        const promptBody = (text: string) =>
+          JSON.stringify({
+            agent: "build",
+            model: { providerID: "test", modelID: "test-model" },
+            parts: [{ type: "text", text }],
+          })
+
+        const first = yield* request(pathFor(SessionPaths.prompt, { sessionID: session.id }), {
+          headers,
+          method: "POST",
+          body: promptBody("first question"),
+        }).pipe(Effect.forkChild)
+        yield* awaitWithTimeout(llm.wait(1), "first model request did not start", "10 seconds")
+
+        const steered = yield* request(pathFor(SessionPaths.steer, { sessionID: session.id }), {
+          headers,
+          method: "POST",
+          body: JSON.stringify({
+            messageID: "msg_steer_http",
+            agent: "build",
+            model: { providerID: "test", modelID: "test-model" },
+            parts: [{ type: "text", text: "steer instruction" }],
+          }),
+        })
+        expect(steered.status).toBe(204)
+
+        yield* llm.text("second answer")
+        release()
+        const firstResponse = yield* awaitWithTimeout(
+          Fiber.join(first),
+          "steer did not resume after the first turn",
+          "10 seconds",
+        )
+        expect(firstResponse.status).toBe(200)
+        yield* firstResponse.text
+
+        const messages = yield* Session.use
+          .messages({ sessionID: session.id })
+          .pipe(provideInstanceEffect(directory), Effect.orDie)
+        expect(
+          messages
+            .filter((message) => message.info.role === "user")
+            .map((message) => message.parts.find((part) => part.type === "text")?.text),
+        ).toEqual(["first question", "steer instruction"])
+        const assistants = messages.filter((message) => message.info.role === "assistant")
+        expect(assistants).toHaveLength(2)
+        expect(assistants[0].parts.find((part) => part.type === "text")?.text).toBe("first answer")
+        expect(assistants[1].parts.find((part) => part.type === "text")?.text).toBe("second answer")
+        expect(
+          messages.some((message) => message.info.role === "assistant" && message.info.parentID === "msg_steer_http"),
+        ).toBe(true)
+        expect(yield* llm.calls).toBe(2)
+      }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(CrossSpawnSpawner.defaultLayer)),
+    30_000,
   )
 
   it.instance(

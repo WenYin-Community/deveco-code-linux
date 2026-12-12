@@ -179,7 +179,11 @@ private fun BrowserPage(
 
     Column(Modifier.fillMaxSize().background(panelBackground)) {
         Row(
-            Modifier.fillMaxWidth().height(32.dp).padding(horizontal = 8.dp),
+            Modifier
+                .fillMaxWidth()
+                .height(32.dp)
+                .background(DevEcoTheme.subtleOverlay.copy(alpha = 0.65f))
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // A popup/link opens a new browser tab with no page history. Back
@@ -241,6 +245,7 @@ private fun BrowserPage(
                 normalizeAddress(address)?.let(BrowserUtil::browse)
             }
         }
+        PanelDivider()
         addressError?.let { message ->
             AddressErrorBar(message)
         }
@@ -315,7 +320,7 @@ private fun AddressErrorBar(message: String) {
 private fun ToolbarAction(icon: IconKey, tooltipKey: String, enabled: Boolean, onClick: () -> Unit) {
     ActionButton(
         onClick = onClick,
-        tint = DevEcoTheme.muted.copy(alpha = DevEcoTheme.mutedActionAlpha),
+        tint = DevEcoTheme.foreground,
         hoverTint = DevEcoTheme.linkAccent,
         enabled = enabled,
         tooltipText = MyMessageBundle.message(tooltipKey),

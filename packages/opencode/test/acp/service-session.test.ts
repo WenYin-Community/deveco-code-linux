@@ -148,6 +148,7 @@ describe("ACP service sessions", () => {
     options?: {
       abort?: (input: { sessionID: string }) => Promise<{ data: boolean }>
       session?: { metadata?: Record<string, unknown> }
+      serverSideChatIds?: readonly string[]
     },
   ) => {
     const updates: SessionNotification[] = []
@@ -158,12 +159,18 @@ describe("ACP service sessions", () => {
     const commands: unknown[] = []
     const summarizes: unknown[] = []
     const usageUpdates: string[] = []
-    const sessions = Array.from({ length: 102 }, (_, index) => ({
-      id: `ses_${index + 1}`,
-      directory: index % 2 === 0 ? "/workspace" : "/other",
-      title: `Session ${index + 1}`,
-      time: { created: index + 1, updated: index + 1 },
-    }))
+    const sessions = Array.from({ length: 102 }, (_, index) => {
+      const id = `ses_${index + 1}`
+      return {
+        id,
+        directory: index % 2 === 0 ? "/workspace" : "/other",
+        title: `Session ${index + 1}`,
+        time: { created: index + 1, updated: index + 1 },
+        ...(options?.serverSideChatIds?.includes(id)
+          ? { metadata: { sideChat: { inheritedMessages: 0, parentThreadId: "ses_parent" } } }
+          : {}),
+      }
+    })
     const sdk = {
       config: {
         providers: () => Promise.resolve({ data: { providers: [provider], default: { test: modelID } } }),
@@ -377,6 +384,25 @@ describe("ACP service sessions", () => {
     expect(first.sessions.at(-1)?.sessionId).toBe("ses_1")
     expect(first.nextCursor).toBeUndefined()
     expect(second.sessions).toEqual(first.sessions)
+  })
+
+  it("omits side-chat branches from session listings", async () => {
+    const { service } = makeService(undefined, {
+      serverSideChatIds: ["ses_1"],
+      session: {
+        metadata: {
+          sideChat: { inheritedMessages: 0, parentThreadId: "ses_parent" },
+        },
+      },
+    })
+
+    await Effect.runPromise(service.loadSession({ cwd: "/workspace", sessionId: "ses_loaded", mcpServers: [] }))
+    const listed = await Effect.runPromise(service.listSessions({ cwd: "/workspace" }))
+    const ids = listed.sessions.map((session) => session.sessionId)
+
+    expect(ids).not.toContain("ses_1")
+    expect(ids).not.toContain("ses_loaded")
+    expect(ids).toContain("ses_3")
   })
 
   it("includes live ACP sessions before they appear in server-backed session list", async () => {

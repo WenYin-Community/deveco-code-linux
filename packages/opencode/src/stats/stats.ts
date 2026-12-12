@@ -423,6 +423,10 @@ function settleCredits(statusCode: number, parsed: CreditBody | undefined): Cred
   // otherwise the login prompt is lost behind a blank "unavailable".
   const errorCode = parsed?.errorCode
   if (parsed?.code === 401 || errorCode === 4016 || errorCode === 5002) return { status: "unauthenticated" }
+  // Credit admission failures (out of balance, not provisioned, blacklisted)
+  // resolve to an exhausted balance so /usage keeps the normal balance row
+  // instead of replacing it with the cloud error text.
+  if (statusCode === 403 || parsed?.code === 403) return { status: "ok", balance: 0, precision: 2 }
   if (statusCode !== 200) {
     // A gateway error page or a non-JSON body lands here; keep a JSON message
     // when there is one (the contract says HTTP is "usually" 200, not always).
@@ -432,8 +436,7 @@ function settleCredits(statusCode: number, parsed: CreditBody | undefined): Cred
   // is a business state, not a transport failure, so it must never be retried
   // or shown as an error — the caller falls back to the legacy token quota.
   if (parsed?.code === 409) return { status: "disabled" }
-  // 403 (not provisioned / blacklisted / out of balance) and 503 (service
-  // down) carry an actionable cloud message the user must see.
+  // 503 (service down) carries an actionable cloud message the user must see.
   if (parsed?.code !== 200 || parsed?.message !== "success") return unavailableWith(parsed?.message)
   return undefined
 }

@@ -102,8 +102,7 @@ export function DialogUsage(props: DialogUsageProps) {
   // route is not built / not reachable): the account has no usable credit
   // quota, so the whole quota area reverts to the pre-credit token page —
   // hourly/weekly/monthly rows and the original "empty body means signed out"
-  // signal — with no credit row, no "Credit usage" label and no "View details"
-  // link.
+  // signal — with no credit row, no "Credit usage" label and no benefits link.
   const legacyPage = () => {
     const status = quota()?.credits?.status
     return status === "disabled" || status === "not_deployed"
@@ -126,10 +125,12 @@ export function DialogUsage(props: DialogUsageProps) {
   const creditBalance = () => quota()?.credits?.balance
   const creditBalanceText = () => {
     const balance = creditBalance()
-    return balance === undefined ? "" : String(balance)
+    if (balance === undefined) return ""
+    const precision = quota()?.credits?.precision
+    return balance === 0 && precision !== undefined ? balance.toFixed(precision) : String(balance)
   }
-  // The cloud spells out why a query failed (out of balance, not provisioned,
-  // service down). Show it verbatim so the user knows what to do next.
+  // The cloud spells out why a query failed (service down or an unexpected
+  // state). Show it verbatim so the user knows what to do next.
   const creditMessage = () => quota()?.credits?.message
 
   const fetchStats = () => {

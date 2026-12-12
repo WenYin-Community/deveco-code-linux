@@ -211,7 +211,7 @@ internal class PromptRecovery(
                 chatSession.markSnapshotDirty()
                 // No-output cancellations keep readiness false until the
                 // retraction finishes, so the settlement listener cannot drain
-                // an interjected prompt. Drain it once the session is ready.
+                // a queued prompt. Drain it once the session is ready.
                 onSettled()
             }
         }

@@ -48,7 +48,7 @@ internal fun isCreditExhaustedItem(item: ConversationItem): Boolean =
     item is ConversationItem.System && (item.creditExhausted || localizedCreditExhaustedError(item.text) != null)
 
 /** A credit turn may surface as a standalone card or as the answer footer. */
-private fun isCreditExhaustionSurface(item: ConversationItem): Boolean = isCreditExhaustedItem(item) ||
+internal fun isCreditExhaustionSurface(item: ConversationItem): Boolean = isCreditExhaustedItem(item) ||
     (
         item is ConversationItem.Assistant.Text &&
             (item.creditExhausted || localizedCreditExhaustedError(item.errorText) != null)

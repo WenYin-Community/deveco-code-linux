@@ -142,6 +142,7 @@ internal fun ComposerContent(
     selectedSlashCommand: ComposerSlashCommand? = null,
     onSlashCommandSelected: (ComposerSlashCommand) -> Unit = {},
     onClearSlashCommand: () -> Unit = {},
+    topNotice: (@Composable () -> Unit)? = null,
 ) {
     val pendingPrompt = controller.chatSession.pendingPromptDraft.takeIf { draft === controller.chatSession.draft }
     val imageAttachmentsSupported = ModelCapabilities.supportsImages(controller.selectedModel)
@@ -545,6 +546,7 @@ internal fun ComposerContent(
         end = if (compact) 0.dp else 24.dp,
         bottom = if (compact) 0.dp else 6.dp,
     )) {
+        topNotice?.invoke()
         Column(
             Modifier.fillMaxWidth()
                 .clip(RoundedCornerShape(20.dp))

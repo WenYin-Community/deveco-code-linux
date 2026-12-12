@@ -32,6 +32,7 @@ internal object AttentionRouter {
     private fun answer(project: Project, target: AttentionTarget, optionId: String) {
         val requestId = target.requestId
         val controller = SessionControllerRegistry.getInstance(project).find(target.sessionId)
+            ?: org.deveco.code.session.panel.SideChatControllers.getInstance(project).controller(target.sessionId)
         val answered =
             requestId != null && controller != null && controller.answerPermission(requestId, optionId)
         if (answered) {

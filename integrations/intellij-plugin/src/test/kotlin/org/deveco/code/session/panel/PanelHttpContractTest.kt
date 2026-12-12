@@ -1,6 +1,9 @@
 package org.deveco.code.session.panel
 
 import com.sun.net.httpserver.HttpServer
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.deveco.code.acp.DevEcoHttpApi
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -70,5 +73,36 @@ internal class PanelHttpContractTest {
         assertEquals("directory=%2Fdir", queries.first())
         assertTrue(bodies.first().contains("\"sideChat\":true"))
         assertEquals("GET /session/ses_forked", requests.last())
+    }
+
+    @Test
+    fun `steer uses the legacy session route and carries the active turn options`() {
+        api.steerSession(
+            sessionId = "ses 1",
+            directory = "/work dir",
+            messageId = "msg_steer_1",
+            parts = buildJsonArray {
+                add(
+                    buildJsonObject {
+                        put("type", "text")
+                        put("text", "continue")
+                    },
+                )
+            },
+            agent = "build",
+            providerId = "provider",
+            modelId = "model",
+            variant = "high",
+        )
+
+        assertEquals("POST /session/ses%201/steer", requests.last())
+        assertEquals("directory=%2Fwork+dir", queries.last())
+        val body = bodies.last()
+        assertTrue(body.contains("\"messageID\":\"msg_steer_1\""))
+        assertTrue(body.contains("\"agent\":\"build\""))
+        assertTrue(body.contains("\"providerID\":\"provider\""))
+        assertTrue(body.contains("\"modelID\":\"model\""))
+        assertTrue(body.contains("\"variant\":\"high\""))
+        assertTrue(body.contains("\"text\":\"continue\""))
     }
 }

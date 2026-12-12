@@ -55,6 +55,26 @@ internal object PanelStateMachine {
     }
 
     /**
+     * Changes tabs are owner-scoped like subagent tabs: null owner is the main
+     * chat's single tab (R5 reuse), a side-chat session id gets its own tab so
+     * its ranges and per-turn cards read that side chat's store. Reopening for
+     * the same owner activates the existing tab instead of stacking one.
+     */
+    fun openChangesView(state: PanelState, newId: () -> String, owner: String? = null): PanelState {
+        val openedState = reveal(state)
+        val existing = openedState.tabs.firstOrNull {
+            it.type == PanelTabType.CHANGES && openedState.tabState(it.id).changesOwnerSessionId == owner
+        }
+        if (existing != null) return openedState.copy(activeTabId = existing.id)
+        val tab = PanelTab(newId(), PanelTabType.CHANGES, PanelTitles.of(PanelTabType.CHANGES))
+        return openedState.copy(
+            tabs = openedState.tabs + tab,
+            activeTabId = tab.id,
+            tabStates = openedState.tabStates + (tab.id to PanelTabState(changesOwnerSessionId = owner)),
+        )
+    }
+
+    /**
      * Subagent views are identity-bearing tabs, an exception to R5 in the same
      * spirit as side-chat sessions: the list is the SUBAGENTS tab without a
      * child id, and every opened child transcript gets its own tab. The detail

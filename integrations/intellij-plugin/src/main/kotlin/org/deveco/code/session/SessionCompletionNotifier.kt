@@ -78,6 +78,16 @@ class SessionCompletionNotifier(private val project: Project) : Disposable {
 
     private fun reveal(sessionId: String) {
         if (project.isDisposed) return
+        // A side chat belongs to its owner's panel tab, never to a root chat
+        // file: open the owner conversation and activate that side-chat tab.
+        val sideChats = project.getService(org.deveco.code.session.panel.SideChatControllers::class.java)
+        val ownerId = sideChats?.ownerOf(sessionId)
+        if (ownerId != null &&
+            org.deveco.code.attention.AttentionNavigation.revealSideChat(project, sessionId, ownerId)
+        ) {
+            WindowManager.getInstance().getFrame(project)?.toFront()
+            return
+        }
         val manager = FileEditorManager.getInstance(project)
         val file = manager.openFiles
             .filterIsInstance<SessionVirtualFile>()
@@ -87,8 +97,21 @@ class SessionCompletionNotifier(private val project: Project) : Disposable {
         WindowManager.getInstance().getFrame(project)?.toFront()
     }
 
-    private fun isSessionOpen(sessionId: String): Boolean = FileEditorManager.getInstance(project).openFiles.any {
-        it is SessionVirtualFile && it.sessionId == sessionId
+    private fun isSessionOpen(sessionId: String): Boolean {
+        if (FileEditorManager.getInstance(project).openFiles.any {
+                it is SessionVirtualFile && it.sessionId == sessionId
+            }
+        ) {
+            return true
+        }
+        // A side chat is open when its tab is the active tab of the chat editor
+        // showing its owning conversation.
+        val sideChats =
+            project.getService(org.deveco.code.session.panel.SideChatControllers::class.java) ?: return false
+        val ownerId = sideChats.ownerOf(sessionId) ?: return false
+        return org.deveco.code.session.editor.SessionEditorRegistry.getInstance(project).editors().any { editor ->
+            editor.boundSession == ownerId && editor.activeSideChatSessionId() == sessionId
+        }
     }
 
     private fun sessionLabel(sessionId: String): String = project.getService(AcpClientService::class.java)

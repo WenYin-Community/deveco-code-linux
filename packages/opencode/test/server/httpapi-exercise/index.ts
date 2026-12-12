@@ -396,6 +396,19 @@ const scenarios: Scenario[] = [
     .at((ctx) => ({ path: `/find/symbol?${new URLSearchParams({ query: "hello" })}`, headers: ctx.headers() }))
     .json(200, array),
   http.protected
+    .get("/search", "search.query")
+    .at((ctx) => ({
+      path: `/search?${new URLSearchParams({ q: "missing", directory: ctx.directory ?? "" })}`,
+      headers: ctx.headers(),
+    }))
+    .json(200, (body) => {
+      object(body)
+      array(body.sessions)
+      array(body.groups)
+      array(body.artifacts)
+      object(body.totals)
+    }),
+  http.protected
     .get("/event", "event.stream")
     .stream()
     .status(

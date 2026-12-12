@@ -72,6 +72,69 @@ internal class TabStripLayoutTest {
     }
 
     @Test
+    fun `dragged tab stays under the pointer after horizontal scrolling`() {
+        assertEquals(
+            0f,
+            tabDragTranslationX(
+                pointerViewportXPx = 120f,
+                grabOffsetPx = 20f,
+                slotXPx = 400f,
+                scrollPx = 300,
+                viewportWidthPx = 240f,
+                tabWidthPx = 88f,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            20f,
+            tabDragTranslationX(
+                pointerViewportXPx = 120f,
+                grabOffsetPx = 20f,
+                slotXPx = 400f,
+                scrollPx = 320,
+                viewportWidthPx = 240f,
+                tabWidthPx = 88f,
+            ),
+            0.001f,
+        )
+    }
+
+    @Test
+    fun `dragged tab is clamped to the visible viewport`() {
+        assertEquals(
+            -100f,
+            tabDragTranslationX(
+                pointerViewportXPx = 5f,
+                grabOffsetPx = 20f,
+                slotXPx = 400f,
+                scrollPx = 300,
+                viewportWidthPx = 240f,
+                tabWidthPx = 88f,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            52f,
+            tabDragTranslationX(
+                pointerViewportXPx = 235f,
+                grabOffsetPx = 20f,
+                slotXPx = 400f,
+                scrollPx = 300,
+                viewportWidthPx = 240f,
+                tabWidthPx = 88f,
+            ),
+            0.001f,
+        )
+    }
+
+    @Test
+    fun `drag edge scrolling only activates near viewport edges`() {
+        assertEquals(-1, tabDragScrollDirection(pointerXPx = 10f, viewportWidthPx = 240f, edgeZonePx = 24f))
+        assertEquals(0, tabDragScrollDirection(pointerXPx = 120f, viewportWidthPx = 240f, edgeZonePx = 24f))
+        assertEquals(1, tabDragScrollDirection(pointerXPx = 230f, viewportWidthPx = 240f, edgeZonePx = 24f))
+    }
+
+    @Test
     fun `tab list popup right aligns below its anchor`() {
         val bounds = tabListPopupBounds(
             anchor = Rect(left = 500f, top = 20f, right = 540f, bottom = 60f),

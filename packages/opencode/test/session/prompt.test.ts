@@ -140,9 +140,9 @@ const user = Effect.fn("test.user")(function* (sessionID: SessionID, text: strin
   return msg
 })
 
-const seed = Effect.fn("test.seed")(function* (sessionID: SessionID, opts?: { finish?: string }) {
+const seed = Effect.fn("test.seed")(function* (sessionID: SessionID, opts?: { finish?: string; text?: string }) {
   const session = yield* Session.Service
-  const msg = yield* user(sessionID, "hello")
+  const msg = yield* user(sessionID, opts?.text ?? "hello")
   const assistant: SessionV1.Assistant = {
     id: MessageID.ascending(),
     role: "assistant",
@@ -659,14 +659,16 @@ function goalToolOutputs(messages: SessionV1.WithParts[]) {
   )
 }
 
-const startBoundGoal = Effect.fn("test.startBoundGoal")(function* (
-  sessionID: SessionID,
-  objective: string,
-) {
+const startBoundGoal = Effect.fn("test.startBoundGoal")(function* (sessionID: SessionID, objective: string) {
   const prompt = yield* SessionPrompt.Service
   const goals = yield* SessionGoal.Service
   const started = yield* goals.start(sessionID, objective)
-  const user = yield* prompt.prompt({ sessionID, agent: "build", noReply: true, parts: [{ type: "text", text: objective }] })
+  const user = yield* prompt.prompt({
+    sessionID,
+    agent: "build",
+    noReply: true,
+    parts: [{ type: "text", text: objective }],
+  })
   yield* goals.bindPrompt({ sessionID, createdAt: started.goal.createdAt, messageID: user.info.id })
 })
 
@@ -685,7 +687,12 @@ it.instance(
       yield* startBoundGoal(session.id, "finish the interrupted task")
       yield* goals.pause(session.id, "interrupted by user")
 
-      yield* prompt.prompt({ sessionID: session.id, agent: "build", noReply: true, parts: [{ type: "text", text: "继续" }] })
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "继续" }],
+      })
       yield* llm.push(reply().tool("update_goal", { status: "active" }).usage({ input: 300, output: 20 }))
       yield* llm.text("made progress")
       yield* llm.tool("update_goal", { status: "complete", reason: "verified" })
@@ -730,7 +737,12 @@ it.instance(
       yield* startBoundGoal(session.id, "finished task")
       yield* goals.complete(session.id, "verified")
 
-      yield* prompt.prompt({ sessionID: session.id, agent: "build", noReply: true, parts: [{ type: "text", text: "继续" }] })
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "继续" }],
+      })
       yield* llm.tool("update_goal", { status: "active" })
       yield* llm.text("the goal is already done")
 
@@ -772,7 +784,12 @@ it.instance(
       expect(goalToolOutputs(yield* MessageV2.filterCompactedEffect(session.id))[0]).toContain("discarded")
 
       // Once cleared, later turns no longer carry the paused goal prompt.
-      yield* prompt.prompt({ sessionID: session.id, agent: "build", noReply: true, parts: [{ type: "text", text: "hi" }] })
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "hi" }],
+      })
       yield* llm.text("hello")
       yield* prompt.loop({ sessionID: session.id })
       expect(JSON.stringify((yield* llm.inputs)[0])).toContain("This session has a paused DevEco goal.")
@@ -820,7 +837,12 @@ it.instance(
       yield* startBoundGoal(session.id, "build-only task")
       yield* goals.pause(session.id, "interrupted by user")
 
-      yield* prompt.prompt({ sessionID: session.id, agent: "plan", noReply: true, parts: [{ type: "text", text: "继续" }] })
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "plan",
+        noReply: true,
+        parts: [{ type: "text", text: "继续" }],
+      })
       yield* llm.text("planning instead")
 
       yield* prompt.loop({ sessionID: session.id })
@@ -1452,91 +1474,170 @@ it.instance(
   10_000,
 )
 
-it.instance("does not report a title when local persistence fails", () =>
-  Effect.gen(function* () {
-    const { llm } = yield* useServerConfig(providerCfg)
-    const prompt = yield* SessionPrompt.Service
-    const sessions = yield* Session.Service
+it.instance(
+  "compensates a missing title on a later turn using the first user message",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
 
-    const isTitleHit = (hit: { body: Record<string, unknown> }) =>
-      JSON.stringify(hit.body).includes("Generate a title for this conversation")
-    yield* llm.textMatch((hit) => !isTitleHit(hit), "world")
-    yield* llm.pushMatch(isTitleHit, reply().text("标题").stop().item())
+      const isTitleHit = (hit: { body: Record<string, unknown> }) =>
+        JSON.stringify(hit.body).includes("Generate a title for this conversation")
+      yield* llm.textMatch((hit) => !isTitleHit(hit), "world")
+      yield* llm.pushMatch(isTitleHit, reply().text("补偿标题").stop().item())
 
-    const chat = yield* sessions.create({})
-    const reportCalls = reportSessionTitleCalls.length
-    const originalSetTitle = sessions.setTitle
-    let attempts = 0
-    const setTitleSpy = spyOn(sessions, "setTitle").mockImplementation(() => {
-      attempts++
-      return Effect.die("title save failed")
-    })
-    try {
+      const chat = yield* sessions.create({})
+      const firstMessage = "hello " + "x".repeat(2_500) + " LONG_TITLE_END"
+      yield* seed(chat.id, { text: firstMessage })
+      yield* user(chat.id, "second message")
+      const result = yield* prompt.loop({ sessionID: chat.id })
+      expect(result.info.role).toBe("assistant")
+
+      const title = yield* pollWithTimeout(
+        Effect.gen(function* () {
+          const info = yield* sessions.get(chat.id)
+          return Session.isDefaultTitle(info.title) ? undefined : info.title
+        }),
+        "timed out waiting for compensated title",
+        "5 seconds",
+      )
+      expect(title).toBe("补偿标题")
+
+      const titleHits = (yield* llm.hits).filter(isTitleHit)
+      expect(titleHits).toHaveLength(1)
+      const body = JSON.stringify(titleHits[0]!.body)
+      expect(body).toContain("hello")
+      expect(body).toContain("LONG_TITLE_END")
+      expect(body).not.toContain("second message")
+    }),
+  10_000,
+)
+
+it.instance(
+  "does not generate a title for a side-chat branch",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+
+      const isTitleHit = (hit: { body: Record<string, unknown> }) =>
+        JSON.stringify(hit.body).includes("Generate a title for this conversation")
+      yield* llm.textMatch((hit) => !isTitleHit(hit), "world")
+      yield* llm.pushMatch(isTitleHit, reply().text("侧边标题").stop().item())
+
+      const chat = yield* sessions.create({
+        metadata: {
+          sideChat: { inheritedMessages: 0, parentThreadId: "ses_parent" },
+        },
+      })
       yield* prompt.prompt({
         sessionID: chat.id,
         agent: "build",
         noReply: true,
-        parts: [{ type: "text", text: "你好" }],
+        parts: [{ type: "text", text: "侧边聊天" }],
       })
       yield* prompt.loop({ sessionID: chat.id })
-      yield* pollWithTimeout(
-        Effect.sync(() => attempts > 0 ? true as const : undefined),
-        "timed out waiting for title persistence",
-        "5 seconds",
-      )
-      expect(reportSessionTitleCalls.length).toBe(reportCalls)
-    } finally {
-      setTitleSpy.mockRestore()
-    }
-  }),
+      yield* Effect.sleep("250 millis")
+
+      expect((yield* llm.hits).filter(isTitleHit)).toHaveLength(0)
+      expect(Session.isDefaultTitle((yield* sessions.get(chat.id)).title)).toBe(true)
+    }),
   10_000,
 )
 
-it.instance("manual title wins while the generated title request is delayed", () =>
-  Effect.gen(function* () {
-    const { llm } = yield* useServerConfig(providerCfg)
-    const prompt = yield* SessionPrompt.Service
-    const sessions = yield* Session.Service
-    const gate = yield* Deferred.make<void>()
-    const isTitleHit = (hit: { body: Record<string, unknown> }) =>
-      JSON.stringify(hit.body).includes("Generate a title for this conversation")
-    yield* llm.textMatch((hit) => !isTitleHit(hit), "world")
-    const chat = yield* sessions.create({})
-    const originalSetTitle = sessions.setTitle
-    const writable = sessions as { -readonly [K in keyof typeof sessions]: (typeof sessions)[K] }
-    let attempted = false
-    writable.setTitle = (input) => {
-      attempted ||= input.ifDefault === true
-      return Effect.gen(function* () {
-        const saved = yield* originalSetTitle(input)
-        return saved
-      })
-    }
-    yield* llm.pushMatch(isTitleHit, reply().text("B").stop().wait(deferredAsPromise(gate)))
-    yield* prompt.prompt({
-      sessionID: chat.id,
-      agent: "build",
-      noReply: true,
-      parts: [{ type: "text", text: "first message" }],
-    })
-    const loop = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
-    yield* llm.wait(2)
+it.instance(
+  "does not report a title when local persistence fails",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
 
-    try {
-      expect(yield* sessions.setTitle({ sessionID: chat.id, title: "C" })).toBe(true)
-      yield* Deferred.succeed(gate, void 0)
-      yield* Fiber.await(loop)
-      yield* pollWithTimeout(
-        Effect.sync(() => attempted ? true as const : undefined),
-        "timed out waiting for conditional title write",
-        "5 seconds",
-      )
-      expect((yield* sessions.get(chat.id)).title).toBe("C")
-      expect(reportSessionTitleCalls.filter(([sessionID, title]) => sessionID === chat.id && title === "B")).toHaveLength(0)
-    } finally {
-      writable.setTitle = originalSetTitle
-    }
-  }),
+      const isTitleHit = (hit: { body: Record<string, unknown> }) =>
+        JSON.stringify(hit.body).includes("Generate a title for this conversation")
+      yield* llm.textMatch((hit) => !isTitleHit(hit), "world")
+      yield* llm.pushMatch(isTitleHit, reply().text("标题").stop().item())
+
+      const chat = yield* sessions.create({})
+      const reportCalls = reportSessionTitleCalls.length
+      const originalSetTitle = sessions.setTitle
+      let attempts = 0
+      const setTitleSpy = spyOn(sessions, "setTitle").mockImplementation(() => {
+        attempts++
+        return Effect.die("title save failed")
+      })
+      try {
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "你好" }],
+        })
+        yield* prompt.loop({ sessionID: chat.id })
+        yield* pollWithTimeout(
+          Effect.sync(() => (attempts > 0 ? (true as const) : undefined)),
+          "timed out waiting for title persistence",
+          "5 seconds",
+        )
+        expect(reportSessionTitleCalls.length).toBe(reportCalls)
+      } finally {
+        setTitleSpy.mockRestore()
+      }
+    }),
+  10_000,
+)
+
+it.instance(
+  "manual title wins while the generated title request is delayed",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const gate = yield* Deferred.make<void>()
+      const isTitleHit = (hit: { body: Record<string, unknown> }) =>
+        JSON.stringify(hit.body).includes("Generate a title for this conversation")
+      yield* llm.textMatch((hit) => !isTitleHit(hit), "world")
+      const chat = yield* sessions.create({})
+      const originalSetTitle = sessions.setTitle
+      const writable = sessions as { -readonly [K in keyof typeof sessions]: (typeof sessions)[K] }
+      let attempted = false
+      writable.setTitle = (input) => {
+        attempted ||= input.ifDefault === true
+        return Effect.gen(function* () {
+          const saved = yield* originalSetTitle(input)
+          return saved
+        })
+      }
+      yield* llm.pushMatch(isTitleHit, reply().text("B").stop().wait(deferredAsPromise(gate)))
+      yield* prompt.prompt({
+        sessionID: chat.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "first message" }],
+      })
+      const loop = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+      yield* llm.wait(2)
+
+      try {
+        expect(yield* sessions.setTitle({ sessionID: chat.id, title: "C" })).toBe(true)
+        yield* Deferred.succeed(gate, void 0)
+        yield* Fiber.await(loop)
+        yield* pollWithTimeout(
+          Effect.sync(() => (attempted ? (true as const) : undefined)),
+          "timed out waiting for conditional title write",
+          "5 seconds",
+        )
+        expect((yield* sessions.get(chat.id)).title).toBe("C")
+        expect(
+          reportSessionTitleCalls.filter(([sessionID, title]) => sessionID === chat.id && title === "B"),
+        ).toHaveLength(0)
+      } finally {
+        writable.setTitle = originalSetTitle
+      }
+    }),
   10_000,
 )
 
@@ -2820,37 +2921,37 @@ it.instance("a configured analysis command runs its agent in an isolated sub-ses
   }),
 )
 
-it.instance("explore command asks the main agent to dispatch a subagent", () =>
-  Effect.gen(function* () {
-    const { llm } = yield* useServerConfig(providerCfg)
-    const { prompt, sessions, chat } = yield* boot()
+it.instance(
+  "explore command asks the main agent to dispatch a subagent",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const { prompt, sessions, chat } = yield* boot()
 
-    yield* llm.text("I will dispatch the explorer.")
-    const result = yield* prompt.command({
-      sessionID: chat.id,
-      command: "explore",
-      arguments: "find the session parser",
-      agent: "build",
-    })
+      yield* llm.text("I will dispatch the explorer.")
+      const result = yield* prompt.command({
+        sessionID: chat.id,
+        command: "explore",
+        arguments: "find the session parser",
+        agent: "build",
+      })
 
-    expect(result.info.role).toBe("assistant")
-    expect(result.info.agent).toBe("build")
-    const messages = yield* sessions.messages({ sessionID: chat.id })
-    const user = messages.find((message) => message.info.role === "user")
-    expect(user?.parts.some((part) => part.type === "subtask")).toBe(false)
-    expect(
-      user?.parts.some((part) => part.type === "text" && part.text === "find the session parser"),
-    ).toBe(true)
-    expect(
-      user?.parts.some(
-        (part) => part.type === "text" && part.text.includes("call the task tool with subagent: explore"),
-      ),
-    ).toBe(true)
-    expect(yield* sessions.children(chat.id)).toHaveLength(0)
-    const rendered = JSON.stringify((yield* llm.inputs).at(-1)?.messages)
-    expect(rendered).toContain("find the session parser")
-    expect(rendered).toContain("call the task tool with subagent: explore")
-  }),
+      expect(result.info.role).toBe("assistant")
+      expect(result.info.agent).toBe("build")
+      const messages = yield* sessions.messages({ sessionID: chat.id })
+      const user = messages.find((message) => message.info.role === "user")
+      expect(user?.parts.some((part) => part.type === "subtask")).toBe(false)
+      expect(user?.parts.some((part) => part.type === "text" && part.text === "find the session parser")).toBe(true)
+      expect(
+        user?.parts.some(
+          (part) => part.type === "text" && part.text.includes("call the task tool with subagent: explore"),
+        ),
+      ).toBe(true)
+      expect(yield* sessions.children(chat.id)).toHaveLength(0)
+      const rendered = JSON.stringify((yield* llm.inputs).at(-1)?.messages)
+      expect(rendered).toContain("find the session parser")
+      expect(rendered).toContain("call the task tool with subagent: explore")
+    }),
   10_000,
 )
 

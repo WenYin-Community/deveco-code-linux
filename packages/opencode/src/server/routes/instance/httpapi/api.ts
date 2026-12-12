@@ -18,6 +18,7 @@ import { ProjectCopyApi } from "./groups/project-copy"
 import { ProviderApi } from "./groups/provider"
 import { PtyApi, PtyConnectApi } from "./groups/pty"
 import { QuestionApi } from "./groups/question"
+import { SearchApi } from "./groups/search"
 import { SessionApi } from "./groups/session"
 import { StatsApi } from "./groups/stats"
 import { SyncApi } from "./groups/sync"
@@ -63,6 +64,7 @@ export const InstanceHttpApi = HttpApi.make("opencode-instance")
   .addHttpApi(QuestionApi)
   .addHttpApi(PermissionApi)
   .addHttpApi(ProviderApi)
+  .addHttpApi(SearchApi)
   .addHttpApi(SessionApi)
   .addHttpApi(StatsApi)
   .addHttpApi(SyncApi)

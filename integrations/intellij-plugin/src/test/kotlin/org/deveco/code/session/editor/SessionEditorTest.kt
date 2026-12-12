@@ -17,6 +17,7 @@ import org.deveco.code.session.SessionViewStateStore
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.model.prompt.pathToPromptUri
+import org.deveco.code.session.panel.SideChatControllers
 import org.deveco.code.util.PluginStateFiles
 import java.nio.file.Files
 
@@ -61,6 +62,11 @@ class SessionEditorTest : LightPlatformTestCase() {
         (project as ComponentManagerImpl).replaceServiceInstance(
             SessionModelStore::class.java,
             SessionModelStore(project),
+            testRootDisposable,
+        )
+        (project as ComponentManagerImpl).replaceServiceInstance(
+            SideChatControllers::class.java,
+            SideChatControllers(project),
             testRootDisposable,
         )
         controllerRegistry = SessionControllerRegistry(project)

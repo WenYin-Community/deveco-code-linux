@@ -71,13 +71,30 @@ class SessionPromptQueueTest : LightPlatformTestCase() {
         assertEquals(2, viewStateStore.get("s1")?.queuedPrompts?.size)
     }
 
-    fun testInterjectInterruptsWithoutVisibleQueue() {
+    fun testSendFirstWhileRunningOnlyReordersAndDoesNotStop() {
         controller.chatSession.status.serverTurnChanged(true)
+        controller.enqueuePrompt("first")
+        controller.enqueuePrompt("second")
+        val selected = controller.enqueuePrompt("third")
 
-        assertTrue(controller.interjectPrompt("interject"))
+        controller.sendQueuedPromptNow(selected.id)
 
-        assertTrue(controller.queuedPrompts.isEmpty())
-        assertFalse(controller.interjectPrompt(""))
+        assertEquals(listOf("third", "first", "second"), controller.queuedPrompts.map { it.text })
+        assertTrue(controller.chatSession.status.serverTurn)
+        assertFalse(controller.chatSession.status.stopping)
+    }
+
+    fun testSendFirstWhileRunningSteersFrontItem() {
+        controller.chatSession.status.serverTurnChanged(true)
+        val front = controller.enqueuePrompt("first")
+        controller.enqueuePrompt("second")
+
+        controller.sendQueuedPromptNow(front.id)
+
+        assertEquals(listOf("second"), controller.queuedPrompts.map { it.text })
+        assertEquals(listOf("second"), viewStateStore.get("s1")?.queuedPrompts?.map { it.text })
+        assertTrue(controller.chatSession.status.serverTurn)
+        assertFalse(controller.chatSession.status.stopping)
     }
 
     fun testMoveReordersAndPersistsQueue() {

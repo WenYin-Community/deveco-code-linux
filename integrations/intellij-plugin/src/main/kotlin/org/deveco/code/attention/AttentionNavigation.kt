@@ -38,6 +38,18 @@ internal object AttentionNavigation {
             log.warn("attention navigation ignored: project is disposed session=$sessionId")
             return
         }
+        // A side chat lives in its owner's panel, not in the session list: the
+        // list probe below would always miss it. Route to the owning tab first.
+        val sideChats = org.deveco.code.session.panel.SideChatControllers.getInstance(project)
+        val ownerId = sideChats.ownerOf(sessionId)
+        if (ownerId != null) {
+            ApplicationManager.getApplication().invokeLater {
+                if (!revealSideChat(project, sessionId, ownerId)) {
+                    log.warn("attention navigation ignored: side chat tab not found session=$sessionId")
+                }
+            }
+            return
+        }
         // Fast path: the chat tab is already open. Binding it is a local editor
         // operation; asking the backend first would fail whenever the shared
         // connection was recycled, even though the tab is right there.
@@ -63,6 +75,36 @@ internal object AttentionNavigation {
             }
             ApplicationManager.getApplication().invokeLater { openInIde(project, sessionId, title) }
         }
+    }
+
+    /**
+     * Reveals a side chat through its owning conversation: bind the chat tab to
+     * the owner (the normal open path, so drafts/viewport persist), then activate
+     * the side-chat tab that renders [sessionId]. EDT-only; false when the owner
+     * no longer keeps a tab for it (deleted branch or closed tab).
+     */
+    internal fun revealSideChat(project: Project, sessionId: String, ownerId: String): Boolean {
+        if (project.isDisposed) return false
+        val store = project.getService(org.deveco.code.session.SessionViewStateStore::class.java)
+        val ownerState = store.get(ownerId) ?: return false
+        val tabId = ownerState.panel?.tabs?.firstOrNull { tab ->
+            tab.type == org.deveco.code.session.panel.PanelTabType.SIDE_CHAT &&
+                ownerState.panel?.tabState(tab.id)?.sideChatSessionId == sessionId
+        }?.id ?: return false
+        val title = project.getService(AcpClientService::class.java).sessionTitle(ownerId)
+            ?: SessionStorage.customTitle(project, ownerId)
+            ?: MyMessageBundle.message("attention.title")
+        DevEcoSessionActions.forProject(project).ops.openSession(ownerId, title, focusEditor = true)
+        val editor = SessionEditorRegistry.getInstance(project).editors()
+            .firstOrNull { it.boundSession == ownerId } ?: return false
+        editor.activateSideChatTab(tabId)
+        val frame = WindowManager.getInstance().getIdeFrame(project) ?: return true
+        val window = SwingUtilities.getWindowAncestor(frame.component)
+        if (window is Frame && (window.extendedState and Frame.ICONIFIED) != 0) {
+            window.extendedState = window.extendedState and Frame.ICONIFIED.inv()
+        }
+        window?.toFront()
+        return true
     }
 
     /** Runs on the EDT. */

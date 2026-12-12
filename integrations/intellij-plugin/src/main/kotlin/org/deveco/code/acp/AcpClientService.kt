@@ -14,9 +14,11 @@ import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import kotlinx.coroutines.CancellationException
+import org.deveco.code.search.GlobalSearchResult
 import org.deveco.code.session.SessionStorage
 import org.deveco.code.session.SessionTitlePolicy
 import org.deveco.code.session.model.conversation.ActivityResult
+import org.deveco.code.session.model.prompt.Prompt
 import org.deveco.code.settings.ImprovementConsentSync
 import org.deveco.code.sidebar.SessionStatusTracker
 import java.io.IOException
@@ -532,6 +534,22 @@ class AcpClientService(val project: Project) : Disposable {
     ): List<DevEcoHttpApi.SessionMessageTime> =
         sessionMessagesOrNull(sessionId, limit).orEmpty()
 
+    internal fun globalSearch(
+        query: String,
+        kind: String,
+        workspaceId: String?,
+        limit: Int = 20,
+        offset: Int = 0,
+    ): GlobalSearchResult =
+        requireHttpApi().globalSearch(
+            query = query,
+            kind = kind,
+            workspaceId = workspaceId,
+            limit = limit,
+            offset = offset,
+            directory = workingDirectory(),
+        )
+
     internal fun sessionUsage(messages: List<DevEcoHttpApi.SessionMessageTime>): Pair<Long, Long>? {
         val (used, providerId, modelId) = latestHttpUsage(messages) ?: return null
         val contextLimit = shared.httpApi()?.modelContextLimit(providerId, modelId, workingDirectory()) ?: return null
@@ -661,8 +679,8 @@ class AcpClientService(val project: Project) : Disposable {
     // replay=true re-sends session/load even when the connection has the session cached,
     // because the backend replays the full history on every load — callers whose message
     // list is empty (a re-opened editor tab) depend on that replay for their content.
-    fun loadSession(sessionId: String, replay: Boolean = false): List<SessionConfigOption> =
-        shared.loadSessionFor(this, sessionId, workingDirectory(), { ideMcpSession.acquire() }, replay)
+    fun loadSession(sessionId: String, replay: Boolean = false, sideChat: Boolean = false): List<SessionConfigOption> =
+        shared.loadSessionFor(this, sessionId, workingDirectory(), { ideMcpSession.acquire() }, replay, sideChat)
 
     internal fun getAvailableCommands(sessionId: String): List<org.deveco.code.session.model.command.CommandChoice> =
         requireClient().getAvailableCommands(sessionId)
@@ -753,6 +771,27 @@ class AcpClientService(val project: Project) : Disposable {
         }
     }
 
+    internal fun steerPrompt(
+        sessionId: String,
+        prompt: Prompt,
+        messageId: String,
+        agent: String?,
+        providerId: String?,
+        modelId: String?,
+        variant: String?,
+    ) {
+        requireHttpApi().steerSession(
+            sessionId = sessionId,
+            directory = workingDirectory(),
+            messageId = messageId,
+            parts = prompt.toHttpPromptParts(),
+            agent = agent,
+            providerId = providerId,
+            modelId = modelId,
+            variant = variant,
+        )
+    }
+
     private fun promptTracked(
         sessionId: String,
         onDone: (ActivityResult) -> Unit,
@@ -767,7 +806,24 @@ class AcpClientService(val project: Project) : Disposable {
             trackPrompt(sessionId, onDone, notifyOutcome) { done -> done(e, null) }
             return
         }
-        trackPrompt(sessionId, onDone, notifyOutcome) { done -> invoke(connection, done) }
+        trackPrompt(sessionId, onDone, notifyOutcome) { done ->
+            if (connection.isSessionLoaded(sessionId)) {
+                invoke(connection, done)
+                return@trackPrompt
+            }
+            // A backend restart (last project closed killed the shared process,
+            // or a reconnect) leaves the fresh connection's session map empty
+            // while the UI still holds the durable session. Re-load before
+            // prompting; loadSession is a blocking RPC, so keep it off the EDT.
+            ApplicationManager.getApplication().executeOnPooledThread {
+                try {
+                    loadSession(sessionId)
+                    invoke(requireClient(), done)
+                } catch (e: Throwable) {
+                    done(e, null)
+                }
+            }
+        }
     }
 
     private fun trackPrompt(

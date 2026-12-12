@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.deveco.code.DevEcoTheme
@@ -88,6 +89,24 @@ internal fun TodoDock(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                     )
+                }
+                // Collapsed the list below is hidden, so the count alone says
+                // nothing about the work in flight: name the current entry in
+                // the header, same pick order as the web dock's active item.
+                if (!expanded) {
+                    val current = items.firstOrNull { it.status == TodoDockStatus.IN_PROGRESS }
+                        ?: items.firstOrNull { it.status == TodoDockStatus.PENDING }
+                    if (current != null) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            current.content,
+                            color = DevEcoTheme.muted,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
 

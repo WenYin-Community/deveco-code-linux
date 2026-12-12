@@ -31,7 +31,10 @@ test("npm postinstall installs host resources without a direct CLI dependency or
   })
   const [code, stderr] = await Promise.all([child.exited, Bun.readableStreamToText(child.stderr)])
   expect(code, stderr).toBe(0)
-  expect(await Bun.file(path.join(root, "bin", "deveco.exe")).exists()).toBe(true)
+  // OpenHarmony lands no redundant copy: the bin/deveco launcher resolves the
+  // platform package under node_modules directly (stale .exe landings are cleaned).
+  // Widened to string: @types/node's Platform union lacks "openharmony" (TS2367).
+  expect(await Bun.file(path.join(root, "bin", "deveco.exe")).exists()).toBe((process.platform as string) !== "openharmony")
   expect(await Bun.file(path.join(root, "vendor", "fixture", "resource.txt")).text()).toBe("host resource")
   expect(await Bun.file(path.join(root, "vendor", ".deveco-cli-entry")).exists()).toBe(false)
 })

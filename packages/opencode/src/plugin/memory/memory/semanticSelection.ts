@@ -4,6 +4,17 @@ import { isNotFoundError } from '../util/async'
 import { registerForkSession, unregisterForkSession } from '../util/forkManager'
 import type { SemanticSelectionConfig } from './types'
 import { DEFAULT_SEMANTIC_SELECTION_CONFIG } from './types'
+import { MEMORY_AGENT } from '@/agent/reserved'
+import { isRecord } from '@/util/record'
+
+/** Read the session model without trusting the generated SDK shape. */
+function parentModelOf(data: unknown): { providerID: string; modelID: string } | undefined {
+  if (!isRecord(data) || !isRecord(data.model)) return undefined
+  const id = data.model.id
+  const providerID = data.model.providerID
+  if (typeof id !== 'string' || typeof providerID !== 'string') return undefined
+  return { providerID, modelID: id }
+}
 
 export interface SelectionResult {
   name: string
@@ -32,11 +43,36 @@ export class SemanticSelectionExecutor {
   private client: OpencodeClient
   private config: SemanticSelectionConfig
   private parentSessionID?: string
+  // Cached from the fork check so resolving the model does not add a second GET.
+  private parentModel?: { providerID: string; modelID: string }
 
   constructor(client: OpencodeClient, config: Partial<SemanticSelectionConfig> = {}, parentSessionID?: string) {
     this.client = client
     this.config = { ...DEFAULT_SEMANTIC_SELECTION_CONFIG, ...config }
     this.parentSessionID = parentSessionID
+  }
+
+  /**
+   * Parent session model, mirrored from forkManager's forked-agent behaviour.
+   * The memory agent declares no model, so a selection request without this pin
+   * would silently run on the provider default instead of the session model.
+   */
+  private async resolveParentModel(): Promise<{ providerID: string; modelID: string } | undefined> {
+    const parentSessionID = this.parentSessionID
+    if (!parentSessionID) return undefined
+    if (this.parentModel) return this.parentModel
+    try {
+      const result = await this.client.session.get({ path: { id: parentSessionID } })
+      if (result.error) {
+        logger.warn('[SemanticSelection]', 'Parent model lookup failed; falling back to the agent/session default:', result.error)
+        return undefined
+      }
+      this.parentModel = parentModelOf(result.data)
+      return this.parentModel
+    } catch (error) {
+      logger.warn('[SemanticSelection]', 'Parent model lookup failed; falling back to the agent/session default:', error)
+      return undefined
+    }
   }
 
   async select(query: string, manifest: string, limit: number): Promise<SelectionResult[]> {
@@ -56,7 +92,7 @@ export class SemanticSelectionExecutor {
 
       registerForkSession(childSessionID)
 
-      const result = await this.sendPrompt(childSessionID, prompt)
+      const result = await this.sendPrompt(childSessionID, prompt, await this.resolveParentModel())
       const parsed = this.parseSelectionResult(result)
 
       return parsed
@@ -89,6 +125,7 @@ export class SemanticSelectionExecutor {
     try {
       const checkResult = await this.client.session.get({ path: { id: parentSessionID } })
       if (checkResult.error) return this.handleParentCheckError(checkResult.error, parentSessionID, false)
+      this.parentModel = parentModelOf(checkResult.data)
       return true
     } catch (error) {
       return this.handleParentCheckError(error, parentSessionID, true)
@@ -159,13 +196,23 @@ export class SemanticSelectionExecutor {
     }
   }
 
-  private async sendPrompt(sessionID: string, prompt: string): Promise<string> {
+  private async sendPrompt(
+    sessionID: string,
+    prompt: string,
+    model?: { providerID: string; modelID: string },
+  ): Promise<string> {
     const timeoutMs = this.config.timeoutMs
 
     const resultPromise = this.client.session.prompt({
       path: { id: sessionID },
       body: {
         parts: [{ type: 'text', text: prompt }],
+        // Reserved internal identity; the gateway reads it from x-deveco-agent.
+        agent: MEMORY_AGENT,
+        // Pin the parent session model: the memory agent declares no model, so
+        // without this the selection would fall back to the provider default and
+        // ignore the model the conversation actually runs on.
+        ...(model ? { model } : {}),
         noReply: false,
       },
     })

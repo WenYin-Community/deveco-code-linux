@@ -13,8 +13,8 @@ import { Provider } from "@/provider/provider"
 import { type Tool as AITool, tool, jsonSchema } from "ai"
 import type { JSONSchema7 } from "@ai-sdk/provider"
 import { SessionCompaction } from "./compaction"
- import { SessionSnip } from "./snip"
- import { TURN_TAG_SYSTEM_NOTE } from "./snip-shared"
+import { SessionSnip } from "./snip"
+import { TURN_TAG_SYSTEM_NOTE } from "./snip-shared"
 import { SystemPrompt } from "./system"
 import { SIDE_CHAT_SYSTEM_NOTE, SideChat } from "./side-chat"
 import { Instruction } from "./instruction"
@@ -99,6 +99,10 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Se
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
+    // One in-flight title task per session. The marker is process-local and
+    // intentionally not persisted: after a restart the next valid turn retries.
+    const titleTasks = new Set<SessionID>()
+
     const status = yield* SessionStatus.Service
     const sessions = yield* Session.Service
     const agents = yield* Agent.Service
@@ -281,77 +285,102 @@ export const layer = Layer.effect(
       modelID: ModelV2.ID
     }) {
       if (input.session.parentID) return
+      // Side chats are temporary branches of a main conversation. They are not
+      // listed as conversations and must not spend a title-model call or report
+      // a cloud title of their own.
+      if (SideChat.fromMetadata(input.session.metadata)) return
       if (!Session.isDefaultTitle(input.session.title)) return
+      if (titleTasks.has(input.session.id)) return
 
-      const real = (m: SessionV1.WithParts) =>
-        m.info.role === "user" && !m.parts.every((p) => "synthetic" in p && p.synthetic)
-      const idx = input.history.findIndex(real)
-      if (idx === -1) return
-      if (input.history.filter(real).length !== 1) return
+      titleTasks.add(input.session.id)
+      yield* Effect.gen(function* () {
+        // The loop may carry an older snapshot: a manual rename or a title that
+        // landed while this task was queued must win.
+        const latest = yield* sessions.get(input.session.id).pipe(Effect.orDie)
+        if (!Session.isDefaultTitle(latest.title)) return
 
-      const context = input.history.slice(0, idx + 1)
-      const firstUser = context[idx]
-      if (!firstUser || firstUser.info.role !== "user") return
-      const firstInfo = firstUser.info
+        const real = (m: SessionV1.WithParts) =>
+          m.info.role === "user" && !m.parts.every((p) => "synthetic" in p && p.synthetic)
+        const idx = input.history.findIndex(real)
+        if (idx === -1) return
 
-      const subtasks = firstUser.parts.filter((p): p is SessionV1.SubtaskPart => p.type === "subtask")
-      const onlySubtasks = subtasks.length > 0 && firstUser.parts.every((p) => p.type === "subtask")
+        const context = input.history.slice(0, idx + 1)
+        const firstUser = context[idx]
+        if (!firstUser || firstUser.info.role !== "user") return
+        const firstInfo = firstUser.info
 
-      const ag = yield* agents.get("title")
-      if (!ag) return
-      const mdl = ag.model
-        ? yield* provider.getModel(ag.model.providerID, ag.model.modelID)
-        : ((yield* provider.getSmallModel(input.providerID)) ??
-          (yield* provider.getModel(input.providerID, input.modelID)))
-      const msgs = onlySubtasks
-        ? [{ role: "user" as const, content: subtasks.map((p) => p.prompt).join("\n") }]
-        : yield* MessageV2.toModelMessagesEffect(context, mdl)
-      const text = yield* llm
-        .stream({
-          agent: ag,
-          user: firstInfo,
-          system: [],
-          small: true,
-          tools: {},
-          model: mdl,
-          sessionID: input.session.id,
-          retries: 2,
-          messages: [{ role: "user", content: "Generate a title for this conversation:\n" }, ...msgs],
-        })
-        .pipe(
-          Stream.filter(LLMEvent.is.textDelta),
-          Stream.map((e) => e.text),
-          Stream.mkString,
-          Effect.orDie,
+        const subtasks = firstUser.parts.filter((p): p is SessionV1.SubtaskPart => p.type === "subtask")
+        const onlySubtasks = subtasks.length > 0 && firstUser.parts.every((p) => p.type === "subtask")
+
+        const ag = yield* agents.get("title")
+        if (!ag) return
+        const mdl = ag.model
+          ? yield* provider.getModel(ag.model.providerID, ag.model.modelID)
+          : ((yield* provider.getSmallModel(input.providerID)) ??
+            (yield* provider.getModel(input.providerID, input.modelID)))
+        const msgs = onlySubtasks
+          ? [{ role: "user" as const, content: subtasks.map((p) => p.prompt).join("\n") }]
+          : yield* MessageV2.toModelMessagesEffect(context, mdl)
+        const text = yield* llm
+          .stream({
+            agent: ag,
+            user: firstInfo,
+            system: [],
+            small: true,
+            tools: {},
+            model: mdl,
+            sessionID: input.session.id,
+            retries: 2,
+            messages: [{ role: "user", content: "Generate a title for this conversation:\n" }, ...msgs],
+          })
+          .pipe(
+            Stream.filter(LLMEvent.is.textDelta),
+            Stream.map((e) => e.text),
+            Stream.mkString,
+            Effect.orDie,
+          )
+        // Reasoning models can stream reasoning as plain text; keep only the answer
+        // after the last closing tag, which also covers orphaned closers without an
+        // opening <think>.
+        const lastClose = text.lastIndexOf("</think>")
+        const cleaned = (lastClose === -1 ? text : text.slice(lastClose + "</think>".length))
+          .split("\n")
+          .map((line) => line.trim())
+          .find((line) => line.length > 0)
+        if (!cleaned) return
+        const t = cleaned.length > 100 ? cleaned.substring(0, 97) + "..." : cleaned
+        const saved = yield* sessions.setTitle({ sessionID: input.session.id, title: t, ifDefault: true }).pipe(
+          Effect.matchCauseEffect({
+            onFailure: (cause) =>
+              Effect.logError("failed to generate title", { error: Cause.squash(cause) }).pipe(Effect.as(false)),
+            onSuccess: (value) => Effect.succeed(value),
+          }),
         )
-      // Reasoning models can stream reasoning as plain text; keep only the answer
-      // after the last closing tag, which also covers orphaned closers without an
-      // opening <think>.
-      const lastClose = text.lastIndexOf("</think>")
-      const cleaned = (lastClose === -1 ? text : text.slice(lastClose + "</think>".length))
-        .split("\n")
-        .map((line) => line.trim())
-        .find((line) => line.length > 0)
-      if (!cleaned) return
-      const t = cleaned.length > 100 ? cleaned.substring(0, 97) + "..." : cleaned
-      const saved = yield* sessions.setTitle({ sessionID: input.session.id, title: t, ifDefault: true }).pipe(
-        Effect.matchCauseEffect({
-          onFailure: (cause) => Effect.logError("failed to generate title", { error: Cause.squash(cause) }).pipe(Effect.as(false)),
-          onSuccess: (value) => Effect.succeed(value),
-        }),
-      )
-      if (!saved) return
-      // Third-party providers never touch the DevEco credit gateway, so their
-      // titles must not be reported as if they belonged to a credit session.
-      if (input.providerID !== "deveco") return
-      // Memory forks (extraction / skill-review / dream) are background agents,
-      // not user conversations; their generated title must never reach the cloud.
-      const { isForkedSession } = yield* Effect.promise(() => import("@/plugin/memory/util/forkManager"))
-      if (isForkedSession(input.session.id)) return
-      const { reportSessionTitle } = yield* Effect.promise(() => import("@/plugin/deveco/usage-report"))
-      yield* Effect.promise(() => reportSessionTitle(input.session.id, t)).pipe(
-        Effect.catchCause((cause) => Effect.logWarning("failed to report generated title", { error: Cause.squash(cause) })),
-        Effect.forkIn(scope, { startImmediately: true }),
+        if (!saved) return
+        // Third-party providers never touch the DevEco credit gateway, so their
+        // titles must not be reported as if they belonged to a credit session.
+        if (input.providerID !== "deveco") return
+        // Memory forks (extraction / skill-review / dream) are background agents,
+        // not user conversations; their generated title must never reach the cloud.
+        const { isForkedSession } = yield* Effect.promise(() => import("@/plugin/memory/util/forkManager"))
+        if (isForkedSession(input.session.id)) return
+        const { reportSessionTitle } = yield* Effect.promise(() => import("@/plugin/deveco/usage-report"))
+        yield* Effect.promise(() => reportSessionTitle(input.session.id, t)).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("failed to report generated title", { error: Cause.squash(cause) }),
+          ),
+          Effect.forkIn(scope, { startImmediately: true }),
+        )
+      }).pipe(
+        Effect.onError((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.void
+            : Effect.logWarning("failed to generate title", {
+                error: Cause.squash(cause),
+                sessionID: input.session.id,
+              }),
+        ),
+        Effect.ensuring(Effect.sync(() => titleTasks.delete(input.session.id))),
       )
     })
 
@@ -1396,19 +1425,18 @@ export const layer = Layer.effect(
           }
 
           // History Snip Compact: a lightweight pre-compaction layer. When
- 	        // accumulated tokens since the last snip/compaction boundary exceed
- 	        // the threshold, snip Read/Grep/Glob tool results in older completed
- 	        // turns (replacing them with a placeholder in the model projection),
- 	        // then reload history. Runs before the overflow check so the freed
- 	        // tokens may avoid a heavier summary compaction.
- 	        if (yield* snip.shouldSnip({ messages: msgs })) {
- 	          const result = yield* snip.execute({ sessionID })
- 	          // Only reload when something was actually snipped. A no-op (nothing
- 	          // eligible — e.g. all results in the tail-protection window) inserts
- 	          // no boundary, so shouldSnip would stay true and loop forever.
- 	          if (result.executed) continue
- 	        }
-
+          // accumulated tokens since the last snip/compaction boundary exceed
+          // the threshold, snip Read/Grep/Glob tool results in older completed
+          // turns (replacing them with a placeholder in the model projection),
+          // then reload history. Runs before the overflow check so the freed
+          // tokens may avoid a heavier summary compaction.
+          if (yield* snip.shouldSnip({ messages: msgs })) {
+            const result = yield* snip.execute({ sessionID })
+            // Only reload when something was actually snipped. A no-op (nothing
+            // eligible — e.g. all results in the tail-protection window) inserts
+            // no boundary, so shouldSnip would stay true and loop forever.
+            if (result.executed) continue
+          }
 
           if (
             lastFinished &&
@@ -1568,7 +1596,14 @@ export const layer = Layer.effect(
             Effect.ensuring(instruction.clear(handle.message.id)),
             Effect.onInterrupt(() => finalizeInterruptedAssistant),
           )
-          if (outcome === "break") break
+          if (outcome === "break") {
+            const pending = yield* MessageV2.filterCompactedEffect(sessionID).pipe(
+              Effect.provideService(Database.Service, database),
+            )
+            const latest = MessageV2.latest(pending)
+            if (latest.user && latest.user.id !== lastUser.id) continue
+            break
+          }
           continue
         }
 

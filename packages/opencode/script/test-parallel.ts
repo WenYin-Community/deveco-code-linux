@@ -68,7 +68,9 @@ const children = buckets.map((bucket) =>
       "--isolate",
       "--max-concurrency=4",
       "--timeout",
-      "30000",
+      // heavy live-server tests (httpapi-sdk: real server + git init) take ~77s on
+      // slow CI runners regardless of shard count; 180s gives ~2.3x headroom.
+      "180000",
       "--only-failures",
       ...bucket.files.map((file) => `./${file}`),
     ],

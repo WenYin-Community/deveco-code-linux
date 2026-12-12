@@ -27,7 +27,16 @@ const arch = archMap[os.arch()] ?? os.arch()
 const scope = packageJson.name && packageJson.name.includes("/") ? packageJson.name.split("/")[0] : "@deveco"
 const base = `${scope}/deveco-code-${platform}-${arch}`
 const sourceBinary = platform === "windows" ? "deveco.exe" : "deveco"
-const targetBinary = path.join(__dirname, "bin", sourceBinary)
+// OpenHarmony: the npm bin shim is the launcher script bin/deveco, which
+// resolves the real binary from the platform package under node_modules at
+// runtime, so a landed copy at bin/deveco.exe has no consumer — dead weight
+// (hard links fail on OHOS filesystems, degrading to a ~200MB duplicate) and
+// a confusing .exe name on HarmonyOS devices. The fallback landing spot uses
+// the launcher's cache name bin/.deveco, which it prefers over scanning
+// node_modules. Other platforms land the platform-named binary beside the
+// launcher.
+const isOhos = platform === "openharmony"
+const targetBinary = path.join(__dirname, "bin", isOhos ? ".deveco" : sourceBinary)
 function supportsAvx2() {
   if (arch !== "x64") return false
 
@@ -219,8 +228,8 @@ function copyBinary(source, target) {
   fs.chmodSync(target, 0o755)
 }
 
-function verifyBinary() {
-  const result = childProcess.spawnSync(targetBinary, ["--version"], {
+function verifyBinary(binary = targetBinary) {
+  const result = childProcess.spawnSync(binary, ["--version"], {
     encoding: "utf8",
     stdio: "ignore",
     windowsHide: true,
@@ -228,13 +237,30 @@ function verifyBinary() {
   return result.status === 0
 }
 
+// Self-heal OpenHarmony upgrades: earlier packages landed a redundant
+// bin/deveco.exe copy. Only clean up when the launcher script is present, so
+// package shapes whose bin shim points directly at a binary are never touched.
+function removeStaleOhosLanding() {
+  if (!isOhos) return
+  if (!fs.existsSync(path.join(__dirname, "bin", "deveco"))) return
+  for (const stale of [path.join(__dirname, "bin", "deveco.exe"), targetBinary]) {
+    try {
+      if (fs.existsSync(stale)) fs.unlinkSync(stale)
+    } catch {
+      // best-effort cleanup
+    }
+  }
+}
+
 function main() {
+  removeStaleOhosLanding()
   for (const name of packageNames()) {
     try {
       const packageDir = resolvePackageDir(name)
-      copyBinary(resolveBinary(name), targetBinary)
+      const binaryPath = resolveBinary(name)
+      if (!isOhos) copyBinary(binaryPath, targetBinary)
       copyVendor(packageDir)
-      if (verifyBinary()) return
+      if (verifyBinary(isOhos ? binaryPath : targetBinary)) return
     } catch {
       if (installPackage(name) && verifyBinary()) return
     }

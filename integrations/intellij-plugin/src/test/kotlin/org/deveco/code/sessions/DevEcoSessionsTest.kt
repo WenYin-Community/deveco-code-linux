@@ -17,6 +17,7 @@ import org.deveco.code.session.editor.SessionEditorRegistry
 import org.deveco.code.session.editor.SessionFileEditor
 import org.deveco.code.session.editor.SessionVirtualFile
 import org.deveco.code.session.model.FileReference
+import org.deveco.code.session.panel.SideChatControllers
 import org.deveco.code.sessions.ui.SessionItem
 import org.deveco.code.sessions.ui.SessionsUiState
 import org.deveco.code.util.PluginStateFiles
@@ -74,6 +75,11 @@ class DevEcoSessionsTest : LightPlatformTestCase() {
         (project as ComponentManagerImpl).replaceServiceInstance(
             SessionModelStore::class.java,
             SessionModelStore(project),
+            testRootDisposable,
+        )
+        (project as ComponentManagerImpl).replaceServiceInstance(
+            SideChatControllers::class.java,
+            SideChatControllers(project),
             testRootDisposable,
         )
         controllerRegistry = SessionControllerRegistry(project)

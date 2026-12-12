@@ -4,6 +4,7 @@ import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
 import org.deveco.code.util.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -39,7 +41,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -57,11 +63,18 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import com.intellij.ui.JBColor
+import java.awt.Cursor
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
@@ -90,6 +103,9 @@ internal fun SessionFindPanel(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var input by remember { mutableStateOf(TextFieldValue(query, TextRange(query.length))) }
+    var dragOffset by remember { mutableStateOf(Offset.Zero) }
+    val popupPositionProvider = remember(dragOffset) { SessionFindPopupPositionProvider(dragOffset) }
+    val moveCursor = remember { PointerIcon(Cursor.getPredefinedCursor(Cursor.MOVE_CURSOR)) }
     LaunchedEffect(Unit, selectAllTick) {
         focusRequester.requestFocus()
         input = input.copy(text = query, selection = TextRange(0, query.length))
@@ -99,7 +115,7 @@ internal fun SessionFindPanel(
         onQueryChange(value.text.take(200))
     }
     Popup(
-        alignment = Alignment.TopCenter,
+        popupPositionProvider = popupPositionProvider,
         onDismissRequest = onClose,
         properties = PopupProperties(focusable = true, dismissOnBackPress = true, dismissOnClickOutside = true),
     ) {
@@ -139,8 +155,25 @@ internal fun SessionFindPanel(
                         .padding(start = 12.dp, end = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(MyMessageBundle.message("session.find.title"), color = DevEcoTheme.muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.weight(1f))
+                    Row(
+                        Modifier.weight(1f)
+                            .fillMaxHeight()
+                            .pointerHoverIcon(moveCursor, overrideDescendants = true)
+                            .pointerInput(Unit) {
+                                detectDragGestures { change, dragAmount ->
+                                    change.consume()
+                                    dragOffset += dragAmount
+                                }
+                            },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            MyMessageBundle.message("session.find.title"),
+                            color = DevEcoTheme.muted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                     Box(
                         Modifier.size(24.dp).clip(RoundedCornerShape(4.dp)).clickable(onClick = onClose).hoverable { }
                             .semantics { role = Role.Button; contentDescription = MyMessageBundle.message("session.find.close") },
@@ -223,6 +256,28 @@ internal fun SessionFindPanel(
                 }
             }
         }
+    }
+}
+
+/**
+ * Keeps the find panel at the top-center of its parent until the user drags
+ * its title bar, then clamps the dragged position to the window so it cannot
+ * be lost off-screen or pushed out of bounds when its content grows.
+ */
+private class SessionFindPopupPositionProvider(private val dragOffset: Offset) : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize,
+    ): IntOffset {
+        val maxX = (windowSize.width - popupContentSize.width).coerceAtLeast(0)
+        val maxY = (windowSize.height - popupContentSize.height).coerceAtLeast(0)
+        val baseX = anchorBounds.left + (anchorBounds.width - popupContentSize.width) / 2
+        return IntOffset(
+            (baseX + dragOffset.x.roundToInt()).coerceIn(0, maxX),
+            (anchorBounds.top + dragOffset.y.roundToInt()).coerceIn(0, maxY),
+        )
     }
 }
 

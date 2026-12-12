@@ -34,6 +34,11 @@ class AcpClientConnectionTest {
     }
 
     @Test
+    fun isSessionLoadedIsFalseForUnknownSession() {
+        assertFalse(newConnection().isSessionLoaded("sess-1"))
+    }
+
+    @Test
     fun promptOnUnloadedSessionReportsErrorViaCallback() {
         val errors = mutableListOf<Throwable?>()
 

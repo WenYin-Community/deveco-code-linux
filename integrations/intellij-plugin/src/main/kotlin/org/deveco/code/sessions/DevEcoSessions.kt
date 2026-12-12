@@ -40,6 +40,8 @@ import org.deveco.code.session.SessionSortMode
 import org.deveco.code.session.SessionStorage
 import org.deveco.code.session.SessionTitlePolicy
 import org.deveco.code.session.SessionViewStateStore
+import org.deveco.code.acp.AcpSessionUpdate
+import org.deveco.code.session.panel.SideChatControllers
 import org.deveco.code.session.editor.SessionEditorRegistry
 import org.deveco.code.session.editor.SessionFileEditor
 import org.deveco.code.session.editor.SessionTabPolicy
@@ -841,6 +843,8 @@ internal class SessionOps(
                     .forEach { mgr.closeFile(it) }
                 val registry = SessionControllerRegistry.getInstance(project)
                 deleted.forEach { registry.evict(it) }
+                val sideChats = project.getService(SideChatControllers::class.java)
+                deleted.forEach { sideChats?.closeOwner(it) }
                 onStateChange {
                     val remaining = it.sessions.filter { item -> item.info.sessionId.value !in deleted }
                     it.copy(
@@ -878,6 +882,7 @@ internal class SessionOps(
             closeChatTabsOf(sessionId)
             // Drop the cached controller so a deleted session is never re-attached.
             SessionControllerRegistry.getInstance(project).evict(sessionId)
+            project.getService(SideChatControllers::class.java)?.closeOwner(sessionId)
             onStateChange {
                 it.copy(
                     sessions = it.sessions.filter { item -> item.info.sessionId.value != sessionId },

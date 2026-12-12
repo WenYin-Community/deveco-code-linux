@@ -85,9 +85,9 @@ test("unavailable / unauthenticated render no quota row, no made-up numbers and 
       expect(frame).not.toMatch(/[( ]0 \/ 10\)/)
       expect(frame).not.toContain("% left")
       expect(frame).not.toContain("Credits:")
-      // "Credit usage" and "View details" stay even without a balance.
+      // "Credit usage" and "View benefits" stay even without a balance.
       expect(frame).toContain("Credit usage")
-      expect(frame).toContain("View details")
+      expect(frame).toContain("View benefits")
       expect(frame.match(/Log in to view your quota/g)?.length ?? 0).toBe(loginPrompts)
       // Only blank separator rows between the link row and the session block:
       // no empty line where a message or a bar would be.
@@ -125,7 +125,7 @@ test("409 CreditDisabled and not_deployed (credit route missing) both render the
       // and the token page's own login signal stays off while windows are present.
       expect(frame).not.toContain("Credits:")
       expect(frame).not.toContain("Credit usage")
-      expect(frame).not.toContain("View details")
+      expect(frame).not.toContain("View benefits")
       expect(frame).not.toContain("Log in to view your quota")
     } finally {
       panel.cleanup()
@@ -146,7 +146,7 @@ test("409 CreditDisabled without legacy windows shows the token page's own login
     expect(frame).not.toContain("Monthly Quota")
     expect(frame).not.toContain("Credits:")
     expect(frame).not.toContain("Credit usage")
-    expect(frame).not.toContain("View details")
+    expect(frame).not.toContain("View benefits")
     // Pre-credit behaviour: an empty token quota body is the signed-out signal.
     expect(frame.match(/Log in to view your quota/g)?.length ?? 0).toBe(1)
   } finally {
@@ -154,29 +154,41 @@ test("409 CreditDisabled without legacy windows shows the token page's own login
   }
 })
 
-test("403 / 503 cloud messages are shown verbatim so the user knows what to do", async () => {
-  for (const message of [
-    "当前账号尚未开通AI积分权益或已注销，请先领取积分或联系管理员",
-    "当前账号的AI积分权益不可用，请联系管理员处理",
-    "您的AI积分余额不足，请领取积分或联系管理员后再试",
-    "AI积分权益服务暂不可用，请稍后重试",
-  ]) {
-    const panel = await mountUsagePanel({
-      initialTab: "usage",
-      statsFixture,
-      quotaFixture: { credits: { status: "unavailable", message } },
-    })
-    try {
-      const frame = await panel.frameWith(message)
-      expect(frame).toContain(message)
-      expect(frame).toContain("Credit usage")
-      expect(frame).toContain("View details")
-      // No balance row and no login prompt while the cloud explains the failure.
-      expect(frame).not.toContain("Credits:")
-      expect(frame).not.toContain("Log in to view your quota")
-    } finally {
-      panel.cleanup()
-    }
+test("an exhausted credit balance renders as 0.00 instead of the cloud error message", async () => {
+  const panel = await mountUsagePanel({
+    initialTab: "usage",
+    statsFixture,
+    quotaFixture: { credits: { status: "ok", balance: 0, precision: 2 } },
+  })
+  try {
+    const frame = await panel.frameWith("Credits:")
+    expect(frame).toContain("Credits:")
+    expect(frame).toContain("0.00")
+    expect(frame).toContain("Credit usage")
+    expect(frame).toContain("View benefits")
+    expect(frame).not.toContain("Log in to view your quota")
+  } finally {
+    panel.cleanup()
+  }
+})
+
+test("503 cloud messages are still shown verbatim so the user knows what to do", async () => {
+  const message = "AI积分权益服务暂不可用，请稍后重试"
+  const panel = await mountUsagePanel({
+    initialTab: "usage",
+    statsFixture,
+    quotaFixture: { credits: { status: "unavailable", message } },
+  })
+  try {
+    const frame = await panel.frameWith(message)
+    expect(frame).toContain(message)
+    expect(frame).toContain("Credit usage")
+    expect(frame).toContain("View benefits")
+    // No balance row and no login prompt while the cloud explains the failure.
+    expect(frame).not.toContain("Credits:")
+    expect(frame).not.toContain("Log in to view your quota")
+  } finally {
+    panel.cleanup()
   }
 })
 
@@ -204,7 +216,7 @@ test("transport failure on a quota refresh keeps the last credit balance", async
   }
 })
 
-test("credit usage label and the details link sit above the credit balance", async () => {
+test("credit usage label and the benefits link sit above the credit balance", async () => {
   const panel = await mountUsagePanel({
     initialTab: "usage",
     statsFixture,
@@ -214,7 +226,7 @@ test("credit usage label and the details link sit above the credit balance", asy
     const frame = await panel.frameWith("Credits:")
     const lines = frame.split("\n")
     const usageIdx = lines.findIndex((line) => line.includes("Credit usage"))
-    const linkIdx = lines.findIndex((line) => line.includes("View details"))
+    const linkIdx = lines.findIndex((line) => line.includes("View benefits"))
     const balanceIdx = lines.findIndex((line) => line.includes("Credits:"))
     expect(usageIdx).toBeGreaterThanOrEqual(0)
     expect(linkIdx).toBe(usageIdx)
@@ -223,12 +235,12 @@ test("credit usage label and the details link sit above the credit balance", asy
     // Both labels share one row, separated by a visible gap rather than touching.
     const row = lines[usageIdx]
     const usageEnd = row.indexOf("Credit usage") + "Credit usage".length
-    const linkStart = row.indexOf("View details")
+    const linkStart = row.indexOf("View benefits")
     expect(linkStart - usageEnd).toBeGreaterThanOrEqual(2)
 
     // The link is rendered in the hyperlink blue, the plain label is not.
     const spans = panel.setup.captureSpans().lines.flatMap((line) => line.spans)
-    const linkSpan = spans.find((span) => span.text.includes("View details"))
+    const linkSpan = spans.find((span) => span.text.includes("View benefits"))
     const usageSpan = spans.find((span) => span.text.includes("Credit usage"))
     expect(linkSpan?.fg.toInts().slice(0, 3)).toEqual([96, 165, 250])
     expect(usageSpan?.fg.toInts().slice(0, 3)).not.toEqual([96, 165, 250])

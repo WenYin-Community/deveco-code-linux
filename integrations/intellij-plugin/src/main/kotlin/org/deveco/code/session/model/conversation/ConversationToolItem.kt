@@ -60,7 +60,7 @@ private fun JsonElement.errorText(): String? = when (this) {
 internal fun reduceConversationToolItem(current: ToolItem, update: SessionUpdate.ToolCallUpdate): ToolItem {
     val mergedNative = current.mergeConversationToolNative(update)
     current.updateNative(
-        if (current is ConversationItem.Assistant.ToolItem.Subagent) {
+        if (current is ConversationItem.Assistant.ToolItem.Subagent && !current.backgroundMerged) {
             normalizeRunningReceipt(mergedNative)
         } else {
             mergedNative
@@ -167,7 +167,9 @@ private fun newConversationSubagent(
     completedAt: Long,
     backgroundMerged: Boolean,
 ): ConversationItem.Assistant.ToolItem.Subagent {
-    val normalized = normalizeRunningReceipt(native)
+    // A merged card already carries its settle outcome; re-normalizing its dispatch
+    // receipt would regress it to running on every snapshot rebuild.
+    val normalized = if (backgroundMerged) native else normalizeRunningReceipt(native)
     return ConversationItem.Assistant.ToolItem.Subagent(
         native = normalized,
         createdAt = createdAt,

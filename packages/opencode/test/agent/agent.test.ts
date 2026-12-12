@@ -4,6 +4,7 @@ import path from "path"
 import { disposeAllInstances, TestInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
 import { Agent } from "../../src/agent/agent"
+import { AgentPromptProfile } from "../../src/agent/prompt/profile"
 import { Auth } from "../../src/auth"
 import { Config } from "../../src/config/config"
 import { RuntimeFlags } from "../../src/effect/runtime-flags"
@@ -67,6 +68,7 @@ it.instance("returns default native agents when no config", () =>
     expect(names).toContain("compaction")
     expect(names).toContain("title")
     expect(names).toContain("summary")
+    expect(names).toContain("memory")
   }),
 )
 
@@ -79,6 +81,74 @@ it.instance("build agent has correct default properties", () =>
     expect(evalPerm(build, "edit")).toBe("allow")
     expect(evalPerm(build, "bash")).toBe("allow")
   }),
+)
+
+withoutPlugins.instance("memory is a hidden native primary agent and build stays unchanged", () =>
+  Effect.gen(function* () {
+    const memory = yield* load((svc) => svc.get("memory"))
+    const build = yield* load((svc) => svc.get("build"))
+
+    expect(memory).toMatchObject({ name: "memory", mode: "primary", native: true, hidden: true })
+    expect(build).toMatchObject({ name: "build", mode: "primary", native: true })
+    expect(build?.hidden).not.toBe(true)
+    expect(build?.prompt).toBe(AgentPromptProfile.current.prompts.build)
+    expect(memory?.prompt).toBe(build?.prompt)
+    expect(memory?.model).toEqual(build?.model)
+    expect(memory?.permission).toEqual(build?.permission)
+    // Pin the shared profile by value: both agents now build it from one factory,
+    // so an accidental edit there would change build silently.
+    for (const permission of ["question", "spec_write", "verify_ui", "save_ui_screenshot"]) {
+      expect(evalPerm(memory, permission)).toBe("allow")
+      expect(evalPerm(build, permission)).toBe("allow")
+    }
+    expect(evalPerm(memory, "plan_enter")).toBe("ask")
+    expect(evalPerm(memory, "plan_write")).toBe("deny")
+  }),
+)
+
+withoutPlugins.instance(
+  "memory accepts config overrides without changing the build prompt",
+  () =>
+    Effect.gen(function* () {
+      const memory = yield* load((svc) => svc.get("memory"))
+      const build = yield* load((svc) => svc.get("build"))
+
+      expect(memory).toMatchObject({
+        name: "memory",
+        mode: "primary",
+        native: true,
+        hidden: true,
+        description: "Custom memory executor",
+        prompt: "Custom memory prompt",
+        temperature: 0.25,
+      })
+      expect(build?.prompt).toBe(AgentPromptProfile.current.prompts.build)
+    }),
+  {
+    config: {
+      agent: {
+        memory: {
+          name: "build",
+          description: "Custom memory executor",
+          prompt: "Custom memory prompt",
+          temperature: 0.25,
+        },
+      },
+    },
+  },
+)
+
+withoutPlugins.instance(
+  "memory stays registered when the config tries to disable it",
+  () =>
+    Effect.gen(function* () {
+      const memory = yield* load((svc) => svc.get("memory"))
+
+      // Internal memory flows hard-code this agent name, so removing it would
+      // fail every background memory job instead of degrading gracefully.
+      expect(memory).toMatchObject({ name: "memory", mode: "primary", native: true, hidden: true })
+    }),
+  { config: { agent: { memory: { disable: true } } } },
 )
 
 it.instance("agents deny the UI verification tools unless explicitly enabled", () =>
@@ -659,6 +729,7 @@ it.instance(
       expect(names.slice(1)).toEqual([
         "build",
         "ask",
+        "memory",
         "debug",
         "general",
         "explore",

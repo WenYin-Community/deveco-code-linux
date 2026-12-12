@@ -102,14 +102,15 @@ internal class SessionControllerRegistry(private val project: Project) : Disposa
      * [start][SessionController.start] (idempotent).
      */
     fun acquire(sessionId: String, factory: () -> SessionController): SessionController {
-        attachCounts.merge(sessionId, 1, Int::plus)
         val existing = controllers[sessionId]
         if (existing != null) {
             // Re-attaching a cached controller: it is live again, not a cache candidate.
+            attachCounts.merge(sessionId, 1, Int::plus)
             retention.remove(sessionId)
             existing.markAttached()
             return existing
         }
+        attachCounts.merge(sessionId, 1, Int::plus)
         val created = controllers.computeIfAbsent(sessionId) { factory() }
         created.markAttached()
         return created

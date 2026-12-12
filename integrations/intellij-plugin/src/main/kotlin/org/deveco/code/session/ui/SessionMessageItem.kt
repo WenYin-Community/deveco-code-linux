@@ -8,7 +8,7 @@ import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.isCreditExhaustedItem
 import org.deveco.code.session.ui.messages.AgentMessage
 import org.deveco.code.session.ui.messages.CompactionDividerItem
-import org.deveco.code.session.ui.messages.CreditExhaustedItem
+import org.deveco.code.session.ui.messages.CreditExhaustedDivider
 import org.deveco.code.session.ui.messages.SystemItem
 import org.deveco.code.session.ui.messages.ThoughtItem
 import org.deveco.code.session.ui.messages.UserMessage
@@ -42,7 +42,7 @@ internal fun SessionMessageItem(
     }
     if (isCreditExhaustedItem(item)) {
         val system = item as ConversationItem.System
-        CreditExhaustedItem(controller, system.text.takeIf { system.creditExhausted && it.isNotBlank() })
+        CreditExhaustedDivider(system.text.takeIf { system.creditExhausted && it.isNotBlank() }, muted)
         return
     }
     when (item) {

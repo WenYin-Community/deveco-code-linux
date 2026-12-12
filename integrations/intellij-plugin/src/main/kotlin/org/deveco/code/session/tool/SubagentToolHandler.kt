@@ -60,7 +60,10 @@ internal class SubagentToolHandler(
             }
             .mapNotNull { AcpToolInputParser.backgroundJobId(it.rawOutput()) }
             .toSet()
-        if (stale.isNotEmpty()) service.reconcileBackgroundCards(stale)
+        if (stale.isNotEmpty()) {
+            log.info("Reconciling ${stale.size} stale background card(s): ${stale.joinToString()}")
+            service.reconcileBackgroundCards(stale)
+        }
     }
 
     private fun handleSafely(event: ToolBusEvent) {

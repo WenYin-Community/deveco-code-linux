@@ -4,6 +4,7 @@ import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import org.deveco.code.util.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
@@ -37,6 +38,7 @@ import org.deveco.code.session.model.prompt.promptName
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
+import org.jetbrains.jewel.ui.component.Tooltip
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
 
 private val QUEUE_ROW_HEIGHT = 40.dp
@@ -58,6 +60,7 @@ internal fun QueuedPromptsPanel(
 ) {
     val items = controller.queuedPrompts
     if (items.isEmpty()) return
+    val turnActive = controller.responding || controller.serverTurn
     val visibleRows = items.size.coerceAtMost(QUEUE_VISIBLE_ROWS)
     val viewportHeight = QUEUE_ROW_HEIGHT * visibleRows + 1.dp * (visibleRows - 1)
     val scrollState = rememberScrollState()
@@ -98,6 +101,7 @@ internal fun QueuedPromptsPanel(
                         lastIndex = items.lastIndex,
                         muted = muted,
                         accent = accent,
+                        frontCanSteer = turnActive && index == 0,
                         onMove = controller::moveQueuedPrompt,
                         onSendNow = { controller.sendQueuedPromptNow(item.id) },
                         onEdit = { controller.editQueuedPrompt(item.id) },
@@ -139,6 +143,7 @@ private fun QueuedPromptRow(
     lastIndex: Int,
     muted: Color,
     accent: Color,
+    frontCanSteer: Boolean,
     onMove: (Int, Int) -> Unit,
     onSendNow: () -> Unit,
     onEdit: () -> Unit,
@@ -240,7 +245,9 @@ private fun QueuedPromptRow(
         Spacer(Modifier.width(4.dp))
         QueueActionButton(
             icon = AllIconsKeys.General.ArrowUp,
-            description = MyMessageBundle.message("session.queue.sendNow"),
+            description = MyMessageBundle.message(
+                if (frontCanSteer) "session.queue.steer" else "session.queue.sendNow",
+            ),
             tint = DevEcoTheme.controlIcon,
             hoverTint = accent,
             onClick = onSendNow,
@@ -262,6 +269,7 @@ private fun QueuedPromptRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun QueueActionButton(
     icon: org.jetbrains.jewel.ui.icon.IconKey,
@@ -271,20 +279,22 @@ private fun QueueActionButton(
     onClick: () -> Unit,
 ) {
     var hovered by remember { mutableStateOf(false) }
-    Box(
-        Modifier
-            .size(28.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (hovered) DevEcoTheme.controlHoverBg else Color.Transparent)
-            .hoverable { hovered = it }
-            .clickable { onClick() },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            key = icon,
-            contentDescription = description,
-            modifier = Modifier.size(13.dp),
-            tint = if (hovered) hoverTint else tint,
-        )
+    Tooltip(tooltip = { Text(description, fontSize = 12.sp) }) {
+        Box(
+            Modifier
+                .size(28.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(if (hovered) DevEcoTheme.controlHoverBg else Color.Transparent)
+                .hoverable { hovered = it }
+                .clickable { onClick() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                key = icon,
+                contentDescription = description,
+                modifier = Modifier.size(13.dp),
+                tint = if (hovered) hoverTint else tint,
+            )
+        }
     }
 }

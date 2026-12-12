@@ -108,18 +108,16 @@ internal fun TurnFooter(
     onOpenUrl: (String) -> Unit = {},
     changeCardModifier: Modifier = Modifier,
 ) {
+    val creditExhausted = status?.errorText != null &&
+        isCreditExhaustedError(status.errorText, status.creditExhausted)
     Column(modifier.fillMaxWidth()) {
-        if (status?.errorText != null) {
-            if (isCreditExhaustedError(status.errorText, status.creditExhausted)) {
-                CreditExhaustedItem(controller, status.creditMessage)
-            } else {
-                Text(
-                    status.errorText,
-                    color = muted,
-                    fontSize = 11.sp,
-                )
-                Spacer(Modifier.height(2.dp))
-            }
+        if (status?.errorText != null && !creditExhausted) {
+            Text(
+                status.errorText,
+                color = muted,
+                fontSize = 11.sp,
+            )
+            Spacer(Modifier.height(2.dp))
         }
         // Message actions live inside the per-message SelectionContainer. Keep
         // their buttons out of the ancestor selection registrar so a click near
@@ -144,6 +142,10 @@ internal fun TurnFooter(
                 muted = muted,
                 onFork = onFork,
             )
+        }
+        if (creditExhausted) {
+            Spacer(Modifier.height(4.dp))
+            CreditExhaustedDivider(status.creditMessage, muted)
         }
     }
 }

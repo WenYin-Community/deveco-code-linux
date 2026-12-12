@@ -79,6 +79,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.ui.awt.RelativePoint
@@ -130,6 +131,8 @@ private val TAB_MENU_ANCHOR_GAP = 2.dp
 private const val TAB_DRAG_SCALE = 0.025f
 private val TAB_DRAG_LIFT = 1.dp
 private val TAB_DRAG_SHADOW = 7.dp
+private val TAB_DRAG_EDGE_SCROLL_ZONE = 24.dp
+private val TAB_DRAG_EDGE_SCROLL_STEP = 4.dp
 private val TAB_REORDER_SPEC = spring<Float>(
     dampingRatio = 0.8f,
     stiffness = Spring.StiffnessMedium,
@@ -173,7 +176,40 @@ internal fun tabReorderTarget(centerPx: Float, tabWidthPx: Float, gapPx: Float, 
     return (centerPx / (tabWidthPx + gapPx)).roundToInt().coerceIn(0, tabCount - 1)
 }
 
-private data class TabDrag(val tabId: String, val grabOffsetPx: Float, val pointerXPx: Float)
+/**
+ * Keeps the dragged chip under the pointer while never letting it leave the
+ * viewport. A chip at the edge must stay readable instead of being clipped.
+ */
+internal fun tabDragTranslationX(
+    pointerViewportXPx: Float,
+    grabOffsetPx: Float,
+    slotXPx: Float,
+    scrollPx: Int,
+    viewportWidthPx: Float,
+    tabWidthPx: Float,
+): Float {
+    val maxVisibleX = (viewportWidthPx - tabWidthPx).coerceAtLeast(0f)
+    val visibleX = (pointerViewportXPx - grabOffsetPx).coerceIn(0f, maxVisibleX)
+    return visibleX - (slotXPx - scrollPx)
+}
+
+/** Auto-scroll only while the pointer is dragged into a viewport edge zone. */
+internal fun tabDragScrollDirection(
+    pointerXPx: Float,
+    viewportWidthPx: Float,
+    edgeZonePx: Float,
+): Int = when {
+    viewportWidthPx <= 0f || edgeZonePx <= 0f -> 0
+    pointerXPx < edgeZonePx -> -1
+    pointerXPx > viewportWidthPx - edgeZonePx -> 1
+    else -> 0
+}
+
+private data class TabDrag(
+    val tabId: String,
+    val grabOffsetPx: Float,
+    val pointerViewportXPx: Float,
+)
 
 /**
  * Tab strip: a horizontally scrollable tab list, then the fixed +, fullscreen
@@ -288,7 +324,19 @@ private fun TabList(
     val latestOnReorder by rememberUpdatedState(onReorder)
     val latestTabs by rememberUpdatedState(tabs)
     var drag by remember { mutableStateOf<TabDrag?>(null) }
-    val dragSlopPx = with(LocalDensity.current) { DRAG_SLOP_DP.toPx() }
+    var dragScrollDirection by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val dragSlopPx = with(density) { DRAG_SLOP_DP.toPx() }
+    val dragEdgeZonePx = with(density) { TAB_DRAG_EDGE_SCROLL_ZONE.toPx() }
+    val dragEdgeScrollStepPx = with(density) { TAB_DRAG_EDGE_SCROLL_STEP.toPx() }
+    LaunchedEffect(dragScrollDirection, dragEdgeScrollStepPx) {
+        if (dragScrollDirection == 0) return@LaunchedEffect
+        while (true) {
+            val consumed = scrollState.scrollBy(dragScrollDirection * dragEdgeScrollStepPx)
+            if (abs(consumed) < 0.5f) break
+            withFrameNanos { }
+        }
+    }
     BoxWithConstraints(
         modifier = modifier
             .fillMaxHeight()
@@ -302,6 +350,7 @@ private fun TabList(
                         val press = awaitPointerEvent(PointerEventPass.Initial)
                         if (press.type != PointerEventType.Press) continue
                         val down = press.changes.firstOrNull() ?: continue
+                        dragScrollDirection = 0
                         val pressX = down.position.x
                         val count = latestTabs.size
                         if (count == 0) continue
@@ -316,8 +365,14 @@ private fun TabList(
                         var moved = false
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
-                            val change = event.changes.firstOrNull() ?: break
+                            val change = event.changes.firstOrNull()
+                            if (change == null) {
+                                drag = null
+                                dragScrollDirection = 0
+                                break
+                            }
                             if (event.type == PointerEventType.Release || !change.pressed) {
+                                dragScrollDirection = 0
                                 if (moved) {
                                     change.consume()
                                     drag = null
@@ -329,7 +384,15 @@ private fun TabList(
                             moved = true
                             change.consume()
                             val pointerContentX = change.position.x + scrollState.value
-                            drag = TabDrag(tab.id, grabOffset, pointerContentX)
+                            drag = TabDrag(tab.id, grabOffset, change.position.x)
+                            val edgeDirection = tabDragScrollDirection(
+                                pointerXPx = change.position.x,
+                                viewportWidthPx = size.width.toFloat(),
+                                edgeZonePx = dragEdgeZonePx,
+                            )
+                            if (dragScrollDirection != edgeDirection) {
+                                dragScrollDirection = edgeDirection
+                            }
                             val center = pointerContentX - grabOffset + widthPx / 2f
                             val target = tabReorderTarget(center, widthPx, gapPx, latestTabs.size)
                             val from = latestTabs.indexOfFirst { it.id == tab.id }
@@ -356,8 +419,9 @@ private fun TabList(
             },
     ) {
         val tabWidth = equalTabWidth(maxWidth, tabs.size)
-        val tabWidthPx = with(LocalDensity.current) { tabWidth.toPx() }
-        val gapPx = with(LocalDensity.current) { TAB_GAP.toPx() }
+        val tabWidthPx = with(density) { tabWidth.toPx() }
+        val gapPx = with(density) { TAB_GAP.toPx() }
+        val viewportWidthPx = with(density) { maxWidth.toPx() }
         val activeDrag = drag
         Row(
             Modifier
@@ -381,11 +445,18 @@ private fun TabList(
                             tabs.getOrNull(index - 1)?.id != activeTabId,
                         dragging = dragging,
                         dragActive = activeDrag != null,
-                        dragTranslationX = if (dragging && activeDrag != null) {
-                            activeDrag.pointerXPx - activeDrag.grabOffsetPx - (slotX - scrollState.value)
-                        } else {
-                            0f
-                        },
+                        dragTranslationX = activeDrag
+                            ?.takeIf { it.tabId == tab.id }
+                            ?.let { drag ->
+                                tabDragTranslationX(
+                                    pointerViewportXPx = drag.pointerViewportXPx,
+                                    grabOffsetPx = drag.grabOffsetPx,
+                                    slotXPx = slotX,
+                                    scrollPx = scrollState.value,
+                                    viewportWidthPx = viewportWidthPx,
+                                    tabWidthPx = tabWidthPx,
+                                )
+                            } ?: 0f,
                         onActivate = { onActivate(tab.id) },
                         onClose = { onClose(tab.id) },
                     )
@@ -410,6 +481,7 @@ private fun PanelTabChip(
     onClose: () -> Unit,
 ) {
     var hovered by remember { mutableStateOf(false) }
+    var wasDragging by remember { mutableStateOf(false) }
     var previousTargetX by remember { mutableFloatStateOf(Float.NaN) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
     val reorderShift = remember { Animatable(0f) }
@@ -445,6 +517,7 @@ private fun PanelTabChip(
     }
     LaunchedEffect(dragging) {
         if (dragging) {
+            wasDragging = true
             reorderShift.snapTo(0f)
             return@LaunchedEffect
         }
@@ -452,6 +525,10 @@ private fun PanelTabChip(
             reorderShift.snapTo(dragOffset)
             dragOffset = 0f
             reorderShift.animateTo(0f, TAB_REORDER_SPEC)
+        }
+        if (wasDragging) {
+            wasDragging = false
+            bringIntoViewRequester.bringIntoView()
         }
     }
     LaunchedEffect(active) {
@@ -462,6 +539,7 @@ private fun PanelTabChip(
         Modifier
             .width(width)
             .height(TAB_HEIGHT)
+            .zIndex(if (dragging) 1f else 0f)
             .graphicsLayer {
                 translationX = if (dragging) dragTranslationX else reorderShift.value
                 translationY = -TAB_DRAG_LIFT.toPx() * dragLift
@@ -1058,8 +1136,8 @@ internal fun TabTypeIcon(type: PanelTabType, modifier: Modifier = Modifier, tint
         PanelTabType.BROWSER -> Icon(DevEcoIcons.iconKey("panel-browser"), null, modifier, tint = tint)
         PanelTabType.TERMINAL -> Icon(DevEcoIcons.iconKey("panel-terminal"), null, modifier, tint = tint)
         PanelTabType.SIDE_CHAT -> Icon(DevEcoIcons.iconKey("panel-sidechat"), null, modifier, tint = tint)
-        PanelTabType.PROJECT_FILES -> Icon(AllIconsKeys.Nodes.Folder, null, modifier, tint = tint)
-        PanelTabType.ARTIFACTS -> Icon(AllIconsKeys.FileTypes.Any_type, null, modifier, tint = tint)
+        PanelTabType.PROJECT_FILES -> Icon(AllIconsKeys.Actions.ShowAsTree, null, modifier, tint = tint)
+        PanelTabType.ARTIFACTS -> Icon(AllIconsKeys.Nodes.Artifact, null, modifier, tint = tint)
         PanelTabType.SUBAGENTS -> Icon(DevEcoIcons.iconKey("panel-subagent"), null, modifier, tint = tint)
     }
 }

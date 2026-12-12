@@ -371,6 +371,37 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       return HttpApiSchema.NoContent.make()
     })
 
+    const steer = Effect.fn("SessionHttpApi.steer")(function* (ctx: {
+      params: { sessionID: SessionID }
+      payload: typeof PromptPayload.Type
+    }) {
+      yield* requireSession(ctx.params.sessionID)
+      const message = yield* promptSvc
+        .prompt({ ...ctx.payload, sessionID: ctx.params.sessionID, noReply: true })
+        .pipe(Effect.mapError(() => new HttpApiError.BadRequest({})))
+      yield* Effect.gen(function* () {
+        yield* promptSvc.loop({ sessionID: ctx.params.sessionID }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("session steer could not wait for the active turn", {
+              sessionID: ctx.params.sessionID,
+              cause,
+            }),
+          ),
+        )
+        const messages = yield* SessionError.mapStorageNotFound(session.messages({ sessionID: ctx.params.sessionID }))
+        const latest = MessageV2.latest(messages)
+        if (latest.user?.id !== message.info.id) return
+        if (latest.assistant?.parentID === message.info.id) return
+        yield* promptSvc.loop({ sessionID: ctx.params.sessionID })
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logError("session steer failed", { sessionID: ctx.params.sessionID, cause }),
+        ),
+        Effect.forkIn(scope, { startImmediately: true }),
+      )
+      return HttpApiSchema.NoContent.make()
+    })
+
     const command = Effect.fn("SessionHttpApi.command")(function* (ctx: {
       params: { sessionID: SessionID }
       payload: typeof CommandPayload.Type
@@ -544,6 +575,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       .handle("summarize", summarize)
       .handle("prompt", prompt)
       .handle("promptAsync", promptAsync)
+      .handle("steer", steer)
       .handle("command", command)
       .handle("goal", goal)
       .handle("shell", shell)

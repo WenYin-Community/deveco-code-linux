@@ -62,20 +62,40 @@ internal fun SideChatView(
     if (sessionId == null) {
         var attempt by remember(controllers) { mutableStateOf(0) }
         var creationFailed by remember(controllers) { mutableStateOf(false) }
-        LaunchedEffect(project, controllers, attempt) {
-            val created = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching { project.getService(AcpClientService::class.java).forkSession(owner.sessionId) }
-                    .onFailure { log.warn("panel: side chat session creation failed", it) }
-                    .getOrNull()
-            }
-            creationFailed = created == null
-            if (created != null) {
-                onTabState {
-                    it.copy(
-                        sideChatSessionId = created.first,
-                        sideChatInheritedMessages = created.second,
-                    )
+        // Keyed by the owning session too: a main-session switch must not write
+        // a fork made for the old owner into the new owner's tab state.
+        val ownerSessionId = owner.sessionId
+        LaunchedEffect(project, controllers, ownerSessionId, attempt) {
+            var forked: Pair<String, Int?>? = null
+            try {
+                val created = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { project.getService(AcpClientService::class.java).forkSession(ownerSessionId) }
+                        .onFailure { log.warn("panel: side chat session creation failed", it) }
+                        .getOrNull()
+                        ?.also { forked = it }
                 }
+                creationFailed = created == null
+                if (created != null) {
+                    // The state machine drops writes for a tab that no longer
+                    // exists; the transform not running means nobody will ever
+                    // claim this fork, so it must not survive as an orphan.
+                    var written = false
+                    onTabState {
+                        written = true
+                        it.copy(
+                            sideChatSessionId = created.first,
+                            sideChatInheritedMessages = created.second,
+                        )
+                    }
+                    if (!written) discardFork(project, created.first)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                // The tab closed (or the owner switched) while the fork was in
+                // flight: the branch exists server-side but no tab claims it.
+                forked?.let {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { discardFork(project, it.first) }
+                }
+                throw cancelled
             }
         }
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -93,27 +113,23 @@ internal fun SideChatView(
         }
         return
     }
-    // Q20: the main chat is a single tab that re-binds to any session. Rendering
-    // the same conversation in both places would give it two controllers writing
-    // one backend session, so the panel side yields and offers a jump instead.
+    // A side chat never transfers its controller to the main chat: switching
+    // back to the owner would otherwise create a second controller for this id.
     val registry = project.getService(SessionEditorRegistry::class.java)
     if (registry.editors().any { it.sessionFile.sessionId == sessionId }) {
-        // Re-bind the existing single chat tab; never open a second one (§13.2).
-        SideChatElsewhere { registry.chatEditor()?.switchTo(sessionId) }
+        SideChatInMain()
         return
     }
     SideChatSession(project, owner, controllers, sessionId, tabState, onTabState, onOpenUrl, onOpenPanelView, dragOverHighlight)
 }
 
 @Composable
-private fun SideChatElsewhere(onJump: () -> Unit) {
+private fun SideChatInMain() {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(MyMessageBundle.message("panel.sidechat.elsewhere"), color = DevEcoTheme.foreground, fontSize = 13.sp)
             Spacer(Modifier.height(6.dp))
             Text(MyMessageBundle.message("panel.sidechat.elsewhere.hint"), color = DevEcoTheme.muted, fontSize = 12.sp)
-            Spacer(Modifier.height(16.dp))
-            PanelTextButton(MyMessageBundle.message("panel.sidechat.elsewhere.jump"), onClick = onJump)
         }
     }
 }
@@ -136,12 +152,13 @@ private fun SideChatSession(
     dragOverHighlight: Boolean = false,
 ) {
     val controller = remember(sessionId) {
-        controllers.acquire(sessionId, tabState.sideChatInheritedMessages).also {
+        controllers.acquire(owner.sessionId, sessionId, tabState.sideChatInheritedMessages).also {
             it.onInheritedMessagesKnown = { count ->
                 onTabState { state -> state.copy(sideChatInheritedMessages = count) }
             }
         }
     }
+    val store = controllers.store(sessionId)
     DisposableEffect(controller) {
         onDispose { controllers.detach(sessionId) }
     }
@@ -178,6 +195,7 @@ private fun SideChatSession(
                 }
             },
             onDraftChanged = { draft -> onTabState { it.copy(draft = draft) } },
+            turnChangesByPromptOrdinal = store?.turnChangesByPromptOrdinal ?: emptyMap(),
             rightPanelVisible = true,
             dragOverHighlight = dragOverHighlight,
             welcomeHero = { modifier -> SideChatWelcomeHero(modifier) },
@@ -225,3 +243,15 @@ private fun SideChatWelcomeHero(modifier: Modifier) {
 }
 
 private val log = Logger.getInstance("org.deveco.code.session.panel.SideChatView")
+
+/** Best-effort delete of a fork whose tab or owner disappeared mid-creation. */
+private suspend fun discardFork(project: Project, sessionId: String) {
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching {
+            val service = project.getService(AcpClientService::class.java)
+            runCatching { service.cancelSession(sessionId) }
+            service.deleteSession(sessionId)
+            org.deveco.code.session.SessionStorage.deleteLocalSession(project, sessionId)
+        }.onFailure { log.warn("panel: orphaned side chat cleanup failed for $sessionId", it) }
+    }
+}
