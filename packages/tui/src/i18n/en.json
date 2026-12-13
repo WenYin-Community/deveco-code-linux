@@ -17,7 +17,8 @@
     "error_output_limit_after_recovery": "Model output reached the token limit after one automatic recovery. Send “continue” to resume from the current progress.",
     "error_response_interrupted": "The model response ended unexpectedly. Send “continue” to retry from the current progress.",
     "error_response_interrupted_after_recovery": "The model response ended unexpectedly after one automatic recovery. Send “continue” to retry from the current progress.",
-    "error_credit_exhausted": "Credits exhausted — top up to continue"
+    "error_credit_exhausted": "Credits exhausted — top up to continue",
+    "error_request_failed": "Request failed. Check the logs for details."
   },
   "btw": {
     "title": "By the way",

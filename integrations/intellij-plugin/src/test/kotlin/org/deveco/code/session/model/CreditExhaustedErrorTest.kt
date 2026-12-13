@@ -43,6 +43,19 @@ class CreditExhaustedErrorTest {
     }
 
     @Test
+    fun `shared credit predicate covers every gateway credit type`() {
+        assertTrue(isCreditFailureType("CreditInsufficient"))
+        assertTrue(isCreditFailureType("CreditExhausted"))
+        assertTrue(isCreditFailureType("CreditAccountNotFound"))
+        assertTrue(isCreditFailureType("CreditAccountUnavailable"))
+        assertTrue(isCreditFailureType("CreditServiceUnavailable"))
+        assertFalse(isCreditFailureType(null))
+        assertFalse(isCreditFailureType(""))
+        assertFalse(isCreditFailureType("RateLimited"))
+        assertFalse(isCreditFailureType("CreditInsufficientError"))
+    }
+
+    @Test
     fun `matches singular and plural exhausted spellings case-insensitively`() {
         assertTrue(CREDIT_EXHAUSTED_ERROR.containsMatchIn("credit exhausted"))
         assertTrue(CREDIT_EXHAUSTED_ERROR.containsMatchIn("Credits_Exhausted: balance too low"))

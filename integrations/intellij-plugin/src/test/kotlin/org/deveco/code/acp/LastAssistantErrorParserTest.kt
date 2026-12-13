@@ -71,6 +71,37 @@ class LastAssistantErrorParserTest {
     }
 
     @Test
+    fun `normalizes a code-only credit failure to the canonical type`() {
+        // The gateway moved some credit failures onto `error.code`; without the fallback
+        // the IDE shows a generic failure while the TUI shows the credit card.
+        assertEquals(
+            "CreditInsufficient",
+            DevEcoHttpApi.gatewayErrorType("""{"error":{"code":"insufficient_credit","message":"积分不足"}}"""),
+        )
+        assertEquals(
+            "CreditInsufficient",
+            DevEcoHttpApi.gatewayErrorType("""{"error":{"code":"CreditExhausted"}}"""),
+        )
+    }
+
+    @Test
+    fun `keeps the error type when both type and code are present`() {
+        assertEquals(
+            "CreditAccountUnavailable",
+            DevEcoHttpApi.gatewayErrorType(
+                """{"error":{"code":"insufficient_credit","type":"CreditAccountUnavailable"}}""",
+            ),
+        )
+    }
+
+    @Test
+    fun `leaves a non-credit code untouched`() {
+        // `code` is often the HTTP status; it must not be mistaken for a credit type.
+        assertEquals("403", DevEcoHttpApi.gatewayErrorType("""{"error":{"code":"403"}}"""))
+        assertNull(DevEcoHttpApi.gatewayErrorType("""{"error":{"message":"nope"}}"""))
+    }
+
+    @Test
     fun `returns null when error has no data message`() {
         val body = """[{"info":{"id":"msg_2","role":"assistant","error":{"name":"APIError"}},"parts":[]}]"""
         assertNull(DevEcoHttpApi.parseLastAssistantError(body))

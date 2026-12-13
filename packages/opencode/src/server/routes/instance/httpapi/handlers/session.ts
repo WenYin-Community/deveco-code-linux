@@ -43,6 +43,15 @@ import {
 import { PermissionNotFoundError, ApiProviderModelNotFoundError } from "../errors"
 import * as SessionError from "./session-errors"
 
+// The user-visible half of an async prompt failure. The full cause carries
+// Effect diagnostics (and can embed provider payloads), so it goes to the log
+// only; leaving `Cause.pretty` in the message text exposed internals.
+//
+// Clients localize by `ref`, never by comparing the English message; the message
+// is the fallback for clients that predate the ref.
+const PROMPT_ASYNC_FAILED_MESSAGE = "Request failed. Check the logs for details."
+export const PROMPT_ASYNC_FAILURE_REF = "prompt_async_failed"
+
 const tryParseJson = (text: string) =>
   Effect.try({
     try: () => JSON.parse(text) as unknown,
@@ -401,7 +410,11 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
             yield* Effect.logError("prompt_async failed", { sessionID: ctx.params.sessionID, cause })
             yield* events.publish(Session.Event.Error, {
               sessionID: ctx.params.sessionID,
-              error: new NamedError.Unknown({ message: Cause.pretty(cause) }).toObject(),
+              error: new NamedError.Unknown({
+                message: PROMPT_ASYNC_FAILED_MESSAGE,
+                ref: PROMPT_ASYNC_FAILURE_REF,
+              }).toObject(),
+              ...Session.errorOrigin(ctx.payload.agent),
             })
           }),
         ),

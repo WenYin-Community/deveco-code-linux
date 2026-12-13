@@ -1319,6 +1319,9 @@ export type GlobalEvent = {
         type: "session.error"
         properties: {
           sessionID?: string
+          agent?: string
+          internal?: boolean
+          terminal?: boolean
           error?:
             | ProviderAuthError
             | UnknownError1
@@ -5299,6 +5302,9 @@ export type EventSessionError = {
   type: "session.error"
   properties: {
     sessionID?: string
+    agent?: string
+    internal?: boolean
+    terminal?: boolean
     error?:
       | ProviderAuthError
       | UnknownError3

@@ -12,19 +12,13 @@ import { registerDevEcoExtensions, resetDevEcoExtensions } from "../../../src/de
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
 import { tmpdir } from "../../fixture/fixture"
+import { creditExtensions } from "../../fixture/credit-extensions"
 
 // The production matcher lives in packages/opencode (cli/deveco-ui/register.ts,
-// tested there); this stand-in exercises the TUI wiring with the same contract
-// marker so the branch behavior is covered without importing across packages.
-registerDevEcoExtensions({
-  isCreditExhaustedError: (message) => message.includes("insufficient_credit"),
-  creditErrorMessage: (error) => {
-    if (typeof error.data?.responseBody !== "string") return undefined
-    return JSON.parse(error.data.responseBody).error?.type === "CreditInsufficient"
-      ? String(error.data.message)
-      : undefined
-  },
-})
+// tested there); this fixture mirrors its contract so the TUI wiring is covered
+// without importing across packages. It is shared with the unit suite so the two
+// cannot drift from each other or from production.
+registerDevEcoExtensions(creditExtensions)
 
 // registerDevEcoExtensions merges into module-global state; undo it so later
 // test files in this process see a clean extension registry.
@@ -106,6 +100,24 @@ test("the real CreditInsufficient event displays the cloud message verbatim", as
   expect(frame).toContain(message)
 })
 
+test("a CreditExhausted body without the legacy marker still renders the friendly card", async () => {
+  const message = "账户额度状态异常，请稍后再试"
+  const frame = await renderSessionError(
+    {
+      name: "APIError",
+      data: {
+        message,
+        isRetryable: false,
+        responseBody: JSON.stringify({ type: "error", error: { code: "403", type: "CreditExhausted", message } }),
+      },
+    },
+    message,
+  )
+  // The structured type decides, so the marker-less cloud text is the card body
+  // rather than a generic error line.
+  expect(frame).toContain(message)
+})
+
 test("a third-party quota error is never mistaken for credit exhaustion", async () => {
   const marker = "credit exhausted for this account"
   const frame = await renderSessionError(
@@ -120,20 +132,35 @@ test("a third-party quota error is never mistaken for credit exhaustion", async 
   expect(frame).not.toContain("Credits exhausted")
 })
 
-test("a third-party structured CreditInsufficient body is not shown as a credit card", async () => {
-  const message = "third-party gateway rejected the request"
+test("the async prompt admission failure renders the localized line, not the backend text", async () => {
+  // Whatever the backend puts in the message, the ref decides the copy: this fixture
+  // stands in for a diagnostic that must never reach the card.
+  const backendText = "prompt failed: Cause.pretty(cause) diagnostic dump"
+  const frame = await renderSessionError(
+    { name: "UnknownError", data: { message: backendText, ref: "prompt_async_failed" } },
+    "Request failed. Check the logs for details.",
+  )
+
+  expect(frame).toContain("Request failed. Check the logs for details.")
+  expect(frame).not.toContain("diagnostic dump")
+})
+
+test("a structured CreditExhausted body is a card even for a third-party provider id", async () => {
+  // The gateway body carries the type, so a stale or wrong provider id must not push the
+  // failure into the generic raw-text line. The fixture carries no usable cloud message,
+  // so only the credit path can produce the localized line.
+  const localized = "Credits exhausted — top up to continue"
   const frame = await renderSessionError(
     {
       name: "APIError",
       data: {
-        message,
         isRetryable: false,
-        responseBody: JSON.stringify({ type: "error", error: { code: "403", type: "CreditInsufficient", message } }),
+        responseBody: JSON.stringify({ type: "error", error: { code: "403", type: "CreditExhausted" } }),
       },
     },
-    message,
+    localized,
     "third-party",
   )
-  expect(frame).toContain(message)
-  expect(frame).not.toContain("Credits exhausted")
+  expect(frame).toContain(localized)
+  expect(frame).not.toContain("CreditExhausted")
 })

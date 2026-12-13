@@ -16,6 +16,7 @@ import { canTriggerSkillReview } from './trigger'
 import { MemoryStorage } from '../memory/storage'
 import { MEMORY_AGENT } from '@/agent/reserved'
 import { createPidLock } from '../util/pidLock'
+import { markBackgroundFailed, markBackgroundRunning } from '../util/backgroundGuard'
 
 // ============================================================================
 // Types
@@ -121,10 +122,12 @@ export async function spawnSkillReviewAgent(
       logger.info('[SkillReviewAgent]', 'Skill review lock not acquired, skipping')
       return { success: false, error: "skill_review_in_progress", method: "fallback", notification: '' }
     }
+    markBackgroundRunning(context.memoryRoot)
     
     const forkInfo = await createForkedChildSession(context.client, context.sessionID, 'skill-review', context.directory)
     if (!forkInfo) {
       await releaseSkillReviewLock(getSkillReviewLockPath(context.memoryRoot))
+      markBackgroundFailed(context.memoryRoot, 'skill_review_fork_failed')
       return { success: false, error: "Failed to fork session", method: "fallback", notification: '' }
     }
 
@@ -142,6 +145,7 @@ export async function spawnSkillReviewAgent(
     const promptSuccess = await sendSkillReviewPrompt(context.client, childSessionID, prompt, forkInfo.model)
     if (!promptSuccess) {
       await releaseSkillReviewLock(getSkillReviewLockPath(context.memoryRoot))
+      markBackgroundFailed(context.memoryRoot, 'skill_review_prompt_failed')
       return { success: false, error: "Failed to send review prompt", method: "forked_agent", childSessionID, notification: '' }
     }
     
@@ -150,6 +154,7 @@ export async function spawnSkillReviewAgent(
     
   } catch (error) {
     await releaseSkillReviewLock(getSkillReviewLockPath(context.memoryRoot))
+    markBackgroundFailed(context.memoryRoot, 'skill_review_launch_failed')
     return { success: false, error: error instanceof Error ? error.message : "Unknown error", method: "fallback", notification: '' }
   }
 }

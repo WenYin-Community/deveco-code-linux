@@ -37,6 +37,7 @@ import { ProjectV2 } from "@opencode-ai/core/project"
 import { WorkspaceV2 } from "@opencode-ai/core/workspace"
 import { SessionID, MessageID, PartID } from "./schema"
 import { SideChat } from "./side-chat"
+import { isInternalAgent } from "@/agent/reserved"
 
 import type { Provider } from "@/provider/provider"
 import { Permission } from "@/permission"
@@ -399,11 +400,39 @@ export const Event = {
     type: "session.error",
     schema: {
       sessionID: Schema.optional(SessionID),
+      // Carried from the failing assistant message so consumers can tell a
+      // user-facing turn from a product-internal background task without
+      // inspecting the session title. `internal` is derived from `agent`.
+      agent: Schema.optional(Schema.String),
+      internal: Schema.optional(Schema.Boolean),
+      // Defaults to true: the turn is over and the error is final. A publish
+      // that is followed by continued work (auto compaction resumes the turn)
+      // sets false so observers do not record a failed turn for a turn that
+      // still succeeds.
+      terminal: Schema.optional(Schema.Boolean),
       // Reuses SessionV1.Assistant.fields.error (already Schema.optional) so
       // the derived schema keeps the same discriminated-union shape on the event stream.
       error: SessionV1.Assistant.fields.error,
     },
   }),
+}
+
+/**
+ * Origin fields for every `session.error` payload. Consumers use them to keep
+ * product-internal background failures (memory extraction, consolidation) out of
+ * user-facing channels without inspecting the session title, so each publish
+ * site derives them here instead of hand-rolling the fields.
+ *
+ * `initiator` is the agent that started the turn. A compaction summary message
+ * runs under the `compaction` agent even when a memory fork started it, so both
+ * names decide `internal`.
+ */
+export function errorOrigin(agent: string | undefined, initiator?: string) {
+  return {
+    // Absent rather than an explicit `undefined` key: the field is optional on the wire.
+    ...(agent === undefined ? {} : { agent }),
+    internal: isInternalAgent(agent) || isInternalAgent(initiator),
+  }
 }
 
 export function plan(input: { slug: string; time: { created: number } }, instance: InstanceContext) {

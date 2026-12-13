@@ -880,6 +880,61 @@ describe("HttpApi SDK", () => {
     ),
   )
 
+  // Regression: promptAsync's catchCause publishes session.error with the failing
+  // turn's origin (agent + internal), so consumers can keep product-internal
+  // memory turns out of user-facing channels without parsing the title.
+  serverPathParity("promptAsync admission failures publish the agent origin", (serverPath) =>
+    withFakeLlm(serverPath, ({ sdk }) =>
+      Effect.gen(function* () {
+        const session = yield* capture(() => sdk.session.create({ title: "async admission" }))
+        const sessionID = String(record(session.data).id)
+
+        const controller = new AbortController()
+        const events = yield* call(() => sdk.event.subscribe(undefined, { signal: controller.signal }))
+
+        // The SDK opens the request on next(), so subscribe (and consume the
+        // initial frame) before triggering the failure that gets published.
+        const opened = yield* awaitWithTimeout(call(() => events.stream.next()), "timed out opening /event", "10 seconds")
+        expect(record(record(opened.value).payload ?? opened.value).type).toBe("server.connected")
+
+        // A non-data image URL fails normalization before any model call, so the
+        // admission failure is deterministic and spends no tokens.
+        const response = yield* capture(() =>
+          sdk.session.promptAsync({
+            sessionID,
+            agent: "memory",
+            parts: [
+              { type: "file", mime: "image/png", url: "https://example.com/not-a-data-url.png", filename: "x.png" },
+            ],
+          }),
+        )
+        expect(response.status).toBe(204)
+
+        const event = yield* awaitWithTimeout(
+          Effect.gen(function* () {
+            for (;;) {
+              const next = yield* call(() => events.stream.next())
+              if (next.done) return yield* Effect.die("event stream closed before session.error")
+              const payload = record(next.value).payload ?? next.value
+              if (record(payload).type === "session.error") return payload
+            }
+          }),
+          "timed out waiting for the promptAsync session.error",
+          "20 seconds",
+        )
+        yield* Effect.sync(() => controller.abort())
+        const properties = record(record(event).properties)
+        expect(properties.agent).toBe("memory")
+        expect(properties.internal).toBe(true)
+        // The user-visible text stays a fixed English fallback; clients localize
+        // through the ref, and the raw cause stays log-only.
+        const errorData = record(record(properties.error).data)
+        expect(errorData.message).toBe("Request failed. Check the logs for details.")
+        expect(errorData.ref).toBe("prompt_async_failed")
+      }),
+    ),
+  )
+
   serverPathParity("matches generated SDK prompt streaming through fake LLM", (serverPath) =>
     withFakeLlm(serverPath, ({ sdk, llm }) =>
       Effect.gen(function* () {

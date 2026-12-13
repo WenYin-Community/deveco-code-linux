@@ -349,6 +349,7 @@ function fail(turn: Turn) {
       turn.services.events.publish(Session.Event.Error, {
         sessionID: turn.services.sessionID,
         error: turn.handle.message.error,
+        ...Session.errorOrigin(turn.user.agent),
       }),
     ),
   )

@@ -90,6 +90,8 @@ interface ProcessorContext extends Input {
   currentTextID: string | undefined
   reasoningMap: Record<string, SessionV1.ReasoningPart>
   v2AssistantMessageID: SessionMessage.ID | undefined
+  /** Agent that started the current turn; decides `internal` for compaction summaries. */
+  initiator: string | undefined
 }
 
 type StreamEvent = LLMEvent
@@ -134,6 +136,7 @@ export const layer = Layer.effect(
         currentTextID: undefined,
         reasoningMap: {},
         v2AssistantMessageID: undefined,
+        initiator: undefined,
       }
       const mirrorAssistant = flags.experimentalEventSystem && !input.assistantMessage.summary
       let aborted = false
@@ -976,6 +979,12 @@ export const layer = Layer.effect(
         yield* session.updateMessage(ctx.assistantMessage)
       })
 
+      // Origin for every `session.error` published by this turn. The assistant
+      // message agent names the failing request (a compaction summary runs under
+      // `compaction`), while `ctx.initiator` names the agent that started the
+      // turn, so a memory fork's compaction failure still reports internal.
+      const errorOrigin = () => Session.errorOrigin(ctx.assistantMessage.agent, ctx.initiator)
+
       const halt = Effect.fn("SessionProcessor.halt")(function* (e: unknown) {
         yield* Effect.logError("process", {
           "session.id": input.sessionID,
@@ -989,12 +998,24 @@ export const layer = Layer.effect(
           if ((yield* config.get()).compaction?.auto === false && !ctx.assistantMessage.summary) {
             ctx.assistantMessage.error = error
             ctx.assistantMessage.finish = "error"
-            yield* events.publish(Session.Event.Error, { sessionID: ctx.sessionID, error })
+            yield* events.publish(Session.Event.Error, {
+              sessionID: ctx.sessionID,
+              error,
+              ...errorOrigin(),
+            })
             yield* status.set(ctx.sessionID, { type: "idle" })
             return
           }
           ctx.needsCompaction = true
-          yield* events.publish(Session.Event.Error, { sessionID: ctx.sessionID, error })
+          // Auto compaction resumes this turn after the error, so the report is
+          // explicitly non-terminal: a later successful idle must not be read as
+          // a failed turn.
+          yield* events.publish(Session.Event.Error, {
+            sessionID: ctx.sessionID,
+            error,
+            ...errorOrigin(),
+            terminal: false,
+          })
           return
         }
         if (!ctx.assistantMessage.summary) {
@@ -1015,11 +1036,13 @@ export const layer = Layer.effect(
         yield* events.publish(Session.Event.Error, {
           sessionID: ctx.assistantMessage.sessionID,
           error: ctx.assistantMessage.error,
+          ...errorOrigin(),
         })
         yield* status.set(ctx.sessionID, { type: "idle" })
       })
 
       const process = Effect.fn("SessionProcessor.process")(function* (streamInput: LLM.StreamInput) {
+        ctx.initiator = streamInput.user.agent
         yield* Effect.logInfo("process", {
           "session.id": input.sessionID,
           messageID: input.assistantMessage.id,
@@ -1140,6 +1163,7 @@ export const layer = Layer.effect(
           yield* events.publish(Session.Event.Error, {
             sessionID: ctx.sessionID,
             error: ctx.assistantMessage.error,
+            ...errorOrigin(),
           })
         }),
         updateToolCall,

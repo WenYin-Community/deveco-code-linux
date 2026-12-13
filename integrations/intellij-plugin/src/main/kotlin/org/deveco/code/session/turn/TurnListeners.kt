@@ -7,9 +7,9 @@ import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.SessionContext
 import org.deveco.code.session.SessionStorage
 import org.deveco.code.session.model.conversation.ActivityResult
-import org.deveco.code.session.model.conversation.CREDIT_INSUFFICIENT_ERROR_TYPE
 import org.deveco.code.session.model.conversation.ConversationInput
 import org.deveco.code.session.model.conversation.ConversationItem
+import org.deveco.code.session.model.isCreditFailureType
 import org.deveco.code.session.model.localizedCreditExhaustedError
 import org.deveco.code.session.model.prompt.promptMimeType
 
@@ -65,11 +65,21 @@ internal class TurnPromptListener(
     }
 }
 
+/**
+ * Durable credit message of a settled turn, or null when the failure is not a credit one.
+ *
+ * The provider id is deliberately absent: the structured gateway type is the same signal
+ * the snapshot path trusts, so gating on `deveco` would make the IDE and the TUI disagree
+ * about the same payload. Only the historical text marker would need a provider, and this
+ * read-back always carries the structured type.
+ */
+internal fun creditReadBackMessage(error: Pair<String, String>?): String? =
+    error?.takeIf { isCreditFailureType(it.first) }?.second
+
 internal class TurnNoResponseListener(
     private val context: SessionContext,
     connection: MessageBusConnection,
     private val selectedModelId: () -> String?,
-    private val selectedProviderId: () -> String?,
     private val appendError: (String) -> Unit,
     private val appendCreditError: (String, String?) -> Unit,
     private val log: Logger = Logger.getInstance(TurnNoResponseListener::class.java),
@@ -82,7 +92,7 @@ internal class TurnNoResponseListener(
         if (event !is TurnEvent.Settled || event.refined || event.sessionId != context.sessionId) return
         if (!event.dispatched) return
         if (event.result is ActivityResult.Cancelled) return
-        if ((event.result as? ActivityResult.Failed)?.error?.type == CREDIT_INSUFFICIENT_ERROR_TYPE) return
+        if (isCreditFailureType((event.result as? ActivityResult.Failed)?.error?.type)) return
         val items = context.conversation.activity(event.activityId)?.items ?: return
         val answerText = items.any {
             it is ConversationItem.Assistant.Text && it.text.isNotBlank()
@@ -121,22 +131,17 @@ internal class TurnNoResponseListener(
         }
     }
 
-    // Only the built-in model runs through the Huawei credit gateway, so a
-    // third-party turn can never end in credit exhaustion. The provider is read
-    // at turn settle time, before the read-back, so a mid-turn model switch
-    // cannot skew the gate.
+    // No provider gate: decision 3 makes any provider's structured credit code a DevEco
+    // credit failure, and the snapshot path already trusts the same type without asking
+    // which provider served the turn.
     private fun turnEndedInCreditExhaustion(userMessageId: String?): String? {
-        if (!selectedProviderId().equals("deveco", ignoreCase = true)) return null
         val error = runCatching {
             context.acp.lastAssistantCreditError(context.sessionId, expectedParentId = userMessageId)
         }.getOrElse { failure ->
             log.debug("Credit read-back failed for session ${context.sessionId}", failure)
             null
         }
-        // The live read-back always carries the structured gateway type; matching
-        // the raw text too would let a third-party quota error that merely
-        // mentions credits render the Huawei credit card.
-        return error?.takeIf { it.first == CREDIT_INSUFFICIENT_ERROR_TYPE }?.second
+        return creditReadBackMessage(error)
     }
 
     private fun appendNoResponseMessage(input: ConversationInput) {

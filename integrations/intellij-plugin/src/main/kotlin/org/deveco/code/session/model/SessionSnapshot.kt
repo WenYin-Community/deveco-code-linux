@@ -57,6 +57,46 @@ internal fun isCreditExhaustionSurface(item: ConversationItem): Boolean = isCred
 internal fun isCreditExhaustedError(message: String?, cloudType: Boolean = false): Boolean =
     cloudType || localizedCreditExhaustedError(message) != null
 
+// The gateway's canonical English summaries, used when it sends no prose of its own.
+// Mirrors `CREDIT_FAILURES` in packages/opencode/src/provider/error.ts: they are not
+// user-facing copy, so the credit card renders the localized line instead of them.
+private val CREDIT_CANONICAL_MESSAGES = setOf(
+    "Credits exhausted",
+    "AI credits are unavailable",
+    "AI credit service is unavailable",
+)
+
+/**
+ * Card text for a durable credit failure.
+ *
+ * A localized line or real gateway prose is user-facing and wins; the canonical English
+ * summaries (and a blank message) fall back to the localized line so a Chinese IDE never
+ * renders "AI credits are unavailable".
+ */
+internal fun creditCardText(errorText: String?): String {
+    localizedCreditExhaustedError(errorText)?.let { return it }
+    if (errorText != null && errorText.isNotBlank() && errorText !in CREDIT_CANONICAL_MESSAGES) return errorText
+    return MyMessageBundle.message("session.error.creditExhausted")
+}
+
+/**
+ * Gateway error types that all mean the account cannot serve a model request for
+ * credit reasons. The gateway grew from a single [CREDIT_INSUFFICIENT_ERROR_TYPE]
+ * to several and still emits the raw `CreditExhausted` alias, so every surface
+ * that decides "this is a credit failure" reads this one list instead of
+ * comparing against a single type and drifting.
+ */
+private val CREDIT_FAILURE_ERROR_TYPES = setOf(
+    CREDIT_INSUFFICIENT_ERROR_TYPE,
+    "CreditExhausted",
+    "CreditAccountNotFound",
+    "CreditAccountUnavailable",
+    "CreditServiceUnavailable",
+)
+
+internal fun isCreditFailureType(errorType: String?): Boolean =
+    errorType != null && errorType in CREDIT_FAILURE_ERROR_TYPES
+
 /**
  * Projects the backend's durable message snapshot into the same [ConversationItem] model used by the
  * ACP live stream. The snapshot owns final text, tool status, errors and completion times;
@@ -336,7 +376,7 @@ private fun renderAssistantSnapshot(
     origins: MutableMap<String, String>,
 ): List<ConversationItem> {
     val aborted = message.errorName == "MessageAbortedError"
-    val credit = message.errorType == CREDIT_INSUFFICIENT_ERROR_TYPE
+    val credit = isCreditFailureType(message.errorType)
     val errorText = when {
         aborted -> null
         message.errorMessage != null -> message.errorMessage
@@ -442,7 +482,7 @@ private fun renderAssistantSnapshot(
     if (lastAgentIndex >= 0 || (!aborted && errorText == null)) {
         return terminalItems
     }
-    val creditText = if (credit) errorText else localizedCreditExhaustedError(errorText)
+    val creditText = if (credit) creditCardText(errorText) else localizedCreditExhaustedError(errorText)
     if (creditText != null) {
         return terminalItems + ConversationItem.system(
             id = "$SNAPSHOT_SYSTEM_ID_PREFIX${message.id}",

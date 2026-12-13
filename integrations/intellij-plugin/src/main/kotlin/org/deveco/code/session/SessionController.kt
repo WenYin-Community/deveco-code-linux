@@ -2716,7 +2716,6 @@ internal class SessionController(
         context = sessionContext,
         connection = turnEventConnection,
         selectedModelId = { selectedModel?.id },
-        selectedProviderId = { selectedModel?.providerId },
         appendError = { message ->
             conversationThread.appendSystemMessage(
                 MyMessageBundle.message("session.message.system"),

@@ -27,6 +27,7 @@ import {
   incrementSessionCount,
   markConsolidationComplete,
 } from './dreamState'
+import { markBackgroundFailed, markBackgroundRunning } from '../util/backgroundGuard'
 
 export interface AutoDreamContext {
   sessionID: string
@@ -57,6 +58,9 @@ let initializedClient: OpencodeClient | null = null
 let initializedStorage: MemoryStorage | null = null
 let initializedConfig: AutoDreamConfig = DEFAULT_AUTO_DREAM_CONFIG
 let consolidationInProgress: Map<string, boolean> = new Map()
+// `lastConsolidationAt` as it was before the current attempt advanced it. A failed
+// dream restores it (see markDreamFailed) so the time gate never records a success.
+const priorConsolidationAt = new Map<string, number>()
 
 export function initAutoDream(
   client: OpencodeClient,
@@ -125,6 +129,7 @@ function tryClaimConsolidation(memoryRoot: string): boolean {
  */
 export async function markDreamDone(memoryRoot: string): Promise<void> {
   consolidationInProgress.delete(memoryRoot)
+  priorConsolidationAt.delete(memoryRoot)
   try {
     await releaseConsolidationLock(getLockFilePath(memoryRoot))
   } catch (e) {
@@ -135,6 +140,50 @@ export async function markDreamDone(memoryRoot: string): Promise<void> {
     await markConsolidationComplete(memoryRoot)
   } catch (e) {
     logger.warn('[AutoDream]', 'markDreamDone: failed to reset dream state:', e instanceof Error ? e.message : String(e))
+  }
+}
+
+/**
+ * Failure cleanup for a dream fork: release the consolidation lock and restore the
+ * attempt marker, but record no success. `lastConsolidationAt` keeps its pre-attempt
+ * value and `sessionCount` is left alone, so the next attempt still has work to do. The
+ * failure itself blocks nothing: the next natural trigger decides again.
+ */
+export async function markDreamFailed(memoryRoot: string): Promise<void> {
+  consolidationInProgress.delete(memoryRoot)
+  try {
+    await releaseConsolidationLock(getLockFilePath(memoryRoot))
+  } catch (e) {
+    logger.warn('[AutoDream]', 'markDreamFailed: failed to release lock:', e instanceof Error ? e.message : String(e))
+  }
+  await restoreConsolidationMarker(memoryRoot)
+}
+
+/**
+ * Unknown outcome cleanup for a dream fork: release the lock and the in-process claim, but
+ * record no success. The attempt may have failed, yet nothing proves it, so `sessionCount`
+ * and the recorded failure status stay untouched — but the time gate MUST be rolled back,
+ * otherwise one unreadable session would close consolidation for `minHours`.
+ */
+export async function markDreamOutcomeUnknown(memoryRoot: string): Promise<void> {
+  consolidationInProgress.delete(memoryRoot)
+  try {
+    await releaseConsolidationLock(getLockFilePath(memoryRoot))
+  } catch (e) {
+    logger.warn('[AutoDream]', 'markDreamOutcomeUnknown: failed to release lock:', e instanceof Error ? e.message : String(e))
+  }
+  await restoreConsolidationMarker(memoryRoot)
+}
+
+/** Put `lastConsolidationAt` back to the value captured when the attempt began. */
+async function restoreConsolidationMarker(memoryRoot: string): Promise<void> {
+  const prior = priorConsolidationAt.get(memoryRoot)
+  priorConsolidationAt.delete(memoryRoot)
+  if (prior === undefined) return
+  try {
+    await updateDreamState(memoryRoot, { lastConsolidationAt: prior })
+  } catch (e) {
+    logger.warn('[AutoDream]', 'failed to restore consolidation marker:', e instanceof Error ? e.message : String(e))
   }
 }
 
@@ -203,7 +252,10 @@ async function beginDreamConsolidation(
     return { error: 'Failed to acquire lock (another consolidation may be running)' };
   }
   try {
+    // Capture the pre-attempt value first: a failed dream must not look like a success.
+    priorConsolidationAt.set(context.memoryRoot, (await readDreamState(context.memoryRoot)).lastConsolidationAt)
     await updateDreamState(context.memoryRoot, { lastConsolidationAt: Date.now() });
+    markBackgroundRunning(context.memoryRoot);
     return { lockPath, priorMtime };
   } catch (e) {
     consolidationInProgress.delete(context.memoryRoot);
@@ -215,6 +267,10 @@ async function beginDreamConsolidation(
 async function cleanupDreamFailure(lockPath: string, priorMtime: number, memoryRoot: string): Promise<void> {
   consolidationInProgress.delete(memoryRoot);
   await rollbackConsolidationLock(lockPath, priorMtime);
+  // The attempt never reached a turn, so no idle will clean up after it.
+  await restoreConsolidationMarker(memoryRoot);
+  // Record the failure: a launch that dies here has no forked session to report it later.
+  markBackgroundFailed(memoryRoot, 'dream_launch_failed');
 }
 
 async function sendDreamPrompt(

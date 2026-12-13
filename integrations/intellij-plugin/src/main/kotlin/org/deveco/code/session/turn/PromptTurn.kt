@@ -11,10 +11,10 @@ import org.deveco.code.session.SessionTitlePolicy
 import org.deveco.code.session.model.conversation.ActivityError
 import org.deveco.code.session.model.conversation.ActivityResult
 import org.deveco.code.session.model.conversation.AssistantContentState
-import org.deveco.code.session.model.conversation.CREDIT_INSUFFICIENT_ERROR_TYPE
 import org.deveco.code.session.model.conversation.ConversationInput
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.TurnAdmissionResult
+import org.deveco.code.session.model.isCreditFailureType
 import org.deveco.code.session.model.localizedCreditExhaustedError
 import org.deveco.code.session.model.prompt.PromptDraft
 import org.deveco.code.session.replay.canonicalActivityResult
@@ -383,7 +383,7 @@ internal class PromptTurn(
         val failureMessage = failure?.message
             ?.takeIf { it.isNotBlank() }
             ?: if (promptError) MyMessageBundle.message("session.error.failed") else null
-        val creditFailure = failure?.type == CREDIT_INSUFFICIENT_ERROR_TYPE
+        val creditFailure = isCreditFailureType(failure?.type)
         if (cancelled) conversation.markStopped()
         if (promptDispatched.get()) onDispatched()
         val measuredDuration = chatSession.turnTiming.currentDuration()

@@ -266,6 +266,59 @@ internal class SessionSnapshotTest {
     }
 
     @Test
+    fun `CreditExhausted type without the legacy marker still restores the friendly card`() {
+        val rendered = renderSessionSnapshot(
+            listOf(
+                user("u1", 10),
+                assistant(
+                    id = "a1",
+                    parentID = "u1",
+                    created = 20,
+                    completed = 30,
+                    errorName = "APIError",
+                    errorMessage = "账户额度状态异常，请稍后再试",
+                    errorType = "CreditExhausted",
+                ),
+            ),
+        )
+
+        // The structured type decides, so the marker-less cloud text becomes the
+        // card body instead of leaking as a generic error line.
+        val card = rendered.single(::isCreditExhaustedItem) as ConversationItem.System
+        assertTrue(card.creditExhausted)
+        assertEquals("账户额度状态异常，请稍后再试", card.text)
+        assertNull(localizedCreditExhaustedError(card.text))
+    }
+
+    @Test
+    fun `code-only credit failure restores the localized card`() {
+        // A body that only carries `error.code` normalizes to the canonical type; the
+        // gateway's canonical English summary must not become the card text.
+        assertEquals(
+            "CreditInsufficient",
+            DevEcoHttpApi.gatewayErrorType("""{"error":{"code":"insufficient_credit"}}"""),
+        )
+        val rendered = renderSessionSnapshot(
+            listOf(
+                user("u1", 10),
+                assistant(
+                    id = "a1",
+                    parentID = "u1",
+                    created = 20,
+                    completed = 30,
+                    errorName = "APIError",
+                    errorMessage = "AI credits are unavailable",
+                    errorType = "CreditInsufficient",
+                ),
+            ),
+        )
+
+        val card = rendered.single(::isCreditExhaustedItem) as ConversationItem.System
+        assertTrue(card.creditExhausted)
+        assertEquals(MyMessageBundle.message("session.error.creditExhausted"), card.text)
+    }
+
+    @Test
     fun `durable credit card removes a live generic failure placeholder from the same turn`() {
         val localUser = ConversationItem.user("USER-live", "prompt", createdAt = 10)
         val liveError = ConversationItem.agent(

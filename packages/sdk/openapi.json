@@ -8431,6 +8431,129 @@
         ]
       }
     },
+    "/search": {
+      "get": {
+        "tags": ["search"],
+        "operationId": "search.query",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["all", "session", "group", "artifact"]
+            },
+            "required": false
+          },
+          {
+            "name": "workspaceID",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "artifactKinds",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Global search results",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "DirectoryMissingError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryMissingError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "DirectoryUnreadableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryUnreadableError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Search sessions, workspace groups, and added artifacts in the current project.",
+        "summary": "Search the current project",
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.search.query({\n  ...\n})"
+          }
+        ]
+      }
+    },
     "/session": {
       "get": {
         "tags": ["session"],
@@ -10934,6 +11057,169 @@
           {
             "lang": "js",
             "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.session.prompt_async({\n  ...\n})"
+          }
+        ]
+      }
+    },
+    "/session/{sessionID}/steer": {
+      "post": {
+        "tags": ["session"],
+        "operationId": "session.steer",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^ses"
+            },
+            "required": true
+          },
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "BadRequest | InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/effect_HttpApiError_BadRequest"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "DirectoryMissingError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryMissingError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "DirectoryUnreadableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryUnreadableError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Persist a user message without interrupting the active turn and let it continue at the next turn boundary.",
+        "summary": "Steer a running session",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "messageID": {
+                    "type": "string",
+                    "pattern": "^msg"
+                  },
+                  "model": {
+                    "type": "object",
+                    "properties": {
+                      "providerID": {
+                        "type": "string"
+                      },
+                      "modelID": {
+                        "type": "string"
+                      }
+                    },
+                    "required": ["providerID", "modelID"],
+                    "additionalProperties": false
+                  },
+                  "agent": {
+                    "type": "string"
+                  },
+                  "noReply": {
+                    "type": "boolean"
+                  },
+                  "tools": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "boolean"
+                    }
+                  },
+                  "format": {
+                    "$ref": "#/components/schemas/OutputFormat"
+                  },
+                  "system": {
+                    "type": "string"
+                  },
+                  "variant": {
+                    "type": "string"
+                  },
+                  "parts": {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/TextPartInput"
+                        },
+                        {
+                          "$ref": "#/components/schemas/FilePartInput"
+                        },
+                        {
+                          "$ref": "#/components/schemas/AgentPartInput"
+                        },
+                        {
+                          "$ref": "#/components/schemas/SubtaskPartInput"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "required": ["parts"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.session.steer({\n  ...\n})"
           }
         ]
       }
@@ -24057,6 +24343,15 @@
                         "type": "string",
                         "pattern": "^ses"
                       },
+                      "agent": {
+                        "type": "string"
+                      },
+                      "internal": {
+                        "type": "boolean"
+                      },
+                      "terminal": {
+                        "type": "boolean"
+                      },
                       "error": {
                         "anyOf": [
                           {
@@ -28932,6 +29227,155 @@
           }
         },
         "required": ["name", "data"],
+        "additionalProperties": false
+      },
+      "SearchScope": {
+        "type": "object",
+        "properties": {
+          "projectID": {
+            "type": "string"
+          },
+          "workspaceID": {
+            "type": "string"
+          },
+          "directory": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          }
+        },
+        "required": ["projectID", "directory", "displayName"],
+        "additionalProperties": false
+      },
+      "SearchSessionHit": {
+        "type": "object",
+        "properties": {
+          "sessionID": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/SearchScope"
+          },
+          "snippet": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "number"
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "matchCount": {
+            "type": "number"
+          }
+        },
+        "required": ["sessionID", "title", "scope", "snippet", "updatedAt", "archived", "matchCount"],
+        "additionalProperties": false
+      },
+      "SearchGroupHit": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "$ref": "#/components/schemas/SearchScope"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sessionCount": {
+            "type": "number"
+          },
+          "updatedAt": {
+            "type": "number"
+          }
+        },
+        "required": ["scope", "name", "sessionCount", "updatedAt"],
+        "additionalProperties": false
+      },
+      "SearchArtifactHit": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "$ref": "#/components/schemas/SearchScope"
+          },
+          "sessionID": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "relativePath": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["word", "pdf", "ppt", "html", "markdown", "code", "image", "video", "table", "other"]
+          },
+          "sizeBytes": {
+            "type": "number"
+          },
+          "updatedAt": {
+            "type": "number"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["added"]
+          }
+        },
+        "required": ["scope", "sessionID", "path", "relativePath", "name", "kind", "updatedAt", "status"],
+        "additionalProperties": false
+      },
+      "SearchTotals": {
+        "type": "object",
+        "properties": {
+          "all": {
+            "type": "number"
+          },
+          "sessions": {
+            "type": "number"
+          },
+          "groups": {
+            "type": "number"
+          },
+          "artifacts": {
+            "type": "number"
+          }
+        },
+        "required": ["all", "sessions", "groups", "artifacts"],
+        "additionalProperties": false
+      },
+      "SearchResult": {
+        "type": "object",
+        "properties": {
+          "sessions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchSessionHit"
+            }
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchGroupHit"
+            }
+          },
+          "artifacts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchArtifactHit"
+            }
+          },
+          "totals": {
+            "$ref": "#/components/schemas/SearchTotals"
+          }
+        },
+        "required": ["sessions", "groups", "artifacts", "totals"],
         "additionalProperties": false
       },
       "NotFoundError": {
@@ -36521,6 +36965,15 @@
                 "type": "string",
                 "pattern": "^ses"
               },
+              "agent": {
+                "type": "string"
+              },
+              "internal": {
+                "type": "boolean"
+              },
+              "terminal": {
+                "type": "boolean"
+              },
               "error": {
                 "anyOf": [
                   {
@@ -38342,6 +38795,10 @@
     {
       "name": "provider",
       "description": "Experimental HttpApi provider routes."
+    },
+    {
+      "name": "search",
+      "description": "Project-wide DevEco Code search."
     },
     {
       "name": "session",

@@ -39,6 +39,38 @@ describe("Session schema", () => {
       }).data,
     ).toEqual({ type: "output_length", message: "exhausted", attempts: 1, cause: "reasoning_limit" })
   })
+  test("session.error carries the failing agent and internal flag", () => {
+    const decode = Schema.decodeUnknownSync(Session.Event.Error.data)
+
+    expect(
+      decode({
+        sessionID: SessionID.descending(),
+        agent: "memory",
+        internal: true,
+        error: { name: "UnknownError", data: { message: "boom" } },
+      }),
+    ).toMatchObject({ agent: "memory", internal: true })
+
+    // Events published before the field existed must still decode: absence means
+    // "user-facing turn", never "internal".
+    const legacy = decode({
+      sessionID: SessionID.descending(),
+      error: { name: "UnknownError", data: { message: "boom" } },
+    }) as Record<string, unknown>
+    expect(legacy.agent).toBeUndefined()
+    expect(legacy.internal).toBeUndefined()
+  })
+
+  test("errorOrigin derives internal from the agent and the turn initiator", () => {
+    expect(Session.errorOrigin("memory")).toEqual({ agent: "memory", internal: true })
+    expect(Session.errorOrigin("build")).toEqual({ agent: "build", internal: false })
+    // No agent: the key is omitted instead of being sent as an explicit undefined.
+    expect(Object.hasOwn(Session.errorOrigin(undefined), "agent")).toBe(false)
+    // A compaction summary under a memory-initiated turn is still internal.
+    expect(Session.errorOrigin("compaction", "memory")).toEqual({ agent: "compaction", internal: true })
+    expect(Session.errorOrigin("compaction", "build")).toEqual({ agent: "compaction", internal: false })
+  })
+
   test("encodes undefined optional session fields as omitted keys", () => {
     const encoded = Schema.encodeUnknownSync(Session.Info)(info) as Record<string, unknown>
 

@@ -543,6 +543,37 @@ describe("acp event routing", () => {
     })
   })
 
+  it("normalizes a gateway credit code onto the structured type name", async () => {
+    for (const [code, eventId] of [
+      ["insufficient_credit", "evt_code_insufficient"],
+      ["CreditExhausted", "evt_code_exhausted"],
+    ] as const) {
+      const harness = createHarness()
+      await createKnownSession(harness.session, "ses_a", { messageId: "msg_a", partId: "part_a", partType: "text" })
+
+      await harness.subscription.handle(
+        sessionError("ses_a", eventId, {
+          name: "APIError",
+          data: {
+            message: "积分已耗尽",
+            statusCode: 403,
+            isRetryable: false,
+            responseBody: JSON.stringify({ error: { code } }),
+          },
+        }),
+      )
+
+      // The gateway reports exhaustion through `error.code` on some routes; the
+      // client must see the normalized type it matches its credit card on.
+      expect(harness.updates[0]?.update).toEqual({
+        sessionUpdate: "agent_message_chunk",
+        messageId: `error-${eventId}`,
+        content: { type: "text", text: "积分已耗尽" },
+        _meta: { error: { name: "APIError", type: "CreditInsufficient", statusCode: 403 } },
+      })
+    }
+  })
+
   it("classifies FreeUsageLimitError and GoUsageLimitError from responseBody substrings", async () => {
     const harness = createHarness()
     await createKnownSession(harness.session, "ses_a", { messageId: "msg_a", partId: "part_a", partType: "text" })

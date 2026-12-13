@@ -41,6 +41,11 @@ export function I18nProvider(props: { children: any }) {
   )
 }
 
+/** Translate outside the Solid context: TUI plugins and background callbacks. */
+export function translate(key: string): string {
+  return i18next.t(key)
+}
+
 export function useI18n() {
   const ctx = useContext(I18nContext)
   if (!ctx) throw new Error("I18n context must be used within I18nProvider")

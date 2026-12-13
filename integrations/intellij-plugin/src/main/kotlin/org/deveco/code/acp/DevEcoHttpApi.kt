@@ -2105,9 +2105,32 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             val parentID: String? = null,
         )
 
+        // Gateway `code`s that name the same failure as a credit `type`. The gateway moved
+        // some credit failures onto `code` (`insufficient_credit`) or the raw
+        // `CreditExhausted` alias, so both fold onto the canonical type; every IntelliJ
+        // entry point (snapshot projection, turn-end read-back, update routing) then agrees
+        // with the TUI and ACP classification.
+        //
+        // Sync points: `gatewayErrorType` in packages/opencode/src/acp/event.ts and
+        // `CREDIT_CODE_KINDS` in packages/opencode/src/provider/error.ts.
+        private val CREDIT_ERROR_TYPE_ALIASES = mapOf(
+            "insufficient_credit" to "CreditInsufficient",
+            "CreditExhausted" to "CreditInsufficient",
+        )
+
+        /**
+         * Normalized gateway error type of a `responseBody`, or null when the body carries
+         * neither `error.type` nor `error.code`.
+         *
+         * `type` is the current field; a body that predates it (notably the credit
+         * failures) only carries `error.code`, which would otherwise leave the same failure
+         * as a credit card in the TUI and a generic error in the IDE.
+         */
         internal fun gatewayErrorType(responseBody: String): String? = runCatching {
-            val body = Json.parseToJsonElement(responseBody) as? JsonObject
-            ((body?.get("error") as? JsonObject)?.get("type") as? JsonPrimitive)?.contentOrNull
+            val error = (Json.parseToJsonElement(responseBody) as? JsonObject)?.get("error") as? JsonObject
+            val token = (error?.get("type") as? JsonPrimitive)?.contentOrNull
+                ?: (error?.get("code") as? JsonPrimitive)?.contentOrNull
+            token?.let(CREDIT_ERROR_TYPE_ALIASES::get) ?: token
         }.getOrNull()
 
         internal fun sessionPath(sessionId: String, directory: String): String =

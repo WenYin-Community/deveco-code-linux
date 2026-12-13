@@ -101,6 +101,12 @@ import { DialogSoundSettings } from "./component/dialog-sound-settings"
 import { win32DisableProcessedInput, win32FlushInputBuffer } from "./terminal-win32"
 import { destroyRenderer } from "./util/renderer"
 import { cliErrorMessage, errorFormat } from "./util/error"
+import {
+  ASYNC_PROMPT_FAILURE_KEY,
+  decideSessionError,
+  isInternalSessionError,
+  sessionErrorMessage,
+} from "./util/session-error"
 import { createDoubleClickDetector } from "./util/double-click"
 import { selectWordAt } from "./util/word-select"
 
@@ -163,21 +169,6 @@ export type TuiInput = {
   headers?: RequestInit["headers"]
   events?: EventSource
   pluginHost: TuiPluginHost
-}
-
-function errorMessage(error: unknown) {
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "data" in error &&
-    typeof error.data === "object" &&
-    error.data !== null &&
-    "message" in error.data &&
-    typeof error.data.message === "string"
-  ) {
-    return error.data.message
-  }
-  return error instanceof Error ? error.message : String(error)
 }
 
 export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
@@ -1142,7 +1133,7 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
             await DialogAlert.show(dialog, t("dialog.title_complain_unavailable"), result.message)
           })().catch((error) => {
             toast.show({
-              message: errorMessage(error),
+              message: sessionErrorMessage(error),
               variant: "error",
             })
           })
@@ -1266,16 +1257,37 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
     }
   })
 
+  // The failing assistant message names the provider that produced the error. It only
+  // enables the historical text-marker credit fallback: the structured gateway body is
+  // decisive on its own, so a stale or missing id (the message may not be synced yet)
+  // can never hide a real credit failure behind the generic toast.
+  const providerIDOf = (sessionID: string | undefined) => {
+    if (!sessionID) return undefined
+    const last = sync.data.message[sessionID]?.findLast((message) => message.role === "assistant")
+    return last?.role === "assistant" ? last.providerID : undefined
+  }
+
   event.on("session.error", (evt, { workspace }) => {
     if (workspace !== project.workspace.current()) return
     const error = evt.properties.error
-    if (error && typeof error === "object" && error.name === "MessageAbortedError") return
-    const message = errorMessage(error)
+    const decision = decideSessionError({
+      error,
+      internal: isInternalSessionError(evt.properties),
+      providerID: providerIDOf(evt.properties.sessionID),
+      extensions: getDevEcoExtensions(),
+    })
 
-    const extensions = getDevEcoExtensions()
-    if (extensions.agreementReviewDialog && extensions.isAgreementReviewError?.(message)) {
+    if (decision.kind === "ignore") {
+      // Internal background failures (memory extraction, consolidation) keep a log
+      // line but never reach a toast or dialog.
+      if (decision.reason === "internal") console.error("Internal session error", sessionErrorMessage(error))
+      return
+    }
+
+    if (decision.kind === "agreement") {
       notifications.setAgreement()
-      const AgreementReviewDialog = extensions.agreementReviewDialog
+      const AgreementReviewDialog = getDevEcoExtensions().agreementReviewDialog
+      if (!AgreementReviewDialog) return
       dialog.replace(() => (
         <AgreementReviewDialog
           onComplete={() => {
@@ -1287,22 +1299,28 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
       return
     }
 
-    if (extensions.realNameDialog && extensions.isRealNameError?.(message)) {
-      const RealNameDialog = extensions.realNameDialog
+    if (decision.kind === "realname") {
+      const RealNameDialog = getDevEcoExtensions().realNameDialog
+      if (!RealNameDialog) return
       dialog.replace(() => <RealNameDialog onComplete={() => dialog.clear()} />)
       return
     }
 
     // Credit-exhausted errors already render their own inline card in the
     // conversation (session-error.tsx shows the cloud message), so the generic
-    // error toast would only repeat the same text a second time. Only the
-    // structured gateway type counts here: the text regex would also swallow
-    // third-party quota errors that merely mention credits.
-    if (extensions.creditErrorMessage?.(error ?? {})) return
+    // error toast would only repeat the same text a second time.
+    if (decision.kind === "credit") return
+
+    // The async prompt admission failure ships an English fallback message; the
+    // ref is the localizable handle, so the toast never shows the raw text.
+    if (decision.kind === "asyncPromptFailure") {
+      toast.show({ variant: "error", message: t(ASYNC_PROMPT_FAILURE_KEY), duration: 5000 })
+      return
+    }
 
     toast.show({
       variant: "error",
-      message,
+      message: decision.message,
       duration: 5000,
     })
   })

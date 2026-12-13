@@ -5,6 +5,7 @@ import { createMemo, Show } from "solid-js"
 import { useTheme } from "../../context/theme"
 import { useI18n } from "../../i18n"
 import { getDevEcoExtensions } from "../../deveco-extensions"
+import { ASYNC_PROMPT_FAILURE_KEY, creditExhaustion, isAsyncPromptFailure } from "../../util/session-error"
 import { SplitBorder } from "../../ui/border"
 
 export function SessionError(props: {
@@ -16,14 +17,16 @@ export function SessionError(props: {
   const i18n = useI18n()
   const text = createMemo(() => {
     const message = props.error?.data.message
-    // Only the built-in deveco provider routes through the Huawei credit
-    // gateway; third-party quota/billing errors must never be mistaken for it.
-    const creditProvider = props.providerID === "deveco"
-    const cloudMessage = creditProvider ? getDevEcoExtensions().creditErrorMessage?.(props.error ?? {}) : undefined
-    if (cloudMessage) return cloudMessage
-    // Historical messages only carry the old marker, so keep their localized fallback.
-    if (creditProvider && getDevEcoExtensions().isCreditExhaustedError?.(message ?? ""))
-      return i18n.t("session.error_credit_exhausted")
+    // The admission failure's message is the backend English fallback; localize by ref.
+    if (isAsyncPromptFailure(props.error)) return i18n.t(ASYNC_PROMPT_FAILURE_KEY)
+    // Credit failures are detected in one place shared with the global toast and
+    // the OS notification, so the three channels cannot disagree about them.
+    const credit = creditExhaustion({
+      error: props.error,
+      providerID: props.providerID,
+      extensions: getDevEcoExtensions(),
+    })
+    if (credit) return credit.cloudMessage ?? i18n.t("session.error_credit_exhausted")
     const failure = turnRecoveryFailure(props.error)
     if (!failure) return message
     const suffix = failure.retried ? "_after_recovery" : ""

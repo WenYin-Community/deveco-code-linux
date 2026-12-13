@@ -1,6 +1,7 @@
 import type { TuiPluginApi } from "@opencode-ai/plugin/tui"
 import type { AssistantMessage, Part, SubtaskPart, ToolPart, ToolState } from "@opencode-ai/sdk/v2"
 import { createSignal } from "solid-js"
+import { isInternalSessionError } from "../../util/session-error"
 
 export type SubStatus = "running" | "done" | "error" | "cancel_requested" | "cancelled"
 
@@ -35,6 +36,11 @@ const KV_KEY = "subagent_sidebar.session_data"
 
 /** OpenCode built-in tool names that spawn sub-agents or delegate tasks. */
 const SUBAGENT_TOOLS = new Set(["task", "delegate", "call_omo_agent"])
+
+// Product-internal agents (memory extraction, consolidation) run as child sessions of the
+// same parent as a real turn. Sync point: `INTERNAL_AGENTS` in
+// packages/opencode/src/agent/reserved.ts — the event's `internal` flag is derived from it.
+const INTERNAL_AGENT = "memory"
 const TTL_MS = 30 * 24 * 60 * 60 * 1000
 const EMPTY: ReadonlyMap<string, SubEntry> = new Map()
 
@@ -364,6 +370,11 @@ export function createSubagentStore(api: TuiPluginApi) {
   const handleSessionEnd = (sid: string, status: "done" | "error", eventError?: unknown) => {
     if (!sid) return
     const session = sessionOf(sid)
+    // `session.idle` carries no `internal` flag, so the agent decides: settling on a
+    // product-internal session would let the unlinked-entry fallback claim an unrelated
+    // running subagent. The error path also filters the flag, which covers events whose
+    // session is not in the store yet and therefore has no agent to read.
+    if (session?.agent === INTERNAL_AGENT) return
     const parentSid = session?.parentID
     if (!parentSid) return
 
@@ -597,6 +608,10 @@ export function createSubagentStore(api: TuiPluginApi) {
     )
     unsubscribers.push(
       api.event.on("session.error", (e) => {
+        // A product-internal failure (memory extraction, consolidation) is a child session
+        // of the same parent. Settling on it would let the unlinked-entry fallback claim an
+        // unrelated running subagent and print that raw cloud text in the sidebar.
+        if (isInternalSessionError(e.properties)) return
         handleSessionEnd(e.properties.sessionID ?? "", "error", e.properties.error)
       }),
     )

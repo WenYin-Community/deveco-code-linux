@@ -44,8 +44,18 @@ type SessionErrorPayload = NonNullable<EventSessionError["properties"]["error"]>
 
 const decodeJson = Schema.decodeUnknownOption(Schema.UnknownFromJsonString)
 const GatewayErrorBody = Schema.Struct({
-  error: Schema.optional(Schema.Struct({ type: Schema.optional(Schema.String) })),
+  error: Schema.optional(
+    Schema.Struct({ type: Schema.optional(Schema.String), code: Schema.optional(Schema.String) }),
+  ),
 })
+
+// Gateway codes that mean the same condition as a structured credit type. The
+// DevEco gateway reports exhaustion through either field depending on the route,
+// so clients (IntelliJ) must see one normalized type name.
+const GATEWAY_CODE_TYPES: Record<string, string> = {
+  insufficient_credit: "CreditInsufficient",
+  CreditExhausted: "CreditInsufficient",
+}
 
 // Reads the human-readable failure text off a serialized session error payload
 // ({ name, data }). The TUI's `formatError` (session-data.ts) has an additional
@@ -88,7 +98,12 @@ function gatewayErrorType(data: Record<string, unknown>) {
   if (data.responseBody.includes("FreeUsageLimitError")) return "FreeUsageLimitError"
   if (data.responseBody.includes("GoUsageLimitError")) return "GoUsageLimitError"
   const parsed = Option.getOrUndefined(decodeJson(data.responseBody))
-  return Option.getOrUndefined(Schema.decodeUnknownOption(GatewayErrorBody)(parsed))?.error?.type
+  const error = Option.getOrUndefined(Schema.decodeUnknownOption(GatewayErrorBody)(parsed))?.error
+  if (!error) return undefined
+  if (error.type) return error.type
+  return error.code !== undefined && Object.hasOwn(GATEWAY_CODE_TYPES, error.code)
+    ? GATEWAY_CODE_TYPES[error.code]
+    : undefined
 }
 
 // The wire shape for a mirrored turn failure. Shared by the live session.error

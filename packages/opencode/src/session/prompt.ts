@@ -798,7 +798,8 @@ export const layer = Layer.effect(
           modelID: err.modelID,
           ...(err.suggestions?.length ? { suggestions: [...err.suggestions] } : {}),
         }).toObject() as SessionV1.Assistant["error"]
-        yield* events.publish(Session.Event.Error, { sessionID, error })
+        // Keep memory forks' failed model lookups off user-facing channels too.
+        yield* events.publish(Session.Event.Error, { sessionID, error, ...Session.errorOrigin(turn?.agent) })
         if (turn) {
           // Retry transient store failures; never retry interruptions
           // (the fiber is being torn down and could double-write).

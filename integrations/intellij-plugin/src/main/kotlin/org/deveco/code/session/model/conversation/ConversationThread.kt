@@ -34,6 +34,7 @@ import org.deveco.code.session.model.interaction.PermissionInteraction
 import org.deveco.code.session.model.interaction.QuestionInteraction
 import org.deveco.code.session.model.isCreditExhaustedItem
 import org.deveco.code.session.model.isCreditExhaustionSurface
+import org.deveco.code.session.model.isCreditFailureType
 import org.deveco.code.session.model.prompt.Prompt
 import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.model.prompt.toFileReferences
@@ -707,7 +708,7 @@ internal class ConversationThread(
                                 AssistantContentState.Failed(errorText)
                             },
                         )
-                        setCreditExhausted(errorType == CREDIT_INSUFFICIENT_ERROR_TYPE)
+                        setCreditExhausted(isCreditFailureType(errorType))
                         updateCompletedAt(System.currentTimeMillis())
                     }
                 }
@@ -719,7 +720,7 @@ internal class ConversationThread(
                 id = "AGENT-${System.nanoTime()}",
                 text = "",
                 state = AssistantContentState.Failed(errorText),
-                creditExhausted = errorType == CREDIT_INSUFFICIENT_ERROR_TYPE,
+                creditExhausted = isCreditFailureType(errorType),
             )
             append(placeholder)
             placeholder
@@ -819,7 +820,7 @@ internal class ConversationThread(
                 mutateMessage(id) {
                     (it as ConversationItem.Assistant.Text).apply {
                         setState(AssistantContentState.Failed(errorText))
-                        setCreditExhausted(errorType == CREDIT_INSUFFICIENT_ERROR_TYPE)
+                        setCreditExhausted(isCreditFailureType(errorType))
                         updateCompletedAt(System.currentTimeMillis())
                     }
                 }
@@ -920,7 +921,7 @@ internal class ConversationThread(
                 .firstOrNull()
         if (agent != null) {
             agent.setState(agent.state.afterCanonicalResult(result))
-            agent.setCreditExhausted((result as? ActivityResult.Failed)?.error?.type == CREDIT_INSUFFICIENT_ERROR_TYPE)
+            agent.setCreditExhausted(isCreditFailureType((result as? ActivityResult.Failed)?.error?.type))
             if (completedAt != null) agent.updateCompletedAt(completedAt)
         }
         if (result is ActivityResult.Failed) terminalErrorHandled = true

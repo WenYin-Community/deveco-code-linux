@@ -17,7 +17,8 @@
     "error_output_limit_after_recovery": "模型输出达到长度上限，自动恢复后仍未完成。输入“继续”可从当前进度接着完成。",
     "error_response_interrupted": "模型响应意外中断。输入“继续”可从当前进度重试。",
     "error_response_interrupted_after_recovery": "模型响应意外中断，自动恢复后仍未完成。输入“继续”可从当前进度重试。",
-    "error_credit_exhausted": "积分已耗尽，充值后可继续使用"
+    "error_credit_exhausted": "积分已耗尽，充值后可继续使用",
+    "error_request_failed": "请求失败，请查看日志了解详情。"
   },
   "btw": {
     "title": "顺带一问",
