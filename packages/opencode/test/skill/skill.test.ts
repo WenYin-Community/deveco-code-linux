@@ -1,7 +1,9 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { Skill } from "../../src/skill"
+import { Command } from "../../src/command"
 import { Discovery } from "../../src/skill/discovery"
+import { refreshConfigInstance } from "../../src/effect/instance-registry"
 import { RuntimeFlags } from "../../src/effect/runtime-flags"
 import { EventV2Bridge } from "../../src/event-v2-bridge"
 import { Config } from "../../src/config/config"
@@ -571,6 +573,77 @@ description: A skill in the .deveco/skills directory.
           const skill = yield* Skill.Service
           expect((yield* skill.dirs()).length).toBe(4)
         }),
+      { git: true },
+    ),
+  )
+
+  // Skill import (a file write) plus a config-category refresh must make the
+  // new skill discoverable without disposing the instance — the light path
+  // the plugin's skill import takes instead of refreshInstance.
+  it.live("discovers skills imported after a config-category refresh without dispose", () =>
+    provideSkillTmpdirInstance(
+      (dir) =>
+        Effect.gen(function* () {
+          const skill = yield* Skill.Service
+          expect((yield* skill.all()).some((s) => s.name === "refresh-skill")).toBe(false)
+
+          yield* Effect.promise(() =>
+            Bun.write(
+              path.join(dir, ".deveco", "skill", "refresh-skill", "SKILL.md"),
+              `---
+name: refresh-skill
+description: Imported while sessions run.
+---
+
+# Refresh Skill
+
+Instructions here.
+`,
+            ),
+          )
+
+          // The discovery cache still serves the pre-import snapshot.
+          expect((yield* skill.all()).some((s) => s.name === "refresh-skill")).toBe(false)
+
+          yield* Effect.promise(() => refreshConfigInstance(dir))
+          const list = yield* skill.all()
+          const item = list.find((s) => s.name === "refresh-skill")
+          expect(item?.description).toBe("Imported while sessions run.")
+        }),
+      { git: true },
+    ),
+  )
+
+  // Skills appear as slash commands, so a config-category refresh must also
+  // rebuild the Command registry (its cache is config-category too): without
+  // it the / list shows an imported skill but executing it answers
+  // "command not found" until a full dispose.
+  it.live("registers imported skills as commands after a config-category refresh", () =>
+    provideSkillTmpdirInstance(
+      (dir) =>
+        Effect.gen(function* () {
+          const command = yield* Command.Service
+          expect((yield* command.list()).some((item) => item.name === "refresh-command-skill")).toBe(false)
+
+          yield* Effect.promise(() =>
+            Bun.write(
+              path.join(dir, ".deveco", "skill", "refresh-command-skill", "SKILL.md"),
+              `---
+name: refresh-command-skill
+description: Imported as a command while sessions run.
+---
+
+# Refresh Command Skill
+
+Instructions here.
+`,
+            ),
+          )
+
+          yield* Effect.promise(() => refreshConfigInstance(dir))
+          const item = (yield* command.list()).find((c) => c.name === "refresh-command-skill")
+          expect(item?.description).toBe("Imported as a command while sessions run.")
+        }).pipe(Effect.provide(Command.defaultLayer)),
       { git: true },
     ),
   )

@@ -11,6 +11,7 @@ import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
 import { ApiVcsApplyError } from "../groups/instance"
 import { markInstanceForDisposal } from "../lifecycle"
+import { refreshInstanceConfig } from "@/server/config-refresh"
 import { SkillNotFoundError } from "../errors"
 import { Runtime } from "@opencode-ai/core/runtime"
 import path from "path"
@@ -27,6 +28,12 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
     const dispose = Effect.fn("InstanceHttpApi.dispose")(function* () {
       yield* markInstanceForDisposal(yield* InstanceState.context)
       return true
+    })
+
+    // Light alternative to dispose: invalidates only config-derived caches;
+    // runtime state is untouched (see config-refresh.ts).
+    const refreshConfig = Effect.fn("InstanceHttpApi.refreshConfig")(function* () {
+      return yield* refreshInstanceConfig()
     })
 
     const getPath = Effect.fn("InstanceHttpApi.path")(function* () {
@@ -122,6 +129,7 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
 
     return handlers
       .handle("dispose", dispose)
+      .handle("refreshConfig", refreshConfig)
       .handle("path", getPath)
       .handle("vcs", getVcs)
       .handle("vcsStatus", getVcsStatus)

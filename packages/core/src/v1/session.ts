@@ -82,6 +82,13 @@ export const ModelServiceRateLimitError = NamedError.create("ModelServiceRateLim
   message: Schema.String,
 })
 export type ModelServiceRateLimitError = Schema.Schema.Type<typeof ModelServiceRateLimitError.Schema>
+// A prompt referenced a provider/model that no longer exists in config.
+export const ProviderModelNotFoundError = NamedError.create("ProviderModelNotFoundError", {
+  message: Schema.String,
+  providerID: Schema.String,
+  modelID: Schema.String,
+})
+export type ProviderModelNotFoundError = Schema.Schema.Type<typeof ProviderModelNotFoundError.Schema>
 
 export class OutputFormatText extends Schema.Class<OutputFormatText>("OutputFormatText")({
   type: Schema.Literal("text"),
@@ -462,6 +469,7 @@ const AssistantErrorSchema = Schema.Union([
   EmptyCompletionError.EffectSchema,
   QueueError.EffectSchema,
   ModelServiceRateLimitError.EffectSchema,
+  ProviderModelNotFoundError.EffectSchema,
   APIError.EffectSchema,
 ]).annotate({ discriminator: "name" })
 type AssistantError = Schema.Schema.Type<typeof AssistantErrorSchema>

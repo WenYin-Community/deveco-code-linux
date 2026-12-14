@@ -25,6 +25,7 @@ export interface Interface {
   readonly dispose: (ctx: InstanceContext) => Effect.Effect<void>
   readonly disposeDirectory: (directory: string) => Effect.Effect<void>
   readonly disposeAll: () => Effect.Effect<void>
+  readonly loaded: () => Effect.Effect<InstanceContext[]>
   readonly provide: <A, E, R>(input: LoadInput, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
 }
 
@@ -191,6 +192,17 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
       return yield* cachedDisposeAll
     })
 
+    // Every loaded instance context, waiting for any still mid-boot
+    // (same await semantics as disposeAll).
+    const loaded = Effect.fn("InstanceStore.loaded")(function* () {
+      const contexts: InstanceContext[] = []
+      for (const [, entry] of cache) {
+        const exit = yield* Deferred.await(entry.deferred).pipe(Effect.exit)
+        if (Exit.isSuccess(exit)) contexts.push(exit.value)
+      }
+      return contexts
+    })
+
     const provide = <A, E, R>(input: LoadInput, effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
       load(input).pipe(Effect.flatMap((ctx) => effect.pipe(Effect.provideService(InstanceRef, ctx))))
 
@@ -202,6 +214,7 @@ export const layer: Layer.Layer<Service, never, Project.Service | InstanceBootst
       dispose,
       disposeDirectory,
       disposeAll,
+      loaded,
       provide,
     })
   }),

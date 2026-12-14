@@ -1782,6 +1782,7 @@ export const layer = Layer.effect(
           ignoredModel,
         }
       }),
+      { category: "config" },
     )
 
     const refresh = Effect.fn("Provider.refresh")(function* () {
@@ -1978,6 +1979,11 @@ export const layer = Layer.effect(
       if (s.models.has(key)) return s.models.get(key)!
 
       const provider = s.providers[model.providerID]
+      // A Model resolved before a refresh can outlive its registry entry;
+      // re-validate so callers see ModelNotFoundError, not ProviderInitError.
+      if (!provider || !provider.models[model.id]) {
+        return yield* new ModelNotFoundError({ providerID: model.providerID, modelID: model.id })
+      }
       return yield* EffectPromise.refineRejection(
         async () => {
           const sdk = await resolveSDK(model, s, envs)

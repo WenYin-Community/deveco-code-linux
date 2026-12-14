@@ -2,8 +2,7 @@ import { ProviderAuth } from "@/provider/auth"
 import { Config } from "@/config/config"
 import { ModelsDev } from "@opencode-ai/core/models-dev"
 import { Provider } from "@/provider/provider"
-import { InstanceState } from "@/effect/instance-state"
-import { markInstanceForDisposal } from "../lifecycle"
+import { refreshConfigForGlobalMutation } from "@/server/config-refresh"
 
 import { mapValues } from "remeda"
 import { Effect, Schema } from "effect"
@@ -144,7 +143,10 @@ export const providerHandlers = HttpApiBuilder.group(InstanceHttpApi, "provider"
     }) {
       const result = yield* cfg.deleteProviderModelGlobal(ctx.params.providerID, ctx.params.modelID)
       if (result.changed) {
-        yield* markInstanceForDisposal(yield* InstanceState.context)
+        // Read-your-writes: this instance's caches drop before the response
+        // so the next prompt reflects the deletion; other instances refresh
+        // detached (see refreshConfigForGlobalMutation).
+        yield* refreshConfigForGlobalMutation()
       }
       return result.changed
     })
@@ -154,7 +156,7 @@ export const providerHandlers = HttpApiBuilder.group(InstanceHttpApi, "provider"
     }) {
       const result = yield* cfg.deleteProviderGlobal(ctx.params.providerID)
       if (result.changed) {
-        yield* markInstanceForDisposal(yield* InstanceState.context)
+        yield* refreshConfigForGlobalMutation()
       }
       return result.changed
     })

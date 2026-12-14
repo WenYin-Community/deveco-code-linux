@@ -1,7 +1,7 @@
 import { Effect, ScopedCache, Scope } from "effect"
 import type { InstanceContext } from "@/project/instance-context"
 import { InstanceRef, WorkspaceRef } from "./instance-ref"
-import { registerDisposer } from "./instance-registry"
+import { registerDisposer, type DisposerCategory } from "./instance-registry"
 import { WorkspaceContext } from "@/control-plane/workspace-context"
 
 const TypeId = "~opencode/InstanceState"
@@ -23,8 +23,11 @@ export const workspaceID = Effect.gen(function* () {
 
 export const directory = Effect.map(context, (ctx) => ctx.directory)
 
+// category:"config" opts a cache into the light refresh; default "runtime"
+// only closes on a full dispose. Only opt in pure functions of on-disk state.
 export const make = <A, E = never, R = never>(
   init: (ctx: InstanceContext) => Effect.Effect<A, E, R | Scope.Scope>,
+  opts?: { category?: DisposerCategory },
 ): Effect.Effect<InstanceState<A, E, Exclude<R, Scope.Scope>>, never, R | Scope.Scope> =>
   Effect.gen(function* () {
     const cache = yield* ScopedCache.make<string, A, E, R>({
@@ -35,7 +38,10 @@ export const make = <A, E = never, R = never>(
         }),
     })
 
-    const off = registerDisposer((directory) => Effect.runPromise(ScopedCache.invalidate(cache, directory)))
+    const off = registerDisposer(
+      (directory) => Effect.runPromise(ScopedCache.invalidate(cache, directory)),
+      opts?.category ?? "runtime",
+    )
     yield* Effect.addFinalizer(() => Effect.sync(off))
 
     return {

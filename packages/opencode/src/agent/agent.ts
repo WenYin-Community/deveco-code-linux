@@ -494,6 +494,7 @@ export const layer = Layer.effect(
           defaultAgent,
         } satisfies State
       }),
+      { category: "config" },
     )
 
     return Service.of({

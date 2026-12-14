@@ -14,6 +14,7 @@ import { Env } from "../../src/env"
 import { Plugin } from "../../src/plugin/index"
 import { Provider } from "@/provider/provider"
 import { ProviderTransform } from "@/provider/transform"
+import { refreshConfigInstance } from "@/effect/instance-registry"
 
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { Filesystem } from "@/util/filesystem"
@@ -342,6 +343,58 @@ it.instance("getModel throws ModelNotFoundError for invalid provider", () =>
       .getModel(ProviderV2.ID.make("nonexistent-provider"), ModelV2.ID.make("some-model"))
       .pipe(Effect.exit)
     expect(exit._tag).toBe("Failure")
+  }),
+)
+
+it.instance("getLanguage reports ModelNotFoundError for a provider deleted across a refresh", () =>
+  Effect.gen(function* () {
+    const test = yield* TestInstance
+    yield* setProcessEnv("ANTHROPIC_API_KEY", "test-api-key")
+    const model = yield* Provider.use.getModel(ProviderV2.ID.anthropic, ModelV2.ID.make("claude-sonnet-4-20250514"))
+    expect(String(model.id)).toBe("claude-sonnet-4-20250514")
+
+    // Delete the provider (its only source was the env key) and refresh the
+    // config-derived caches without disposing the instance.
+    yield* remove("ANTHROPIC_API_KEY")
+    yield* Effect.promise(() => refreshConfigInstance(test.directory))
+
+    // The Model resolved before the refresh must fail with the structured
+    // error — not ProviderInitError — so HTTP/ACP mid-turn deletion
+    // handling can present the switch-model message.
+    const error = yield* Provider.use.getLanguage(model).pipe(Effect.flip)
+    if (!Provider.ModelNotFoundError.isInstance(error)) throw error
+    expect(String(error.providerID)).toBe("anthropic")
+    expect(String(error.modelID)).toBe("claude-sonnet-4-20250514")
+  }),
+)
+
+it.instance("getLanguage reports ModelNotFoundError for a model entry removed across a refresh", () =>
+  Effect.gen(function* () {
+    const test = yield* TestInstance
+    yield* setProcessEnv("ANTHROPIC_API_KEY", "test-api-key")
+    const model = yield* Provider.use.getModel(ProviderV2.ID.anthropic, ModelV2.ID.make("claude-sonnet-4-20250514"))
+    expect(String(model.id)).toBe("claude-sonnet-4-20250514")
+
+    // Mark the model entry deprecated on disk (the provider state drops it,
+    // the provider itself survives) and refresh the config-derived caches
+    // without disposing the instance.
+    yield* Effect.promise(() =>
+      Bun.write(
+        path.join(test.directory, "deveco.json"),
+        JSON.stringify({
+          $schema: "https://opencode.ai/config.json",
+          provider: {
+            anthropic: { models: { "claude-sonnet-4-20250514": { status: "deprecated" } } },
+          },
+        }),
+      ),
+    )
+    yield* Effect.promise(() => refreshConfigInstance(test.directory))
+
+    const error = yield* Provider.use.getLanguage(model).pipe(Effect.flip)
+    if (!Provider.ModelNotFoundError.isInstance(error)) throw error
+    expect(String(error.providerID)).toBe("anthropic")
+    expect(String(error.modelID)).toBe("claude-sonnet-4-20250514")
   }),
 )
 

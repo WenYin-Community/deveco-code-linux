@@ -45,6 +45,7 @@ export class ApiVcsApplyError extends Schema.ErrorClass<ApiVcsApplyError>("VcsAp
 
 export const InstancePaths = {
   dispose: "/instance/dispose",
+  refreshConfig: "/instance/refresh-config",
   path: "/path",
   vcs: "/vcs",
   vcsStatus: "/vcs/status",
@@ -71,6 +72,17 @@ export const InstanceApi = HttpApi.make("instance")
             identifier: "instance.dispose",
             summary: "Dispose instance",
             description: "Clean up and dispose the current OpenCode instance, releasing all resources.",
+          }),
+        ),
+        HttpApiEndpoint.post("refreshConfig", InstancePaths.refreshConfig, {
+          query: WorkspaceRoutingQuery,
+          success: described(Schema.Boolean, "Instance config refreshed"),
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "instance.refresh-config",
+            summary: "Refresh config caches",
+            description:
+              "Selectively invalidate the instance's config-derived caches (provider, model, skill data) without disposing the instance. In-flight sessions keep running.",
           }),
         ),
         HttpApiEndpoint.get("path", InstancePaths.path, {

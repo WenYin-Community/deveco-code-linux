@@ -101,6 +101,7 @@ export type Event =
   | EventWorktreeFailed
   | EventServerConnected
   | EventGlobalDisposed
+  | EventConfigUpdated
   | EventServerInstanceDisposed
 
 export type QuestionReplied = {
@@ -360,6 +361,15 @@ export type ModelServiceRateLimitError = {
   }
 }
 
+export type ProviderModelNotFoundError = {
+  name: "ProviderModelNotFoundError"
+  data: {
+    message: string
+    providerID: string
+    modelID: string
+  }
+}
+
 export type ApiError = {
   name: "APIError"
   data: {
@@ -395,6 +405,7 @@ export type AssistantMessage = {
     | EmptyCompletionError
     | QueueError
     | ModelServiceRateLimitError
+    | ProviderModelNotFoundError
     | ApiError
   parentID: string
   modelID: string
@@ -1316,6 +1327,7 @@ export type GlobalEvent = {
             | EmptyCompletionError
             | QueueError
             | ModelServiceRateLimitError
+            | ProviderModelNotFoundError
             | ApiError
         }
       }
@@ -1813,6 +1825,13 @@ export type GlobalEvent = {
     | {
         id: string
         type: "global.disposed"
+        properties: {
+          [key: string]: unknown
+        }
+      }
+    | {
+        id: string
+        type: "config.updated"
         properties: {
           [key: string]: unknown
         }
@@ -5284,6 +5303,7 @@ export type EventSessionError = {
       | EmptyCompletionError
       | QueueError1
       | ModelServiceRateLimitError
+      | ProviderModelNotFoundError
       | ApiError
   }
 }
@@ -5783,6 +5803,14 @@ export type EventGlobalDisposed = {
   }
 }
 
+export type EventConfigUpdated = {
+  id: string
+  type: "config.updated"
+  properties: {
+    [key: string]: unknown
+  }
+}
+
 export type BadRequestError = {
   name: "BadRequest"
   data: {
@@ -5878,96 +5906,6 @@ export type AuthSetResponses = {
 }
 
 export type AuthSetResponse = AuthSetResponses[keyof AuthSetResponses]
-
-export type AuthLoginData = {
-  body?: {
-    jwt: string
-    accessToken: string
-  }
-  path: {
-    providerID: string
-  }
-  query?: never
-  url: "/auth/{providerID}/login"
-}
-
-export type AuthLoginErrors = {
-  /**
-   * BadRequest | InvalidRequestError
-   */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
-}
-
-export type AuthLoginError = AuthLoginErrors[keyof AuthLoginErrors]
-
-export type AuthLoginResponses = {
-  /**
-   * Login status report accepted
-   */
-  200: boolean
-}
-
-export type AuthLoginResponse = AuthLoginResponses[keyof AuthLoginResponses]
-
-export type AuthHostData = {
-  body?: {
-    jwt: string
-    accessToken: string
-  }
-  path: {
-    providerID: string
-  }
-  query?: never
-  url: "/auth/{providerID}/host"
-}
-
-export type AuthHostErrors = {
-  /**
-   * BadRequest | InvalidRequestError
-   */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
-}
-
-export type AuthHostError = AuthHostErrors[keyof AuthHostErrors]
-
-export type AuthHostResponses = {
-  /**
-   * Host credentials validated and saved
-   */
-  200: boolean
-}
-
-export type AuthHostResponse = AuthHostResponses[keyof AuthHostResponses]
-
-export type AuthHostRefreshData = {
-  body?: {
-    jwt: string
-    expectedAccess: string
-  }
-  path: {
-    providerID: string
-  }
-  query?: never
-  url: "/auth/{providerID}/host/refresh"
-}
-
-export type AuthHostRefreshErrors = {
-  /**
-   * BadRequest | InvalidRequestError
-   */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
-}
-
-export type AuthHostRefreshError = AuthHostRefreshErrors[keyof AuthHostRefreshErrors]
-
-export type AuthHostRefreshResponses = {
-  /**
-   * Renewed host access token, or null when renewal fails
-   */
-  200: string | null
-}
-
-export type AuthHostRefreshResponse = AuthHostRefreshResponses[keyof AuthHostRefreshResponses]
 
 export type AppLogData = {
   body?: {
@@ -7296,6 +7234,42 @@ export type InstanceDisposeResponses = {
 
 export type InstanceDisposeResponse = InstanceDisposeResponses[keyof InstanceDisposeResponses]
 
+export type InstanceRefreshConfigData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/instance/refresh-config"
+}
+
+export type InstanceRefreshConfigErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * DirectoryMissingError
+   */
+  409: DirectoryMissingError
+  /**
+   * DirectoryUnreadableError
+   */
+  500: DirectoryUnreadableError
+}
+
+export type InstanceRefreshConfigError = InstanceRefreshConfigErrors[keyof InstanceRefreshConfigErrors]
+
+export type InstanceRefreshConfigResponses = {
+  /**
+   * Instance config refreshed
+   */
+  200: boolean
+}
+
+export type InstanceRefreshConfigResponse = InstanceRefreshConfigResponses[keyof InstanceRefreshConfigResponses]
+
 export type PathGetData = {
   body?: never
   path?: never
@@ -7410,7 +7384,7 @@ export type VcsDiffData = {
   query: {
     directory?: string
     workspace?: string
-    mode: "git" | "branch"
+    mode: "git" | "branch" | "unstaged" | "staged" | "committed"
     context?: number
   }
   url: "/vcs/diff"
@@ -9865,6 +9839,7 @@ export type SessionDiffData = {
     directory?: string
     workspace?: string
     messageID?: string
+    scope?: "session"
   }
   url: "/session/{sessionID}/diff"
 }
@@ -10094,6 +10069,7 @@ export type SessionMessageResponse = SessionMessageResponses[keyof SessionMessag
 export type SessionForkData = {
   body?: {
     messageID?: string
+    sideChat?: boolean
     btw?: {
       question: string
       answer: string
@@ -10950,7 +10926,7 @@ export type StatsQuotaError = StatsQuotaErrors[keyof StatsQuotaErrors]
 
 export type StatsQuotaResponses = {
   /**
-   * Usage quota windows and allowances
+   * Credit balance and usage
    */
   200: StatsQuota
 }

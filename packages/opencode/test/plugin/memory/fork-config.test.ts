@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Global } from "@opencode-ai/core/global"
+import { EffectFlock } from "@opencode-ai/core/util/effect-flock"
 import type { Hooks, ToolContext } from "@opencode-ai/plugin"
 import { Effect, Layer } from "effect"
 import { FetchHttpClient } from "effect/unstable/http"
@@ -33,6 +34,7 @@ import { NpmTest } from "../../fake/npm"
 import { testEffect } from "../../lib/effect"
 
 const configLayer = Config.layer.pipe(
+  Layer.provide(EffectFlock.defaultLayer),
   Layer.provide(FSUtil.defaultLayer),
   Layer.provide(Env.defaultLayer),
   Layer.provide(AuthTest.empty),

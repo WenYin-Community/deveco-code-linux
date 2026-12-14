@@ -51,7 +51,7 @@ export const AuthMethodID = "opencode-login"
 
 export type Error = ACPError.Error
 type ServiceConnection = Pick<AgentSideConnection, "sessionUpdate" | "unstable_createElicitation"> &
-  Partial<Pick<AgentSideConnection, "requestPermission" | "writeTextFile">>
+  Partial<Pick<AgentSideConnection, "requestPermission" | "writeTextFile" | "signal">>
 
 export type Interface = {
   readonly initialize: (input: InitializeRequest) => Effect.Effect<InitializeResponse, Error>
@@ -86,12 +86,9 @@ export function make(input: {
   const registeredMcp = new Map<string, Set<string>>()
   const sessionSnapshots = new Map<string, Directory.Snapshot>()
 
-  // When disposeInstance runs (HTTP POST /instance/dispose), the directory
-  // service's cached snapshot and the per-session sessionSnapshots must
-  // be invalidated so the next loadSession()/setSessionConfigOption() call
-  // returns fresh config. Without this, the ACP server keeps serving stale
-  // model lists even after the backend config was updated via HTTP API.
-  registerDisposer(async (directory) => {
+  // Invalidate the directory snapshot and per-session caches on a config
+  // refresh (or dispose), so the next loadSession returns fresh config.
+  const unregisterDisposer = registerDisposer(async (directory) => {
     try {
       await Effect.runPromise(directoryService.invalidate(directory))
       let cleared = 0
@@ -107,7 +104,21 @@ export function make(input: {
       // eslint-disable-next-line no-console
       console.error(`[disposer] directory=${directory} ERROR:`, e)
     }
-  })
+  }, "config")
+  // Unregister on connection close; defer the signal hookup (the SDK
+  // constructor hasn't assigned the inner connection yet).
+  const connection = input.connection
+  if (connection) {
+    queueMicrotask(() => {
+      try {
+        connection.signal?.addEventListener("abort", unregisterDisposer, { once: true })
+      } catch (error) {
+        // Connection never finished constructing; keep the disposer registered.
+        // eslint-disable-next-line no-console
+        console.warn("[acp] config disposer stays registered: connection has no signal", error)
+      }
+    })
+  }
 
   const events = input.connection
     ? ACPEvent.start({
@@ -550,12 +561,8 @@ export function make(input: {
       const modeId = current.modeId ?? (snapshot.availableModes.length > 0 ? snapshot.defaultModeID : undefined)
       const parts = promptContentToParts(params.prompt)
       const detected = detectSlashCommand(parts)
-      // TUI validates the slash name against the live command list before
-      // delegating (packages/tui/src/component/prompt/index.tsx); an unknown
-      // "/text" is a plain prompt that happens to start with "/". Mirror that
-      // here so the model answers it instead of session.command failing with
-      // Command-not-found, which the client only sees as a generic service
-      // failure. "compact" skips validation: ACP summarizes it directly.
+      // Mirror the TUI: unknown slash text falls through to a plain prompt
+      // instead of failing with command-not-found. "compact" skips validation.
       const command =
         detected && detected.name !== "compact" ? yield* knownSlashCommand(input.sdk, current.cwd, detected) : detected
       // The editor asks for an early acceptance signal by supplying the id it
@@ -613,11 +620,8 @@ export function make(input: {
         return promptResponse(undefined, params.messageId)
       }
 
-      // Delegate slash commands to the server's command endpoint. The
-      // server's command state is re-initialized after instance disposal,
-      // so newly imported skills are recognized even when the ACP directory
-      // snapshot is stale. If the command does not exist the server returns
-      // a clear error instead of silently producing no output.
+      // Delegate to the server's command endpoint so newly imported skills
+      // are recognized even when the ACP directory snapshot is stale.
       const response = yield* request(
         () =>
           input.sdk.session.command(
@@ -636,11 +640,8 @@ export function make(input: {
         "session",
       ).pipe(Effect.ensuring(clearAdmission))
       yield* sendUsageUpdate(input.usage, input.sdk, input.connection, current.id, current.cwd)
-      // The SDK types session.command's info as AssistantMessage, but echo-shaped
-      // commands (/debug status|clear) resolve to the marker's USER message, which
-      // carries no tokens: promptResponse would defect inside buildUsage and the
-      // client only ever sees a generic internal service failure for the turn.
-      // Answer without usage, like the compact path above.
+      // Echo-shaped commands resolve to the user message (no tokens);
+      // answer without usage, like the compact path above.
       const message = response.info as Message
       const info = message.role === "assistant" ? message : undefined
       const persistedUserMessageId = message.role === "assistant" ? message.parentID : message.id
@@ -924,10 +925,8 @@ function selectDefaultModel(snapshot: Directory.Snapshot) {
 }
 
 function detectSlashCommand(parts: ReturnType<typeof promptContentToParts>) {
-  // Only the FIRST text part can carry a slash command: clients send attachment
-  // inlines as further text parts (their fenced headers start with "---"), and
-  // joining every part let those headers glue onto the command name — "/init"
-  // plus an attachment parsed as the nonexistent command "init---".
+  // Only the FIRST text part carries a slash command; later parts are
+  // attachment inlines whose headers would glue onto the command name.
   const first = parts.find((part): part is Extract<(typeof parts)[number], { type: "text" }> => part.type === "text")
   const text = first?.text.trim() ?? ""
   if (!text.startsWith("/")) return
@@ -1003,11 +1002,7 @@ function configOptions(snapshot: Directory.Snapshot, session: ConfigState) {
   })
 }
 
-// A restored session can carry a mode the directory no longer advertises: load,
-// resume and fork take it from the last user message's agent, which is `debug`
-// while a sticky debug state is active (hidden, so filtered out of availableModes)
-// or a custom agent that has since been deleted from config. Fall back to the
-// default instead of handing the client an id its mode selector cannot render.
+// A restored session's mode may no longer be advertised; fall back to default.
 function knownModeId(snapshot: Directory.Snapshot, modeId: string | undefined) {
   if (snapshot.availableModes.length === 0) return undefined
   if (modeId && snapshot.availableModes.some((mode) => mode.id === modeId)) return modeId
@@ -1020,12 +1015,8 @@ function defaultModeId(snapshot: Directory.Snapshot, sideChat: SideChatMetadata 
   return snapshot.defaultModeID
 }
 
-// Session responses carry the mode both ways: as a config option (what the IDE
-// plugin's dropdown reads) and as the protocol's `modes` state. The latter is not
-// optional in practice — the ACP JVM client derives its `currentMode` flow from
-// `response.modes` and throws "Modes are not provided by the agent" without it,
-// which drops every `current_mode_update` before it reaches the client's notify
-// path and leaves the mode selector stuck on its old value.
+// Mode is carried both as a config option and protocol state; the ACP JVM
+// client throws without `response.modes` and drops mode updates.
 function modeState(snapshot: Directory.Snapshot, modeId: string | undefined) {
   const currentModeId = knownModeId(snapshot, modeId)
   if (!currentModeId) return undefined
@@ -1066,10 +1057,8 @@ function sendAvailableCommands(
 ) {
   if (!connection) return Effect.void
   return Effect.sync(() => {
-    // Defer to the next macrotask so the notification is written after the
-    // in-flight request response. Clients synchronize request/response by id
-    // and drop any notification that arrives before the response — emitting
-    // available_commands_update earlier loses it for the fresh session.
+    // Defer one macrotask: clients drop notifications that arrive before
+    // the request's own response.
     setTimeout(() => {
       void connection.sessionUpdate({
         sessionId,
@@ -1197,7 +1186,67 @@ function fromUnknownError(error: unknown, service?: string): Error {
   if (isAuthRequired(error)) {
     return new ACPError.AuthRequiredError({ providerId: findProviderID(error) })
   }
+  if (isModelNotFound(error)) {
+    const ref = findModelRef(error)
+    return new ACPError.InvalidModelError({
+      modelId: ref.modelId ?? "unknown",
+      ...(ref.providerId ? { providerId: ref.providerId } : {}),
+    })
+  }
+  // The generic service failure hides the real cause from clients (a timed-out
+  // cold-start fetch, a stalled instance boot); leave a breadcrumb in the
+  // backend log so field incidents can be diagnosed from deveco.log.
+  // eslint-disable-next-line no-console
+  console.error(`[acp] request failed (service=${service ?? "unknown"}):`, error)
   return new ACPError.ServiceFailureError({ safeMessage: "DevEco Code service failure", service })
+}
+
+// Match model-not-found by the structured tag or the canonical text, and
+// report it as a client-correctable ACP error, not a generic failure.
+function isModelNotFound(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false
+  if ("name" in value && value.name === "ProviderModelNotFoundError") return true
+  if ("_tag" in value && value._tag === "ProviderModelNotFoundError") return true
+  if (value instanceof Error && value.message.includes("ProviderModelNotFoundError")) return true
+  // Case-insensitive: the durable persistence and the aside path both spell
+  // the sentence "Model not found: ...", while the HTTP wire body is
+  // lowercase — a flattened error may carry either form.
+  if (value instanceof Error && value.message.toLowerCase().includes("model not found")) return true
+  if ("error" in value && isModelNotFound(value.error)) return true
+  if ("data" in value && isModelNotFound(value.data)) return true
+  return false
+}
+
+function findModelRef(value: unknown): { providerId?: string; modelId?: string } {
+  if (typeof value !== "object" || value === null) return {}
+  const modelId =
+    "modelID" in value && typeof value.modelID === "string"
+      ? value.modelID
+      : "modelId" in value && typeof value.modelId === "string"
+        ? value.modelId
+        : undefined
+  if (modelId) {
+    const providerId =
+      "providerID" in value && typeof value.providerID === "string"
+        ? value.providerID
+        : "providerId" in value && typeof value.providerId === "string"
+          ? value.providerId
+          : undefined
+    return { modelId, ...(providerId ? { providerId } : {}) }
+  }
+  if (value instanceof Error) {
+    const match = value.message.match(/model not found: ([^/\s]+)\/([^\s]+)/i)
+    if (match) return { providerId: match[1], modelId: match[2] }
+  }
+  if ("error" in value) {
+    const found = findModelRef(value.error)
+    if (found.modelId) return found
+  }
+  if ("data" in value) {
+    const found = findModelRef(value.data)
+    if (found.modelId) return found
+  }
+  return {}
 }
 
 function isACPError(error: unknown): error is Error {

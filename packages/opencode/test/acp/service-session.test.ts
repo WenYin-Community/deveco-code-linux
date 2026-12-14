@@ -1,6 +1,6 @@
-import { describe, expect, it } from "bun:test"
+import { describe, expect, it, spyOn } from "bun:test"
+import { AgentSideConnection, ndJsonStream } from "@agentclientprotocol/sdk"
 import type {
-  AgentSideConnection,
   ForkSessionResponse,
   LoadSessionResponse,
   NewSessionResponse,
@@ -15,9 +15,11 @@ import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { Effect } from "effect"
 import * as ACPService from "@/acp/service"
+import * as ACP from "@/acp/agent"
 import * as ACPError from "@/acp/error"
 import { UsageService } from "@/acp/usage"
 import { SIDE_CHAT_SYSTEM_NOTE } from "@/session/side-chat"
+import { refreshConfigInstance } from "@/effect/instance-registry"
 import type { Provider } from "@/provider/provider"
 
 const providerID = ProviderV2.ID.make("test")
@@ -148,6 +150,7 @@ describe("ACP service sessions", () => {
     options?: {
       abort?: (input: { sessionID: string }) => Promise<{ data: boolean }>
       session?: { metadata?: Record<string, unknown> }
+      signal?: AbortSignal
       serverSideChatIds?: readonly string[]
     },
   ) => {
@@ -258,7 +261,8 @@ describe("ACP service sessions", () => {
         return Promise.resolve()
       },
       unstable_createElicitation: () => Promise.resolve({ action: "decline" }),
-    } as Pick<AgentSideConnection, "sessionUpdate" | "unstable_createElicitation">
+      signal: options?.signal,
+    } as Pick<AgentSideConnection, "sessionUpdate" | "unstable_createElicitation"> & { signal?: AbortSignal }
     const usage = UsageService.Service.of({
       buildUsage: UsageService.buildUsage,
       latestAssistantMessage: UsageService.latestAssistantMessage,
@@ -1388,6 +1392,216 @@ describe("ACP service sessions", () => {
     )
 
     expect(error.code).toBe(-32000)
+  })
+
+  it("maps prompt model-not-found failures to invalid params errors", async () => {
+    const { service } = makeService()
+    const session = await Effect.runPromise(service.newSession({ cwd: "/workspace", mcpServers: [] }))
+    const failing = ACPService.make({
+      sdk: {
+        config: {
+          providers: () => Promise.resolve({ data: { providers: [provider], default: { test: modelID } } }),
+          get: () => Promise.resolve({ data: {} }),
+        },
+        app: {
+          agents: () => Promise.resolve({ data: [{ name: "build", mode: "primary", permission: [], options: {} }] }),
+          skills: () => Promise.resolve({ data: [] }),
+        },
+        command: {
+          list: () => Promise.resolve({ data: [] }),
+        },
+        session: {
+          create: () => Promise.resolve({ data: { id: session.sessionId } }),
+          list: () => Promise.resolve({ data: [] }),
+          prompt: () =>
+            Promise.reject({
+              name: "ProviderModelNotFoundError",
+              data: { providerID: "test", modelID: "deleted-model" },
+            }),
+        },
+        mcp: {
+          add: () => Promise.resolve({ data: {} }),
+        },
+      } as unknown as OpencodeClient,
+      usage: UsageService.Service.of({
+        buildUsage: UsageService.buildUsage,
+        latestAssistantMessage: UsageService.latestAssistantMessage,
+        totalSessionCost: UsageService.totalSessionCost,
+        contextLimit: () => Effect.succeed(128000),
+        sendUpdate: () => Effect.void,
+        sendFromAssistantMessage: () => Effect.void,
+      }),
+    })
+    await Effect.runPromise(failing.newSession({ cwd: "/workspace", mcpServers: [] }))
+    const error = await Effect.runPromise(
+      failing
+        .prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "hello" }] })
+        .pipe(Effect.mapError(ACPError.toRequestError), Effect.flip),
+    )
+
+    expect(error.code).toBe(-32602)
+    expect(error.message).toContain("model not found: test/deleted-model")
+  })
+
+  it("maps flattened capital-case model-not-found messages to invalid params errors", async () => {
+    const { service } = makeService()
+    const session = await Effect.runPromise(service.newSession({ cwd: "/workspace", mcpServers: [] }))
+    // The durable persistence and the aside path spell the sentence with a
+    // capital "Model not found:"; the HTTP wire body is lowercase. A
+    // flattened error may carry either form, so both must map to the
+    // client-correctable ACP error with the IDs recovered from the text.
+    const failing = ACPService.make({
+      sdk: {
+        config: {
+          providers: () => Promise.resolve({ data: { providers: [provider], default: { test: modelID } } }),
+          get: () => Promise.resolve({ data: {} }),
+        },
+        app: {
+          agents: () => Promise.resolve({ data: [{ name: "build", mode: "primary", permission: [], options: {} }] }),
+          skills: () => Promise.resolve({ data: [] }),
+        },
+        command: {
+          list: () => Promise.resolve({ data: [] }),
+        },
+        session: {
+          create: () => Promise.resolve({ data: { id: session.sessionId } }),
+          list: () => Promise.resolve({ data: [] }),
+          prompt: () => Promise.reject(new Error("Model not found: test/deleted-model")),
+        },
+        mcp: {
+          add: () => Promise.resolve({ data: {} }),
+        },
+      } as unknown as OpencodeClient,
+      usage: UsageService.Service.of({
+        buildUsage: UsageService.buildUsage,
+        latestAssistantMessage: UsageService.latestAssistantMessage,
+        totalSessionCost: UsageService.totalSessionCost,
+        contextLimit: () => Effect.succeed(128000),
+        sendUpdate: () => Effect.void,
+        sendFromAssistantMessage: () => Effect.void,
+      }),
+    })
+    await Effect.runPromise(failing.newSession({ cwd: "/workspace", mcpServers: [] }))
+    const error = await Effect.runPromise(
+      failing
+        .prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "hello" }] })
+        .pipe(Effect.mapError(ACPError.toRequestError), Effect.flip),
+    )
+
+    expect(error.code).toBe(-32602)
+    expect(error.message).toContain("test/deleted-model")
+  })
+
+  it("keeps unrelated prompt failures as generic service failures", async () => {
+    const { service } = makeService()
+    const session = await Effect.runPromise(service.newSession({ cwd: "/workspace", mcpServers: [] }))
+    const failing = ACPService.make({
+      sdk: {
+        config: {
+          providers: () => Promise.resolve({ data: { providers: [provider], default: { test: modelID } } }),
+          get: () => Promise.resolve({ data: {} }),
+        },
+        app: {
+          agents: () => Promise.resolve({ data: [{ name: "build", mode: "primary", permission: [], options: {} }] }),
+          skills: () => Promise.resolve({ data: [] }),
+        },
+        command: {
+          list: () => Promise.resolve({ data: [] }),
+        },
+        session: {
+          create: () => Promise.resolve({ data: { id: session.sessionId } }),
+          list: () => Promise.resolve({ data: [] }),
+          prompt: () => Promise.reject({ name: "SchemaValidationError", data: { details: "expected object" } }),
+        },
+        mcp: {
+          add: () => Promise.resolve({ data: {} }),
+        },
+      } as unknown as OpencodeClient,
+      usage: UsageService.Service.of({
+        buildUsage: UsageService.buildUsage,
+        latestAssistantMessage: UsageService.latestAssistantMessage,
+        totalSessionCost: UsageService.totalSessionCost,
+        contextLimit: () => Effect.succeed(128000),
+        sendUpdate: () => Effect.void,
+        sendFromAssistantMessage: () => Effect.void,
+      }),
+    })
+    await Effect.runPromise(failing.newSession({ cwd: "/workspace", mcpServers: [] }))
+    const error = await Effect.runPromise(
+      failing
+        .prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "hello" }] })
+        .pipe(Effect.mapError(ACPError.toRequestError), Effect.flip),
+    )
+
+    expect(error.code).toBe(-32603)
+    expect(error.message).toContain("DevEco Code service failure")
+  })
+
+  it("unregisters its config disposer when the connection closes", async () => {
+    const controller = new AbortController()
+    const disposerLogs: string[] = []
+    const logSpy = spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      const line = String(args[0])
+      if (line.startsWith("[disposer]")) disposerLogs.push(line)
+    })
+    try {
+      makeService([], { signal: controller.signal })
+      await refreshConfigInstance("/workspace")
+      const before = disposerLogs.length
+      expect(before).toBeGreaterThan(0)
+
+      controller.abort()
+      await refreshConfigInstance("/workspace")
+      // Exactly this service's disposer disappears: anything other services
+      // leaked into the process-global set still fires, so the second refresh
+      // produces one fewer disposer run than the first.
+      expect(disposerLogs.length - before).toBe(before - 1)
+    } finally {
+      logSpy.mockRestore()
+    }
+  })
+
+  it("constructing the agent-side connection defers the signal hookup", async () => {
+    // Regression: make() used to read connection.signal synchronously, but
+    // the SDK's AgentSideConnection constructor invokes the agent factory
+    // BEFORE assigning its inner connection, so the getter threw ("undefined
+    // is not an object") and the backend died at boot - the IDE then timed
+    // out waiting for ACP initialize and sessions never loaded. The mock
+    // connections every other test uses have a plain signal property, so
+    // only constructing the real wrapper exercises the ordering.
+    const stubSdk = {
+      config: {
+        providers: () => Promise.resolve({ data: { providers: [], default: {} } }),
+        get: () => Promise.resolve({ data: {} }),
+      },
+      app: {
+        agents: () => Promise.resolve({ data: [] }),
+        skills: () => Promise.resolve({ data: [] }),
+      },
+      command: {
+        list: () => Promise.resolve({ data: [] }),
+      },
+      session: {
+        create: () => Promise.resolve({ data: { id: "ses_new" } }),
+        list: () => Promise.resolve({ data: [] }),
+      },
+      mcp: {
+        add: () => Promise.resolve({ data: {} }),
+      },
+    } as unknown as OpencodeClient
+    const fromAgent = new WritableStream<Uint8Array>()
+    const toAgent = new ReadableStream<Uint8Array>()
+
+    const connection = new AgentSideConnection(
+      (conn) => ACP.init({ sdk: stubSdk }).create(conn),
+      ndJsonStream(fromAgent, toAgent),
+    )
+
+    // The deferred hookup was queued during construction; flushing the
+    // microtask queue runs it, and an error inside it would escape as an
+    // unhandled rejection and fail the test.
+    await new Promise<void>((resolve) => queueMicrotask(resolve))
+    expect(connection.signal.aborted).toBe(false)
   })
 })
 

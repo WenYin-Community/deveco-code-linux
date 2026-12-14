@@ -133,9 +133,8 @@ export const layer = Layer.effect(
     const agentMode = yield* SessionAgentMode.Service
     const database = yield* Database.Service
     const { db } = database
-    // A user-triggered cancel suspends background wakeups: settled task results
-    // accumulate here and ride along with the next admitted user prompt instead
-    // of immediately restarting the model.
+    // Cancel suspends background wakeups: results accumulate and ride
+    // along with the next admitted user prompt.
     const taskNotes = yield* InstanceState.make(
       Effect.fnUntraced(function* () {
         return { suspended: new Set<SessionID>(), pending: new Map<SessionID, string[]>() }
@@ -339,9 +338,8 @@ export const layer = Layer.effect(
             Stream.mkString,
             Effect.orDie,
           )
-        // Reasoning models can stream reasoning as plain text; keep only the answer
-        // after the last closing tag, which also covers orphaned closers without an
-        // opening <think>.
+        // Reasoning models may stream reasoning as plain text; keep only
+        // what follows the last closing </think>.
         const lastClose = text.lastIndexOf("</think>")
         const cleaned = (lastClose === -1 ? text : text.slice(lastClose + "</think>".length))
           .split("\n")
@@ -396,7 +394,13 @@ export const layer = Layer.effect(
       const ctx = yield* InstanceState.context
       const promptOps = yield* ops()
       const { task: taskTool } = yield* registry.named()
-      const taskModel = task.model ? yield* getModel(task.model.providerID, task.model.modelID, sessionID) : model
+      const taskModel = task.model
+        ? yield* getModel(task.model.providerID, task.model.modelID, sessionID, {
+            agent: task.agent,
+            variant: lastUser.model.variant,
+            parentID: lastUser.id,
+          })
+        : model
       const assistantMessage: SessionV1.Assistant = yield* sessions.updateMessage({
         id: MessageID.ascending(),
         role: "assistant",
@@ -745,22 +749,60 @@ export const layer = Layer.effect(
       )
     })
 
+    // A step-boundary model deletion fails before the assistant message
+    // exists; persist a terminal message so replay keeps rendering it.
+    const persistModelNotFoundTurn = Effect.fn("SessionPrompt.persistModelNotFoundTurn")(function* (
+      sessionID: SessionID,
+      turn: { agent: string; variant?: string; parentID: MessageID },
+      err: Provider.ModelNotFoundError,
+      error: SessionV1.Assistant["error"],
+    ) {
+      const ctx = yield* InstanceState.context
+      const now = Date.now()
+      yield* sessions.updateMessage({
+        id: MessageID.ascending(),
+        parentID: turn.parentID,
+        role: "assistant",
+        mode: turn.agent,
+        agent: turn.agent,
+        variant: turn.variant,
+        path: { cwd: ctx.directory, root: ctx.worktree },
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        modelID: err.modelID,
+        providerID: err.providerID,
+        time: { created: now, completed: now },
+        sessionID,
+        error,
+      } satisfies SessionV1.Assistant)
+    })
+
     const getModel = Effect.fn("SessionPrompt.getModel")(function* (
       providerID: ProviderV2.ID,
       modelID: ModelV2.ID,
       sessionID: SessionID,
+      turn?: { agent: string; variant?: string; parentID: MessageID },
     ) {
       const exit = yield* provider.getModel(providerID, modelID).pipe(Effect.exit)
       if (Exit.isSuccess(exit)) return exit.value
       const err = Cause.squash(exit.cause)
       if (Provider.ModelNotFoundError.isInstance(err)) {
         const hint = err.suggestions?.length ? ` Did you mean: ${err.suggestions.join(", ")}?` : ""
-        yield* events.publish(Session.Event.Error, {
-          sessionID,
-          error: new NamedError.Unknown({
-            message: `Model not found: ${err.providerID}/${err.modelID}.${hint}`,
-          }).toObject(),
-        })
+        const error = new NamedError.Unknown({
+          message: `Model not found: ${err.providerID}/${err.modelID}.${hint}`,
+        }).toObject() as SessionV1.Assistant["error"]
+        yield* events.publish(Session.Event.Error, { sessionID, error })
+        if (turn) {
+          // Retry transient store failures; never retry interruptions
+          // (the fiber is being torn down and could double-write).
+          yield* persistModelNotFoundTurn(sessionID, turn, err, error).pipe(
+            Effect.sandbox,
+            Effect.retry({ times: 2, while: (cause) => !Cause.hasInterruptsOnly(cause) }),
+            Effect.catchCause((cause) =>
+              Effect.logError("failed to persist the model-not-found turn", { cause }),
+            ),
+          )
+        }
       }
       return yield* Effect.die(err)
     })
@@ -1404,7 +1446,11 @@ export const layer = Layer.effect(
               history: msgs,
             }).pipe(Effect.ignore, Effect.forkIn(scope))
 
-          const model = yield* getModel(lastUser.model.providerID, lastUser.model.modelID, sessionID)
+          const model = yield* getModel(lastUser.model.providerID, lastUser.model.modelID, sessionID, {
+            agent: lastUser.agent,
+            variant: lastUser.model.variant,
+            parentID: lastUser.id,
+          })
           const task = tasks.pop()
 
           if (task?.type === "subtask") {
@@ -1424,17 +1470,12 @@ export const layer = Layer.effect(
             continue
           }
 
-          // History Snip Compact: a lightweight pre-compaction layer. When
-          // accumulated tokens since the last snip/compaction boundary exceed
-          // the threshold, snip Read/Grep/Glob tool results in older completed
-          // turns (replacing them with a placeholder in the model projection),
-          // then reload history. Runs before the overflow check so the freed
-          // tokens may avoid a heavier summary compaction.
+          // History Snip Compact: snip tool results in older turns when
+          // accumulated tokens exceed the threshold, before the heavier
+          // overflow check can trigger a summary compaction.
           if (yield* snip.shouldSnip({ messages: msgs })) {
             const result = yield* snip.execute({ sessionID })
-            // Only reload when something was actually snipped. A no-op (nothing
-            // eligible — e.g. all results in the tail-protection window) inserts
-            // no boundary, so shouldSnip would stay true and loop forever.
+            // Reload only when something was snipped; a no-op would loop forever.
             if (result.executed) continue
           }
 
@@ -1673,11 +1714,8 @@ export const layer = Layer.effect(
       const isDebugCommand = input.command === Command.Default.DEBUG && cmd.subtask !== true
       const debug = isDebugCommand ? yield* agentMode.handleDebugCommand(input) : undefined
       if (debug?.type === "echo") {
-        // The echo branch returns before the trigger below, so /debug clear|status would never
-        // reach plugins (and analytics would miss it). This flow ran no plugins before, so a
-        // failing hook must never turn into a failed debug command: ignore the whole cause
-        // (defects included, since a rejected hook becomes an Effect defect) and drop the
-        // unused parts output. The normal-path trigger below stays untouched.
+        // The echo branch returns before the normal trigger; a failing
+        // hook must not fail the debug command, so ignore all errors.
         yield* plugin
           .trigger(
             "command.execute.before",
@@ -1721,8 +1759,8 @@ export const layer = Layer.effect(
         return yield* currentModel(input.sessionID)
       })
 
-      yield* getModel(taskModel.providerID, taskModel.modelID, input.sessionID)
-
+      // No eager model pre-check: the loop's turn-bound getModel validates
+      // once the user message is durable, so the failure has a turn to persist against.
       const agent = agentName ? yield* agents.get(agentName) : yield* agents.defaultInfo()
       if (!agent) {
         const available = (yield* agents.list()).filter((a) => !a.hidden).map((a) => a.name)

@@ -322,6 +322,7 @@ export const layer = Layer.effect(
           ctx.project.id,
         )
       }),
+      { category: "config" },
     )
     const state = yield* InstanceState.make(
       Effect.fn("Skill.state")(function* () {
@@ -329,6 +330,7 @@ export const layer = Layer.effect(
         yield* loadSkills(s, yield* InstanceState.get(discovered), events)
         return s
       }),
+      { category: "config" },
     )
 
     const get = Effect.fn("Skill.get")(function* (name: string) {

@@ -19,7 +19,7 @@ import { AsideService } from "@/session/aside"
 import { SessionGoal } from "@/session/goal"
 import { MessageID, PartID, SessionID } from "@/session/schema"
 import { NamedError } from "@opencode-ai/core/util/error"
-import { Cause, Effect, Option, Schema, Scope } from "effect"
+import { Cause, Effect, Exit, Option, Schema, Scope } from "effect"
 import * as Stream from "effect/Stream"
 import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { HttpApiBuilder, HttpApiError, HttpApiSchema } from "effect/unstable/httpapi"
@@ -48,6 +48,18 @@ const tryParseJson = (text: string) =>
     try: () => JSON.parse(text) as unknown,
     catch: () => new HttpApiError.BadRequest({}),
   })
+
+// Match model-deletion defects by _tag (fiber boundaries lose class identity).
+function modelNotFoundDefect(cause: Cause.Cause<unknown>) {
+  const dieReason = (cause.reasons ?? []).find(Cause.isDieReason) as
+    | { defect?: { _tag?: string; providerID?: string; modelID?: string; suggestions?: string[] } }
+    | undefined
+  const defect = dieReason?.defect
+  if (defect?._tag !== "ProviderModelNotFoundError") return undefined
+  // The defect originates from ModelNotFoundError, which always carries both
+  // IDs; the loose structural view above just cannot express that.
+  return defect as { _tag: "ProviderModelNotFoundError"; providerID: string; modelID: string; suggestions?: string[] }
+}
 
 export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", (handlers) =>
   Effect.gen(function* () {
@@ -205,11 +217,8 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       const title = ctx.payload.title
       if (title !== undefined) {
         yield* session.setTitle({ sessionID: ctx.params.sessionID, title })
-        // Third-party providers never touch the DevEco credit gateway, so their
-        // titles must not be reported as if they belonged to a credit session.
-        // Memory forks rename their child right after session.fork; that PATCH is
-        // internal bookkeeping (the child copies the parent's deveco transcript,
-        // so the provider gate alone cannot tell them apart), never a user rename.
+        // Third-party providers never touch the credit gateway; memory-fork
+        // renames are internal bookkeeping, not a user rename.
         const { isForkedSession } = yield* Effect.promise(() => import("@/plugin/memory/util/forkManager"))
         const memoryFork = isForkedSession(ctx.params.sessionID)
         if (!memoryFork && (yield* session.lastUsedProvider(ctx.params.sessionID)) === "deveco") {
@@ -286,11 +295,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       return true
     })
 
-    // share/unshare errors aren't all client-induced — storage and network
-    // failures from SessionShare are real possibilities. Map to a typed 500
-    // (matches the legacy route behavior which routed any failure through
-    // ErrorMiddleware → NamedError.Unknown 500) instead of blanket-mapping
-    // every failure to a 400 BadRequest.
+    // share/unshare failures can be storage/network, not client-induced; map to a typed 500.
     const share = Effect.fn("SessionHttpApi.share")(function* (ctx: { params: { sessionID: SessionID } }) {
       yield* requireSession(ctx.params.sessionID)
       yield* shareSvc.share(ctx.params.sessionID).pipe(Effect.mapError(() => new HttpApiError.InternalServerError({})))
@@ -332,15 +337,41 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof PromptPayload.Type
     }) {
       yield* requireSession(ctx.params.sessionID)
-      const message = yield* promptSvc
+      const exit = yield* promptSvc
         .prompt({
           ...ctx.payload,
           sessionID: ctx.params.sessionID,
         })
-        .pipe(Effect.mapError(() => new HttpApiError.BadRequest({})))
-      return HttpServerResponse.stream(Stream.make(JSON.stringify(message)).pipe(Stream.encodeText), {
-        contentType: "application/json",
-      })
+        .pipe(
+          Effect.mapError(() => new HttpApiError.BadRequest({})),
+          Effect.exit,
+        )
+      if (Exit.isSuccess(exit)) {
+        return HttpServerResponse.stream(Stream.make(JSON.stringify(exit.value)).pipe(Stream.encodeText), {
+          contentType: "application/json",
+        })
+      }
+      // Model deletion → client-correctable 400 (NamedError wire convention).
+      const defect = modelNotFoundDefect(exit.cause)
+      if (defect) {
+        yield* Effect.logInfo("model not found", {
+          providerID: defect.providerID,
+          modelID: defect.modelID,
+        })
+        return HttpServerResponse.jsonUnsafe(
+          {
+            name: "ProviderModelNotFoundError",
+            data: {
+              message: `model not found: ${defect.providerID}/${defect.modelID}`,
+              providerID: defect.providerID,
+              modelID: defect.modelID,
+              ...(defect.suggestions ? { suggestions: defect.suggestions } : {}),
+            },
+          },
+          { status: 400 },
+        )
+      }
+      return yield* Effect.failCause(exit.cause)
     })
 
     const promptAsync = Effect.fn("SessionHttpApi.promptAsync")(function* (ctx: {
@@ -359,6 +390,15 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       yield* promptSvc.prompt({ ...ctx.payload, sessionID: ctx.params.sessionID }).pipe(
         Effect.catchCause((cause) =>
           Effect.gen(function* () {
+            // No duplicate publish: the loop's getModel already emitted it.
+            const defect = modelNotFoundDefect(cause)
+            if (defect) {
+              yield* Effect.logInfo("model not found", {
+                providerID: defect.providerID,
+                modelID: defect.modelID,
+              })
+              return
+            }
             yield* Effect.logError("prompt_async failed", { sessionID: ctx.params.sessionID, cause })
             yield* events.publish(Session.Event.Error, {
               sessionID: ctx.params.sessionID,
@@ -407,9 +447,35 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof CommandPayload.Type
     }) {
       yield* requireSession(ctx.params.sessionID)
-      return yield* promptSvc
+      const exit = yield* promptSvc
         .command({ ...ctx.payload, sessionID: ctx.params.sessionID })
-        .pipe(Effect.mapError(() => new HttpApiError.BadRequest({})))
+        .pipe(
+          Effect.mapError(() => new HttpApiError.BadRequest({})),
+          Effect.exit,
+        )
+      if (Exit.isSuccess(exit)) return exit.value
+      // Same interception as the sync route; the body matches the SDK-declared
+      // NamedError wire convention.
+      const defect = modelNotFoundDefect(exit.cause)
+      if (defect) {
+        yield* Effect.logInfo("model not found", {
+          providerID: defect.providerID,
+          modelID: defect.modelID,
+        })
+        return HttpServerResponse.jsonUnsafe(
+          {
+            name: "ProviderModelNotFoundError",
+            data: {
+              message: `model not found: ${defect.providerID}/${defect.modelID}`,
+              providerID: defect.providerID,
+              modelID: defect.modelID,
+              ...(defect.suggestions ? { suggestions: defect.suggestions } : {}),
+            },
+          },
+          { status: 400 },
+        )
+      }
+      return yield* Effect.failCause(exit.cause)
     })
 
     const goal = Effect.fn("SessionHttpApi.goal")(function* (ctx: {
