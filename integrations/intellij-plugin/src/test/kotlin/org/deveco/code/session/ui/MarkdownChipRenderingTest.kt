@@ -23,6 +23,13 @@ class MarkdownChipRenderingTest {
     }
 
     @Test
+    fun `does not classify npm package specs as local file chips`() {
+        assertNull(localFileTarget("@ohos/hypium@1.0.29"))
+        assertNull(localFileTarget("@ohos/hamock@1.0.0"))
+        assertNull(localFileTarget("@scope/package@^1.2.3"))
+    }
+
+    @Test
     fun `file link display names omit directories and line suffixes`() {
         assertEquals("Main.kt", localFileDisplayName("/Users/dev/src/Main.kt:42"))
         assertEquals("Main.ets", localFileDisplayName("D:%5Crepo%5Centry%5CMain.ets:42"))

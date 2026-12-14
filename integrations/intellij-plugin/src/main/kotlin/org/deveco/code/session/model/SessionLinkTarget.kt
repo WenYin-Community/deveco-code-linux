@@ -16,6 +16,8 @@ private val URI_SCHEME = Regex("^([A-Za-z][A-Za-z0-9+.-]*):")
 private val WINDOWS_PATH = Regex("^[A-Za-z]:[\\\\/]")
 private val HASH_LINE = Regex("""#L(\d+)(?:-L?(\d+))?$""", RegexOption.IGNORE_CASE)
 private val COLON_LINE = Regex(""":(\d+)(?::\d+)?$""")
+private val NPM_VERSIONED_PACKAGE =
+    Regex("""^@[^/\s]+/[^/\s]+@(?:[~^]|>=|<=|>|<|=)?\d+(?:\.\d+){0,2}(?:[-+][0-9A-Za-z.-]+)?$""")
 
 /**
  * Classifies a Markdown link without opening it. HTTP(S) and mailto are the
@@ -59,6 +61,7 @@ internal fun parseSessionLink(raw: String): SessionLinkTarget? {
     val line = hashLine ?: colon?.groupValues?.get(1)?.toIntOrNull()
     val endLine = hashEndLine ?: line
     if (path.isBlank()) return null
+    if (NPM_VERSIONED_PACKAGE.matches(path.trim())) return null
     return SessionLinkTarget.File(
         path = path,
         line = line?.takeIf { it > 0 },

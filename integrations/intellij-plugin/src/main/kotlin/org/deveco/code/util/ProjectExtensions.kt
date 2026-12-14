@@ -57,14 +57,20 @@ fun Project.resolveVirtualFileWithRefresh(path: String): VirtualFile? {
         val base = basePath ?: return null
         Path.of(base).resolve(rawPath)
     }.normalize().toString().replace('\\', '/')
+    // False positives such as npm package specs can look like files but do
+    // not exist. Refreshing their parent subtree in the VFS can freeze the
+    // EDT, so reject missing paths before touching the VFS.
+    val file = java.io.File(resolved)
+    if (!file.exists()) return null
     // A directory must never reach the sync refresh below: refreshing one
     // rescans its subtree inside the EDT write action, freezing the IDE for
     // the whole scan. The io stat is authoritative for the kind, and no caller
     // needs a directory's children (they only preview or open the entry
     // itself), so the cached VirtualFile is all a directory ever yields.
-    if (java.io.File(resolved).isDirectory) {
+    if (file.isDirectory) {
         return LocalFileSystem.getInstance().findFileByPathIfCached(resolved)
     }
+    if (!file.isFile) return null
     // The sync VFS refresh must run on the EDT inside a full write action: on a background
     // thread it deadlocks with the EDT, and a write-intent read action is not write-safe —
     // when the refresh has to fire VFS events for a file missing from the VFS,

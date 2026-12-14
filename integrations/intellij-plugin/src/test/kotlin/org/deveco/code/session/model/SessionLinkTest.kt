@@ -55,6 +55,14 @@ internal class SessionLinkTest {
     }
 
     @Test
+    fun `npm package specs are not file links`() {
+        assertNull(parseSessionLink("@ohos/hypium@1.0.29"))
+        assertNull(parseSessionLink("@ohos/hamock@1.0.0"))
+        assertNull(parseSessionLink("@scope/package@^1.2.3"))
+        assertNull(parseSessionLink("@scope/package@1.0.0-beta.1"))
+    }
+
+    @Test
     fun `percent encoded windows paths decode to file targets`() {
         assertEquals(
             SessionLinkTarget.File("D:\\HarmonyOS\\Gomoku\\entry\\src\\main\\ets\\model\\GomokuEngine.ets"),
