@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import org.deveco.code.util.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -84,6 +85,7 @@ import org.deveco.code.session.model.conversation.groupMessages
 import org.deveco.code.session.model.conversation.isTodoTool
 import org.deveco.code.session.model.conversation.promptAnchorsByGroupId
 import org.deveco.code.session.model.conversation.rawInput
+import org.deveco.code.session.model.conversation.resolveConversationRowPosition
 import org.deveco.code.session.model.conversation.status
 import org.deveco.code.session.model.conversation.turnFooterAnchors
 import org.deveco.code.session.model.interaction.InteractionState
@@ -201,6 +203,9 @@ private fun SessionContent(
     val messages = controller.conversationThread.items()
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val groupBringIntoViewRequesters = remember {
+        mutableMapOf<String, BringIntoViewRequester>()
+    }
     var followTail by remember { mutableStateOf(restoredState?.followTail ?: true) }
     var restoringPosition by remember { mutableStateOf(restoredState != null) }
     // In-flight programmatic scroll count. Programmatic scrolls can overlap (e.g. the
@@ -347,18 +352,10 @@ private fun SessionContent(
         }
     }
     fun revealProcessGroup(rowIndex: Int, groupIndex: Int) {
-        when (val row = rows.getOrNull(rowIndex)) {
-            is ConversationRow.Activity -> controller.expandedTools[row.id] = true
-            is ConversationRow.Process -> {
-                controller.expandedTools[row.id] = true
-                agentProcessSections(row.activityGroups)
-                    .filterIsInstance<AgentProcessSection.Batch>()
-                    .firstOrNull { batch -> batch.groups.any { it.index == groupIndex } }
-                    ?.let { batch -> controller.expandedTools[activityBatchKey(batch.groups)] = true }
-            }
-
-            else -> Unit
-        }
+        val row = rows.getOrNull(rowIndex) ?: return
+        val reveal = conversationRowReveal(row, groupIndex)
+        if (reveal.expandRow) controller.expandedTools[row.id] = true
+        reveal.batchKey?.let { key -> controller.expandedTools[key] = true }
     }
     fun jumpToGroup(groupIndex: Int, thoughtId: String? = null, toolId: String? = null) {
         if (groupIndex !in groups.indices) return
@@ -366,6 +363,7 @@ private fun SessionContent(
             row.groups.any { it.index == groupIndex }
         }
         if (rowIndex < 0) return
+        val targetId = groups[groupIndex].parent.id
         revealProcessGroup(rowIndex, groupIndex)
         thoughtId?.let { controller.expandedThoughts[it] = true }
         toolId?.let { controller.expandedTools[it] = true }
@@ -377,7 +375,14 @@ private fun SessionContent(
                 withFrameNanos { }
                 autoScrolling.value += 1
                 try {
-                    listState.animateScrollToItem(rowIndex)
+                    val requester = groupBringIntoViewRequesters[targetId]
+                    if (requester != null) {
+                        requester.bringIntoView()
+                    } else {
+                        listState.animateScrollToItem(rowIndex)
+                        withFrameNanos { }
+                        groupBringIntoViewRequesters[targetId]?.bringIntoView()
+                    }
                 } finally {
                     autoScrolling.value -= 1
                 }
@@ -611,6 +616,7 @@ private fun SessionContent(
                                 onOpenUrl = onOpenUrl,
                                 promptBookmarks = promptBookmarks,
                                 onTogglePromptBookmark = ::togglePromptBookmark,
+                                groupBringIntoViewRequesters = groupBringIntoViewRequesters,
                             )
                             // Side chat keeps the composer anchored at the bottom and
                             // renders its identity hero as an overlay in the message
@@ -679,13 +685,7 @@ private fun SessionContent(
                             val index = groups.indexOfFirst { group ->
                                 group.parent.id == toolItemId || group.children.any { it.id == toolItemId }
                             }
-                            val rowIndex = rows.indexOfFirst { row ->
-                                row.groups.any { it.index == index }
-                            }
-                            if (rowIndex >= 0) {
-                                revealProcessGroup(rowIndex, index)
-                                scope.launch { listState.animateScrollToItem(rowIndex) }
-                            }
+                            if (index >= 0) jumpToGroup(index)
                         },
                     )
                     controller.questionInteractions.values
@@ -766,13 +766,22 @@ private fun SessionViewportTrackingEffect(
     // long-lived collector instead of the launch-time copy.
     val currentRows by rememberUpdatedState(rows)
     LaunchedEffect(listState) {
-        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
-            .collect { (index, offset) ->
+        snapshotFlow {
+            val index = listState.firstVisibleItemIndex
+            val offset = listState.firstVisibleItemScrollOffset
+            Triple(index, offset, currentRows.getOrNull(index)?.anchorMessageId)
+        }
+            .collect { (index, offset, anchorMessageId) ->
                 // The list renders grouped (and filtered) items, so the list index
                 // must be mapped through rows; a flat messages index would drift
                 // whenever tool children or filtered placeholders collapse the list.
                 onViewportChanged(
-                    SessionViewportState(currentRows.getOrNull(index)?.id, index, offset, currentFollowTail),
+                    SessionViewportState(
+                        anchorMessageId,
+                        index,
+                        offset,
+                        currentFollowTail,
+                    ),
                 )
             }
     }
@@ -789,7 +798,7 @@ private fun SessionFollowTailViewportEffect(
     LaunchedEffect(followTail) {
         onViewportChanged(
             SessionViewportState(
-                currentRows.getOrNull(listState.firstVisibleItemIndex)?.id,
+                currentRows.getOrNull(listState.firstVisibleItemIndex)?.anchorMessageId,
                 listState.firstVisibleItemIndex,
                 listState.firstVisibleItemScrollOffset,
                 followTail,
@@ -913,18 +922,13 @@ private fun SessionRestorePositionEffect(
             if (saved.followTail) {
                 listState.scrollToItem(rows.size)
             } else {
-                // Resolve the anchor in row space: process folds change list
-                // indexes, and older state may still name a grouped item.
-                val anchoredIndex = saved.anchorMessageId
-                    ?.let { id ->
-                        rows.indexOfFirst { row ->
-                            row.id == id || row.groups.any { it.group.parent.id == id }
-                        }.takeIf { it >= 0 }
-                    }
-                listState.scrollToItem(
-                    (anchoredIndex ?: saved.firstVisibleItemIndex).coerceIn(0, rows.size),
-                    saved.firstVisibleItemOffset,
+                val position = resolveConversationRowPosition(
+                    rows = rows,
+                    anchorMessageId = saved.anchorMessageId,
+                    fallbackIndex = saved.firstVisibleItemIndex,
+                    fallbackOffset = saved.firstVisibleItemOffset,
                 )
+                listState.scrollToItem(position.rowIndex, position.offset)
             }
         } finally {
             onRestoringPositionChanged(false)
@@ -959,6 +963,7 @@ private fun MessageList(
     onOpenUrl: (String) -> Unit,
     promptBookmarks: Set<String>,
     onTogglePromptBookmark: (String) -> Unit,
+    groupBringIntoViewRequesters: MutableMap<String, BringIntoViewRequester>,
 ) {
     // User-message hover overlays hang below their item's bounds; a lifted id draws
     // that item above its neighbors so the overlay isn't covered by the next message.
@@ -1075,6 +1080,9 @@ private fun MessageList(
                     preserveScroll = preserveScroll,
                     onOpenUrl = onOpenUrl,
                     onOpenPanelView = onOpenPanelView,
+                    completionBanners = completionBanners,
+                    turnSummarySlots = turnSummarySlots,
+                    groupBringIntoViewRequesters = groupBringIntoViewRequesters,
                     onContentLayoutChanged = onContentLayoutChanged,
                     inheritedExpanded = activeActivityFallbacks[row.id],
                 )
@@ -1103,6 +1111,7 @@ private fun MessageList(
                     onOpenUrl = onOpenUrl,
                     onOpenPanelView = onOpenPanelView,
                     liftedOverlayIds = liftedOverlayIds,
+                    groupBringIntoViewRequesters = groupBringIntoViewRequesters,
                     onContentLayoutChanged = onContentLayoutChanged,
                 )
                 return@itemsIndexed
@@ -1207,24 +1216,29 @@ private fun MessageList(
                                 }
                             }
                         }
-                        ConversationGroupBody(
-                            group = group,
-                            ownerThread = ownerThread,
-                            card = card,
-                            muted = muted,
-                            accent = accent,
-                            conversationBackground = conversationBackground,
-                            expandedThoughts = controller.expandedThoughts,
-                            expandedTools = controller.expandedTools,
-                            onOpenFile = onOpenFile,
-                            preserveScroll = preserveScroll,
-                            onOpenUrl = onOpenUrl,
-                            controller = controller,
-                            onOverlayLift = { lifted -> liftedOverlayIds[group.parent.id] = lifted },
-                            onOpenSubagentDetails = {
-                                onOpenPanelView(PanelTabType.SUBAGENTS, ownerThread.subagentChildId(it))
-                            },
-                        )
+                        GroupBringIntoView(
+                            parentId = group.parent.id,
+                            requesters = groupBringIntoViewRequesters,
+                        ) {
+                            ConversationGroupBody(
+                                group = group,
+                                ownerThread = ownerThread,
+                                card = card,
+                                muted = muted,
+                                accent = accent,
+                                conversationBackground = conversationBackground,
+                                expandedThoughts = controller.expandedThoughts,
+                                expandedTools = controller.expandedTools,
+                                onOpenFile = onOpenFile,
+                                preserveScroll = preserveScroll,
+                                onOpenUrl = onOpenUrl,
+                                controller = controller,
+                                onOverlayLift = { lifted -> liftedOverlayIds[group.parent.id] = lifted },
+                                onOpenSubagentDetails = {
+                                    onOpenPanelView(PanelTabType.SUBAGENTS, ownerThread.subagentChildId(it))
+                                },
+                            )
+                        }
                         completionBanners[groupIndex]?.forEachIndexed { bannerIndex, bannerItem ->
                             val banners = completionBanners[groupIndex].orEmpty()
                             // First card keeps the 24dp breath after text (12dp

@@ -381,4 +381,137 @@ internal class ConversationRowTest {
 
         assertEquals(active.id, terminal.activityRowId)
     }
+
+    @Test
+    fun `active and terminal rows keep the same stable message anchor`() {
+        val groups = groupMessages(
+            listOf(
+                ConversationItem.user("u1", "prompt"),
+                ConversationItem.thought("thought", "thinking"),
+                ConversationItem.tool(ToolItemTestFactory.create(id = "read-1")),
+                ConversationItem.agent("answer", "answer"),
+            ),
+        )
+
+        val activeRows = conversationRows(groups, expandedTurnStartIndex = 0)
+        val terminal = conversationRows(groups)[1] as ConversationRow.Process
+
+        assertEquals("thought", activeRows[1].anchorMessageId)
+        assertEquals(activeRows[1].anchorMessageId, terminal.anchorMessageId)
+    }
+
+    @Test
+    fun `terminal fold resets an offset saved by the expanded activity row`() {
+        val groups = groupMessages(
+            listOf(
+                ConversationItem.user("u1", "prompt"),
+                ConversationItem.thought("thought", "thinking"),
+                ConversationItem.tool(ToolItemTestFactory.create(id = "read-1")),
+                ConversationItem.agent("answer", "answer"),
+            ),
+        )
+        val active = conversationRows(groups, expandedTurnStartIndex = 0)
+        val terminal = conversationRows(groups)
+
+        assertEquals(
+            ConversationRowPosition(rowIndex = 1, offset = 0),
+            resolveConversationRowPosition(
+                rows = terminal,
+                anchorMessageId = active[1].anchorMessageId,
+                fallbackIndex = active.lastIndex,
+                fallbackOffset = 180,
+            ),
+        )
+    }
+
+    @Test
+    fun `standalone row keeps its saved offset`() {
+        val rows = conversationRows(
+            groupMessages(
+                listOf(
+                    ConversationItem.user("u1", "first"),
+                    ConversationItem.user("u2", "second"),
+                ),
+            ),
+        )
+
+        assertEquals(
+            ConversationRowPosition(rowIndex = 1, offset = 42),
+            resolveConversationRowPosition(
+                rows = rows,
+                anchorMessageId = "u2",
+                fallbackIndex = 0,
+                fallbackOffset = 42,
+            ),
+        )
+    }
+
+    @Test
+    fun `missing anchor falls back without a stale offset`() {
+        val rows = conversationRows(
+            groupMessages(
+                listOf(
+                    ConversationItem.user("u1", "first"),
+                    ConversationItem.user("u2", "second"),
+                ),
+            ),
+        )
+
+        assertEquals(
+            ConversationRowPosition(rowIndex = 1, offset = 0),
+            resolveConversationRowPosition(
+                rows = rows,
+                anchorMessageId = "missing",
+                fallbackIndex = 1,
+                fallbackOffset = 42,
+            ),
+        )
+    }
+
+    @Test
+    fun `anchor inside a folded process still resolves its row`() {
+        val rows = conversationRows(
+            groupMessages(
+                listOf(
+                    ConversationItem.user("u1", "first"),
+                    ConversationItem.thought("thought", "thinking"),
+                    ConversationItem.tool(ToolItemTestFactory.create(id = "read-1")),
+                    ConversationItem.agent("answer", "answer"),
+                ),
+            ),
+        )
+
+        assertEquals(
+            ConversationRowPosition(rowIndex = 1, offset = 0),
+            resolveConversationRowPosition(
+                rows = rows,
+                anchorMessageId = "tool-read-1",
+                fallbackIndex = 0,
+                fallbackOffset = 80,
+            ),
+        )
+    }
+
+    @Test
+    fun `legacy synthetic activity anchor resolves to the latest fold`() {
+        val rows = conversationRows(
+            groupMessages(
+                listOf(
+                    ConversationItem.user("u1", "first"),
+                    ConversationItem.thought("thought", "thinking"),
+                    ConversationItem.agent("answer", "answer"),
+                ),
+            ),
+        )
+
+        assertEquals(
+            ConversationRowPosition(rowIndex = 1, offset = 0),
+            resolveConversationRowPosition(
+                rows = rows,
+                anchorMessageId = "activity:thought",
+                fallbackIndex = 0,
+                fallbackOffset = 80,
+            ),
+        )
+    }
 }

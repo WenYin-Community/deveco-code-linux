@@ -42,6 +42,7 @@ import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.conversation.AssistantContentState
 import org.deveco.code.session.model.conversation.ConversationItem
+import org.deveco.code.session.model.conversation.ConversationRow
 import org.deveco.code.session.model.conversation.IndexedMessageGroup
 import org.deveco.code.session.model.conversation.MessageGroup
 import org.deveco.code.session.ui.messages.tool.ToolCallExpander
@@ -61,6 +62,50 @@ internal val AgentProcessBottomPadding = 4.dp
 internal sealed interface AgentProcessSection {
     data class Group(val group: IndexedMessageGroup) : AgentProcessSection
     data class Batch(val groups: List<IndexedMessageGroup>) : AgentProcessSection
+}
+
+internal data class AgentSlotPlacement(
+    val inline: List<IndexedMessageGroup>,
+    val afterFold: List<IndexedMessageGroup>,
+)
+
+internal data class ConversationRowReveal(
+    val expandRow: Boolean,
+    val batchKey: String? = null,
+)
+
+internal fun activitySlotPlacement(
+    groups: List<IndexedMessageGroup>,
+    expanded: Boolean,
+): AgentSlotPlacement =
+    if (expanded) {
+        AgentSlotPlacement(inline = groups, afterFold = emptyList())
+    } else {
+        AgentSlotPlacement(inline = emptyList(), afterFold = groups)
+    }
+
+internal fun conversationRowReveal(
+    row: ConversationRow,
+    groupIndex: Int,
+): ConversationRowReveal = when (row) {
+    is ConversationRow.Item -> ConversationRowReveal(expandRow = false)
+    is ConversationRow.Activity -> ConversationRowReveal(
+        expandRow = row.groups.any { it.index == groupIndex },
+    )
+
+    is ConversationRow.Process -> {
+        if (groupIndex in row.finalBodyIndices) {
+            ConversationRowReveal(expandRow = false)
+        } else {
+            val batch = agentProcessSections(row.activityGroups)
+                .filterIsInstance<AgentProcessSection.Batch>()
+                .firstOrNull { section -> section.groups.any { it.index == groupIndex } }
+            ConversationRowReveal(
+                expandRow = row.activityGroups.any { it.index == groupIndex },
+                batchKey = batch?.let { activityBatchKey(it.groups) },
+            )
+        }
+    }
 }
 
 internal fun agentProcessSections(groups: List<IndexedMessageGroup>): List<AgentProcessSection> {

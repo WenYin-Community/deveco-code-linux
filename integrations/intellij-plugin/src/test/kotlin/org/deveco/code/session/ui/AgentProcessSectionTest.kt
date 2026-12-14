@@ -7,9 +7,12 @@ import kotlinx.serialization.json.put
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.conversation.AssistantContentState
 import org.deveco.code.session.model.conversation.ConversationItem
+import org.deveco.code.session.model.conversation.ConversationRow
 import org.deveco.code.session.model.conversation.IndexedMessageGroup
 import org.deveco.code.session.model.conversation.MessageGroup
 import org.deveco.code.session.model.conversation.TurnTerminalStatus
+import org.deveco.code.session.model.conversation.conversationRows
+import org.deveco.code.session.model.conversation.groupMessages
 import org.deveco.code.session.ui.messages.headerText
 import org.deveco.code.session.ui.messages.tool.ToolItemTestFactory
 import org.deveco.code.session.ui.messages.tool.toolCallPresentation
@@ -281,6 +284,94 @@ internal class AgentProcessSectionTest {
         assertEquals(
             true,
             processHasVisibleActivity(indexed(MessageGroup(ConversationItem.agent("body", "body")))),
+        )
+    }
+
+    @Test
+    fun `collapsed activity keeps completion slots outside the fold`() {
+        val groups = indexed(
+            MessageGroup(ConversationItem.thought("t1", "thinking")),
+            MessageGroup(tool("read-1", name = "read")),
+            MessageGroup(ConversationItem.agent("commentary", "commentary")),
+            MessageGroup(tool("read-2", name = "read")),
+        )
+
+        listOf(true, false).forEach { expanded ->
+            val placement = activitySlotPlacement(groups, expanded)
+            assertEquals(groups, placement.inline + placement.afterFold)
+            assertEquals(groups.size, (placement.inline + placement.afterFold).distinct().size)
+            if (expanded) {
+                assertEquals(groups, placement.inline)
+                assertTrue(placement.afterFold.isEmpty())
+            } else {
+                assertTrue(placement.inline.isEmpty())
+                assertEquals(groups, placement.afterFold)
+            }
+        }
+    }
+
+    @Test
+    fun `process sections preserve activity order around text groups`() {
+        val groups = indexed(
+            MessageGroup(ConversationItem.thought("t1", "thinking")),
+            MessageGroup(tool("read-1", name = "read")),
+            MessageGroup(ConversationItem.agent("commentary", "commentary")),
+            MessageGroup(ConversationItem.thought("t2", "more thinking")),
+            MessageGroup(tool("read-2", name = "read")),
+        )
+
+        val sections = agentProcessSections(groups)
+
+        assertEquals(
+            listOf(
+                AgentProcessSection.Batch(groups.subList(0, 2)),
+                AgentProcessSection.Group(groups[2]),
+                AgentProcessSection.Batch(groups.subList(3, 5)),
+            ),
+            sections,
+        )
+        assertEquals(
+            groups,
+            sections.flatMap { section ->
+                when (section) {
+                    is AgentProcessSection.Batch -> section.groups
+                    is AgentProcessSection.Group -> listOf(section.group)
+                }
+            },
+        )
+    }
+
+    @Test
+    fun `revealing a folded tool expands its row and batch`() {
+        val thought = MessageGroup(ConversationItem.thought("t1", "thinking"))
+        val read = MessageGroup(tool("read-1", name = "read"))
+        val answer = MessageGroup(ConversationItem.agent("answer", "answer"))
+        val row = conversationRows(
+            groupMessages(listOf(thought.parent, read.parent, answer.parent)),
+        )
+            .single() as ConversationRow.Process
+
+        assertEquals(
+            ConversationRowReveal(
+                expandRow = true,
+                batchKey = activityBatchKey(listOf(IndexedMessageGroup(0, thought), IndexedMessageGroup(1, read))),
+            ),
+            conversationRowReveal(row, groupIndex = 1),
+        )
+    }
+
+    @Test
+    fun `revealing a visible final body does not expand the activity fold`() {
+        val thought = MessageGroup(ConversationItem.thought("t1", "thinking"))
+        val answer = MessageGroup(ConversationItem.agent("answer", "answer"))
+        val row = conversationRows(
+            groupMessages(listOf(thought.parent, answer.parent)),
+        )
+            .single() as ConversationRow.Process
+
+        assertEquals(
+            ConversationRowReveal(expandRow = false),
+            conversationRowReveal(row, groupIndex = 1),
         )
     }
 }

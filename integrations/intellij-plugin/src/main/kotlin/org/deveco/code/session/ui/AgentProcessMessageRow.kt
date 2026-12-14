@@ -6,8 +6,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -51,6 +54,9 @@ internal fun AgentActivityMessageRow(
     preserveScroll: ((() -> Unit) -> Unit),
     onOpenUrl: (String) -> Unit,
     onOpenPanelView: (PanelTabType, String?) -> Unit,
+    completionBanners: Map<Int, List<ConversationItem>>,
+    turnSummarySlots: Map<Int, List<ConversationItem>>,
+    groupBringIntoViewRequesters: MutableMap<String, BringIntoViewRequester>,
     onContentLayoutChanged: () -> Unit,
     inheritedExpanded: Boolean? = null,
 ) {
@@ -60,6 +66,7 @@ internal fun AgentActivityMessageRow(
         }
     }
     val expanded = controller.expandedTools[row.id] ?: inheritedExpanded ?: false
+    val slotPlacement = activitySlotPlacement(row.groups, expanded)
     Box(
         Modifier
             .fillMaxWidth()
@@ -71,50 +78,71 @@ internal fun AgentActivityMessageRow(
                 bottom = DevEcoTheme.nodePadding.dp,
             ),
     ) {
-        ActivityBatchItem(
-            groups = row.groups,
-            expanded = expanded,
-            muted = muted,
-            onToggle = {
-                preserveScroll { controller.expandedTools[row.id] = !expanded }
-            },
-            debugItemCount = row.groups.sumOf { it.group.children.size + 1 },
-        ) {
-            Column(Modifier.fillMaxWidth()) {
-                row.groups.forEachIndexed { index, indexed ->
-                    if (index > 0) {
-                        Spacer(
-                            Modifier.height(
-                                (DevEcoTheme.nodeGap + 2 * DevEcoTheme.nodePadding).dp,
-                            ),
-                        )
-                    }
-                    key(indexed.group.parent.id) {
-                        SelectionContainer {
-                            ConversationGroupBody(
-                                group = indexed.group,
-                                ownerThread = ownerThread,
-                                card = card,
-                                muted = muted,
-                                accent = accent,
-                                conversationBackground = conversationBackground,
-                                expandedThoughts = controller.expandedThoughts,
-                                expandedTools = controller.expandedTools,
-                                onOpenFile = onOpenFile,
-                                preserveScroll = preserveScroll,
-                                onOpenUrl = onOpenUrl,
-                                controller = controller,
-                                onOpenSubagentDetails = {
-                                    onOpenPanelView(
-                                        PanelTabType.SUBAGENTS,
-                                        ownerThread.subagentChildId(it),
+        Column(Modifier.fillMaxWidth()) {
+            ActivityBatchItem(
+                groups = row.groups,
+                expanded = expanded,
+                muted = muted,
+                onToggle = {
+                    preserveScroll { controller.expandedTools[row.id] = !expanded }
+                },
+                debugItemCount = row.groups.sumOf { it.group.children.size + 1 },
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    slotPlacement.inline.forEachIndexed { index, indexed ->
+                        if (index > 0) {
+                            Spacer(
+                                Modifier.height(
+                                    (DevEcoTheme.nodeGap + 2 * DevEcoTheme.nodePadding).dp,
+                                ),
+                            )
+                        }
+                        key(indexed.group.parent.id) {
+                            GroupBringIntoView(
+                                parentId = indexed.group.parent.id,
+                                requesters = groupBringIntoViewRequesters,
+                            ) {
+                                SelectionContainer {
+                                    ConversationGroupBody(
+                                        group = indexed.group,
+                                        ownerThread = ownerThread,
+                                        card = card,
+                                        muted = muted,
+                                        accent = accent,
+                                        conversationBackground = conversationBackground,
+                                        expandedThoughts = controller.expandedThoughts,
+                                        expandedTools = controller.expandedTools,
+                                        onOpenFile = onOpenFile,
+                                        preserveScroll = preserveScroll,
+                                        onOpenUrl = onOpenUrl,
+                                        controller = controller,
+                                        onOpenSubagentDetails = {
+                                            onOpenPanelView(
+                                                PanelTabType.SUBAGENTS,
+                                                ownerThread.subagentChildId(it),
+                                            )
+                                        },
                                     )
-                                },
+                                }
+                            }
+                            AgentGroupSlots(
+                                groups = listOf(indexed),
+                                ownerThread = ownerThread,
+                                completionBanners = completionBanners,
+                                turnSummarySlots = turnSummarySlots,
+                                onOpenPanelView = onOpenPanelView,
                             )
                         }
                     }
                 }
             }
+            AgentGroupSlots(
+                groups = slotPlacement.afterFold,
+                ownerThread = ownerThread,
+                completionBanners = completionBanners,
+                turnSummarySlots = turnSummarySlots,
+                onOpenPanelView = onOpenPanelView,
+            )
         }
     }
 }
@@ -142,6 +170,7 @@ internal fun AgentProcessMessageRow(
     onOpenUrl: (String) -> Unit,
     onOpenPanelView: (PanelTabType, String?) -> Unit,
     liftedOverlayIds: MutableMap<String, Boolean>,
+    groupBringIntoViewRequesters: MutableMap<String, BringIntoViewRequester>,
     onContentLayoutChanged: () -> Unit,
 ) {
     val activityGroups = row.activityGroups
@@ -173,6 +202,10 @@ internal fun AgentProcessMessageRow(
     val sections = remember(activityGroups, expanded) {
         if (expanded) agentProcessSections(activityGroups) else emptyList()
     }
+    val outerSlotPlacement = activitySlotPlacement(
+        groups = activityGroups,
+        expanded = expanded && hasVisibleActivity,
+    )
     val footerGroup = remember(row.groups, anchors, anchorItemsById) {
         row.groups.asReversed().firstOrNull { indexed ->
             anchors.terminalStatusByAnchorId.containsKey(indexed.group.parent.id) ||
@@ -214,30 +247,35 @@ internal fun AgentProcessMessageRow(
                 ) {
                     Column(Modifier.fillMaxWidth()) {
                         val groupContent: @Composable (IndexedMessageGroup) -> Unit = { indexed ->
-                            SelectionContainer {
-                                ConversationGroupBody(
-                                    group = indexed.group,
-                                    ownerThread = ownerThread,
-                                    card = card,
-                                    muted = muted,
-                                    accent = accent,
-                                    conversationBackground = conversationBackground,
-                                    expandedThoughts = controller.expandedThoughts,
-                                    expandedTools = controller.expandedTools,
-                                    onOpenFile = onOpenFile,
-                                    preserveScroll = preserveScroll,
-                                    onOpenUrl = onOpenUrl,
-                                    controller = controller,
-                                    onOverlayLift = { lifted ->
-                                        liftedOverlayIds[indexed.group.parent.id] = lifted
-                                    },
-                                    onOpenSubagentDetails = {
-                                        onOpenPanelView(
-                                            PanelTabType.SUBAGENTS,
-                                            ownerThread.subagentChildId(it),
-                                        )
-                                    },
-                                )
+                            GroupBringIntoView(
+                                parentId = indexed.group.parent.id,
+                                requesters = groupBringIntoViewRequesters,
+                            ) {
+                                SelectionContainer {
+                                    ConversationGroupBody(
+                                        group = indexed.group,
+                                        ownerThread = ownerThread,
+                                        card = card,
+                                        muted = muted,
+                                        accent = accent,
+                                        conversationBackground = conversationBackground,
+                                        expandedThoughts = controller.expandedThoughts,
+                                        expandedTools = controller.expandedTools,
+                                        onOpenFile = onOpenFile,
+                                        preserveScroll = preserveScroll,
+                                        onOpenUrl = onOpenUrl,
+                                        controller = controller,
+                                        onOverlayLift = { lifted ->
+                                            liftedOverlayIds[indexed.group.parent.id] = lifted
+                                        },
+                                        onOpenSubagentDetails = {
+                                            onOpenPanelView(
+                                                PanelTabType.SUBAGENTS,
+                                                ownerThread.subagentChildId(it),
+                                            )
+                                        },
+                                    )
+                                }
                             }
                         }
                         sections.forEachIndexed { sectionIndex, section ->
@@ -251,11 +289,22 @@ internal fun AgentProcessMessageRow(
                             when (section) {
                                 is AgentProcessSection.Group -> key(section.group.group.parent.id) {
                                     groupContent(section.group)
+                                    AgentGroupSlots(
+                                        groups = listOf(section.group),
+                                        ownerThread = ownerThread,
+                                        completionBanners = completionBanners,
+                                        turnSummarySlots = turnSummarySlots,
+                                        onOpenPanelView = onOpenPanelView,
+                                    )
                                 }
 
                                 is AgentProcessSection.Batch -> key(section.groups.first().group.parent.id) {
                                     val batchKey = activityBatchKey(section.groups)
                                     val batchExpanded = controller.expandedTools[batchKey] ?: false
+                                    val batchSlotPlacement = activitySlotPlacement(
+                                        section.groups,
+                                        batchExpanded,
+                                    )
                                     ActivityBatchItem(
                                         groups = section.groups,
                                         expanded = batchExpanded,
@@ -270,7 +319,7 @@ internal fun AgentProcessMessageRow(
                                         },
                                     ) {
                                         Column(Modifier.fillMaxWidth()) {
-                                            section.groups.forEachIndexed { toolIndex, indexed ->
+                                            batchSlotPlacement.inline.forEachIndexed { toolIndex, indexed ->
                                                 if (toolIndex > 0) {
                                                     Spacer(
                                                         Modifier.height(
@@ -283,44 +332,37 @@ internal fun AgentProcessMessageRow(
                                                 }
                                                 key(indexed.group.parent.id) {
                                                     groupContent(indexed)
+                                                    AgentGroupSlots(
+                                                        groups = listOf(indexed),
+                                                        ownerThread = ownerThread,
+                                                        completionBanners = completionBanners,
+                                                        turnSummarySlots = turnSummarySlots,
+                                                        onOpenPanelView = onOpenPanelView,
+                                                    )
                                                 }
                                             }
                                         }
                                     }
-                                }
-                            }
-                        }
-                        activityGroups.forEach { indexed ->
-                            completionBanners[indexed.index]?.let { banners ->
-                                banners.forEachIndexed { bannerIndex, bannerItem ->
-                                    val top = if (bannerIndex == 0) 12 else 0
-                                    val bottom = if (bannerIndex == banners.lastIndex) 14 else 12
-                                    SubagentCompletionCard(
-                                        item = bannerItem,
-                                        ordinal = ownerThread.subagentOrdinal(bannerItem),
-                                        onClick = {
-                                            onOpenPanelView(
-                                                PanelTabType.SUBAGENTS,
-                                                ownerThread.subagentChildId(bannerItem),
-                                            )
-                                        },
-                                        modifier = Modifier.padding(top = top.dp, bottom = bottom.dp),
+                                    AgentGroupSlots(
+                                        groups = batchSlotPlacement.afterFold,
+                                        ownerThread = ownerThread,
+                                        completionBanners = completionBanners,
+                                        turnSummarySlots = turnSummarySlots,
+                                        onOpenPanelView = onOpenPanelView,
                                     )
                                 }
-                            }
-                            turnSummarySlots[indexed.index]?.let { members ->
-                                SubagentSummaryRow(
-                                    ordinals = members.map(ownerThread::subagentOrdinal),
-                                    onClick = {
-                                        onOpenPanelView(PanelTabType.SUBAGENTS, null)
-                                    },
-                                    modifier = Modifier.padding(top = 20.dp),
-                                )
                             }
                         }
                     }
                 }
             }
+            AgentGroupSlots(
+                groups = outerSlotPlacement.afterFold,
+                ownerThread = ownerThread,
+                completionBanners = completionBanners,
+                turnSummarySlots = turnSummarySlots,
+                onOpenPanelView = onOpenPanelView,
+            )
             finalBodies.forEachIndexed { bodyIndex, indexed ->
                 val topPadding = when {
                     bodyIndex > 0 -> DevEcoTheme.nodeGap + 2 * DevEcoTheme.nodePadding
@@ -328,57 +370,43 @@ internal fun AgentProcessMessageRow(
                     else -> 0
                 }
                 if (topPadding > 0) Spacer(Modifier.height(topPadding.dp))
-                SelectionContainer {
-                    ConversationGroupBody(
-                        group = indexed.group,
-                        ownerThread = ownerThread,
-                        card = card,
-                        muted = muted,
-                        accent = accent,
-                        conversationBackground = conversationBackground,
-                        expandedThoughts = controller.expandedThoughts,
-                        expandedTools = controller.expandedTools,
-                        onOpenFile = onOpenFile,
-                        preserveScroll = preserveScroll,
-                        onOpenUrl = onOpenUrl,
-                        controller = controller,
-                        onOverlayLift = { lifted ->
-                            liftedOverlayIds[indexed.group.parent.id] = lifted
-                        },
-                        onOpenSubagentDetails = {
-                            onOpenPanelView(
-                                PanelTabType.SUBAGENTS,
-                                ownerThread.subagentChildId(it),
-                            )
-                        },
-                    )
-                }
-                completionBanners[indexed.index]?.let { banners ->
-                    banners.forEachIndexed { bannerIndex, bannerItem ->
-                        val top = if (bannerIndex == 0) 12 else 0
-                        val bottom = if (bannerIndex == banners.lastIndex) 14 else 12
-                        SubagentCompletionCard(
-                            item = bannerItem,
-                            ordinal = ownerThread.subagentOrdinal(bannerItem),
-                            onClick = {
+                GroupBringIntoView(
+                    parentId = indexed.group.parent.id,
+                    requesters = groupBringIntoViewRequesters,
+                ) {
+                    SelectionContainer {
+                        ConversationGroupBody(
+                            group = indexed.group,
+                            ownerThread = ownerThread,
+                            card = card,
+                            muted = muted,
+                            accent = accent,
+                            conversationBackground = conversationBackground,
+                            expandedThoughts = controller.expandedThoughts,
+                            expandedTools = controller.expandedTools,
+                            onOpenFile = onOpenFile,
+                            preserveScroll = preserveScroll,
+                            onOpenUrl = onOpenUrl,
+                            controller = controller,
+                            onOverlayLift = { lifted ->
+                                liftedOverlayIds[indexed.group.parent.id] = lifted
+                            },
+                            onOpenSubagentDetails = {
                                 onOpenPanelView(
                                     PanelTabType.SUBAGENTS,
-                                    ownerThread.subagentChildId(bannerItem),
+                                    ownerThread.subagentChildId(it),
                                 )
                             },
-                            modifier = Modifier.padding(top = top.dp, bottom = bottom.dp),
                         )
                     }
                 }
-                turnSummarySlots[indexed.index]?.let { members ->
-                    SubagentSummaryRow(
-                        ordinals = members.map(ownerThread::subagentOrdinal),
-                        onClick = {
-                            onOpenPanelView(PanelTabType.SUBAGENTS, null)
-                        },
-                        modifier = Modifier.padding(top = 20.dp),
-                    )
-                }
+                AgentGroupSlots(
+                    groups = listOf(indexed),
+                    ownerThread = ownerThread,
+                    completionBanners = completionBanners,
+                    turnSummarySlots = turnSummarySlots,
+                    onOpenPanelView = onOpenPanelView,
+                )
             }
             footerGroup?.let { indexed ->
                 val group = indexed.group
@@ -412,6 +440,63 @@ internal fun AgentProcessMessageRow(
                     onOpenUrl = onOpenUrl,
                 )
             }
+        }
+    }
+}
+
+@Composable
+internal fun GroupBringIntoView(
+    parentId: String,
+    requesters: MutableMap<String, BringIntoViewRequester>,
+    content: @Composable () -> Unit,
+) {
+    val requester = remember(parentId) { BringIntoViewRequester() }
+    DisposableEffect(parentId, requester) {
+        requesters[parentId] = requester
+        onDispose {
+            if (requesters[parentId] === requester) requesters.remove(parentId)
+        }
+    }
+    Box(Modifier.fillMaxWidth().bringIntoViewRequester(requester)) {
+        content()
+    }
+}
+
+@Composable
+private fun AgentGroupSlots(
+    groups: List<IndexedMessageGroup>,
+    ownerThread: ConversationThread,
+    completionBanners: Map<Int, List<ConversationItem>>,
+    turnSummarySlots: Map<Int, List<ConversationItem>>,
+    onOpenPanelView: (PanelTabType, String?) -> Unit,
+) {
+    groups.forEach { indexed ->
+        completionBanners[indexed.index]?.let { banners ->
+            banners.forEachIndexed { bannerIndex, bannerItem ->
+                SubagentCompletionCard(
+                    item = bannerItem,
+                    ordinal = ownerThread.subagentOrdinal(bannerItem),
+                    onClick = {
+                        onOpenPanelView(
+                            PanelTabType.SUBAGENTS,
+                            ownerThread.subagentChildId(bannerItem),
+                        )
+                    },
+                    modifier = Modifier.padding(
+                        top = if (bannerIndex == 0) 12.dp else 0.dp,
+                        bottom = if (bannerIndex == banners.lastIndex) 14.dp else 12.dp,
+                    ),
+                )
+            }
+        }
+        turnSummarySlots[indexed.index]?.let { members ->
+            SubagentSummaryRow(
+                ordinals = members.map(ownerThread::subagentOrdinal),
+                onClick = {
+                    onOpenPanelView(PanelTabType.SUBAGENTS, null)
+                },
+                modifier = Modifier.padding(top = 20.dp),
+            )
         }
     }
 }

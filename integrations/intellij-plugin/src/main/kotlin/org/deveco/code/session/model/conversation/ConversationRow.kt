@@ -4,6 +4,7 @@ package org.deveco.code.session.model.conversation
 internal sealed interface ConversationRow {
     val id: String
     val groups: List<IndexedMessageGroup>
+    val anchorMessageId: String get() = groups.first().group.parent.id
 
     data class Item(override val groups: List<IndexedMessageGroup>) : ConversationRow {
         override val id: String get() = groups.single().group.parent.id
@@ -31,6 +32,42 @@ internal sealed interface ConversationRow {
 }
 
 internal data class IndexedMessageGroup(val index: Int, val group: MessageGroup)
+
+internal data class ConversationRowPosition(
+    val rowIndex: Int,
+    val offset: Int,
+)
+
+internal fun resolveConversationRowPosition(
+    rows: List<ConversationRow>,
+    anchorMessageId: String?,
+    fallbackIndex: Int,
+    fallbackOffset: Int,
+): ConversationRowPosition {
+    val resolvedIndex = anchorMessageId
+        ?.let { anchor ->
+            val messageId = when {
+                anchor.startsWith("activity:") -> anchor.removePrefix("activity:")
+                anchor.startsWith("process:") -> anchor.removePrefix("process:")
+                else -> anchor
+            }
+            rows.indexOfFirst { row ->
+                row.groups.any { it.group.parent.id == messageId }
+            }.takeIf { it >= 0 }
+        }
+        ?: fallbackIndex.coerceIn(0, rows.size)
+    val row = rows.getOrNull(resolvedIndex)
+    val keepOffset = when {
+        row == null -> false
+        row.id == anchorMessageId -> true
+        anchorMessageId == null -> row is ConversationRow.Item
+        else -> false
+    }
+    return ConversationRowPosition(
+        rowIndex = resolvedIndex,
+        offset = fallbackOffset.coerceAtLeast(0).takeIf { keepOffset } ?: 0,
+    )
+}
 
 /**
  * Folds each terminal assistant turn into one process row. The final assistant
