@@ -1579,14 +1579,20 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         }
         sendJson("global/config", "PATCH", config, "provider configuration")
 
-        disposeInstance(directory)
+        // The light refresh is load-bearing here, unlike addCustomProvider:
+        // the auth read-back verification below reads the instance's
+        // config-derived provider cache, and the PATCH route's refresh is
+        // detached (background) with no ordering guarantee — only this
+        // synchronous invalidation makes the verification observe the
+        // current auth.json state.
+        refreshConfig(directory)
 
-        // After disposing and recreating the instance, verify the auth
-        // actually persisted. When apiKey=null, the PUT /auth was skipped,
-        // but the auth might not be in the current auth.json (e.g., after
-        // a mode switch from DEFAULT to DEVECO-STUDIO, the auth was stored
-        // in the old path but the new path's auth.json doesn't have it).
-        // This check catches that case and gives the user a clear error.
+        // Verify the auth actually persisted. When apiKey=null, the PUT /auth
+        // was skipped, but the auth might not be in the current auth.json
+        // (e.g., after a mode switch from DEFAULT to DEVECO-STUDIO, the auth
+        // was stored in the old path but the new path's auth.json doesn't
+        // have it). This check catches that case and gives the user a clear
+        // error.
         if (apiKey == null) {
             val providers = availableProviders(directory)
             val provider = providers.firstOrNull { it.id == providerId }
@@ -1614,13 +1620,6 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val response =
             delete("provider/${encode(providerId)}/models/${encode(modelId)}?directory=${encQuery(directory)}")
         requireSuccess(response, "model deletion")
-    }
-
-    fun removeAuthentication(providerId: String, directory: String) {
-        require(providerId.isNotBlank()) { "Provider is required" }
-        val response = delete("auth/${encode(providerId)}")
-        requireSuccess(response, "authentication removal")
-        disposeInstance(directory)
     }
 
     fun deleteAuthentication(providerId: String) {
@@ -1681,7 +1680,10 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             put("disabled_providers", disabledAgain)
         }
         sendJson("global/config", "PATCH", config, "custom provider configuration")
-        disposeInstance(directory)
+        // No refreshConfig here: this provider-domain PATCH makes the backend
+        // refresh its instance caches detached, and every caller (Apply's and
+        // the rollback's refreshInstanceConfig) refreshes once after the whole
+        // batch — a per-write refresh only multiplied config.updated events.
     }
 
     fun deleteProvider(providerId: String, directory: String) {
@@ -1704,6 +1706,31 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
     fun disposeInstance(directory: String) {
         postEmpty("instance/dispose?directory=${encQuery(directory)}", "project instance reload")
     }
+
+    // Light alternative to disposeInstance: refreshes only the backend's
+    // config-derived caches (provider/model/skill data) without tearing the
+    // instance down, so in-flight sessions, pending permission asks, and
+    // MCP/LSP clients keep running. The backend rebuilds the caches before
+    // responding, so the next read already reflects config/auth writes.
+    // A backend predating this endpoint must fall back to the full dispose
+    // so the config change still applies instead of surfacing a misleading
+    // "reload failed" error after an already-successful write. The old
+    // backend's SPA catch-all answers unmatched paths with 200 text/html
+    // (index.html), not 404 — treat both shapes as endpoint-missing, or the
+    // HTML answer would pass requireSuccess and silently refresh nothing.
+    fun refreshConfig(directory: String) {
+        val response = postEmptyRaw("instance/refresh-config?directory=${encQuery(directory)}")
+        if (response.statusCode() == 404 || isHtmlResponse(response)) {
+            log.info("refresh-config endpoint missing (old backend), falling back to instance dispose")
+            disposeInstance(directory)
+            return
+        }
+        requireSuccess(response, "project instance config refresh")
+    }
+
+    /** True for the SPA catch-all's index.html answer (see [refreshConfig]). */
+    private fun isHtmlResponse(response: HttpResponse<String>): Boolean =
+        response.headers().firstValue("Content-Type").orElse("").contains("text/html", ignoreCase = true)
 
     private fun providerPayload(directory: String): JsonObject {
         val path = "provider?directory=${encQuery(directory)}"
@@ -1808,8 +1835,9 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         onStatus: (directory: String, sessionId: String, status: SessionStatusInfo) -> Unit,
         onTitle: (directory: String, sessionId: String, title: String) -> Unit,
         onResync: () -> Unit,
+        onConfigUpdated: (directory: String) -> Unit,
     ): GlobalEventStream {
-        val stream = GlobalEventStream(onStatus, onTitle, onResync)
+        val stream = GlobalEventStream(onStatus, onTitle, onResync, onConfigUpdated)
         stream.start()
         return stream
     }
@@ -1834,10 +1862,14 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
     }
 
     private fun postEmpty(path: String, operation: String, timeoutSeconds: Long = 30) {
+        requireSuccess(postEmptyRaw(path, timeoutSeconds), operation)
+    }
+
+    /** Raw POST; callers decide how to treat the status (refreshConfig falls back on 404). */
+    private fun postEmptyRaw(path: String, timeoutSeconds: Long = 30): HttpResponse<String> {
         val request = newRequest(path, Duration.ofSeconds(timeoutSeconds))
             .POST(HttpRequest.BodyPublishers.noBody())
-        val response = client.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
-        requireSuccess(response, operation)
+        return client.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
     }
 
     /** Raw DELETE; callers decide how to treat the status (deleteProvider tolerates 404). */
@@ -1934,14 +1966,16 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
     /**
      * Reader for /global/event. One daemon thread owns the connection and its
      * reconnection; a watchdog closes a stream that stops heartbeating so a
-     * half-dead socket cannot masquerade as live. Only session.status and
-     * session.updated events are forwarded — everything else is dropped
+     * half-dead socket cannot masquerade as live. Only session.status,
+     * session.updated, and config.updated events are forwarded — everything
+     * else is dropped
      * without logging.
      */
     internal inner class GlobalEventStream(
         private val onStatus: (directory: String, sessionId: String, status: SessionStatusInfo) -> Unit,
         private val onTitle: (directory: String, sessionId: String, title: String) -> Unit,
         private val onResync: () -> Unit,
+        private val onConfigUpdated: (directory: String) -> Unit,
     ) {
         private val closed = AtomicBoolean(false)
         private val lastAliveAt = AtomicLong(System.currentTimeMillis())
@@ -2007,10 +2041,10 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             val envelope = runCatching { Json.parseToJsonElement(payload) as? JsonObject }.getOrNull() ?: return
             val event = envelope.obj("payload") ?: return
             val directory = envelope.str("directory") ?: return
-            val properties = event.obj("properties") ?: return
-            val sessionId = properties.str("sessionID") ?: return
             when (event.str("type")) {
                 "session.status" -> {
+                    val properties = event.obj("properties") ?: return
+                    val sessionId = properties.str("sessionID") ?: return
                     val statusObj = properties.obj("status") ?: return
                     val type = statusObj.str("type") ?: return
                     val info = SessionStatusInfo(
@@ -2022,9 +2056,17 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
                     onStatus(directory, sessionId, info)
                 }
                 "session.updated" -> {
+                    val properties = event.obj("properties") ?: return
+                    val sessionId = properties.str("sessionID") ?: return
                     val title = properties.obj("info")?.str("title") ?: return
                     onTitle(directory, sessionId, title)
                 }
+
+                // Config/skill data changed for a directory (provider, model,
+                // auth, or skill changes from any client). The backend has
+                // already refreshed its caches; this only lets attached
+                // projects refresh their UI state.
+                "config.updated" -> onConfigUpdated(directory)
             }
         }
     }

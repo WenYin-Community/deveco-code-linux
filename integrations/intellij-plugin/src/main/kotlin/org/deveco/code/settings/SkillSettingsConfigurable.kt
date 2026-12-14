@@ -91,6 +91,7 @@ class SkillSettingsConfigurable(private val project: com.intellij.openapi.projec
             val originalKeys = originalSkills.map { "${it.type}.${it.name}" }.toSet()
             val appliedKeys = (originalKeys intersect currentKeys).toMutableSet()
             var structuralChange = false
+            var structuralGlobal = false
 
             // Delete removed rows (skip individual refresh — batch at the end).
             for (entry in originalSkills) {
@@ -99,6 +100,7 @@ class SkillSettingsConfigurable(private val project: com.intellij.openapi.projec
                     SkillStore.delete(entry, project, refresh = false)
                     appliedKeys.remove(key)
                     structuralChange = true
+                    if (entry.type == SkillType.GLOBAL) structuralGlobal = true
                 }
             }
             // Import new rows (skip individual refresh).
@@ -109,30 +111,45 @@ class SkillSettingsConfigurable(private val project: com.intellij.openapi.projec
                     if (result.outcome == ImportOutcome.SUCCESS) {
                         appliedKeys.add(key)
                         structuralChange = true
+                        if (entry.type == SkillType.GLOBAL) structuralGlobal = true
                     } else {
                         errors.add(MyMessageBundle.message("skill.import.title", entry.name) to result.message)
                     }
                 }
             }
-            // Only refresh the instance when skills were added/removed —
-            // refreshInstance disposes the backend and triggers an async
-            // re-scan. Calling it for pure enabled-state changes would send
-            // the PATCH before the backend re-discovers the skill (HTTP 404).
+            // Mirror SkillStore's refresh=true target rules (delete/importSkill):
+            // a GLOBAL skill change affects every open project, so refresh and
+            // broadcast each one — otherwise the other projects' / lists never
+            // see the change.
+            val targets = if (structuralGlobal) {
+                com.intellij.openapi.project.ProjectManager.getInstance().openProjects.toList()
+            } else {
+                listOf(project)
+            }
+            // Only refresh the config when skills were added/removed — the
+            // light refresh re-scans skills on the backend. Calling it for
+            // pure enabled-state changes would send the PATCH before the
+            // backend re-discovers the skill (HTTP 404).
             val service = project.getService(org.deveco.code.acp.AcpClientService::class.java)
             if (structuralChange) {
-                val refreshed = runCatching { service.refreshInstance() }
-                    .onFailure { log.warn("Instance refresh failed after apply", it) }
-                    .isSuccess
-                if (refreshed) {
-                    // refreshInstance only disposes the project instance; the
-                    // backend re-scans skills lazily on the next /skill read.
-                    // PATCH /skill/:name 404s against a half-scanned instance,
-                    // and setEnabled swallows that 404 — so without this wait
-                    // the backend preference used to diverge permanently from
-                    // local UI state whenever a structural change coincided
-                    // with an enabled toggle. Poll /skill until the (name,
-                    // scope) set settles, so the toggles' PATCHes land against
-                    // rediscovered skills and succeed.
+                var currentRefreshed = false
+                for (p in targets) {
+                    val refreshed = runCatching {
+                        p.getService(org.deveco.code.acp.AcpClientService::class.java)?.refreshInstanceConfig()
+                    }
+                        .onFailure { log.warn("Instance refresh failed after apply in ${p.name}", it) }
+                        .isSuccess
+                    if (refreshed && p === project) currentRefreshed = true
+                }
+                if (currentRefreshed) {
+                    // refreshInstanceConfig rebuilds the backend's skill
+                    // caches before responding, so the set settles on the
+                    // first read in the common case. Keep the poll as a
+                    // belt-and-braces barrier: PATCH /skill/:name 404s
+                    // against a not-yet-rediscovered skill, and setEnabled
+                    // swallows that 404 — without this wait the backend
+                    // preference could diverge from local UI state whenever
+                    // a structural change coincided with an enabled toggle.
                     runCatching { SkillStore.stableSkillEntries(service) }
                         .onFailure { log.warn("Skill re-discovery poll failed after refresh", it) }
                 }
@@ -149,8 +166,10 @@ class SkillSettingsConfigurable(private val project: com.intellij.openapi.projec
                     SkillStore.setEnabled(entry.name, entry.type, entry.enabled, project)
                 }
             }
-            // Single broadcast for all changes.
-            SkillStore.notifyChanged(project)
+            // Broadcast last, after the PATCHes, so the refreshed / lists
+            // reflect the final enabled state; structural GLOBAL changes
+            // reach every targeted project, everything else the current one.
+            for (p in targets) SkillStore.notifyChanged(p)
             originalSkills = currentSnapshot.filter { "${it.type}.${it.name}" in appliedKeys }
         }.get()
 

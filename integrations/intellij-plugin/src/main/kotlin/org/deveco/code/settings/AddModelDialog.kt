@@ -144,9 +144,9 @@ internal class AddModelDialog(
         private set
 
     // Set when resetApiKey mutated the backend (deleteAuthentication +
-    // refreshInstance). The caller uses this to decide whether to reload
-    // the settings page even if the dialog was cancelled — the backend
-    // state changed regardless of the dialog result.
+    // refreshInstanceConfig). The caller uses this to decide whether to
+    // reload the settings page even if the dialog was cancelled — the
+    // backend state changed regardless of the dialog result.
     var backendMutated = false
         private set
 
@@ -673,15 +673,15 @@ internal class AddModelDialog(
         // Immediately delete the API key from the backend. DELETE /auth
         // also removes the entry from auth.json — the backend's authRemove
         // handler calls Auth.remove which rewrites the file. After the
-        // delete, refreshInstance (disposeInstance) reloads the backend
-        // so availableProviders() reflects hasAuth=false — without it the
-        // in-memory s.providers snapshot stays stale and the dialog would
-        // still show the provider as "connected" with a masked key.
+        // delete, refreshInstanceConfig rebuilds the backend's config
+        // caches so availableProviders() reflects hasAuth=false — without
+        // it the in-memory s.providers snapshot stays stale and the dialog
+        // would still show the provider as "connected" with a masked key.
         //
-        // Both the deleteAuthentication and refreshInstance are wrapped
-        // in service.backendMutationLock, the same lock apply() uses, so
-        // they cannot race with apply()'s deleteProviderModel +
-        // refreshInstance flow.
+        // Both the deleteAuthentication and refreshInstanceConfig are
+        // wrapped in service.backendMutationLock, the same lock apply()
+        // uses, so they cannot race with apply()'s deleteProviderModel +
+        // refreshInstanceConfig flow.
         //
         // If the user re-enters a key and clicks OK, apply()'s
         // connectProvider does PUT /auth which writes the new key to
@@ -697,18 +697,15 @@ internal class AddModelDialog(
                         }
                     }
                     .onSuccess {
-                        log.debug("resetApiKey: deleteAuthentication succeeded, refreshing instance")
-                        runCatching { service.refreshInstance() }
-                            .onFailure { log.warn("resetApiKey: refreshInstance failed", it) }
+                        log.debug("resetApiKey: deleteAuthentication succeeded, refreshing config caches")
+                        runCatching { service.refreshInstanceConfig() }
+                            .onFailure { log.warn("resetApiKey: refreshInstanceConfig failed", it) }
                         // Poll modelCatalog() until the backend confirms the
-                        // provider is gone. After refreshInstance (dispose),
-                        // the next request creates a new instance that reads
-                        // the updated auth.json. But there may be a brief
-                        // window where the old instance still serves stale
-                        // data (key still present). Retry until the catalog
-                        // no longer includes this provider's models, then
-                        // update the cache — this is the ONLY sync point
-                        // that ensures the cache matches the backend.
+                        // provider is gone. refreshInstanceConfig rebuilds the
+                        // backend's config caches before responding, so this
+                        // converges on the first read in the common case; the
+                        // retry loop only covers a rare stale window, then the
+                        // cache is updated to match the backend.
                         var catalog = runCatching { service.modelCatalog() }.getOrElse { emptyList() }
                         var attempts = 0
                         while (attempts < 10 && catalog.any { it.providerId == provider.id }) {

@@ -278,7 +278,7 @@ object SkillStore {
             }
             for (p in targets) {
                 runCatching {
-                    p.getService(AcpClientService::class.java)?.refreshInstance()
+                    p.getService(AcpClientService::class.java)?.refreshInstanceConfig()
                     publishSkillChanged(p)
                 }.onFailure { log.warn("Skill installed but instance refresh failed in ${p.name}", it) }
             }
@@ -317,7 +317,7 @@ object SkillStore {
             }
             for (p in targets) {
                 runCatching {
-                    p.getService(AcpClientService::class.java)?.refreshInstance()
+                    p.getService(AcpClientService::class.java)?.refreshInstanceConfig()
                     publishSkillChanged(p)
                 }.onFailure { log.warn("Failed to refresh instance after deleting '${entry.name}' in ${p.name}", it) }
             }

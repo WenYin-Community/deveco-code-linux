@@ -344,7 +344,7 @@ internal class ConversationLoader(
         chatSession.status.loadStarted(MyMessageBundle.message("session.status.loading"))
         resetTurnState()
         val start = System.currentTimeMillis()
-        val maxAttempts = 5
+        val maxAttempts = 6
         var lastError: Exception? = null
         for (attempt in 1..maxAttempts) {
             try {
@@ -419,7 +419,11 @@ internal class ConversationLoader(
                 log.warn("Backend load attempt $attempt/$maxAttempts failed for session ${chatSession.id}", error)
                 if (attempt < maxAttempts) {
                     chatSession.status.loadStarted(MyMessageBundle.message("session.status.loading"))
-                    Thread.sleep(2_000L)
+                    // Exponential backoff: a cold-start backend can stall a
+                    // directory's instance for tens of seconds (e.g. a timed-out
+                    // models.dev fetch), which a flat 2s x 5 retry window cannot
+                    // outlast — 2/4/8/16s spans ~30s of waiting.
+                    Thread.sleep(2_000L * (1L shl (attempt - 1)))
                 }
             }
         }

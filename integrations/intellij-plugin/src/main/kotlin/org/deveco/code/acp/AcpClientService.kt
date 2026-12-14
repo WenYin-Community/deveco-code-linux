@@ -15,6 +15,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import kotlinx.coroutines.CancellationException
 import org.deveco.code.search.GlobalSearchResult
+import org.deveco.code.session.SESSION_REFRESH_TOPIC
 import org.deveco.code.session.SessionStorage
 import org.deveco.code.session.SessionTitlePolicy
 import org.deveco.code.session.model.conversation.ActivityResult
@@ -105,6 +106,7 @@ class AcpClientService(val project: Project) : Disposable {
     }
 
     /** This project's claim on the shared backend; null while disconnected. */
+    @Volatile
     private var attachment: SharedAcpBackend.Attachment? = null
 
     fun isSessionRunning(sessionId: String): Boolean = sessionStatusTracker.isRunning(sessionId)
@@ -459,10 +461,6 @@ class AcpClientService(val project: Project) : Disposable {
         requireHttpApi().deleteProvider(providerId, workingDirectory())
     }
 
-    internal fun removeAuthentication(providerId: String) {
-        requireHttpApi().removeAuthentication(providerId, workingDirectory())
-    }
-
     internal fun deleteAuthentication(providerId: String) {
         val api = requireHttpApi()
         log.debug("deleteAuthentication: DELETE /auth/$providerId")
@@ -606,7 +604,16 @@ class AcpClientService(val project: Project) : Disposable {
         requireHttpApi().unrevertSession(sessionId, workingDirectory())
     }
 
-    fun isConnected(): Boolean = shared.isConnected()
+    /**
+     * This project is attached to the shared backend AND its connection is
+     * alive. Attachment is what routes stream events (session.status,
+     * config.updated, resync) to this project: with several open projects
+     * sharing one backend the connection is alive as soon as the FIRST
+     * project connects, so testing the connection alone short-circuits every
+     * later project's connect() call sites — the project stays functional
+     * (sessions route on demand) but blind to stream events.
+     */
+    fun isConnected(): Boolean = attachment != null && shared.isConnected()
 
     /** Migration support: working directory string for source detection. */
     internal fun migrationWorkingDirectory(): String = workingDirectory()
@@ -628,6 +635,21 @@ class AcpClientService(val project: Project) : Disposable {
         // loadSession call fetches fresh configOptions from the backend.
         requireClient().invalidateSessionCache()
         log.info("refreshInstance: completed")
+    }
+
+    // Light alternative to refreshInstance for config-only changes
+    // (provider/model edits, skill import): refreshes the backend's
+    // config-derived caches without disposing the instance, so in-flight
+    // sessions keep running. Reserved full-dispose flows (migration) still
+    // use refreshInstance().
+    internal fun refreshInstanceConfig() {
+        val api = requireHttpApi()
+        log.debug("refreshInstanceConfig: refreshing config caches for ${Path.of(workingDirectory()).fileName}")
+        api.refreshConfig(workingDirectory())
+        // Invalidate the ACP client's session config cache so the next
+        // loadSession call fetches fresh configOptions from the backend.
+        requireClient().invalidateSessionCache()
+        log.info("refreshInstanceConfig: completed")
     }
 
     internal fun mcpMarketplaceList(page: Int, pageSize: Int, keyword: String?): MatrixMcpMarketplace.Page =
@@ -967,6 +989,24 @@ class AcpClientService(val project: Project) : Disposable {
             return
         }
         settleChild(sessionId)
+    }
+
+    /**
+     * Driven by the backend's config.updated stream event (see
+     * [SharedAcpBackend]): config-derived data (provider, model, auth, skill)
+     * changed for this project's directory — from this IDE or any other
+     * client. Reuses the SESSION_REFRESH_TOPIC refresh, which now runs even
+     * mid-prompt: set_config_option is adapter-local state and the dropdown
+     * update is serialized on the EDT, so the user sees the new model
+     * immediately while the current turn keeps running on the model it
+     * started with. The backend's caches are already refreshed; this only
+     * refreshes IDE-side UI state.
+     */
+    internal fun onConfigUpdatedEvent() {
+        log.info("onConfigUpdatedEvent: refreshing UI state for ${project.name}")
+        ApplicationManager.getApplication().invokeLater {
+            project.messageBus.syncPublisher(SESSION_REFRESH_TOPIC).onSessionsChanged()
+        }
     }
 
     /** The root session a child belongs to; subagents can nest. */
