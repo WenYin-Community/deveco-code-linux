@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.session.ModelDeletedError
 import org.deveco.code.session.model.conversation.ActivityError
 import org.deveco.code.session.model.conversation.ActivityResult
 import org.deveco.code.session.model.conversation.IncompleteReason
@@ -39,11 +40,25 @@ internal fun promptActivityResult(
     sessionClosed -> ActivityResult.Completed
 
     else -> {
+        // A model deleted mid-turn (or whose provider was removed) fails the
+        // remaining steps with a structured invalidParams error — expected and
+        // user-correctable, so the in-chat failure card carries the localized
+        // switch-model guidance instead of the raw RPC message. The turn's
+        // completed output is kept upstream; only the message differs here.
         val structured = error.structuredPromptError()
+        val deletedModelName = ModelDeletedError.name(error)
+        val deletedModelMessage = deletedModelName?.let { name ->
+            if (name.isEmpty()) {
+                MyMessageBundle.message("session.error.modelDeletedUnnamed")
+            } else {
+                MyMessageBundle.message("session.error.modelDeleted", name)
+            }
+        }
         ActivityResult.Failed(
             ActivityError(
                 name = structured?.name,
-                message = structured?.message?.takeIf { it.isNotBlank() }
+                message = deletedModelMessage
+                    ?: structured?.message?.takeIf { it.isNotBlank() }
                     ?: error.message?.takeIf { it.isNotBlank() }
                     ?: MyMessageBundle.message("session.error.failed"),
                 type = structured?.type,
