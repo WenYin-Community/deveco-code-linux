@@ -54,3 +54,14 @@ internal fun ToolEmptyOutput() {
         )
     }
 }
+
+@Composable
+internal fun ToolPlainTextOutput(text: String) {
+    Text(
+        text = text,
+        color = DevEcoTheme.foreground,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}

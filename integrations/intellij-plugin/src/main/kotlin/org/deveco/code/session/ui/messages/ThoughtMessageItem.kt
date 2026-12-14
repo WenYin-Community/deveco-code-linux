@@ -21,20 +21,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.deveco.code.DevEcoTheme
-import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.conversation.ConversationItem
-import org.jetbrains.jewel.foundation.code.highlighting.NoOpCodeHighlighter
-import org.jetbrains.jewel.intui.markdown.bridge.ProvideMarkdownStyling
-import org.jetbrains.jewel.intui.markdown.bridge.styling.create as createStyling
-import org.jetbrains.jewel.markdown.Markdown
-import org.jetbrains.jewel.markdown.extensions.LocalMarkdownBlockRenderer
-import org.jetbrains.jewel.markdown.rendering.InlinesStyling
-import org.jetbrains.jewel.markdown.rendering.MarkdownStyling
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.icon.PathIconKey
@@ -53,7 +44,6 @@ internal fun ThoughtItem(
     preserveScroll: ((() -> Unit) -> Unit),
     showHeader: Boolean = true,
     showTreeLine: Boolean = true,
-    onOpenUrl: (String) -> Unit = {},
     textOverride: String? = null,
 ) {
     val expanded = expandedThoughts[item.id] ?: false
@@ -122,36 +112,16 @@ internal fun ThoughtItem(
                 )
             Box(contentModifier) {
                 Box(Modifier.padding(start = DevEcoTheme.thoughtIndent.dp)) {
-                    // Override markdown styling to match the "Thinking" title
                     val thoughtTextStyle = TextStyle(
                         color = DevEcoTheme.thoughtTextColor,
                         fontSize = DevEcoTheme.thoughtLabelSize.sp,
                     )
-                    val thoughtInlinesStyling = InlinesStyling.createStyling(
-                        textStyle = thoughtTextStyle,
-                        inlineCode = SpanStyle(
-                            color = DevEcoTheme.thoughtTextColor,
-                            fontSize = DevEcoTheme.thoughtLabelSize.sp,
-                        ),
-                        link = SpanStyle(
-                            color = DevEcoTheme.thoughtTextColor,
-                            fontSize = DevEcoTheme.thoughtLabelSize.sp,
-                        ),
+                    Text(
+                        text = textOverride ?: item.text,
+                        modifier = Modifier.fillMaxWidth(),
+                        style = thoughtTextStyle,
+                        softWrap = true,
                     )
-                    val thoughtMarkdownStyling = MarkdownStyling.createStyling(
-                        baseTextStyle = thoughtTextStyle,
-                        inlinesStyling = thoughtInlinesStyling,
-                    )
-                    org.jetbrains.jewel.intui.markdown.bridge.ProvideMarkdownStyling(
-                        codeHighlighter = NoOpCodeHighlighter,
-                        markdownStyling = thoughtMarkdownStyling,
-                    ) {
-                        MarkdownWithCodeBlocks(
-                            text = textOverride ?: item.text,
-                            modifier = Modifier.fillMaxWidth(),
-                            onUrlClick = onOpenUrl,
-                        )
-                    }
                 }
             }
         }

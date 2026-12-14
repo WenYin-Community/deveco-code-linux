@@ -1,6 +1,5 @@
 package org.deveco.code.session.ui.messages.tool
 
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import kotlinx.serialization.json.JsonObject
@@ -12,9 +11,8 @@ import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.callId
 import org.deveco.code.session.model.conversation.outputText
 import org.deveco.code.session.model.conversation.rawInput
-import org.deveco.code.session.ui.messages.MarkdownWithCodeBlocks
-import org.deveco.code.session.ui.messages.linkifyGrepReferences
 import org.deveco.code.session.ui.messages.tool.output.ToolEmptyOutput
+import org.deveco.code.session.ui.messages.tool.output.ToolPlainTextOutput
 import org.deveco.code.session.ui.messages.tool.output.ToolTextOutput
 
 internal class GrepToolModel(private val item: ToolItem) {
@@ -34,14 +32,13 @@ internal fun GrepToolCard(
     model: GrepToolModel,
     expanded: Boolean,
     onToggle: () -> Unit,
-    onOpenUrl: (String) -> Unit,
 ) {
     ToolCallCard(
         expanded = expanded,
         onToggle = onToggle,
         header = { GrepToolHeader(model, it) },
         hasContent = model.hit.isNotBlank() || !model.running,
-        content = { GrepContent(model.hit, onOpenUrl) },
+        content = { GrepContent(model.hit) },
     )
 }
 
@@ -59,7 +56,7 @@ private fun GrepToolHeader(model: GrepToolModel, modifier: Modifier) {
 }
 
 @Composable
-private fun GrepContent(hit: String, onOpenUrl: (String) -> Unit) {
+private fun GrepContent(hit: String) {
     if (hit.isBlank()) {
         ToolEmptyOutput()
         return
@@ -67,13 +64,5 @@ private fun GrepContent(hit: String, onOpenUrl: (String) -> Unit) {
     ToolTextOutput(
         backgroundColor = DevEcoTheme.toolSearchBg,
         borderColor = DevEcoTheme.toolSearchBorder,
-    ) {
-        // File headers and Line rows carry the search's own structure, so they
-        // can linkify more aggressively than arbitrary agent markdown.
-        MarkdownWithCodeBlocks(
-            text = linkifyGrepReferences(hit),
-            modifier = Modifier.fillMaxWidth(),
-            onUrlClick = onOpenUrl,
-        )
-    }
+    ) { ToolPlainTextOutput(hit) }
 }

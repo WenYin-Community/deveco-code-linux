@@ -28,8 +28,6 @@ import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.interaction.InteractionState
 import org.deveco.code.session.model.interaction.PermissionInteraction
-import org.jetbrains.jewel.markdown.Markdown
-import org.jetbrains.jewel.markdown.extensions.LocalMarkdownBlockRenderer
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.icon.PathIconKey

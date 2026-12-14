@@ -53,10 +53,10 @@ private val WrapIconKey = PathIconKey("/icons/wrap.svg", DevEcoTheme::class.java
 
 private const val DEFAULT_VISIBLE_LINES = 5
 private const val EXPANDED_VISIBLE_LINES = 10
-private const val CODE_BLOCK_PADDING_DP = 24f // Jewel fenced code block vertical padding (12dp top + 12dp bottom)
+private const val CODE_BLOCK_PADDING_DP = 24f // 12dp top + 12dp bottom
 
 /**
- * CodeBlock UI wrapper - provides border and action buttons around Jewel-rendered code content
+ * CodeBlock UI wrapper - provides border and action buttons around rendered code content
  */
 @Composable
 internal fun CodeBlockWrapper(
@@ -77,7 +77,7 @@ internal fun CodeBlockWrapper(
     val density = LocalDensity.current
 
     // Measure actual line height from rendered content, then calculate collapsed/expanded heights.
-    // This avoids hardcoded line-height constants that don't match Jewel's actual rendering.
+    // This avoids hardcoded line-height constants that don't match the actual rendering.
     val paddingDp = CODE_BLOCK_PADDING_DP.dp
     val contentHeightDp = with(density) { contentHeightPx.toDp() }
     val lineCount = code.lines().size

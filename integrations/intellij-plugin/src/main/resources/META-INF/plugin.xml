@@ -28,16 +28,6 @@
   <depends>com.huawei.deveco.intelligent-assistant</depends>
   <!-- Optional: the extension panel's terminal tab mounts this plugin's shell widget. -->
   <depends optional="true" config-file="deveco-terminal.xml">org.jetbrains.plugins.terminal</depends>
-  <dependencies>
-    <module name="intellij.platform.jewel.markdown.core" />
-    <module name="intellij.platform.jewel.markdown.extensions.autolink" />
-    <module name="intellij.platform.jewel.markdown.extensions.gfmAlerts" />
-    <module name="intellij.platform.jewel.markdown.extensions.gfmStrikethrough" />
-    <module name="intellij.platform.jewel.markdown.extensions.gfmTables" />
-    <module name="intellij.platform.jewel.markdown.extensions.images" />
-    <module name="intellij.platform.jewel.markdown.ideLafBridgeStyling" />
-  </dependencies>
-
   <resource-bundle>messages.MyMessageBundle</resource-bundle>
 
   <!-- Extensions defined by the plugin.

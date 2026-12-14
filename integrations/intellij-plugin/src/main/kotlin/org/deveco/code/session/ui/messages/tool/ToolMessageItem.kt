@@ -22,7 +22,6 @@ internal fun ToolMessageItem(
     onOpenFile: (ToolFileLocation) -> Unit,
     isChild: Boolean = false,
     onOpenSubagentDetails: (() -> Unit)? = null,
-    onOpenUrl: (String) -> Unit = {},
 ) {
     if (isChild) {
         ToolChildItem(item, onOpenFile)
@@ -58,18 +57,17 @@ internal fun ToolMessageItem(
         "write" -> WriteToolCard(remember(item.id) { WriteToolModel(item) }, onOpenFile)
         "bash", "shell", "pwsh", "powershell", "cmd" ->
             BashToolCard(remember(item.id) { BashToolModel(item) }, expanded, toggle)
-        "grep" -> GrepToolCard(remember(item.id) { GrepToolModel(item) }, expanded, toggle, onOpenUrl)
+        "grep" -> GrepToolCard(remember(item.id) { GrepToolModel(item) }, expanded, toggle)
         "glob" -> GlobToolCard(remember(item.id) { GlobToolModel(item) }, expanded, toggle, onOpenFile)
         "task" ->
-            SubagentToolCard(remember(item.id) { SubagentToolModel(item) }, expanded, toggle, onOpenUrl, onOpenSubagentDetails)
-        "webfetch" -> WebFetchToolCard(remember(item.id) { WebFetchToolModel(item) }, expanded, toggle, onOpenUrl)
+            SubagentToolCard(remember(item.id) { SubagentToolModel(item) }, expanded, toggle, onOpenSubagentDetails)
+        "webfetch" -> WebFetchToolCard(remember(item.id) { WebFetchToolModel(item) }, expanded, toggle)
         "switch_cwd" -> SwitchCwdToolCard(remember(item.id) { SwitchCwdToolModel(item) }, expanded, toggle)
         else ->
             GenericToolCard(
                 remember(item.id) { GenericToolModel(item, toolName) },
                 expanded,
                 toggle,
-                onOpenUrl,
             )
     }
 }

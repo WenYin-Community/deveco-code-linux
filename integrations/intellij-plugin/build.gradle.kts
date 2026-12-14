@@ -73,22 +73,12 @@ kotlin {
             kotlin.exclude(
                 "**/FenceLanguage261.kt",
                 "**/IdeMcpSession.kt",
-                "**/ImageActionsMarkdownRendererExtension.kt",
-                "**/MarkdownChipRenderer261.kt",
                 "**/PlatformComposePanel261.kt",
                 "**/PlatformComposeTab261.kt",
                 "**/SessionMarkdownTheme261.kt",
                 "**/TokenUsageShadow.kt",
             )
             kotlin.srcDir("src/compat243/kotlin")
-        }
-        // The 243 line renders with Jewel 0.27.0, which lacks the platform
-        // RenderOrderedList API and its positive-integer validation entirely.
-        sourceSets.test {
-            kotlin.exclude(
-                "**/MarkdownChipRendererTest.kt",
-                "**/SafeOrderedListRendererTest.kt",
-            )
         }
     }
 }
@@ -848,8 +838,6 @@ dependencies {
     compileOnly(libs.jna)
     if (legacyPlatform) {
         implementation(libs.jewel.bridge)
-        implementation(libs.jewel.markdown.styling)
-        implementation(libs.jewel.markdown.alerts)
         implementation(when (cliTarget) {
             "darwin-arm64" -> libs.skiko.macos.arm64
             "darwin-x64" -> libs.skiko.macos.x64
@@ -857,6 +845,9 @@ dependencies {
         })
     }
     implementation(libs.sqlite.jdbc)
+    implementation(libs.jlatexmath)
+    implementation(libs.jlatexmath.font.greek)
+    implementation(libs.jlatexmath.font.cyrillic)
     implementation(libs.acp.kotlin) {
         // IntelliJ already provides these at runtime; bundling another copy can cause
         // class-loader conflicts during plugin reloads.
@@ -885,13 +876,6 @@ dependencies {
             intellijIdea("2026.1.1") { useInstaller = false }
             @Suppress("UnstableApiUsage")
             composeUI()
-            bundledModule("intellij.platform.jewel.markdown.core")
-            bundledModule("intellij.platform.jewel.markdown.extensions.autolink")
-            bundledModule("intellij.platform.jewel.markdown.extensions.gfmAlerts")
-            bundledModule("intellij.platform.jewel.markdown.extensions.gfmStrikethrough")
-            bundledModule("intellij.platform.jewel.markdown.extensions.gfmTables")
-            bundledModule("intellij.platform.jewel.markdown.extensions.images")
-            bundledModule("intellij.platform.jewel.markdown.ideLafBridgeStyling")
             bundledPlugin("com.intellij.mcpServer")
             bundledPlugin("org.jetbrains.plugins.terminal")
         }

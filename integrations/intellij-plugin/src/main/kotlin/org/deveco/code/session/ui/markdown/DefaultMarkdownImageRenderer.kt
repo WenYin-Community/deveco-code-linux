@@ -1,18 +1,19 @@
-package org.deveco.code.session.ui
+package org.deveco.code.session.ui.markdown
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import org.deveco.code.util.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -24,6 +25,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -33,6 +36,8 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -47,13 +52,12 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.fileChooser.FileChooserFactory
 import com.intellij.openapi.fileChooser.FileSaverDescriptor
 import com.intellij.openapi.project.Project
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.util.AnchorPopupPositionProvider
-import org.jetbrains.jewel.markdown.InlineMarkdown
-import org.jetbrains.jewel.markdown.extensions.ImageRendererExtension
-import org.jetbrains.jewel.markdown.extensions.MarkdownRendererExtension
-import org.jetbrains.jewel.markdown.rendering.LocalMarkdownImageSourceResolver
+import org.deveco.code.util.clickable
 import org.jetbrains.jewel.ui.component.Text
 import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
@@ -74,40 +78,49 @@ private const val MAX_IMAGE_BYTES = 32 * 1024 * 1024
 private const val IMAGE_CONNECT_TIMEOUT_MS = 10_000
 private const val IMAGE_READ_TIMEOUT_MS = 30_000
 
-internal class ImageActionsMarkdownRendererExtension(
-    delegate: ImageRendererExtension,
-    private val project: Project,
-) : MarkdownRendererExtension {
-    override val imageRendererExtension = object : ImageRendererExtension {
-        @Composable
-        override fun renderImageContent(image: InlineMarkdown.Image): InlineTextContent? {
-            val content = delegate.renderImageContent(image) ?: return null
-            val source = LocalMarkdownImageSourceResolver.current.resolve(image.source) ?: image.source
-            return InlineTextContent(content.placeholder) { alt ->
-                MarkdownImageContent(project, image, source, content, alt.orEmpty())
+internal class DefaultMarkdownImageRenderer(private val project: Project) : MarkdownImageRenderer {
+    @Composable
+    override fun RenderImage(image: MarkdownInlineNode.Image, modifier: Modifier) {
+        val source = image.source
+        var state by remember(source) { mutableStateOf<MarkdownImageState>(MarkdownImageState.Loading) }
+        LaunchedEffect(source, project) {
+            state = withContext(Dispatchers.IO) {
+                val bitmap = runCatching { decodeMarkdownImage(loadImageBytes(source, project.basePath)) }
+                    .getOrNull()
+                if (bitmap == null) MarkdownImageState.Failed else MarkdownImageState.Loaded(bitmap)
             }
         }
+        MarkdownImageBlock(project, image, state, modifier)
     }
 }
 
+private sealed interface MarkdownImageState {
+    data object Loading : MarkdownImageState
+
+    data class Loaded(val bitmap: ImageBitmap) : MarkdownImageState
+
+    data object Failed : MarkdownImageState
+}
+
 @Composable
-private fun MarkdownImageContent(
+private fun MarkdownImageBlock(
     project: Project,
-    image: InlineMarkdown.Image,
-    source: String,
-    content: InlineTextContent,
-    alt: String,
+    image: MarkdownInlineNode.Image,
+    state: MarkdownImageState,
+    modifier: Modifier,
 ) {
-    var hovered by remember(source) { mutableStateOf(false) }
-    var menuOpen by remember(source) { mutableStateOf(false) }
+    val alt = plainText(image.alt).ifBlank { image.title.orEmpty() }
+    val description = alt.ifBlank { MyMessageBundle.message("markdown.image") }
+    var hovered by remember(image.source) { mutableStateOf(false) }
+    var menuOpen by remember(image.source) { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
-    val description = image.alt.ifBlank { image.title.orEmpty() }.ifBlank { MyMessageBundle.message("markdown.image") }
     val menuShape = RoundedCornerShape(6.dp)
 
     Box(
-        Modifier
-            .fillMaxSize()
-            .pointerInput(source) {
+        modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp)
+            .pointerInput(image.source) {
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -129,8 +142,25 @@ private fun MarkdownImageContent(
                 contentDescription = description
             },
     ) {
-        content.children(alt)
-        if (hovered || menuOpen) {
+        when (state) {
+            MarkdownImageState.Loading -> Text(
+                text = alt.ifBlank { MyMessageBundle.message("markdown.image.loading") },
+                color = LocalMarkdownTheme.current.mutedColor,
+                style = LocalMarkdownTheme.current.textStyle,
+                modifier = Modifier.fillMaxWidth().height(48.dp).padding(vertical = 14.dp),
+            )
+
+            MarkdownImageState.Failed -> Text(
+                text = buildImageFallback(image, onUrlClick = null, theme = LocalMarkdownTheme.current),
+                color = LocalMarkdownTheme.current.mutedColor,
+                style = LocalMarkdownTheme.current.textStyle,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            is MarkdownImageState.Loaded -> LoadedMarkdownImage(state.bitmap, description)
+        }
+
+        if (state is MarkdownImageState.Loaded && (hovered || menuOpen)) {
             Box(
                 Modifier
                     .align(Alignment.TopEnd)
@@ -149,6 +179,7 @@ private fun MarkdownImageContent(
                 Text("⋯", color = DevEcoTheme.muted, fontSize = 13.sp)
             }
         }
+
         if (menuOpen) {
             LaunchedEffect(Unit) { focusRequester.requestFocus() }
             Popup(
@@ -176,19 +207,40 @@ private fun MarkdownImageContent(
                 ) {
                     ImageMenuEntry(MyMessageBundle.message("markdown.image.copy")) {
                         menuOpen = false
-                        copyImage(project, source)
+                        copyImage(project, image.source)
                     }
                     ImageMenuEntry(MyMessageBundle.message("markdown.image.saveAs")) {
                         menuOpen = false
-                        saveImageAs(project, source, image.alt.orEmpty())
+                        saveImageAs(project, image.source, alt)
                     }
                     ImageMenuEntry(MyMessageBundle.message("markdown.image.download")) {
                         menuOpen = false
-                        downloadImage(project, source, image.alt.orEmpty())
+                        downloadImage(project, image.source, alt)
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LoadedMarkdownImage(bitmap: ImageBitmap, description: String) {
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = Alignment.TopStart,
+    ) {
+        val density = LocalDensity.current
+        val naturalWidth = with(density) { bitmap.width.toDp() }
+        val width = minOf(maxWidth, naturalWidth).coerceAtLeast(1.dp)
+        Image(
+            bitmap = bitmap,
+            contentDescription = description,
+            modifier = Modifier
+                .width(width)
+                .aspectRatio(bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1))
+                .clip(RoundedCornerShape(6.dp)),
+            contentScale = ContentScale.Fit,
+        )
     }
 }
 
@@ -203,6 +255,9 @@ private fun ImageMenuEntry(text: String, onClick: () -> Unit) {
         Text(text, color = DevEcoTheme.muted, fontSize = 12.sp)
     }
 }
+
+private fun decodeMarkdownImage(bytes: ByteArray): ImageBitmap =
+    org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap()
 
 private fun copyImage(project: Project, source: String) {
     ApplicationManager.getApplication().executeOnPooledThread {
@@ -251,7 +306,11 @@ private fun downloadImage(project: Project, source: String, alt: String) {
             val directory = downloadsDirectory()
             val target = uniqueFile(directory, fileNameWithExtension(suggestedFileName(source, alt), bytes))
             Files.write(target.toPath(), bytes)
-            notifyImage(project, MyMessageBundle.message("markdown.image.download.success", target.absolutePath), NotificationType.INFORMATION)
+            notifyImage(
+                project,
+                MyMessageBundle.message("markdown.image.download.success", target.absolutePath),
+                NotificationType.INFORMATION,
+            )
         }.onFailure {
             notifyImageFailure(project, it)
         }
@@ -265,7 +324,11 @@ private fun writeImage(project: Project, source: String, target: File, notifySuc
             val destination = withImageExtension(target, bytes)
             Files.write(destination.toPath(), bytes)
             if (notifySuccess) {
-                notifyImage(project, MyMessageBundle.message("markdown.image.save.success", destination.absolutePath), NotificationType.INFORMATION)
+                notifyImage(
+                    project,
+                    MyMessageBundle.message("markdown.image.save.success", destination.absolutePath),
+                    NotificationType.INFORMATION,
+                )
             }
         }.onFailure {
             notifyImageFailure(project, it)

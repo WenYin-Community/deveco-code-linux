@@ -45,10 +45,10 @@ internal fun parseSessionLink(raw: String): SessionLinkTarget? {
         }
     }
 
-    // Local candidates arrive percent-encoded from linkifyFileReferences
-    // (`\` -> %5C). Decode once, then re-check: only a revealed Windows drive
-    // path may continue; any other decoded scheme stays rejected so encoded
-    // `javascript%3A` / `file%3A` cannot bypass the policy above.
+    // Local candidates can arrive percent-encoded (`\` -> %5C). Decode once,
+    // then re-check: only a revealed Windows drive path may continue; any other
+    // decoded scheme stays rejected so encoded `javascript%3A` / `file%3A`
+    // cannot bypass the policy above.
     val decoded = decodeLocalLinkPath(text)
     val decodedScheme = URI_SCHEME.find(decoded)?.groupValues?.get(1)?.lowercase()
     if (decodedScheme != null && !WINDOWS_PATH.containsMatchIn(decoded)) return null

@@ -58,8 +58,6 @@ import org.deveco.code.session.panel.panelBackground
 import org.deveco.code.session.panel.panelPath
 import org.deveco.code.session.ui.OrbitingLoadingIndicator
 import org.deveco.code.util.AnchorPopupPositionProvider
-import org.jetbrains.jewel.markdown.Markdown
-import org.jetbrains.jewel.markdown.extensions.LocalMarkdownBlockRenderer
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.Tooltip

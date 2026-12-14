@@ -61,7 +61,6 @@ internal fun SessionMessageItem(
                 showHeader,
                 showTreeLine = !isChild,
                 textOverride = textOverride,
-                onOpenUrl = onOpenUrl,
             )
 
         is ConversationItem.Assistant.ToolItem ->
@@ -74,7 +73,6 @@ internal fun SessionMessageItem(
                 onOpenFile = onOpenFile,
                 isChild = isChild,
                 onOpenSubagentDetails = onOpenSubagentDetails?.let { open -> { open(item) } },
-                onOpenUrl = onOpenUrl,
             )
 
         is ConversationItem.System -> SystemItem(

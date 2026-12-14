@@ -1,6 +1,5 @@
 package org.deveco.code.session.ui.messages.tool
 
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.sp
@@ -14,7 +13,7 @@ import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.callId
 import org.deveco.code.session.model.conversation.outputText
 import org.deveco.code.session.model.conversation.rawInput
-import org.deveco.code.session.ui.messages.MarkdownWithCodeBlocks
+import org.deveco.code.session.ui.messages.tool.output.ToolPlainTextOutput
 import org.deveco.code.session.ui.messages.tool.output.ToolTextOutput
 import org.jetbrains.jewel.ui.component.Text
 
@@ -46,7 +45,6 @@ internal fun SubagentToolCard(
     model: SubagentToolModel,
     expanded: Boolean,
     onToggle: () -> Unit,
-    onOpenUrl: (String) -> Unit,
     onOpenSubagentDetails: (() -> Unit)?,
 ) {
     if (model.output.isBlank() && !model.running && onOpenSubagentDetails == null) return
@@ -55,7 +53,7 @@ internal fun SubagentToolCard(
         onToggle = onToggle,
         header = { SubagentToolHeader(model, it, onOpenSubagentDetails) },
         hasContent = model.body != null || !model.running,
-        content = { SubagentToolContent(model.body.orEmpty(), onOpenUrl) },
+        content = { SubagentToolContent(model.body.orEmpty()) },
     )
 }
 
@@ -79,7 +77,7 @@ private fun SubagentToolHeader(
 }
 
 @Composable
-private fun SubagentToolContent(body: String, onOpenUrl: (String) -> Unit) {
+private fun SubagentToolContent(body: String) {
     ToolTextOutput {
         if (body.isBlank()) {
             Text(
@@ -89,11 +87,7 @@ private fun SubagentToolContent(body: String, onOpenUrl: (String) -> Unit) {
                 lineHeight = 18.sp,
             )
         } else {
-            MarkdownWithCodeBlocks(
-                text = body,
-                modifier = Modifier.fillMaxWidth(),
-                onUrlClick = onOpenUrl,
-            )
+            ToolPlainTextOutput(body)
         }
     }
 }

@@ -417,7 +417,7 @@ private fun PanelTabContent(
             val paneController = sideChats.controller(tabState.subagentOwnerSessionId) ?: controller
             // The panel host is its own Compose tree, so the session screen's
             // SessionMarkdownTheme never reaches it; the transcript reuses the
-            // main-list message renderer, which reads LocalMarkdownBlockRenderer.
+            // main-list markdown renderer, which reads LocalMarkdownTheme.
             SessionMarkdownTheme(project) {
                 SubagentPane(
                     controller = paneController,

@@ -112,7 +112,6 @@ internal class ToolCardModelTest {
         assertEquals("hvigorw assembleHap", BashToolModel(bash).command)
         assertEquals("Inspect tests", SubagentToolModel(task).description)
         assertEquals("https://example.com", WebFetchToolModel(fetch).url)
-        assertEquals(true, WebFetchToolModel(fetch).markdown)
         assertEquals("/workspace/app", SwitchCwdToolModel(switchCwd).target)
     }
 
