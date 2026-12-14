@@ -197,7 +197,8 @@ internal fun AgentProcessMessageRow(
         }
     }
     val headerText = durationText ?: MyMessageBundle.message("session.process.activity")
-    val expanded = controller.expandedTools[row.id] ?: processStartsExpanded(terminalStatus)
+    val rowKey = row.activityRowId ?: row.id
+    val expanded = controller.expandedTools[rowKey] ?: processStartsExpanded(terminalStatus)
     val hasVisibleActivity = processHasVisibleActivity(activityGroups)
     val sections = remember(activityGroups, expanded) {
         if (expanded) agentProcessSections(activityGroups) else emptyList()
@@ -241,7 +242,7 @@ internal fun AgentProcessMessageRow(
                     expanded = expanded,
                     muted = muted,
                     onToggle = {
-                        preserveScroll { controller.expandedTools[row.id] = !expanded }
+                        preserveScroll { controller.expandedTools[rowKey] = !expanded }
                     },
                     debugItemCount = processItems.size,
                 ) {
@@ -434,8 +435,16 @@ internal fun AgentProcessMessageRow(
                             controller.undoTurnChanges(it, changeSnapshot?.changes.orEmpty())
                         }
                     },
+                    onRedoChanges = promptItem?.takeIf {
+                        changeSnapshot?.undone == true &&
+                            !changeSnapshot.changes.isNullOrEmpty()
+                    }?.let {
+                        { controller.redoTurnChanges(it) }
+                    },
                     undoInProgress = promptItem?.id?.let(controller.undoingTurnPromptIds::contains) == true,
+                    redoInProgress = promptItem?.id?.let(controller.undoingTurnPromptIds::contains) == true,
                     turnChangeUndone = changeSnapshot?.undone == true,
+                    turnChangeError = promptItem?.id?.let(controller.turnChangeErrors::get),
                     onOpenChanges = { path -> onOpenPanelView(PanelTabType.CHANGES, path) },
                     onOpenUrl = onOpenUrl,
                 )

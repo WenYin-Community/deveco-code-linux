@@ -273,6 +273,23 @@ internal class AgentProcessSectionTest {
     }
 
     @Test
+    fun `collapsed merged thought uses the latest combined text`() {
+        val thought = ConversationItem.thought(
+            "thought",
+            "Earlier line",
+            state = AssistantContentState.Streaming,
+        )
+
+        assertEquals(
+            "Latest combined line",
+            thought.displayHeaderText(
+                expanded = false,
+                text = "Earlier line\nLatest combined line",
+            ),
+        )
+    }
+
+    @Test
     fun `terminal process defaults expanded for stopped and failed turns`() {
         assertEquals(false, processStartsExpanded(null))
         assertEquals(true, processStartsExpanded(TurnTerminalStatus("stopped", 1)))

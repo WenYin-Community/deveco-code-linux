@@ -639,61 +639,64 @@ private fun SubagentDetailsTranscript(
                     }
                     if (row is ConversationRow.Process) {
                         val activityGroups = row.activityGroups
-                        val expanded = expandedTools[row.id] ?: false
-                        AgentProcessItem(
-                            header = {
-                                AgentProcessTextHeader(
-                                    processHeaderText(
-                                        row.groups.flatMap {
-                                            listOf(it.group.parent) + it.group.children
-                                        },
-                                    ),
-                                    muted,
-                                )
-                            },
-                            expanded = expanded,
-                            muted = muted,
-                            onToggle = { expandedTools[row.id] = !expanded },
-                            debugItemCount = activityGroups.sumOf { it.group.children.size + 1 },
-                        ) {
-                            Column(Modifier.fillMaxWidth()) {
-                                agentProcessSections(activityGroups).forEach { section ->
-                                    when (section) {
-                                        is AgentProcessSection.Group -> TranscriptGroup(
-                                            group = section.group.group,
-                                            card = card,
-                                            muted = muted,
-                                            expandedTools = expandedTools,
-                                            expandedThoughts = expandedThoughts,
-                                            onOpenFile = onOpenFile,
-                                            onOpenUrl = onOpenUrl,
-                                        )
-
-                                        is AgentProcessSection.Batch -> {
-                                            val batchKey = activityBatchKey(section.groups)
-                                            val batchExpanded = expandedTools[batchKey] ?: false
-                                            ActivityBatchItem(
-                                                groups = section.groups,
-                                                expanded = batchExpanded,
+                        if (processHasVisibleActivity(activityGroups)) {
+                            val rowKey = row.activityRowId ?: row.id
+                            val expanded = expandedTools[rowKey] ?: false
+                            AgentProcessItem(
+                                header = {
+                                    AgentProcessTextHeader(
+                                        processHeaderText(
+                                            row.groups.flatMap {
+                                                listOf(it.group.parent) + it.group.children
+                                            },
+                                        ),
+                                        muted,
+                                    )
+                                },
+                                expanded = expanded,
+                                muted = muted,
+                                onToggle = { expandedTools[rowKey] = !expanded },
+                                debugItemCount = activityGroups.sumOf { it.group.children.size + 1 },
+                            ) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    agentProcessSections(activityGroups).forEach { section ->
+                                        when (section) {
+                                            is AgentProcessSection.Group -> TranscriptGroup(
+                                                group = section.group.group,
+                                                card = card,
                                                 muted = muted,
-                                                onToggle = {
-                                                    expandedTools[batchKey] = !batchExpanded
-                                                },
-                                                debugItemCount = section.groups.sumOf {
-                                                    it.group.children.size + 1
-                                                },
-                                            ) {
-                                                Column(Modifier.fillMaxWidth()) {
-                                                    section.groups.forEach { indexed ->
-                                                        TranscriptGroup(
-                                                            group = indexed.group,
-                                                            card = card,
-                                                            muted = muted,
-                                                            expandedTools = expandedTools,
-                                                            expandedThoughts = expandedThoughts,
-                                                            onOpenFile = onOpenFile,
-                                                            onOpenUrl = onOpenUrl,
-                                                        )
+                                                expandedTools = expandedTools,
+                                                expandedThoughts = expandedThoughts,
+                                                onOpenFile = onOpenFile,
+                                                onOpenUrl = onOpenUrl,
+                                            )
+
+                                            is AgentProcessSection.Batch -> {
+                                                val batchKey = activityBatchKey(section.groups)
+                                                val batchExpanded = expandedTools[batchKey] ?: false
+                                                ActivityBatchItem(
+                                                    groups = section.groups,
+                                                    expanded = batchExpanded,
+                                                    muted = muted,
+                                                    onToggle = {
+                                                        expandedTools[batchKey] = !batchExpanded
+                                                    },
+                                                    debugItemCount = section.groups.sumOf {
+                                                        it.group.children.size + 1
+                                                    },
+                                                ) {
+                                                    Column(Modifier.fillMaxWidth()) {
+                                                        section.groups.forEach { indexed ->
+                                                            TranscriptGroup(
+                                                                group = indexed.group,
+                                                                card = card,
+                                                                muted = muted,
+                                                                expandedTools = expandedTools,
+                                                                expandedThoughts = expandedThoughts,
+                                                                onOpenFile = onOpenFile,
+                                                                onOpenUrl = onOpenUrl,
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }

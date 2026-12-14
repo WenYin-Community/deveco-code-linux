@@ -37,7 +37,7 @@ internal val DropdownIconKey = PathIconKey("/icons/dropdown.svg", DevEcoTheme::c
 
 internal val StopIconKey = PathIconKey("/icons/stop.svg", DevEcoTheme::class.java)
 
-internal fun ConversationItem.Assistant.Thought.headerText(): String {
+internal fun ConversationItem.Assistant.Thought.headerText(text: String = this.text): String {
     val lines = text.lineSequence()
         .map { it.trim() }
         .filter { it.isNotEmpty() }
@@ -56,8 +56,10 @@ internal fun ConversationItem.Assistant.Thought.headerText(): String {
     )
 }
 
-internal fun ConversationItem.Assistant.Thought.displayHeaderText(expanded: Boolean): String =
-    if (expanded) "Thinking" else headerText()
+internal fun ConversationItem.Assistant.Thought.displayHeaderText(
+    expanded: Boolean,
+    text: String = this.text,
+): String = if (expanded) "Thinking" else headerText(text)
 
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
@@ -71,6 +73,7 @@ internal fun ThoughtItem(
     textOverride: String? = null,
 ) {
     val expanded = expandedThoughts[item.id] ?: false
+    val displayText = textOverride ?: item.text
     Column(Modifier.fillMaxWidth()) {
         if (showHeader) {
             val toggleExpanded = {
@@ -108,7 +111,7 @@ internal fun ThoughtItem(
                 }
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    item.displayHeaderText(expanded),
+                    item.displayHeaderText(expanded, displayText),
                     color = DevEcoTheme.thoughtTextColor,
                     fontSize = DevEcoTheme.thoughtLabelSize.sp,
                     maxLines = 1,
@@ -131,7 +134,7 @@ internal fun ThoughtItem(
                         fontSize = DevEcoTheme.thoughtLabelSize.sp,
                     )
                     Text(
-                        text = textOverride ?: item.text,
+                        text = displayText,
                         modifier = Modifier.fillMaxWidth(),
                         style = thoughtTextStyle,
                         softWrap = true,
