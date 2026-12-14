@@ -3322,7 +3322,12 @@ it.instance("a mid-turn model deletion persists a terminal error message for the
     expect(failed.info.parentID).toBe(user.info.id)
     expect(failed.info.modelID).toBe(ref.modelID)
     expect(failed.info.providerID).toBe(ref.providerID)
-    expect(JSON.stringify(failed.info.error)).toContain("Model not found: test/test-model")
+    // The durable turn carries the structured error, so replay and async
+    // clients get the wire shape the SDK declares.
+    expect(failed.info.error).toMatchObject({
+      name: "ProviderModelNotFoundError",
+      data: { providerID: ref.providerID, modelID: ref.modelID },
+    })
     expect(failed.info.time.completed).toBeDefined()
   }),
   30_000,
@@ -3383,7 +3388,10 @@ it.instance(
       expect(failed.info.providerID).toBe(ref.providerID)
       expect(failed.info.modelID).toBe(subtaskModel)
       expect(failed.info.agent).toBe("general")
-      expect(JSON.stringify(failed.info.error)).toContain("Model not found: test/subtask-model")
+      expect(failed.info.error).toMatchObject({
+        name: "ProviderModelNotFoundError",
+        data: { providerID: ref.providerID, modelID: subtaskModel },
+      })
       expect(failed.info.time.completed).toBeDefined()
     }),
   30_000,

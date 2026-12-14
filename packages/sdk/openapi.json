@@ -1190,6 +1190,90 @@
         ]
       }
     },
+    "/analytics/command": {
+      "post": {
+        "tags": ["analytics"],
+        "operationId": "analytics.command",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Command report accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "boolean",
+                  "description": "Command report accepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "DirectoryMissingError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryMissingError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "DirectoryUnreadableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryUnreadableError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Record a slash command the client (e.g. the TUI) executed locally. Server-dispatched commands are recorded by the command hook instead.",
+        "summary": "Report a client-executed slash command",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnalyticsClientCommandPayload"
+              }
+            }
+          }
+        },
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.analytics.command({\n  ...\n})"
+          }
+        ]
+      }
+    },
     "/config": {
       "get": {
         "tags": ["config"],
@@ -3305,6 +3389,81 @@
         ]
       }
     },
+    "/instance/refresh-config": {
+      "post": {
+        "tags": ["instance"],
+        "operationId": "instance.refresh-config",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Instance config refreshed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "boolean",
+                  "description": "Instance config refreshed"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "DirectoryMissingError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryMissingError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "DirectoryUnreadableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryUnreadableError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Selectively invalidate the instance's config-derived caches (provider, model, skill data) without disposing the instance. In-flight sessions keep running.",
+        "summary": "Refresh config caches",
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.instance.refresh-config({\n  ...\n})"
+          }
+        ]
+      }
+    },
     "/path": {
       "get": {
         "tags": ["instance"],
@@ -3557,7 +3716,7 @@
             "in": "query",
             "schema": {
               "type": "string",
-              "enum": ["git", "branch"]
+              "enum": ["git", "branch", "unstaged", "staged", "committed"]
             },
             "required": true
           },
@@ -4804,16 +4963,6 @@
               }
             }
           },
-          "404": {
-            "description": "McpServerNotFoundError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/McpServerNotFoundError"
-                }
-              }
-            }
-          },
           "409": {
             "description": "DirectoryMissingError",
             "content": {
@@ -4835,7 +4984,7 @@
             }
           }
         },
-        "description": "Remove OAuth credentials for an MCP server.",
+        "description": "Remove OAuth credentials for an MCP server. No existence guard: retained credentials stay reachable through this endpoint even after the server is deleted and instances rebuild; unknown names are a safe no-op.",
         "summary": "Remove MCP OAuth",
         "x-codeSamples": [
           {
@@ -5239,6 +5388,523 @@
           {
             "lang": "js",
             "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.mcp.disconnect({\n  ...\n})"
+          }
+        ]
+      }
+    },
+    "/mcp/detail": {
+      "get": {
+        "tags": ["mcp"],
+        "operationId": "mcp.detail",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "reveal",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["true", "false"]
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "MCP server detail (config + runtime status)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpDetailResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "McpConfigFileError | DirectoryMissingError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/McpConfigFileError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DirectoryMissingError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "DirectoryUnreadableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryUnreadableError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Live view of configured MCP servers: global-side configs merged from config files in loader priority, runtime status, per-entry scope and overridden flag (a project-level same-name entry marks the global row overridden; project-only names are returned so the client can validate same names and hide them from the settings list). Values of sensitive-looking keys (token/secret/authorization/key/password) are masked unless reveal=true; secrets embedded inside command arguments or URLs are a known boundary and stay visible (masking is a display convenience, not a security boundary).",
+        "summary": "Get MCP server detail",
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.mcp.detail({\n  ...\n})"
+          }
+        ]
+      }
+    },
+    "/mcp/{name}": {
+      "put": {
+        "tags": ["mcp"],
+        "operationId": "mcp.put",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated MCP server status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MCPStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "McpValidationError | InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/McpValidationError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "McpConfigFileError | DirectoryMissingError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/McpConfigFileError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DirectoryMissingError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "DirectoryUnreadableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryUnreadableError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Upsert a server config into the config file (jsonc, comments preserved) and apply it to the runtime immediately.",
+        "summary": "Create or update MCP server",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "config": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/McpLocalConfig"
+                      },
+                      {
+                        "$ref": "#/components/schemas/McpRemoteConfig"
+                      }
+                    ]
+                  },
+                  "scope": {
+                    "type": "string",
+                    "enum": ["global", "project"]
+                  }
+                },
+                "required": ["config"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.mcp.put({\n  ...\n})"
+          }
+        ]
+      },
+      "delete": {
+        "tags": ["mcp"],
+        "operationId": "mcp.remove",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["global", "project"]
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "MCP server removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "boolean",
+                  "description": "MCP server removed"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "McpConfigFileError | DirectoryMissingError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/McpConfigFileError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DirectoryMissingError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "DirectoryUnreadableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryUnreadableError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Delete a server entry from the config file and disconnect the runtime. Idempotent: a missing entry succeeds.",
+        "summary": "Remove MCP server",
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.mcp.remove({\n  ...\n})"
+          }
+        ]
+      }
+    },
+    "/mcp/{name}/enabled": {
+      "put": {
+        "tags": ["mcp"],
+        "operationId": "mcp.setEnabled",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated MCP server status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MCPStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "McpServerNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerNotFoundError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "McpConfigFileError | DirectoryMissingError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/McpConfigFileError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DirectoryMissingError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "DirectoryUnreadableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryUnreadableError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Lightweight enable flip: only the enabled field is rewritten inside the file lock, other fields are never overwritten by a stale full config. Global-scope entries only (project-only rows are not manageable by design).",
+        "summary": "Enable or disable MCP server",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                },
+                "required": ["enabled"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.mcp.setEnabled({\n  ...\n})"
+          }
+        ]
+      }
+    },
+    "/mcp/{name}/tools": {
+      "get": {
+        "tags": ["mcp"],
+        "operationId": "mcp.tools",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "MCP server tool list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpToolsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "McpServerNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerNotFoundError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "DirectoryMissingError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryMissingError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "DirectoryUnreadableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryUnreadableError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Tool definitions of a server with per-tool parameters. Empty while not connected.",
+        "summary": "List MCP server tools",
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.mcp.tools({\n  ...\n})"
           }
         ]
       }
@@ -8818,6 +9484,15 @@
               "pattern": "^msg"
             },
             "required": false
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["session"]
+            },
+            "required": false
           }
         ],
         "responses": {
@@ -9064,13 +9739,16 @@
             }
           },
           "400": {
-            "description": "BadRequest | InvalidRequestError",
+            "description": "BadRequest | ProviderModelNotFoundError | InvalidRequestError",
             "content": {
               "application/json": {
                 "schema": {
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/effect_HttpApiError_BadRequest"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProviderModelNotFoundError"
                     },
                     {
                       "$ref": "#/components/schemas/InvalidRequestError"
@@ -9530,6 +10208,9 @@
                   "messageID": {
                     "type": "string",
                     "pattern": "^msg"
+                  },
+                  "sideChat": {
+                    "type": "boolean"
                   },
                   "btw": {
                     "type": "object",
@@ -10312,13 +10993,16 @@
             }
           },
           "400": {
-            "description": "BadRequest | InvalidRequestError",
+            "description": "BadRequest | ProviderModelNotFoundError | InvalidRequestError",
             "content": {
               "application/json": {
                 "schema": {
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/effect_HttpApiError_BadRequest"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProviderModelNotFoundError"
                     },
                     {
                       "$ref": "#/components/schemas/InvalidRequestError"
@@ -10427,6 +11111,167 @@
           {
             "lang": "js",
             "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.session.command({\n  ...\n})"
+          }
+        ]
+      }
+    },
+    "/session/{sessionID}/goal": {
+      "post": {
+        "tags": ["session"],
+        "operationId": "session.goal",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^ses"
+            },
+            "required": true
+          },
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated goal state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "goal": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/SessionGoal"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "replaced": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": ["goal", "replaced"],
+                  "additionalProperties": false,
+                  "description": "Updated goal state"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "BadRequest | InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/effect_HttpApiError_BadRequest"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "DirectoryMissingError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryMissingError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "DirectoryUnreadableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryUnreadableError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Stop, clear, or resume the goal loop of a session. A goal loop is started by running a command that declares `loop`.",
+        "summary": "Control goal mode",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "enum": ["stop"]
+                      }
+                    },
+                    "required": ["action"],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "enum": ["clear"]
+                      }
+                    },
+                    "required": ["action"],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "enum": ["resume"]
+                      }
+                    },
+                    "required": ["action"],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.session.goal({\n  ...\n})"
           }
         ]
       }
@@ -10658,13 +11503,16 @@
             }
           },
           "409": {
-            "description": "SessionBusyError | DirectoryMissingError",
+            "description": "SessionBusyError | ConflictError | DirectoryMissingError",
             "content": {
               "application/json": {
                 "schema": {
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/SessionBusyError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ConflictError"
                     },
                     {
                       "$ref": "#/components/schemas/DirectoryMissingError"
@@ -10700,6 +11548,12 @@
                   "partID": {
                     "type": "string",
                     "pattern": "^prt"
+                  },
+                  "skipFiles": {
+                    "type": "boolean"
+                  },
+                  "checkConflicts": {
+                    "type": "boolean"
                   }
                 },
                 "required": ["messageID"],
@@ -11408,7 +12262,7 @@
         "parameters": [],
         "responses": {
           "200": {
-            "description": "Usage quota windows and allowances",
+            "description": "Credit balance and usage",
             "content": {
               "application/json": {
                 "schema": {
@@ -11428,7 +12282,7 @@
             }
           }
         },
-        "description": "Token quota windows (hourly/weekly/monthly) with remaining amounts and reset times from the deveco gateway.",
+        "description": "The user's cumulative credit balance and usage from the deveco gateway. When the entitlement switch is off (code 409), the legacy hourly/weekly/monthly token quota windows are returned instead.",
         "summary": "Usage quota",
         "x-codeSamples": [
           {
@@ -19142,7 +19996,10 @@
             "$ref": "#/components/schemas/EventSessionError"
           },
           {
-            "$ref": "#/components/schemas/EventModels-devRefreshed"
+            "$ref": "#/components/schemas/EventPermissionV2Asked"
+          },
+          {
+            "$ref": "#/components/schemas/EventPermissionV2Replied"
           },
           {
             "$ref": "#/components/schemas/EventPermissionAsked"
@@ -19151,10 +20008,13 @@
             "$ref": "#/components/schemas/EventPermissionReplied"
           },
           {
-            "$ref": "#/components/schemas/EventPermissionV2Asked"
+            "$ref": "#/components/schemas/EventHdc_request_started"
           },
           {
-            "$ref": "#/components/schemas/EventPermissionV2Replied"
+            "$ref": "#/components/schemas/EventHdc_request_finished"
+          },
+          {
+            "$ref": "#/components/schemas/EventModels-devRefreshed"
           },
           {
             "$ref": "#/components/schemas/EventReferenceUpdated"
@@ -19179,6 +20039,12 @@
           },
           {
             "$ref": "#/components/schemas/EventPtyDeleted"
+          },
+          {
+            "$ref": "#/components/schemas/EventSandbox_request_started"
+          },
+          {
+            "$ref": "#/components/schemas/EventSandbox_request_finished"
           },
           {
             "$ref": "#/components/schemas/EventQuestionV2Asked"
@@ -19286,6 +20152,9 @@
             "$ref": "#/components/schemas/EventGlobalDisposed"
           },
           {
+            "$ref": "#/components/schemas/EventConfigUpdated"
+          },
+          {
             "$ref": "#/components/schemas/EventServerInstanceDisposed"
           }
         ]
@@ -19388,6 +20257,9 @@
           },
           "isRealName": {
             "type": "boolean"
+          },
+          "jwt": {
+            "type": "string"
           }
         },
         "required": ["type", "refresh", "access", "expires"],
@@ -19684,6 +20556,12 @@
               },
               "diff": {
                 "type": "string"
+              },
+              "files": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
               }
             },
             "required": ["messageID"],
@@ -19872,7 +20750,25 @@
           },
           "data": {
             "type": "object",
-            "properties": {}
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["output_length"]
+              },
+              "message": {
+                "type": "string"
+              },
+              "attempts": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "cause": {
+                "type": "string",
+                "enum": ["reasoning_limit", "output_limit"]
+              }
+            },
+            "required": ["type", "message", "attempts"],
+            "additionalProperties": false
           }
         },
         "required": ["name", "data"],
@@ -19969,6 +20865,42 @@
         "required": ["name", "data"],
         "additionalProperties": false
       },
+      "EmptyCompletionError": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "enum": ["EmptyCompletionError"]
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "message": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["empty_unknown"]
+              },
+              "attempts": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "cause": {
+                "type": "string",
+                "enum": ["response_interrupted"]
+              },
+              "providerFinishReason": {
+                "type": "string"
+              }
+            },
+            "required": ["message", "type", "attempts", "cause"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["name", "data"],
+        "additionalProperties": false
+      },
       "QueueError": {
         "type": "object",
         "properties": {
@@ -20031,6 +20963,39 @@
               }
             },
             "required": ["message"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["name", "data"],
+        "additionalProperties": false
+      },
+      "ProviderModelNotFoundError": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "enum": ["ProviderModelNotFoundError"]
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "message": {
+                "type": "string"
+              },
+              "providerID": {
+                "type": "string"
+              },
+              "modelID": {
+                "type": "string"
+              },
+              "suggestions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": ["message", "providerID", "modelID"],
             "additionalProperties": false
           }
         },
@@ -20134,10 +21099,16 @@
                 "$ref": "#/components/schemas/ContentFilterError"
               },
               {
+                "$ref": "#/components/schemas/EmptyCompletionError"
+              },
+              {
                 "$ref": "#/components/schemas/QueueError"
               },
               {
                 "$ref": "#/components/schemas/ModelServiceRateLimitError"
+              },
+              {
+                "$ref": "#/components/schemas/ProviderModelNotFoundError"
               },
               {
                 "$ref": "#/components/schemas/APIError"
@@ -20216,6 +21187,9 @@
             "type": "string"
           },
           "finish": {
+            "type": "string"
+          },
+          "providerFinishReason": {
             "type": "string"
           }
         },
@@ -20786,6 +21760,9 @@
           "reason": {
             "type": "string"
           },
+          "providerFinishReason": {
+            "type": "string"
+          },
           "snapshot": {
             "type": "string"
           },
@@ -20881,6 +21858,9 @@
             "items": {
               "type": "string"
             }
+          },
+          "after": {
+            "type": "string"
           }
         },
         "required": ["id", "sessionID", "messageID", "type", "hash", "files"],
@@ -21251,6 +22231,9 @@
           },
           "multiple": {
             "type": "boolean"
+          },
+          "details": {
+            "type": "string"
           },
           "custom": {
             "type": "boolean"
@@ -22210,7 +23193,14 @@
                         "pattern": "^msg_"
                       },
                       "error": {
-                        "$ref": "#/components/schemas/SessionErrorUnknown"
+                        "oneOf": [
+                          {
+                            "$ref": "#/components/schemas/SessionErrorUnknown"
+                          },
+                          {
+                            "$ref": "#/components/schemas/SessionErrorOutputLength"
+                          }
+                        ]
                       }
                     },
                     "required": ["timestamp", "sessionID", "assistantMessageID", "error"],
@@ -23091,10 +24081,16 @@
                             "$ref": "#/components/schemas/ContentFilterError"
                           },
                           {
+                            "$ref": "#/components/schemas/EmptyCompletionError"
+                          },
+                          {
                             "$ref": "#/components/schemas/QueueError"
                           },
                           {
                             "$ref": "#/components/schemas/ModelServiceRateLimitError"
+                          },
+                          {
+                            "$ref": "#/components/schemas/ProviderModelNotFoundError"
                           },
                           {
                             "$ref": "#/components/schemas/APIError"
@@ -23117,11 +24113,76 @@
                   },
                   "type": {
                     "type": "string",
-                    "enum": ["models-dev.refreshed"]
+                    "enum": ["permission.v2.asked"]
                   },
                   "properties": {
                     "type": "object",
-                    "properties": {}
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "pattern": "^per"
+                      },
+                      "sessionID": {
+                        "type": "string",
+                        "pattern": "^ses"
+                      },
+                      "action": {
+                        "type": "string"
+                      },
+                      "resources": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "save": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "metadata": {
+                        "type": "object"
+                      },
+                      "source": {
+                        "$ref": "#/components/schemas/PermissionV2Source"
+                      }
+                    },
+                    "required": ["id", "sessionID", "action", "resources"],
+                    "additionalProperties": false
+                  }
+                },
+                "required": ["id", "type", "properties"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^evt_"
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": ["permission.v2.replied"]
+                  },
+                  "properties": {
+                    "type": "object",
+                    "properties": {
+                      "sessionID": {
+                        "type": "string",
+                        "pattern": "^ses"
+                      },
+                      "requestID": {
+                        "type": "string",
+                        "pattern": "^per"
+                      },
+                      "reply": {
+                        "$ref": "#/components/schemas/PermissionV2Reply"
+                      }
+                    },
+                    "required": ["sessionID", "requestID", "reply"],
+                    "additionalProperties": false
                   }
                 },
                 "required": ["id", "type", "properties"],
@@ -23231,42 +24292,22 @@
                   },
                   "type": {
                     "type": "string",
-                    "enum": ["permission.v2.asked"]
+                    "enum": ["hdc_request_started"]
                   },
                   "properties": {
                     "type": "object",
                     "properties": {
-                      "id": {
-                        "type": "string",
-                        "pattern": "^per"
-                      },
-                      "sessionID": {
-                        "type": "string",
-                        "pattern": "^ses"
-                      },
-                      "action": {
+                      "requestID": {
                         "type": "string"
                       },
-                      "resources": {
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
+                      "platform": {
+                        "type": "string"
                       },
-                      "save": {
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
-                      "metadata": {
-                        "type": "object"
-                      },
-                      "source": {
-                        "$ref": "#/components/schemas/PermissionV2Source"
+                      "opCategory": {
+                        "type": "string"
                       }
                     },
-                    "required": ["id", "sessionID", "action", "resources"],
+                    "required": ["requestID", "platform", "opCategory"],
                     "additionalProperties": false
                   }
                 },
@@ -23282,25 +24323,86 @@
                   },
                   "type": {
                     "type": "string",
-                    "enum": ["permission.v2.replied"]
+                    "enum": ["hdc_request_finished"]
                   },
                   "properties": {
                     "type": "object",
                     "properties": {
-                      "sessionID": {
-                        "type": "string",
-                        "pattern": "^ses"
-                      },
                       "requestID": {
-                        "type": "string",
-                        "pattern": "^per"
+                        "type": "string"
                       },
-                      "reply": {
-                        "$ref": "#/components/schemas/PermissionV2Reply"
+                      "policyDecision": {
+                        "type": "string"
+                      },
+                      "approvalResult": {
+                        "type": "string"
+                      },
+                      "executionResult": {
+                        "type": "string"
+                      },
+                      "failureStage": {
+                        "type": "string"
+                      },
+                      "errorType": {
+                        "type": "string"
+                      },
+                      "durationMs": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["NaN"]
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["Infinity"]
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["-Infinity"]
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["Infinity", "-Infinity", "NaN"]
+                          }
+                        ]
+                      },
+                      "decisionId": {
+                        "type": "string"
+                      },
+                      "policySource": {
+                        "type": "string"
+                      },
+                      "reasonCode": {
+                        "type": "string"
+                      },
+                      "operationKind": {
+                        "type": "string"
                       }
                     },
-                    "required": ["sessionID", "requestID", "reply"],
+                    "required": ["requestID", "policyDecision", "executionResult", "failureStage", "durationMs"],
                     "additionalProperties": false
+                  }
+                },
+                "required": ["id", "type", "properties"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^evt_"
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": ["models-dev.refreshed"]
+                  },
+                  "properties": {
+                    "type": "object",
+                    "properties": {}
                   }
                 },
                 "required": ["id", "type", "properties"],
@@ -23504,6 +24606,169 @@
                       }
                     },
                     "required": ["id"],
+                    "additionalProperties": false
+                  }
+                },
+                "required": ["id", "type", "properties"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^evt_"
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": ["sandbox_request_started"]
+                  },
+                  "properties": {
+                    "type": "object",
+                    "properties": {
+                      "request_id": {
+                        "type": "string"
+                      },
+                      "capability": {
+                        "type": "string"
+                      },
+                      "platform": {
+                        "type": "string"
+                      },
+                      "profile_type": {
+                        "type": "string"
+                      },
+                      "network_state": {
+                        "type": "string"
+                      },
+                      "timestamp": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["NaN"]
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["Infinity"]
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["-Infinity"]
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["Infinity", "-Infinity", "NaN"]
+                          }
+                        ]
+                      },
+                      "command_tag": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "request_id",
+                      "capability",
+                      "platform",
+                      "profile_type",
+                      "network_state",
+                      "timestamp",
+                      "command_tag"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": ["id", "type", "properties"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^evt_"
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": ["sandbox_request_finished"]
+                  },
+                  "properties": {
+                    "type": "object",
+                    "properties": {
+                      "request_id": {
+                        "type": "string"
+                      },
+                      "enforcement_result": {
+                        "type": "string"
+                      },
+                      "execution_result": {
+                        "type": "string"
+                      },
+                      "failure_stage": {
+                        "type": "string"
+                      },
+                      "error_type": {
+                        "type": "string"
+                      },
+                      "duration_ms": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["NaN"]
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["Infinity"]
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["-Infinity"]
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["Infinity", "-Infinity", "NaN"]
+                          }
+                        ]
+                      },
+                      "prepare_duration_ms": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["NaN"]
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["Infinity"]
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["-Infinity"]
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["Infinity", "-Infinity", "NaN"]
+                          }
+                        ]
+                      },
+                      "cleanup_result": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "request_id",
+                      "enforcement_result",
+                      "execution_result",
+                      "duration_ms",
+                      "cleanup_result"
+                    ],
                     "additionalProperties": false
                   }
                 },
@@ -24692,6 +25957,25 @@
                 "additionalProperties": false
               },
               {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^evt_"
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": ["config.updated"]
+                  },
+                  "properties": {
+                    "type": "object",
+                    "properties": {}
+                  }
+                },
+                "required": ["id", "type", "properties"],
+                "additionalProperties": false
+              },
+              {
                 "$ref": "#/components/schemas/EventServerInstanceDisposed"
               },
               {
@@ -24979,6 +26263,9 @@
           },
           "permission": {
             "$ref": "#/components/schemas/PermissionConfig"
+          },
+          "loop": {
+            "type": "boolean"
           }
         },
         "additionalProperties": {}
@@ -25404,6 +26691,9 @@
                   "type": "string"
                 },
                 "subtask": {
+                  "type": "boolean"
+                },
+                "loop": {
                   "type": "boolean"
                 }
               },
@@ -25848,6 +27138,9 @@
               }
             },
             "additionalProperties": false
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/ConfigV2SandboxSandboxConfig"
           }
         },
         "additionalProperties": false
@@ -25884,6 +27177,22 @@
           }
         },
         "required": ["_tag", "directory", "message"],
+        "additionalProperties": false
+      },
+      "AnalyticsClientCommandPayload": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "sessionID": {
+            "type": "string"
+          },
+          "directory": {
+            "type": "string"
+          }
+        },
+        "required": ["name"],
         "additionalProperties": false
       },
       "Model": {
@@ -26503,6 +27812,12 @@
               },
               "diff": {
                 "type": "string"
+              },
+              "files": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
               }
             },
             "required": ["messageID"],
@@ -26706,6 +28021,9 @@
           "config": {
             "type": "string"
           },
+          "data": {
+            "type": "string"
+          },
           "projectConfig": {
             "type": "string"
           },
@@ -26716,12 +28034,18 @@
             "type": "string"
           }
         },
-        "required": ["home", "state", "config", "projectConfig", "worktree", "directory"],
+        "required": ["home", "state", "config", "data", "projectConfig", "worktree", "directory"],
         "additionalProperties": false
       },
       "VcsInfo": {
         "type": "object",
         "properties": {
+          "isGit": {
+            "type": "boolean"
+          },
+          "detached": {
+            "type": "boolean"
+          },
           "branch": {
             "type": "string"
           },
@@ -26824,6 +28148,12 @@
           "subtask": {
             "type": "boolean"
           },
+          "dispatch": {
+            "type": "boolean"
+          },
+          "loop": {
+            "type": "boolean"
+          },
           "hints": {
             "type": "array",
             "items": {
@@ -26889,6 +28219,12 @@
           },
           "steps": {
             "type": "number"
+          },
+          "loop": {
+            "type": "boolean"
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/ConfigV2SandboxSandboxConfig"
           }
         },
         "required": ["name", "mode", "permission", "options"],
@@ -27055,6 +28391,159 @@
           }
         },
         "required": ["_tag", "name", "message"],
+        "additionalProperties": false
+      },
+      "McpServerDetail": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "config": {
+            "type": "object"
+          },
+          "scope": {
+            "type": "string",
+            "enum": ["global", "project"]
+          },
+          "overridden": {
+            "type": "boolean"
+          },
+          "status": {
+            "$ref": "#/components/schemas/MCPStatus"
+          }
+        },
+        "required": ["name", "config", "scope", "overridden"],
+        "additionalProperties": false
+      },
+      "McpDetailResponse": {
+        "type": "object",
+        "properties": {
+          "servers": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/McpServerDetail"
+            }
+          }
+        },
+        "required": ["servers"],
+        "additionalProperties": false
+      },
+      "McpConfigFileError": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["McpConfigFileError"]
+          },
+          "message": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          }
+        },
+        "required": ["_tag", "message", "file"],
+        "additionalProperties": false
+      },
+      "McpValidationError": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["McpValidationError"]
+          },
+          "message": {
+            "type": "string"
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["_tag", "message", "issues"],
+        "additionalProperties": false
+      },
+      "McpToolParameter": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "required": {
+            "type": "boolean"
+          }
+        },
+        "required": ["name", "description", "required"],
+        "additionalProperties": false
+      },
+      "McpToolDetail": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "parameters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/McpToolParameter"
+            }
+          }
+        },
+        "required": ["id", "name", "description", "parameters"],
+        "additionalProperties": false
+      },
+      "McpToolsResponse": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/MCPStatus"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/McpToolDetail"
+            }
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["NaN"]
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity"]
+              },
+              {
+                "type": "string",
+                "enum": ["-Infinity"]
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              }
+            ]
+          }
+        },
+        "required": ["name", "status", "tools", "total"],
         "additionalProperties": false
       },
       "Project": {
@@ -27609,6 +29098,70 @@
         "required": ["type", "prompt", "description", "agent"],
         "additionalProperties": false
       },
+      "SessionGoal": {
+        "type": "object",
+        "properties": {
+          "objective": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["active", "paused", "complete"]
+          },
+          "createdAt": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "updatedAt": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sourceMessageID": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^msg"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "agent": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "type": "string",
+                "pattern": "^ses"
+              },
+              "createdAt": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": ["sessionID", "createdAt"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["objective", "status", "createdAt", "updatedAt", "sourceMessageID", "reason", "agent"],
+        "additionalProperties": false
+      },
       "SessionBusyError": {
         "type": "object",
         "properties": {
@@ -27624,6 +29177,23 @@
           }
         },
         "required": ["_tag", "sessionID", "message"],
+        "additionalProperties": false
+      },
+      "ConflictError": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["ConflictError"]
+          },
+          "message": {
+            "type": "string"
+          },
+          "resource": {
+            "type": "string"
+          }
+        },
+        "required": ["_tag", "message"],
         "additionalProperties": false
       },
       "StatsTokens": {
@@ -28245,23 +29815,6 @@
         "required": ["_tag", "sessionID", "message"],
         "additionalProperties": false
       },
-      "ConflictError": {
-        "type": "object",
-        "properties": {
-          "_tag": {
-            "type": "string",
-            "enum": ["ConflictError"]
-          },
-          "message": {
-            "type": "string"
-          },
-          "resource": {
-            "type": "string"
-          }
-        },
-        "required": ["_tag", "message"],
-        "additionalProperties": false
-      },
       "ServiceUnavailableError": {
         "type": "object",
         "properties": {
@@ -28637,6 +30190,24 @@
           }
         },
         "required": ["type", "message"],
+        "additionalProperties": false
+      },
+      "SessionErrorOutputLength": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["output_length"]
+          },
+          "message": {
+            "type": "string"
+          },
+          "attempts": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": ["type", "message", "attempts"],
         "additionalProperties": false
       },
       "ToolTextContent": {
@@ -30029,7 +31600,14 @@
                     "pattern": "^msg_"
                   },
                   "error": {
-                    "$ref": "#/components/schemas/SessionErrorUnknown"
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/SessionErrorUnknown"
+                      },
+                      {
+                        "$ref": "#/components/schemas/SessionErrorOutputLength"
+                      }
+                    ]
                   }
                 },
                 "required": ["timestamp", "sessionID", "assistantMessageID", "error"],
@@ -31036,6 +32614,90 @@
         "required": ["action", "effect", "resource"],
         "additionalProperties": false
       },
+      "ConfigV2SandboxAccessMode": {
+        "type": "string",
+        "enum": ["read", "write", "deny"]
+      },
+      "ConfigV2SandboxNetworkOverride": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": ["enabled"],
+        "additionalProperties": false
+      },
+      "ConfigV2SandboxProcessOverride": {
+        "type": "object",
+        "properties": {
+          "deny_exec": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["deny_exec"],
+        "additionalProperties": false
+      },
+      "ConfigV2SandboxProfileDefinition": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "extends": {
+            "type": "string"
+          },
+          "workspace_roots": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "filesystem": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ConfigV2SandboxAccessMode"
+            }
+          },
+          "network": {
+            "$ref": "#/components/schemas/ConfigV2SandboxNetworkOverride"
+          },
+          "process": {
+            "$ref": "#/components/schemas/ConfigV2SandboxProcessOverride"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ConfigV2SandboxProfiles": {
+        "type": "object",
+        "additionalProperties": {
+          "$ref": "#/components/schemas/ConfigV2SandboxProfileDefinition"
+        }
+      },
+      "ConfigV2SandboxSandboxConfig": {
+        "type": "object",
+        "properties": {
+          "profile": {
+            "type": "string"
+          },
+          "profiles": {
+            "$ref": "#/components/schemas/ConfigV2SandboxProfiles"
+          },
+          "allowed_profiles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "network": {
+            "$ref": "#/components/schemas/ConfigV2SandboxNetworkOverride"
+          }
+        },
+        "additionalProperties": false
+      },
       "ProjectDirectories": {
         "type": "array",
         "items": {
@@ -31875,7 +33537,14 @@
             "additionalProperties": false
           },
           "error": {
-            "$ref": "#/components/schemas/SessionErrorUnknown"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionErrorUnknown"
+              },
+              {
+                "$ref": "#/components/schemas/SessionErrorOutputLength"
+              }
+            ]
           }
         },
         "required": ["id", "time", "type", "agent", "model", "content"],
@@ -33996,7 +35665,14 @@
                 "pattern": "^msg_"
               },
               "error": {
-                "$ref": "#/components/schemas/SessionErrorUnknown"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/SessionErrorUnknown"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SessionErrorOutputLength"
+                  }
+                ]
               }
             },
             "required": ["timestamp", "sessionID", "assistantMessageID", "error"],
@@ -34869,10 +36545,16 @@
                     "$ref": "#/components/schemas/ContentFilterError"
                   },
                   {
+                    "$ref": "#/components/schemas/EmptyCompletionError"
+                  },
+                  {
                     "$ref": "#/components/schemas/QueueError1"
                   },
                   {
                     "$ref": "#/components/schemas/ModelServiceRateLimitError"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ProviderModelNotFoundError"
                   },
                   {
                     "$ref": "#/components/schemas/APIError"
@@ -34886,7 +36568,7 @@
         "required": ["id", "type", "properties"],
         "additionalProperties": false
       },
-      "EventModels-devRefreshed": {
+      "EventPermissionV2Asked": {
         "type": "object",
         "properties": {
           "id": {
@@ -34895,11 +36577,76 @@
           },
           "type": {
             "type": "string",
-            "enum": ["models-dev.refreshed"]
+            "enum": ["permission.v2.asked"]
           },
           "properties": {
             "type": "object",
-            "properties": {}
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^per"
+              },
+              "sessionID": {
+                "type": "string",
+                "pattern": "^ses"
+              },
+              "action": {
+                "type": "string"
+              },
+              "resources": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "save": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "metadata": {
+                "type": "object"
+              },
+              "source": {
+                "$ref": "#/components/schemas/PermissionV2Source"
+              }
+            },
+            "required": ["id", "sessionID", "action", "resources"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "type", "properties"],
+        "additionalProperties": false
+      },
+      "EventPermissionV2Replied": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^evt_"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["permission.v2.replied"]
+          },
+          "properties": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "type": "string",
+                "pattern": "^ses"
+              },
+              "requestID": {
+                "type": "string",
+                "pattern": "^per"
+              },
+              "reply": {
+                "$ref": "#/components/schemas/PermissionV2Reply"
+              }
+            },
+            "required": ["sessionID", "requestID", "reply"],
+            "additionalProperties": false
           }
         },
         "required": ["id", "type", "properties"],
@@ -35000,7 +36747,7 @@
         "required": ["id", "type", "properties"],
         "additionalProperties": false
       },
-      "EventPermissionV2Asked": {
+      "EventHdc_request_started": {
         "type": "object",
         "properties": {
           "id": {
@@ -35009,49 +36756,29 @@
           },
           "type": {
             "type": "string",
-            "enum": ["permission.v2.asked"]
+            "enum": ["hdc_request_started"]
           },
           "properties": {
             "type": "object",
             "properties": {
-              "id": {
-                "type": "string",
-                "pattern": "^per"
-              },
-              "sessionID": {
-                "type": "string",
-                "pattern": "^ses"
-              },
-              "action": {
+              "requestID": {
                 "type": "string"
               },
-              "resources": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
+              "platform": {
+                "type": "string"
               },
-              "save": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              },
-              "metadata": {
-                "type": "object"
-              },
-              "source": {
-                "$ref": "#/components/schemas/PermissionV2Source"
+              "opCategory": {
+                "type": "string"
               }
             },
-            "required": ["id", "sessionID", "action", "resources"],
+            "required": ["requestID", "platform", "opCategory"],
             "additionalProperties": false
           }
         },
         "required": ["id", "type", "properties"],
         "additionalProperties": false
       },
-      "EventPermissionV2Replied": {
+      "EventHdc_request_finished": {
         "type": "object",
         "properties": {
           "id": {
@@ -35060,25 +36787,82 @@
           },
           "type": {
             "type": "string",
-            "enum": ["permission.v2.replied"]
+            "enum": ["hdc_request_finished"]
           },
           "properties": {
             "type": "object",
             "properties": {
-              "sessionID": {
-                "type": "string",
-                "pattern": "^ses"
-              },
               "requestID": {
-                "type": "string",
-                "pattern": "^per"
+                "type": "string"
               },
-              "reply": {
-                "$ref": "#/components/schemas/PermissionV2Reply"
+              "policyDecision": {
+                "type": "string"
+              },
+              "approvalResult": {
+                "type": "string"
+              },
+              "executionResult": {
+                "type": "string"
+              },
+              "failureStage": {
+                "type": "string"
+              },
+              "errorType": {
+                "type": "string"
+              },
+              "durationMs": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string",
+                    "enum": ["NaN"]
+                  },
+                  {
+                    "type": "string",
+                    "enum": ["Infinity"]
+                  },
+                  {
+                    "type": "string",
+                    "enum": ["-Infinity"]
+                  }
+                ]
+              },
+              "decisionId": {
+                "type": "string"
+              },
+              "policySource": {
+                "type": "string"
+              },
+              "reasonCode": {
+                "type": "string"
+              },
+              "operationKind": {
+                "type": "string"
               }
             },
-            "required": ["sessionID", "requestID", "reply"],
+            "required": ["requestID", "policyDecision", "executionResult", "failureStage", "durationMs"],
             "additionalProperties": false
+          }
+        },
+        "required": ["id", "type", "properties"],
+        "additionalProperties": false
+      },
+      "EventModels-devRefreshed": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^evt_"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["models-dev.refreshed"]
+          },
+          "properties": {
+            "type": "object",
+            "properties": {}
           }
         },
         "required": ["id", "type", "properties"],
@@ -35282,6 +37066,151 @@
               }
             },
             "required": ["id"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "type", "properties"],
+        "additionalProperties": false
+      },
+      "EventSandbox_request_started": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^evt_"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["sandbox_request_started"]
+          },
+          "properties": {
+            "type": "object",
+            "properties": {
+              "request_id": {
+                "type": "string"
+              },
+              "capability": {
+                "type": "string"
+              },
+              "platform": {
+                "type": "string"
+              },
+              "profile_type": {
+                "type": "string"
+              },
+              "network_state": {
+                "type": "string"
+              },
+              "timestamp": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string",
+                    "enum": ["NaN"]
+                  },
+                  {
+                    "type": "string",
+                    "enum": ["Infinity"]
+                  },
+                  {
+                    "type": "string",
+                    "enum": ["-Infinity"]
+                  }
+                ]
+              },
+              "command_tag": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "request_id",
+              "capability",
+              "platform",
+              "profile_type",
+              "network_state",
+              "timestamp",
+              "command_tag"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "type", "properties"],
+        "additionalProperties": false
+      },
+      "EventSandbox_request_finished": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^evt_"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["sandbox_request_finished"]
+          },
+          "properties": {
+            "type": "object",
+            "properties": {
+              "request_id": {
+                "type": "string"
+              },
+              "enforcement_result": {
+                "type": "string"
+              },
+              "execution_result": {
+                "type": "string"
+              },
+              "failure_stage": {
+                "type": "string"
+              },
+              "error_type": {
+                "type": "string"
+              },
+              "duration_ms": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string",
+                    "enum": ["NaN"]
+                  },
+                  {
+                    "type": "string",
+                    "enum": ["Infinity"]
+                  },
+                  {
+                    "type": "string",
+                    "enum": ["-Infinity"]
+                  }
+                ]
+              },
+              "prepare_duration_ms": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string",
+                    "enum": ["NaN"]
+                  },
+                  {
+                    "type": "string",
+                    "enum": ["Infinity"]
+                  },
+                  {
+                    "type": "string",
+                    "enum": ["-Infinity"]
+                  }
+                ]
+              },
+              "cleanup_result": {
+                "type": "string"
+              }
+            },
+            "required": ["request_id", "enforcement_result", "execution_result", "duration_ms", "cleanup_result"],
             "additionalProperties": false
           }
         },
@@ -36304,6 +38233,25 @@
         "required": ["id", "type", "properties"],
         "additionalProperties": false
       },
+      "EventConfigUpdated": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^evt_"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["config.updated"]
+          },
+          "properties": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        "required": ["id", "type", "properties"],
+        "additionalProperties": false
+      },
       "BadRequestError": {
         "type": "object",
         "required": ["name", "data"],
@@ -36346,6 +38294,10 @@
     {
       "name": "event",
       "description": "Instance event stream route."
+    },
+    {
+      "name": "analytics",
+      "description": "Experimental HttpApi analytics routes."
     },
     {
       "name": "config",

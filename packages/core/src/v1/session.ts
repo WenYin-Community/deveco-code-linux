@@ -87,6 +87,7 @@ export const ProviderModelNotFoundError = NamedError.create("ProviderModelNotFou
   message: Schema.String,
   providerID: Schema.String,
   modelID: Schema.String,
+  suggestions: Schema.optional(Schema.mutable(Schema.Array(Schema.String))),
 })
 export type ProviderModelNotFoundError = Schema.Schema.Type<typeof ProviderModelNotFoundError.Schema>
 

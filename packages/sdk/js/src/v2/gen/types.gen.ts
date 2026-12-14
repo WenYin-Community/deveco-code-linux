@@ -234,6 +234,7 @@ export type Session = {
     partID?: string
     snapshot?: string
     diff?: string
+    files?: Array<string>
   }
 }
 
@@ -367,6 +368,7 @@ export type ProviderModelNotFoundError = {
     message: string
     providerID: string
     modelID: string
+    suggestions?: Array<string>
   }
 }
 
@@ -650,6 +652,7 @@ export type PatchPart = {
   type: "patch"
   hash: string
   files: Array<string>
+  after?: string
 }
 
 export type AgentPart = {
@@ -2506,6 +2509,7 @@ export type GlobalSession = {
     partID?: string
     snapshot?: string
     diff?: string
+    files?: Array<string>
   }
   project: ProjectSummary | null
 }
@@ -2575,6 +2579,8 @@ export type Path = {
 }
 
 export type VcsInfo = {
+  isGit?: boolean
+  detached?: boolean
   branch?: string
   default_branch?: string
 }
@@ -2610,6 +2616,7 @@ export type Command = {
   source?: "command" | "mcp" | "skill"
   template: string
   subtask?: boolean
+  dispatch?: boolean
   loop?: boolean
   hints: Array<string>
 }
@@ -3002,6 +3009,12 @@ export type SessionBusyError = {
   message: string
 }
 
+export type ConflictError = {
+  _tag: "ConflictError"
+  message: string
+  resource?: string
+}
+
 export type StatsTokens = {
   input: number
   output: number
@@ -3204,12 +3217,6 @@ export type SessionNotFoundError = {
   _tag: "SessionNotFoundError"
   sessionID: string
   message: string
-}
-
-export type ConflictError = {
-  _tag: "ConflictError"
-  message: string
-  resource?: string
 }
 
 export type ServiceUnavailableError = {
@@ -9946,9 +9953,9 @@ export type SessionPromptData = {
 
 export type SessionPromptErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | ProviderModelNotFoundError | InvalidRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | ProviderModelNotFoundError | InvalidRequestError
   /**
    * NotFoundError
    */
@@ -10472,9 +10479,9 @@ export type SessionCommandData = {
 
 export type SessionCommandErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | ProviderModelNotFoundError | InvalidRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | ProviderModelNotFoundError | InvalidRequestError
   /**
    * NotFoundError
    */
@@ -10614,6 +10621,8 @@ export type SessionRevertData = {
   body?: {
     messageID: string
     partID?: string
+    skipFiles?: boolean
+    checkConflicts?: boolean
   }
   path: {
     sessionID: string
@@ -10635,9 +10644,9 @@ export type SessionRevertErrors = {
    */
   404: NotFoundError
   /**
-   * SessionBusyError | DirectoryMissingError
+   * SessionBusyError | ConflictError | DirectoryMissingError
    */
-  409: SessionBusyError | DirectoryMissingError
+  409: SessionBusyError | ConflictError | DirectoryMissingError
   /**
    * DirectoryUnreadableError
    */

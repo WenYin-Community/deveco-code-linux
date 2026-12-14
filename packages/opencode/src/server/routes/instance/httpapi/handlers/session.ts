@@ -40,7 +40,7 @@ import {
   SummarizePayload,
   UpdatePayload,
 } from "../groups/session"
-import { PermissionNotFoundError } from "../errors"
+import { PermissionNotFoundError, ApiProviderModelNotFoundError } from "../errors"
 import * as SessionError from "./session-errors"
 
 const tryParseJson = (text: string) =>
@@ -358,18 +358,17 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           providerID: defect.providerID,
           modelID: defect.modelID,
         })
-        return HttpServerResponse.jsonUnsafe(
-          {
-            name: "ProviderModelNotFoundError",
-            data: {
-              message: `model not found: ${defect.providerID}/${defect.modelID}`,
-              providerID: defect.providerID,
-              modelID: defect.modelID,
-              ...(defect.suggestions ? { suggestions: defect.suggestions } : {}),
-            },
+        // The declared error replaces the hand-built 400 body; its schema is
+        // the same {name, data} shape, so the wire contract is unchanged.
+        return yield* new ApiProviderModelNotFoundError({
+          name: "ProviderModelNotFoundError",
+          data: {
+            message: `model not found: ${defect.providerID}/${defect.modelID}`,
+            providerID: defect.providerID,
+            modelID: defect.modelID,
+            ...(defect.suggestions ? { suggestions: defect.suggestions } : {}),
           },
-          { status: 400 },
-        )
+        })
       }
       return yield* Effect.failCause(exit.cause)
     })
@@ -454,26 +453,23 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           Effect.exit,
         )
       if (Exit.isSuccess(exit)) return exit.value
-      // Same interception as the sync route; the body matches the SDK-declared
-      // NamedError wire convention.
+      // Same interception as the sync route; the declared error's schema is
+      // the SDK-declared NamedError wire convention.
       const defect = modelNotFoundDefect(exit.cause)
       if (defect) {
         yield* Effect.logInfo("model not found", {
           providerID: defect.providerID,
           modelID: defect.modelID,
         })
-        return HttpServerResponse.jsonUnsafe(
-          {
-            name: "ProviderModelNotFoundError",
-            data: {
-              message: `model not found: ${defect.providerID}/${defect.modelID}`,
-              providerID: defect.providerID,
-              modelID: defect.modelID,
-              ...(defect.suggestions ? { suggestions: defect.suggestions } : {}),
-            },
+        return yield* new ApiProviderModelNotFoundError({
+          name: "ProviderModelNotFoundError",
+          data: {
+            message: `model not found: ${defect.providerID}/${defect.modelID}`,
+            providerID: defect.providerID,
+            modelID: defect.modelID,
+            ...(defect.suggestions ? { suggestions: defect.suggestions } : {}),
           },
-          { status: 400 },
-        )
+        })
       }
       return yield* Effect.failCause(exit.cause)
     })

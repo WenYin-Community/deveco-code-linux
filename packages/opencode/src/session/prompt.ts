@@ -788,8 +788,15 @@ export const layer = Layer.effect(
       const err = Cause.squash(exit.cause)
       if (Provider.ModelNotFoundError.isInstance(err)) {
         const hint = err.suggestions?.length ? ` Did you mean: ${err.suggestions.join(", ")}?` : ""
-        const error = new NamedError.Unknown({
+        // Publish the structured error, not a flattened Unknown: async
+        // prompts and mid-turn failures reach clients only through this
+        // event and the persisted turn, and both must decode as the
+        // ProviderModelNotFoundError the SDK and app already parse.
+        const error = new SessionV1.ProviderModelNotFoundError({
           message: `Model not found: ${err.providerID}/${err.modelID}.${hint}`,
+          providerID: err.providerID,
+          modelID: err.modelID,
+          ...(err.suggestions?.length ? { suggestions: [...err.suggestions] } : {}),
         }).toObject() as SessionV1.Assistant["error"]
         yield* events.publish(Session.Event.Error, { sessionID, error })
         if (turn) {

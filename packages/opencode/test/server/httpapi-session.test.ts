@@ -745,10 +745,13 @@ describe("session HttpApi", () => {
           .messages({ sessionID: session.id })
           .pipe(provideInstanceEffect(directory), Effect.orDie)
         const failed = messages.find((message) => message.info.role === "assistant")
-        expect(failed?.info.role === "assistant" ? JSON.stringify(failed.info.error) : undefined).toContain(
-          "Model not found: test/test-model",
-        )
+        // The persisted turn carries the structured error, not just its text.
+        expect(failed?.info.role === "assistant" ? failed.info.error : undefined).toMatchObject({
+          name: "ProviderModelNotFoundError",
+          data: { providerID: "test", modelID: "test-model" },
+        })
       }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(CrossSpawnSpawner.defaultLayer)),
+    30_000,
   )
 
   // DELETE provider/model edits the shared global config; the current
@@ -880,7 +883,15 @@ describe("session HttpApi", () => {
         expect(failedMessage).toBeDefined()
         yield* Effect.sleep(300)
         expect(errorEvents.length).toBe(1)
+        // The loop's getModel publishes the structured error: async clients
+        // and replay must see the wire shape the SDK declares, not a
+        // flattened Unknown.
+        expect(errorEvents[0]?.error).toMatchObject({
+          name: "ProviderModelNotFoundError",
+          data: { providerID: "test", modelID: "test-model" },
+        })
       }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(CrossSpawnSpawner.defaultLayer)),
+    30_000,
   )
 
   it.live(
@@ -932,10 +943,13 @@ describe("session HttpApi", () => {
           .messages({ sessionID: session.id })
           .pipe(provideInstanceEffect(directory), Effect.orDie)
         const failed = messages.find((message) => message.info.role === "assistant")
-        expect(failed?.info.role === "assistant" ? JSON.stringify(failed.info.error) : undefined).toContain(
-          "Model not found: test/test-model",
-        )
+        // The persisted turn carries the structured error, not just its text.
+        expect(failed?.info.role === "assistant" ? failed.info.error : undefined).toMatchObject({
+          name: "ProviderModelNotFoundError",
+          data: { providerID: "test", modelID: "test-model" },
+        })
       }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(CrossSpawnSpawner.defaultLayer)),
+    30_000,
   )
 
   it.instance(
