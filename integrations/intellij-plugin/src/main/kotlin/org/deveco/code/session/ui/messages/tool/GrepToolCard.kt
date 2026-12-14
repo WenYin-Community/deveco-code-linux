@@ -54,7 +54,7 @@ private fun GrepContent(hit: String) {
         return
     }
     ToolTextOutput(
-        backgroundColor = DevEcoTheme.toolSearchBg,
-        borderColor = DevEcoTheme.toolSearchBorder,
+        backgroundColor = DevEcoTheme.toolExecBg,
+        borderColor = DevEcoTheme.toolExecBorder,
     ) { ToolPlainTextOutput(hit) }
 }
