@@ -13,6 +13,7 @@ import org.deveco.code.session.model.conversation.MessageGroup
 import org.deveco.code.session.model.conversation.TurnTerminalStatus
 import org.deveco.code.session.model.conversation.conversationRows
 import org.deveco.code.session.model.conversation.groupMessages
+import org.deveco.code.session.ui.messages.displayHeaderText
 import org.deveco.code.session.ui.messages.headerText
 import org.deveco.code.session.ui.messages.tool.ToolItemTestFactory
 import org.deveco.code.session.ui.messages.tool.toolCallPresentation
@@ -257,6 +258,18 @@ internal class AgentProcessSectionTest {
             "First line",
             processHeaderText(listOf(completed)),
         )
+    }
+
+    @Test
+    fun `expanded thought uses label while collapsed thought uses its summary`() {
+        val thought = ConversationItem.thought(
+            "thought",
+            "Summary line\nDetailed content",
+            state = AssistantContentState.Completed,
+        )
+
+        assertEquals("Summary line", thought.displayHeaderText(expanded = false))
+        assertEquals("Thinking", thought.displayHeaderText(expanded = true))
     }
 
     @Test

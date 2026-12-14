@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.deveco.code.DevEcoTheme
@@ -54,6 +55,9 @@ internal fun ConversationItem.Assistant.Thought.headerText(): String {
         },
     )
 }
+
+internal fun ConversationItem.Assistant.Thought.displayHeaderText(expanded: Boolean): String =
+    if (expanded) "Thinking" else headerText()
 
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
@@ -104,9 +108,12 @@ internal fun ThoughtItem(
                 }
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    item.headerText(),
+                    item.displayHeaderText(expanded),
                     color = DevEcoTheme.thoughtTextColor,
                     fontSize = DevEcoTheme.thoughtLabelSize.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
             }
         }
