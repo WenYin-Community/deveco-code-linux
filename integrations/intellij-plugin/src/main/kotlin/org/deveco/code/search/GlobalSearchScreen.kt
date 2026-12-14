@@ -81,7 +81,7 @@ internal fun GlobalSearchScreen(
     project: Project,
     service: AcpClientService,
     onClose: () -> Unit,
-    onOpenSession: (String, String) -> Unit,
+    onOpenSession: (String, String, Boolean) -> Unit,
     onOpenArtifact: (String) -> Unit,
     onOpenSettings: (String, String?) -> Unit,
 ) {
@@ -123,12 +123,20 @@ internal fun GlobalSearchScreen(
         try {
             val searchFiles = tab == GlobalSearchKind.ALL || tab == GlobalSearchKind.ARTIFACT
             val backendSearch = async(Dispatchers.IO) {
-                service.globalSearch(
-                    query = query.trim(),
-                    kind = tab.wire,
-                    workspaceId = scopeFilter?.workspaceID,
-                    limit = if (tab == GlobalSearchKind.ALL) 20 else 100,
-                )
+                try {
+                    Result.success(
+                        service.globalSearch(
+                            query = query.trim(),
+                            kind = tab.wire,
+                            workspaceId = scopeFilter?.workspaceID,
+                            limit = if (tab == GlobalSearchKind.ALL) 20 else 100,
+                        ),
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    Result.failure(failure)
+                }
             }
             val fileSearch: Deferred<List<GlobalSearchFileHit>>? = if (searchFiles) {
                 async<List<GlobalSearchFileHit>>(Dispatchers.Default) {
@@ -145,15 +153,9 @@ internal fun GlobalSearchScreen(
             } else {
                 null
             }
-            var backendFailure: Exception? = null
-            result = try {
-                backendSearch.await()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                backendFailure = failure
-                GlobalSearchResult()
-            }
+            val backendResult = backendSearch.await()
+            val backendFailure = backendResult.exceptionOrNull()
+            result = backendResult.getOrDefault(GlobalSearchResult())
             projectFileHits = fileSearch?.await().orEmpty()
             error = backendFailure?.let(::errorMessage)
             selectedIndex = 0
@@ -232,7 +234,7 @@ internal fun GlobalSearchScreen(
 
             is SearchDisplayRow.Session -> {
                 rememberSearch(row.hit.snippet.ifBlank { row.hit.title }, GlobalSearchKind.SESSION)
-                onOpenSession(row.hit.sessionID, row.hit.title)
+                onOpenSession(row.hit.sessionID, row.hit.title, row.hit.archived)
             }
 
             is SearchDisplayRow.Setting -> {

@@ -1423,6 +1423,34 @@ describe("session HttpApi", () => {
   )
 
   it.instance(
+    "clears the archived timestamp",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const headers = { "x-deveco-directory": test.directory, "content-type": "application/json" }
+        const session = yield* createSession({ title: "archived then restored" })
+        const path = pathFor(SessionPaths.update, { sessionID: session.id })
+
+        const archived = yield* request(path, {
+          method: "PATCH",
+          headers,
+          body: JSON.stringify({ time: { archived: Date.now() } }),
+        })
+        expect(archived.status).toBe(200)
+        expect((yield* json<Session.Info>(archived)).time.archived).toBeDefined()
+
+        const restored = yield* request(path, {
+          method: "PATCH",
+          headers,
+          body: JSON.stringify({ time: { archived: null } }),
+        })
+        expect(restored.status).toBe(200)
+        expect((yield* json<Session.Info>(restored)).time.archived).toBeUndefined()
+      }),
+    { git: true, config: { formatter: false, lsp: false } },
+  )
+
+  it.instance(
     "uses project-scoped path and directory precedence",
     () =>
       Effect.gen(function* () {

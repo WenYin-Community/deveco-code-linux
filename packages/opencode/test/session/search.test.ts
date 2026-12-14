@@ -157,6 +157,16 @@ describe("SessionSearch", () => {
         expect(all.artifacts[0]?.kind).toBe("markdown")
         expect(all.totals.artifacts).toBe(1)
 
+        yield* SessionNs.Service.use((service) => service.setArchived({ sessionID: session.id, time: undefined }))
+        const restored = yield* SessionSearch.search({
+          projectID: session.projectID,
+          projectName: "Search Project",
+          projectDirectory: test.directory,
+          q: "guide",
+          limit: 20,
+        })
+        expect(restored.sessions.find((hit) => hit.sessionID === session.id)?.archived).toBe(false)
+
         const markdown = yield* SessionSearch.search({
           projectID: session.projectID,
           projectName: "Search Project",

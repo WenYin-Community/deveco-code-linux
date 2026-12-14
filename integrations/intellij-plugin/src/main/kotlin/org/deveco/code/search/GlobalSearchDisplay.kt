@@ -35,7 +35,7 @@ internal sealed interface SearchDisplayRow {
     }
 
     data class Recent(val entry: RecentSearchEntry) : SearchDisplayRow {
-        override val key = "recent:${entry.query.lowercase()}"
+        override val key = "recent:${entry.kind.wire}:${entry.query.lowercase()}:${entry.searchedAt}"
         override val selectable = true
     }
 

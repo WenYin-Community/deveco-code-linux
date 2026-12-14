@@ -2,6 +2,7 @@ package org.deveco.code.search
 
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.impl.FileEditorManagerImpl
 import com.intellij.openapi.project.Project
@@ -20,7 +21,10 @@ import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.AcpClientService
 import org.deveco.code.action.DevEcoSessionActions
 import org.deveco.code.platform.devEcoComposePanel
+import org.deveco.code.session.SESSION_REFRESH_TOPIC
+import org.deveco.code.session.SessionStorage
 import org.deveco.code.util.openProductSettings
+import org.deveco.code.util.runInEdt
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Cursor
@@ -41,6 +45,7 @@ import javax.swing.JComponent
 import javax.swing.JPanel
 
 private const val WINDOW_ARC = 24f
+private val log = Logger.getInstance("GlobalSearchDialog")
 
 internal class GlobalSearchDialog private constructor(private val hostProject: Project) {
     private lateinit var popup: JBPopup
@@ -55,9 +60,9 @@ internal class GlobalSearchDialog private constructor(private val hostProject: P
                 project = hostProject,
                 service = service,
                 onClose = ::close,
-                onOpenSession = { id, title ->
+                onOpenSession = { id, title, archived ->
                     close()
-                    DevEcoSessionActions.forProject(hostProject).ops.openSession(id, title)
+                    hostProject.runInEdt { openSession(id, title, archived) }
                 },
                 onOpenArtifact = { file ->
                     close()
@@ -170,6 +175,42 @@ internal class GlobalSearchDialog private constructor(private val hostProject: P
     private fun removeFromOpenDialogs() {
         synchronized(openDialogs) {
             if (openDialogs[hostProject] === this) openDialogs.remove(hostProject)
+        }
+    }
+
+    private fun openSession(id: String, title: String, archived: Boolean) {
+        if (!archived) {
+            DevEcoSessionActions.forProject(hostProject).ops.openSession(id, title)
+            return
+        }
+        val confirmed = Messages.showOkCancelDialog(
+            hostProject,
+            MyMessageBundle.message("search.global.archived.restore.confirm"),
+            MyMessageBundle.message("search.global.title"),
+            MyMessageBundle.message("search.global.archived.restore.action"),
+            MyMessageBundle.message("search.global.archived.restore.cancel"),
+            Messages.getQuestionIcon(),
+        ) == Messages.OK
+        if (!confirmed) return
+        ApplicationManager.getApplication().executeOnPooledThread {
+            try {
+                hostProject.getService(AcpClientService::class.java).unarchiveSession(id)
+                SessionStorage.unarchive(hostProject, id)
+            } catch (e: Exception) {
+                log.warn("Failed to restore archived session $id before opening", e)
+                hostProject.runInEdt {
+                    Messages.showErrorDialog(
+                        hostProject,
+                        MyMessageBundle.message("search.global.archived.restore.failed"),
+                        MyMessageBundle.message("search.global.title"),
+                    )
+                }
+                return@executeOnPooledThread
+            }
+            hostProject.runInEdt {
+                hostProject.messageBus.syncPublisher(SESSION_REFRESH_TOPIC).onSessionsChanged()
+                DevEcoSessionActions.forProject(hostProject).ops.openSession(id, title)
+            }
         }
     }
 
