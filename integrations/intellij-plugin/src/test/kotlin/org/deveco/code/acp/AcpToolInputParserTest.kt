@@ -137,4 +137,28 @@ internal class AcpToolInputParserTest {
         )
         assertNull(AcpToolInputParser.chatSessionRef(JsonObject(emptyMap()), rawOutput))
     }
+
+    @Test
+    fun `shellExitCode reads common metadata shapes`() {
+        val metadata = JsonObject(
+            mapOf(
+                "metadata" to JsonObject(mapOf("exit" to JsonPrimitive(0))),
+            ),
+        )
+        val stateMetadata = JsonObject(
+            mapOf(
+                "state" to JsonObject(
+                    mapOf(
+                        "metadata" to JsonObject(mapOf("exitCode" to JsonPrimitive(7))),
+                    ),
+                ),
+            ),
+        )
+        val structured = JsonObject(mapOf("exit_code" to JsonPrimitive(2)))
+
+        assertEquals(0, AcpToolInputParser.shellExitCode(metadata))
+        assertEquals(7, AcpToolInputParser.shellExitCode(stateMetadata))
+        assertEquals(2, AcpToolInputParser.shellExitCode(structured))
+        assertNull(AcpToolInputParser.shellExitCode(null))
+    }
 }

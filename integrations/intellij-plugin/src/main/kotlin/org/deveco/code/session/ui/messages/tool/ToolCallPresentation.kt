@@ -16,6 +16,15 @@ internal class ToolCallPresentation(
     val completedLabel: String,
     val failedLabel: String,
 ) {
+    fun withState(state: ToolCallState): ToolCallPresentation = ToolCallPresentation(
+        itemId,
+        state,
+        detail,
+        runningLabel,
+        completedLabel,
+        failedLabel,
+    )
+
     fun displayText(dots: String = "..."): String {
         val status = when (state) {
             ToolCallState.RUNNING -> runningLabel(dots)
@@ -138,6 +147,7 @@ internal fun ToolCallPresentationLabel(
     modifier: Modifier = Modifier,
     maxLines: Int = 1,
     style: TextStyle? = null,
+    includeDetail: Boolean = true,
     onOpenSubagentDetails: (() -> Unit)? = null,
 ) {
     ToolCallStatusLabel(
@@ -146,7 +156,7 @@ internal fun ToolCallPresentationLabel(
         runningLabel = presentation.runningLabel,
         completedLabel = presentation.completedLabel,
         failedLabel = presentation.failedLabel,
-        detail = presentation.detail,
+        detail = presentation.detail.takeIf { includeDetail },
         modifier = modifier,
         maxLines = maxLines,
         style = style,

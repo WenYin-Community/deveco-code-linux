@@ -250,6 +250,14 @@ internal object AcpToolInputParser {
         return metadata.field("exists").asBool()
     }
 
+    /** Process exit code reported by shell tools in completed/error metadata. */
+    fun shellExitCode(rawOutput: Any?): Int? {
+        val metadata = rawOutput.field("state").field("metadata") ?: rawOutput.field("metadata") ?: rawOutput
+        return metadata.field("exit").asInt()
+            ?: metadata.field("exitCode").asInt()
+            ?: metadata.field("exit_code").asInt()
+    }
+
     /** Per-file add/update/delete/move records reported by the patch tool. */
     fun patchedFileTypes(rawOutput: Any?): Map<String, String> {
         val metadata = rawOutput.field("state").field("metadata") ?: rawOutput.field("metadata")
@@ -278,6 +286,12 @@ internal object AcpToolInputParser {
     private fun Any?.asBool(): Boolean? = when (this) {
         is Boolean -> this
         is JsonPrimitive -> booleanOrNull
+        else -> null
+    }
+
+    private fun Any?.asInt(): Int? = when (this) {
+        is Number -> toInt()
+        is JsonPrimitive -> intOrNull
         else -> null
     }
 }

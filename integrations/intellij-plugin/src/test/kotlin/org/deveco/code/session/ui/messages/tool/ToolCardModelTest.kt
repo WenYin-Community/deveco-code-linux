@@ -384,4 +384,45 @@ internal class ToolCardModelTest {
             assertEquals("$prefix $detail", item.toolCallTitle())
         }
     }
+
+    @Test
+    fun `bash model preserves a complete command without output`() {
+        val command = "cd /tmp/project && sed -i '' 's/old/new/' src/Main.ets"
+        val model = BashToolModel(
+            ToolItemTestFactory.create(
+                name = "bash",
+                title = "Run command",
+                text = "",
+                status = ToolCallStatus.COMPLETED,
+                rawInput = JsonObject(mapOf("command" to JsonPrimitive(command))),
+            ),
+        )
+
+        assertEquals(command, model.command)
+        assertEquals("", model.output)
+    }
+
+    @Test
+    fun `non-zero bash exit code marks the presentation failed`() {
+        val command = "false"
+        fun model(exit: Int): BashToolModel = BashToolModel(
+            ToolItemTestFactory.create(
+                name = "bash",
+                title = "Run command",
+                text = "",
+                status = ToolCallStatus.COMPLETED,
+                rawInput = JsonObject(mapOf("command" to JsonPrimitive(command))),
+                rawOutput = JsonObject(
+                    mapOf("metadata" to JsonObject(mapOf("exit" to JsonPrimitive(exit)))),
+                ),
+            ),
+        )
+
+        assertEquals(ToolCallState.COMPLETED, model(0).presentation.state)
+        assertEquals(ToolCallState.FAILED, model(2).presentation.state)
+        assertEquals(
+            "${MyMessageBundle.message("command.failed")} $command",
+            model(2).presentation.displayText(),
+        )
+    }
 }
