@@ -249,7 +249,7 @@ class SkillSettingsConfigurable(private val project: com.intellij.openapi.projec
             val importAction = makeAction(AllIcons.General.Add, "skill.tooltip.import", { true }) { importSkill() }
             val deleteAction =
                 makeAction(AllIcons.General.Remove, "skill.tooltip.delete", {
-                    table.selectedRowCount > 0
+                    table.selectedRowCount > 0 && selectedEntries().none { it.bundled }
                 }) { deleteSelected() }
 
             val actionGroup = DefaultActionGroup().apply {
@@ -427,7 +427,7 @@ class SkillSettingsConfigurable(private val project: com.intellij.openapi.projec
 
         private fun deleteSelected() {
             val entries = selectedEntries()
-            if (entries.isEmpty()) return
+            if (entries.isEmpty() || entries.any { it.bundled }) return
             val names = entries.joinToString(", ") { it.name }
             val confirmed = Messages.showYesNoDialog(
                 MyMessageBundle.message("skill.delete.confirm", names),

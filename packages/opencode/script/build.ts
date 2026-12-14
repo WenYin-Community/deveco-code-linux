@@ -63,7 +63,7 @@ const migrations = await Promise.all(
 )
 console.log(`Loaded ${migrations.length} migrations`)
 
-// Harness installs its own Skills through its config hook. Embed only host-owned resources.
+// Harness registers its package directory at runtime. Embed only host-owned resources.
 const defaultSkillsData: SkillsData = await loadResourceSkills(path.join(dir, "resources/skills"))
 const skillProblems = validateSkills(defaultSkillsData)
 if (skillProblems.length > 0) {

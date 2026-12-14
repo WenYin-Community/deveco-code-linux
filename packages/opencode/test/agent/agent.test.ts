@@ -36,6 +36,7 @@ const withoutPlugins = testEffect(
   }),
 )
 const harnessDfx = testEffect(LayerNode.buildLayer(LayerNode.group([Agent.node, Config.node])))
+const uiTools = ["verify_ui", "get_ui_verification_record", "save_ui_screenshot", "get_ui_verification_log"] as const
 
 // Helper to evaluate permission for a tool with wildcard pattern
 function evalPerm(agent: Agent.Info | undefined, permission: string): PermissionV1.Action | undefined {
@@ -97,7 +98,7 @@ withoutPlugins.instance("memory is a hidden native primary agent and build stays
     expect(memory?.permission).toEqual(build?.permission)
     // Pin the shared profile by value: both agents now build it from one factory,
     // so an accidental edit there would change build silently.
-    for (const permission of ["question", "spec_write", "verify_ui", "save_ui_screenshot"]) {
+    for (const permission of ["question", "spec_write", ...uiTools]) {
       expect(evalPerm(memory, permission)).toBe("allow")
       expect(evalPerm(build, permission)).toBe("allow")
     }
@@ -153,7 +154,6 @@ withoutPlugins.instance(
 
 it.instance("agents deny the UI verification tools unless explicitly enabled", () =>
   Effect.gen(function* () {
-    const uiTools = ["verify_ui", "save_ui_screenshot", "get_ui_verification_log"] as const
     const agents = yield* load((svc) =>
       Effect.all([
         svc.get("plan"),
@@ -180,7 +180,6 @@ it.instance("agents deny the UI verification tools unless explicitly enabled", (
 withoutPlugins.instance("build allows UI verification tools by default", () =>
   Effect.gen(function* () {
     const build = yield* load((svc) => svc.get("build"))
-    const uiTools = ["verify_ui", "save_ui_screenshot", "get_ui_verification_log"] as const
     for (const tool of uiTools) {
       expect(evalPerm(build, tool)).toBe("allow")
     }
@@ -296,14 +295,17 @@ it.instance("Harness supplies the DFX agent with analysis-only permissions", () 
     expect(dfx?.hidden).toBe(true)
     expect(dfx?.description).toContain("running in an isolated sub-session")
     expect(dfx?.description).toContain("Delegate to this agent")
-    expect(dfx?.description).toContain("executor of the explicit /analyze command")
+    expect(dfx?.description).toContain("/analyze")
+    expect(dfx?.description).toContain("/profile")
     expect(dfx?.description).toContain("dfx-reports/")
     expect(dfx?.description).toContain("pass the user's original request text verbatim")
     // SR1 v1.8 fusion: symptom-only delegation (device-side collection) and the
     // repair-task routing claim (report-driven, main-agent execution; the
     // description explicitly claims repair-intent requests and forbids
     // self-handling so the main agent stops shortcutting to direct fixes).
-    expect(dfx?.description).toContain("diagnosis and repair-planning specialist")
+    expect(dfx?.description).toContain("fault diagnosis")
+    expect(dfx?.description).toContain("repair planning")
+    expect(dfx?.description).toContain("cold-start performance analysis")
     expect(dfx?.description).toContain("whether the user asks for analysis or repair")
     expect(dfx?.description).toContain("Do not handle these faults yourself")
     // 加载即直执：skill 已加载则本会话直执，不再委派（双重加载防护，
@@ -347,9 +349,7 @@ it.instance("Harness supplies the DFX agent with analysis-only permissions", () 
       "switch_cwd",
       "hdc_log",
       "start_app",
-      "verify_ui",
-      "save_ui_screenshot",
-      "get_ui_verification_log",
+      ...uiTools,
       "perform_ui_action",
       "get_app_ui_tree",
       "plan_enter",
@@ -387,7 +387,8 @@ it.instance("Harness supplies the DFX agent with analysis-only permissions", () 
     expect(dfx?.prompt).toContain("不主动修改用户业务源码")
     expect(dfx?.prompt).toContain("不等同于")
     expect(dfx?.prompt).toContain("为由拒绝执行")
-    expect(dfx?.prompt).toContain("<DFX_USER_ARGUMENTS>")
+    expect(dfx?.prompt).toContain("<DFX_USER_ANALYZE_ARGUMENTS>")
+    expect(dfx?.prompt).toContain("<DFX_USER_PROFILE_ARGUMENTS>")
     // SR1 v1.6: delegation re-opened — both entries run in an isolated
     // sub-session, and the prompt pins the concise-summary + HTML-report
     // delivery form.

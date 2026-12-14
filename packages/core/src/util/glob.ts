@@ -8,14 +8,17 @@ export namespace Glob {
     include?: "file" | "all"
     dot?: boolean
     symlink?: boolean
+    ignoreChildren?: (directory: string) => boolean
   }
 
   function toGlobOptions(options: Options): GlobOptions {
+    const ignoreChildren = options.ignoreChildren
     return {
       cwd: options.cwd,
       absolute: options.absolute,
       dot: options.dot,
       follow: options.symlink ?? false,
+      ignore: ignoreChildren && { childrenIgnored: (entry) => ignoreChildren(entry.fullpath()) },
       nodir: options.include !== "all",
     }
   }

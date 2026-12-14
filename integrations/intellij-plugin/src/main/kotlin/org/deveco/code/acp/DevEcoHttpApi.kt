@@ -101,6 +101,7 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         // (disk scan, builtin placeholders). Used to reverse-match expanded
         // skill templates during replay (see session/model/SkillExpansion.kt).
         val content: String = "",
+        val bundled: Boolean = false,
     )
     data class CodePaths(
         val home: String?,
@@ -1342,7 +1343,8 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
                 else -> skillScope(location, codePaths)
             }
             val enabled = value["enabled"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true
-            SkillEntry(name, value.str("description") ?: "", location, scope, enabled, value.str("content") ?: "")
+            val bundled = value["bundled"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
+            SkillEntry(name, value.str("description") ?: "", location, scope, enabled, value.str("content") ?: "", bundled)
         }.sortedBy { it.name }
     }
 

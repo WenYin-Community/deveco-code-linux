@@ -14,6 +14,7 @@ data class SkillEntry(
     val type: SkillType,
     val enabled: Boolean,
     val description: String,
+    val bundled: Boolean = false,
 )
 
 enum class ImportOutcome { SUCCESS, WRONG_TYPE, DUPLICATE_NAME, INVALID_CONTENT, IO_ERROR }

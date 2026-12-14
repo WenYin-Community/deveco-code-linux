@@ -59,15 +59,17 @@ IntelliJ 插件的 `bundleLocalCli` 在复制 CLI 平台产物后，调用 `scri
 
 Studio 启动时从插件资源中解压完整的 `node_modules`，在 `<IDE-system>/@deveco/node_modules/@deveco-test/deveco-harness` 解析服务器入口，复用现有 PluginLoader。运行时不需要联网安装，也不需要用户添加 `plugin` 配置。
 
-Harness 在 `config` Hook 中将完整 Skill 及配套资源安装到 `<DEVECO_STORAGE_ROOT>/config/skills/<name>/`，并等待安装完成后再进入宿主 Skill 发现流程。Studio 继续使用原有目录扫描、启用状态和斜杠菜单过滤逻辑，不增加 Harness 专用路径或额外过滤入口。Harness 通过资源哈希管理自身安装的更新，保留用户已有的同名 Skill 和本地修改。
+Harness 在 `config` Hook 中把包内 `dist/skill/` 追加到 `skills.paths`，同时在内存中用 `Symbol.for("deveco.harness.skillRoot")` 标注来源。宿主仍从数据目录加载原生 Skill，直接从包内各一级子目录读取 Harness 的 `SKILL.md`。Studio 通过 `/skill/status` 的 `bundled` 字段识别包内 Skill，保留全局启用设置和斜杠菜单入口，禁止从设置页删除包内文件。
 
-DevEco Code 的发布产物和源码开发均使用清单中指定的 Harness 版本。更新依赖时，同步修改 `builtinPlugins`、`dependencies` 和 `bun.lock`。四个 Skill 由 Harness 提供，Studio 通过配置目录发现它们。
+已成功加载的内置 Skill 按 `name` 跳过全局配置目录 `skills/` 中的同名副本。旧副本和本地修改均保留。包内某个 Skill 缺失或无法解析时，仍可使用全局同名项。项目级 Skill 继续生效。
+
+DevEco Code 的发布产物和源码开发均使用清单中指定的 Harness 版本。更新依赖时，同步修改 `builtinPlugins`、`dependencies` 和 `bun.lock`。
 
 ## 当前边界
 
 源码开发直接安装 `packages/opencode/package.json` 声明的 Harness 依赖，并优先从源码包目录解析。手工复制 exe 或解压不含依赖的 ZIP 不提供 CLI 回退；应使用包含 Harness 依赖安装步骤的交付入口。OpenHarmony 独立交付需遵循相同依赖契约。
 
-宿主只构建自身维护的 Skill，ArkUI、DFX、CLI 和 DeepLink 验证 Skill 由 Harness 交付。升级时旧的原生 Skill 依靠已有 `.version` 标记清理，保留配置目录中的插件资源和用户修改。
+宿主只构建自身维护的 Skill，ArkUI、DFX、CLI、One SDK 和 DeepLink 验证 Skill 由 Harness 交付。升级时旧的原生 Skill 依靠已有 `.version` 标记清理，保留配置目录中的插件资源和用户修改。
 
 测试使用本地归档服务器及真实 npm 安装，覆盖 curl/irm 首次安装、带空格路径、依赖修复、npm 失败后保留旧启动器、Windows PowerShell 5.1/7 以及启动器的版本目录回退定位。curl 流程在 Git Bash 中模拟 macOS，尚未进行 macOS 实机验证。
 
@@ -101,7 +103,7 @@ Harness 在创建成功且目录校验通过后返回 `metadata.sessionCwd`。�
 
 `ask` 的文档预览长度由宿主 `src/agent/shell-policy.ts` 设置。Harness 的工具执行前 Hook 设置镜像下载的长任务超时，宿主为禁用 Harness 的调用保留相同的超时回退。
 
-CLI Shim 写入用户缓存下的 `harness/cli/<安装路径哈希>/`，支持只读插件安装目录。Harness 按宿主的状态目录读取保存的 Studio 路径，Skill 安装通过跨进程锁协调首次安装与升级。
+CLI Shim 写入用户缓存下的 `harness/cli/<安装路径哈希>/`，支持只读插件安装目录。Harness 按宿主的状态目录读取保存的 Studio 路径。Skill 随插件升级，运行时无需安装锁。
 
 ## 当前分支兼容
 

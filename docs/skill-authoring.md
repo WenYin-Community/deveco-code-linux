@@ -9,7 +9,7 @@ Decide by intent, not by convenience:
 | Kind                | Source you edit                                                            | Runtime location                                                             | Use for                                                                         |
 | ------------------- | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | **Built-in (repo)** | `packages/opencode/resources/skills/<name>/SKILL.md` — the project owns it | `~/.local/share/deveco/skills/<name>/`, extracted from the binary at startup | Skills that must evolve with releases, be reviewed in a PR, or reach every user |
-| **Harness**         | The Harness repository, or its pinned CLI package                          | Global configuration `skills/`, installed by the plugin config hook          | CLI, ArkUI, DFX and DeepLink verification Skills                                |
+| **Harness**         | The Harness repository, or its pinned CLI package                          | `<harness-package>/dist/skill/<name>/`, registered by the plugin config hook  | CLI, ArkUI, DFX, One SDK and DeepLink verification Skills                       |
 | **User (global)**   | `~/.config/deveco/skills/<name>/SKILL.md` — you own it                     | The same directory                                                           | Personal skills for one machine                                                 |
 | **User (project)**  | `<repo>/.deveco/skills/<name>/SKILL.md` — you own it                       | The same directory                                                           | Skills that travel with a repository                                            |
 
@@ -35,6 +35,7 @@ more than the directories named in the table:
 | Location                                                     | Scope            | Default                                                          |
 | ------------------------------------------------------------ | ---------------- | ---------------------------------------------------------------- |
 | The built-in data directory (see above)                      | builtin          | on                                                               |
+| `<harness-package>/dist/skill/*/SKILL.md`                     | global           | on when Harness and default Skills are enabled                    |
 | `<repo>/.deveco/{skill,skills}/`, walking up to the worktree | project          | on                                                               |
 | `~/.config/deveco/skills/`, `~/.deveco/skills/`              | global           | on                                                               |
 | `<repo>/.agents/skills/` and `~/.agents/skills/`, walking up | project / global | on                                                               |
@@ -50,7 +51,7 @@ never loads.
 ## How built-in skills are delivered
 
 Host-owned Skills are embedded from `packages/opencode/resources/skills/`.
-Harness independently builds and installs `deveco-cli`, `hmos-arkui-develop-skill`,
+Harness independently packages `deveco-cli`, `hmos-arkui-develop-skill`,
 `hmos-dfx-analyzer`, `hmos-one-sdk-skill` and `ui-verification-with-deeplink`. Do not duplicate these
 resources or add a CLI dependency to the host build.
 
@@ -62,7 +63,13 @@ The hash covers the host-owned content, so the runtime marker is
 `${version}+${hash}`: a same-version rebuild whose skill content changed still
 re-extracts. Under `bun dev` there is no injected hash, the marker stays `local`,
 and native extraction reads only `resources/skills/`. The installed Harness
-dependency supplies its four Skills through the normal plugin configuration flow.
+dependency registers its `dist/skill/` directory in `skills.paths`. The host reads
+each top-level manifest there in place. The user can toggle these global Skills.
+
+For duplicate frontmatter names, the host's native Skills take precedence over
+Harness. Both take precedence over global `config/skills/` copies, including
+locally edited ones. Only successfully loaded names shadow configuration entries.
+The loader leaves legacy files in place and retains project overrides.
 
 ## Adding a built-in skill
 
