@@ -470,7 +470,6 @@ internal class SessionController(
         service = service,
         modelStore = modelStore,
         sessionId = { sessionId },
-        isPrompting = { prompting },
         isReady = { ready },
         isHeadless = { detached },
         isDisposed = { disposed },
@@ -2692,7 +2691,6 @@ internal class SessionController(
                     if (event.dispatched && event.submittedFromComposer && event.userMessageId == null) {
                         chatSession.markSnapshotDirty()
                     }
-                    sessionOptions.flushDeferredRefresh()
                     sessionOptions.applyGlobalModelPreference()
                     if (event.result == ActivityResult.Completed) {
                         if (chatSession.lifecycle.isHeadless) {
