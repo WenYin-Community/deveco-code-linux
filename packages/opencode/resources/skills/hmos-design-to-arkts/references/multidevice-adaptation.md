@@ -108,7 +108,7 @@
 2. 「由我自动安装」一次 run 最多自动尝试一次；失败后重试仍给三选一，但必须先报告上一次失败原因，不得静默重复安装。
 3. 未选择前保持 `clarificationStatus=pending`，`preCheckCompleted` 不得为 true，不生成矩阵。`dependencyChoice=skip` 后不得再探测。
 4. **「由你手动安装」= 给指引就停**：落 `dependencyChoice=manual`（`clarificationStatus` 保持 `pending`；run 尚未创建就跳过落盘），把安装命令与地址原样贴给用户后停下——不创建批次或 run、不采集设计输入、不生成页面，也不得先实现再补。用户明确说装好后才重跑 `scripts/device-scope.mjs`，`core-ok` 才继续。脚本 stdout 的 `nextAction=await-manual-install` 就是这个状态。
-5. 问题必须并入现有预检批次，不新增独立问答阶段。内部标识（包名、`adaptationMode`、`targets`）不得出现在问题与选项里，只能放进 `details`。
+5. 问题必须并入现有预检批次，不新增独立问答阶段；与来源预检（如 MasterGo 通道选择、导出清单、PNG 请求）合并到同一条消息/同一次提问一次给全，不得先完成来源预检再单开多设备轮次。冻结模板文本与字段不变。内部标识（包名、`adaptationMode`、`targets`）不得出现在问题与选项里，只能放进 `details`。
 6. 用户跳过/不答不写 `skipped` 形态：要么保持 `pending`，要么按 `skip` 落盘。禁止静默回退。
 
 ### 5.2 预检：会话列表 + 安装根

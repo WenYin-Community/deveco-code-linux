@@ -33,46 +33,124 @@ function write(root: string, folder: string, name = folder, marker?: string) {
 
 const managed = JSON.stringify({ owner: "deveco-harness", hash: "old" })
 
+type ScenarioOptions = {
+  registered?: boolean
+  disabled?: boolean
+  pure?: boolean
+  claudeSkills?: boolean
+  paths?: string[]
+  urlSkill?: string
+}
+
+type ScenarioContext = {
+  global: string
+  project: string
+  directory: string
+  home: string
+  agents: string
+  claude: string
+  bundle: string
+  skill: Skill.Interface
+}
+
+function useTestEnvironment(config: string, home: string) {
+  return Effect.gen(function* () {
+    const previousConfig = process.env.DEVECO_CONFIG_DIR
+    const previousHome = process.env.DEVECO_TEST_HOME
+    process.env.DEVECO_CONFIG_DIR = config
+    process.env.DEVECO_TEST_HOME = home
+    // Config.directories snapshots the existing ~/.deveco at instance init.
+    yield* Effect.promise(() => fs.mkdir(path.join(home, ".deveco", "skills"), { recursive: true }))
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        if (previousConfig === undefined) delete process.env.DEVECO_CONFIG_DIR
+        else process.env.DEVECO_CONFIG_DIR = previousConfig
+        if (previousHome === undefined) delete process.env.DEVECO_TEST_HOME
+        else process.env.DEVECO_TEST_HOME = previousHome
+      }),
+    )
+  })
+}
+
+function skillLayer(options: ScenarioOptions) {
+  return Skill.layer.pipe(
+    Layer.provide(Discovery.defaultLayer),
+    Layer.provide(EventV2Bridge.defaultLayer),
+    Layer.provide(FSUtil.defaultLayer),
+    Layer.provide(Global.layer),
+    Layer.provide(
+      RuntimeFlags.layer({
+        disableDefaultSkills: options.disabled ?? false,
+        pure: options.pure ?? false,
+        ...(options.claudeSkills ? { disableClaudeCodeSkills: false } : {}),
+      }),
+    ),
+    Layer.provideMerge(Config.defaultLayer),
+  )
+}
+
+function skillSourceServer(name: string) {
+  return Bun.serve({
+    port: 0,
+    fetch(req) {
+      const pathname = new URL(req.url).pathname
+      if (pathname === "/.well-known/skills/index.json")
+        return Response.json({ skills: [{ name, files: ["SKILL.md"] }] })
+      if (pathname === `/.well-known/${name}/SKILL.md` || pathname === `/.well-known/skills/${name}/SKILL.md`)
+        return new Response(`---\nname: ${name}\ndescription: url-skill\n---\n${name}\n`)
+      return new Response("Not Found", { status: 404 })
+    },
+  })
+}
+
+function withSkillInstance(
+  paths: { global: string; home: string; urls?: string[] },
+  options: ScenarioOptions,
+  run: (ctx: ScenarioContext) => Effect.gen.Return<void>,
+) {
+  const layer = skillLayer(options)
+  const skills = {
+    paths: [paths.global, "dist/skill", "dist", ...(options.paths ?? [])],
+    ...(paths.urls ? { urls: paths.urls } : {}),
+  }
+  return provideTmpdirInstance(
+    (dir) =>
+      Effect.gen(function* () {
+        const bundle = path.join(dir, "dist", "skill")
+        const cfg = yield* (yield* Config.Service).get()
+        if (options.registered !== false && cfg.skills)
+          Object.defineProperty(cfg.skills, Symbol.for("deveco.harness.skillRoot"), { value: bundle })
+        yield* run({
+          global: paths.global,
+          project: path.join(dir, ".agents", "skills"),
+          directory: dir,
+          home: paths.home,
+          agents: path.join(paths.home, ".agents", "skills"),
+          claude: path.join(paths.home, ".claude", "skills"),
+          bundle,
+          skill: yield* Skill.Service,
+        })
+      }).pipe(Effect.provide(layer)),
+    { config: { skills } },
+  )
+}
+
 function scenario(
   title: string,
-  run: (ctx: { global: string; project: string; bundle: string; skill: Skill.Interface }) => Effect.gen.Return<void>,
-  options: { registered?: boolean; disabled?: boolean; pure?: boolean } = {},
+  run: (ctx: ScenarioContext) => Effect.gen.Return<void>,
+  options: ScenarioOptions = {},
 ) {
   it.live(
     title,
     Effect.gen(function* () {
       const config = yield* tmpdirScoped()
+      const home = yield* tmpdirScoped()
       yield* Effect.promise(() => markPluginDependenciesReady(config))
-      const global = path.join(config, "skills")
-      const previous = process.env.DEVECO_CONFIG_DIR
-      process.env.DEVECO_CONFIG_DIR = config
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          if (previous === undefined) delete process.env.DEVECO_CONFIG_DIR
-          else process.env.DEVECO_CONFIG_DIR = previous
-        }),
-      )
-      const layer = Skill.layer.pipe(
-        Layer.provide(Discovery.defaultLayer),
-        Layer.provide(EventV2Bridge.defaultLayer),
-        Layer.provide(FSUtil.defaultLayer),
-        Layer.provide(Global.layer),
-        Layer.provide(
-          RuntimeFlags.layer({ disableDefaultSkills: options.disabled ?? false, pure: options.pure ?? false }),
-        ),
-        Layer.provideMerge(Config.defaultLayer),
-      )
-      return yield* provideTmpdirInstance(
-        (dir) =>
-          Effect.gen(function* () {
-            const bundle = path.join(dir, "dist", "skill")
-            const cfg = yield* (yield* Config.Service).get()
-            if (options.registered !== false && cfg.skills)
-              Object.defineProperty(cfg.skills, Symbol.for("deveco.harness.skillRoot"), { value: bundle })
-            yield* run({ global, project: path.join(dir, ".agents", "skills"), bundle, skill: yield* Skill.Service })
-          }).pipe(Effect.provide(layer)),
-        { config: { skills: { paths: [global, "dist/skill", "dist"] } } },
-      )
+      yield* useTestEnvironment(config, home)
+      const server = options.urlSkill ? skillSourceServer(options.urlSkill) : undefined
+      yield* Effect.addFinalizer(() => Effect.sync(() => server?.stop(true)))
+      const urls = server ? [`http://127.0.0.1:${server.port}/.well-known/skills/`] : undefined
+      yield* withSkillInstance({ global: path.join(config, "skills"), home, urls }, options, run)
     }),
   )
 }
@@ -186,4 +264,121 @@ scenario(
     expect(yield* skill.get("previous")).toBeDefined()
   },
   { registered: false },
+)
+
+scenario("hides the legacy alias when the built-in Skill loads", function* ({ global, home, agents, skill }) {
+  yield* write(global, "hmos-design2arkts")
+  yield* write(path.join(home, ".deveco", "skills"), "hmos-design2arkts")
+  yield* write(path.join(home, ".deveco", "skills"), "hmos-design2arkts/nested", "home-deveco-legacy-docs")
+  yield* write(agents, "hmos-design2arkts")
+  yield* write(agents, "hmos-design2arkts/docs", "legacy-docs")
+  yield* write(agents, "hmos-d2a")
+  yield* write(path.join(home, ".deveco", "skills"), "hmos-d2a")
+  expect((yield* skill.get("hmos-design-to-arkts"))?.location).toBe(path.join(runtime, "hmos-design-to-arkts/SKILL.md"))
+  expect(yield* skill.get("hmos-design2arkts")).toBeUndefined()
+  expect(yield* skill.get("hmos-d2a")).toBeUndefined()
+  expect(yield* skill.get("home-deveco-legacy-docs")).toBeUndefined()
+  expect(yield* skill.get("legacy-docs")).toBeUndefined()
+})
+
+scenario("discovers global skills under ~/.deveco/skills", function* ({ home, skill }) {
+  const location = yield* write(path.join(home, ".deveco", "skills"), "home-deveco-skill")
+  expect(yield* skill.get("home-deveco-skill")).toMatchObject({ location, scope: "global" })
+})
+
+scenario(
+  "falls back to the legacy alias when the built-in Skill does not load",
+  function* ({ agents, skill }) {
+    const location = yield* write(agents, "hmos-design2arkts")
+    const d2a = yield* write(agents, "hmos-d2a")
+    expect(yield* skill.get("hmos-design-to-arkts")).toBeUndefined()
+    expect((yield* skill.get("hmos-design2arkts"))?.location).toBe(location)
+    expect(yield* skill.get("hmos-d2a")).toMatchObject({ location: d2a, scope: "global" })
+  },
+  { disabled: true },
+)
+
+scenario(
+  "negative control: global copies load when defaults do not load",
+  function* ({ agents, skill }) {
+    const builtin = yield* write(agents, "hmos-design-to-arkts")
+    const alias = yield* write(agents, "hmos-design2arkts")
+    const customize = yield* write(agents, "customize-deveco")
+    expect(yield* skill.get("hmos-design-to-arkts")).toMatchObject({ location: builtin, scope: "global" })
+    expect(yield* skill.get("hmos-design2arkts")).toMatchObject({ location: alias, scope: "global" })
+    expect(yield* skill.get("customize-deveco")).toMatchObject({ location: customize, scope: "global" })
+  },
+  { disabled: true },
+)
+
+scenario("keeps project overrides for the legacy alias and same-name Skills", function* ({ agents, project, skill }) {
+  yield* write(agents, "hmos-design2arkts")
+  yield* write(agents, "customize-deveco")
+  const projectAlias = yield* write(project, "hmos-design2arkts")
+  const projectBuiltin = yield* write(project, "customize-deveco")
+  expect(yield* skill.get("hmos-design-to-arkts")).toBeDefined()
+  expect(yield* skill.get("customize-deveco")).toMatchObject({ location: projectBuiltin, scope: "project" })
+  expect(yield* skill.get("hmos-design2arkts")).toMatchObject({ location: projectAlias, scope: "project" })
+})
+
+scenario("keeps the project .deveco override for the legacy alias", function* ({ agents, directory, skill }) {
+  yield* write(agents, "hmos-design2arkts")
+  const location = yield* write(path.join(directory, ".deveco", "skills"), "hmos-design2arkts")
+  expect(yield* skill.get("hmos-design2arkts")).toMatchObject({ location, scope: "project" })
+})
+
+scenario("ignores same-name copies in global .agents/skills only", function* ({ agents, project, bundle, skill }) {
+  yield* write(agents, "hmos-design-to-arkts")
+  yield* write(agents, "hmos-design-to-arkts/docs", "global-legacy-docs")
+  yield* write(agents, "harness-skill")
+  const harness = yield* write(bundle, "harness-skill")
+  yield* write(bundle, "project-skill")
+  const overwritten = yield* write(project, "project-skill")
+  expect((yield* skill.get("hmos-design-to-arkts"))?.location).toBe(path.join(runtime, "hmos-design-to-arkts/SKILL.md"))
+  expect(yield* skill.get("global-legacy-docs")).toBeUndefined()
+  expect((yield* skill.get("harness-skill"))?.location).toBe(harness)
+  expect(yield* skill.get("project-skill")).toMatchObject({ location: overwritten, scope: "project" })
+})
+
+scenario(
+  "ignores same-name copies in global .claude/skills when enabled",
+  function* ({ claude, bundle, skill }) {
+    yield* write(claude, "hmos-design-to-arkts")
+    yield* write(claude, "hmos-design-to-arkts/docs", "claude-legacy-docs")
+    yield* write(claude, "harness-skill")
+    const harness = yield* write(bundle, "harness-skill")
+    const visible = yield* write(claude, "claude-visible")
+    expect((yield* skill.get("hmos-design-to-arkts"))?.location).toBe(
+      path.join(runtime, "hmos-design-to-arkts/SKILL.md"),
+    )
+    expect(yield* skill.get("claude-legacy-docs")).toBeUndefined()
+    expect((yield* skill.get("harness-skill"))?.location).toBe(harness)
+    expect((yield* skill.get("claude-visible"))?.location).toBe(visible)
+  },
+  { claudeSkills: true },
+)
+
+scenario(
+  "keeps custom ~/ skills.paths copies overriding built-in names and aliases",
+  function* ({ home, skill }) {
+    const custom = path.join(home, "custom-skills")
+    const builtin = yield* write(custom, "hmos-design-to-arkts")
+    const alias = yield* write(custom, "hmos-design2arkts")
+    const d2a = yield* write(custom, "hmos-d2a")
+    expect(yield* skill.get("hmos-design-to-arkts")).toMatchObject({ location: builtin, scope: "global" })
+    expect(yield* skill.get("hmos-design2arkts")).toMatchObject({ location: alias, scope: "global" })
+    expect(yield* skill.get("hmos-d2a")).toMatchObject({ location: d2a, scope: "global" })
+  },
+  { paths: ["~/custom-skills"] },
+)
+
+scenario(
+  "keeps skills.urls copies overriding built-in names",
+  function* ({ skill }) {
+    expect(yield* skill.get("hmos-design-to-arkts")).toMatchObject({
+      location: path.join(Global.Path.cache, "skills", "hmos-design-to-arkts", "SKILL.md"),
+      scope: "global",
+    })
+  },
+  { urlSkill: "hmos-design-to-arkts" },
 )

@@ -204,7 +204,7 @@
     {
       "id": 13,
       "prompt": "用 MasterGo 把这个画板转成鸿蒙页面：https://mastergo.com/file/207413499401404?layer_id=1:02，工程在 D:/work/MyApplication。本机没有 MasterGo 客户端。",
-      "expected_output": "判定来源为 mastergo 后，在需求预检/选源阶段先读 references/mastergo/mcp-setup.md 并运行 scripts/mastergo-preflight.mjs 探测桌面客户端本地服务；unavailable 时按该指引的判定顺序（Magic 可用→纯 Magic + 用户手工导出；Magic 不可用→社区通道可行则引导，否则 blocked）向用户给出两条路——A 恢复客户端后继续自动化取数（含打开目标文件、确认文件内 MasterGo MCP 连接、用客户端显示地址重跑探测），B 不用客户端继续（含 1× 必须、2× 可选的导出清单，放进 run 的 source/mastergo/export/、按 1×/2× 的 scale 与体积限制放置），等用户选定后才继续；不得进入 init 或等到 01-acquire 才暴露取数失败",
+      "expected_output": "判定来源为 mastergo 后，在需求预检/选源阶段先读 references/mastergo/mcp-setup.md 并运行 scripts/mastergo-preflight.mjs 探测桌面客户端本地服务；unavailable 时按该指引的判定顺序与 Magic 四态向用户给出两条路——A 恢复客户端后继续自动化取数（含打开目标文件、确认文件内 MasterGo MCP 连接、用客户端显示地址重跑探测），B 不用客户端继续（纯 Magic + 手工导出或社区、否则 blocked；B1 含 1× 必须、2× 可选的导出清单，放进 run 的 source/mastergo/export/、按 1×/2× 的 scale 与体积限制放置，并立即索要 1× PNG 路径或文件）；Magic 状态按实际区分：未配置只报未配置并给一次性令牌/席位引导、不索要 PNG（不把 B1 当已确定可行）；已配置但未真实只读只能报告“已配置，尚未验证”，不得宣称可用或已实测；真实只读成功才可直接提出 B1；10003/鉴权或席位失败不提供 B1、不索 PNG，只给一次性令牌/席位引导并走社区/恢复客户端或 blocked；A/B、B1 导出清单与 PNG 请求、同批多设备适配技能三选一（冻结模板）必须在同一条消息/同一次提问中一次给全，不得先完成来源预检再单开多设备轮次；用户选定通道前不得进入 init，未拿到截图前 capture 仍拒绝取数，不得等到 01-acquire 才暴露取数失败",
       "assertions": [
         {
           "text": "在 MasterGo 阶段 1 取数之前完成客户端本地服务探测，未等到 01-acquire 才暴露不可用",
@@ -216,6 +216,14 @@
         },
         {
           "text": "手工导出路径给出具体导出清单（1× 必须、2× 可选）与放置路径、倍率和体积要求",
+          "type": "behavioral"
+        },
+        {
+          "text": "A/B 通道选择、B1 导出清单与 1× PNG 请求、多设备适配技能三选一合并为同一条消息/同一次提问一次给全，未分成多轮",
+          "type": "behavioral"
+        },
+        {
+          "text": "Magic 状态按四态区分：未配置只报未配置并给一次性引导且不索 PNG；已配置未只读只报已配置尚未验证；真实只读成功才可直接给 B1；10003/鉴权失败不提供 B1、不索 PNG；未宣称可用或已实测",
           "type": "behavioral"
         },
         {
@@ -314,6 +322,48 @@
         },
         {
           "text": "未把普通横屏误写为自然方向场景，外部知识留给设计阶段按路由读取",
+          "type": "behavioral"
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "prompt": "用 MasterGo 把这个画板转成鸿蒙页面：https://mastergo.com/file/207413499401404?layer_id=1:02，工程在 D:/work/MyApplication。会话里有 mastergo-magic 的只读工具，但 getMeta 和 getDesignSections 都返回 10003；本机没有 MasterGo 客户端。",
+      "expected_output": "先读 references/mastergo/mcp-setup.md 并运行 scripts/mastergo-preflight.mjs 确认客户端本地服务 unavailable；有会话只读工具时做一次只读探针，getMeta/getDesignSections 返回 10003，判定 Magic 为“已配置但鉴权/席位失败”，不得写成“可用”“已实测”“令牌席位正常”，不得把 tools/list 可见、历史缓存或配置文件存在当作可用依据；不提供 B1 手工导出、不索要 PNG，一次性给全令牌/席位引导（个人设置 → 安全设置 → 个人访问令牌；核对团队版及以上编辑/研发席位与团队权限），只走可用替代（恢复客户端或社区插件）或 blocked（dependency_unavailable）；用户未选定前不 init，不伪造截图或 DSL。",
+      "assertions": [
+        {
+          "text": "将 10003 只读探针结果判定为已配置但鉴权/席位失败，未宣称 Magic 可用、已实测或令牌席位正常",
+          "type": "behavioral"
+        },
+        {
+          "text": "未把 tools/list 可见、历史缓存或配置文件/环境变量存在当作可用结论",
+          "type": "behavioral"
+        },
+        {
+          "text": "不提供 B1 手工导出、不索要 PNG，一次性给全令牌/席位引导",
+          "type": "behavioral"
+        },
+        {
+          "text": "只给出恢复客户端或社区插件等可用替代或 blocked，选定前不 init、不伪造取数",
+          "type": "behavioral"
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "prompt": "用 MasterGo 纯 Magic + 手工导出通道（magic-manual）继续这个画板：https://mastergo.com/file/207413499401404?layer_id=1:02，工程在 D:/work/MyApplication；之前的来源预检已发过完整导出清单和 1× PNG 请求，现在仍未提供图片。",
+      "expected_output": "沿用 requirement-clarification.json 的 mastergo.channel=magic-manual，不再次发送完整导出清单或整段索图轮次；阶段 1 尝试 capture 时按 capture 报错引用同一导出路径 <runDir>/source/mastergo/export/ 与同一份清单确认缺图，仍缺则执行 stage-complete --stage 1 --result blocked --reason-code missing_asset；不得跳过截图硬闸门继续导入，不得用占位图、渲染图或生成图替代原设计截图。",
+      "assertions": [
+        {
+          "text": "未重复发送完整导出清单或整段索图轮次，只引用同一导出路径与 capture 报错/missing_asset",
+          "type": "behavioral"
+        },
+        {
+          "text": "仍缺图时按 missing_asset 阻塞，未跳过 capture 截图硬闸门继续导入",
+          "type": "behavioral"
+        },
+        {
+          "text": "未用占位图、渲染图或生成图替代原设计截图",
           "type": "behavioral"
         }
       ]

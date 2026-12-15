@@ -27,6 +27,9 @@ const AGENTS_EXTERNAL_DIR = ".agents"
 const EXTERNAL_SKILL_PATTERN = "skills/**/SKILL.md"
 const DEVECO_SKILL_PATTERN = "{skill,skills}/**/SKILL.md"
 const SKILL_PATTERN = "**/SKILL.md"
+const LEGACY_SKILL_ALIASES: Record<string, readonly string[]> = {
+  "hmos-design-to-arkts": ["hmos-design2arkts", "hmos-d2a"],
+}
 
 export const Info = Schema.Struct({
   name: Schema.String,
@@ -218,32 +221,96 @@ const discoverSkills = Effect.fnUntraced(function* (
   }
   const defaults = yield* readMatches()
   const names = new Set(defaults.map((entry) => entry.name))
+  const builtinNames = new Set(defaults.filter((entry) => entry.scope === "builtin").map((entry) => entry.name))
+  // A built-in Skill owns its alias names at global scope.
+  const aliases = new Map(
+    Object.entries(LEGACY_SKILL_ALIASES).flatMap(([name, legacy]) =>
+      builtinNames.has(name) ? legacy.map((alias) => [alias, name] as const) : [],
+    ),
+  )
   // A broader user search path may also contain the package.
   if (bundle) state.ignored.add(bundle)
+  const roots = Array.from(new Set([global.config, Global.Path.config].map((dir) => path.join(dir, "skills"))))
+  // Only the standard global Skill roots shadow built-in and Harness names.
+  // Explicitly configured global sources (skills.paths, skills.urls) keep
+  // overriding the defaults.
+  const standardGlobalRoots = [
+    ...roots,
+    path.join(global.home, ".deveco", "skills"),
+    path.join(global.home, AGENTS_EXTERNAL_DIR, "skills"),
+    path.join(global.home, CLAUDE_EXTERNAL_DIR, "skills"),
+  ]
+  const hidden = (location: string) => Array.from(state.ignored).some((dir) => FSUtil.contains(dir, location))
+  const reported = new Set<string>()
+  const shadowed = (entry: Entry) => {
+    if (entry.scope !== "global" || !standardGlobalRoots.some((root) => FSUtil.contains(root, entry.location))) {
+      return undefined
+    }
+    const alias = aliases.get(entry.name)
+    if (alias) return `legacy alias of built-in Skill ${alias}`
+    if (names.has(entry.name)) return "same-name built-in or Harness Skill"
+    return undefined
+  }
+  const ignoreShadowed = Effect.fnUntraced(function* (entry: Entry) {
+    const reason = shadowed(entry)
+    if (!reason) return false
+    state.ignored.add(path.dirname(entry.location))
+    if (reported.has(entry.location)) return true
+    reported.add(entry.location)
+    yield* Effect.logInfo("skill ignored", { name: entry.name, reason, location: sanitizePath(entry.location) })
+    return true
+  })
+  const ignoreHidden = Effect.fnUntraced(function* (entry: Entry) {
+    if (reported.has(entry.location)) return true
+    reported.add(entry.location)
+    yield* Effect.logInfo("skill ignored", {
+      name: entry.name,
+      reason: "inside a hidden Skill directory",
+      location: sanitizePath(entry.location),
+    })
+    return true
+  })
 
   // Check the manifest name before pruning an old installation. A renamed
   // directory, a customized Skill or a partial bundle must work without markers.
-  const roots = Array.from(new Set([global.config, Global.Path.config].map((dir) => path.join(dir, "skills"))))
   const cached = new Map<string, Entry | undefined>()
-  if (names.size) {
-    for (const root of roots) {
-      yield* scan(state, root, "*/SKILL.md", { skillScope: "global", logScope: "global" })
-    }
-    for (const entry of yield* readMatches(cached)) {
-      if (names.has(entry.name)) state.ignored.add(path.dirname(entry.location))
-    }
-  }
-
   const externalDirs: string[] = []
-  if (Runtime.current.mode === "default" && !flags.disableExternalSkills) {
+  const externalEnabled = Runtime.current.mode === "default" && !flags.disableExternalSkills
+  if (externalEnabled) {
     if (!flags.disableClaudeCodeSkills) externalDirs.push(CLAUDE_EXTERNAL_DIR)
     externalDirs.push(AGENTS_EXTERNAL_DIR)
-
+  }
+  const scanGlobalExternals = Effect.fnUntraced(function* () {
     for (const dir of externalDirs) {
       const root = path.join(global.home, dir)
       if (!(yield* fsys.isDir(root))) continue
       yield* scan(state, root, EXTERNAL_SKILL_PATTERN, { dot: true, skillScope: "global", logScope: "global" })
     }
+  })
+  const globalEntries: Entry[] = []
+  if (names.size) {
+    for (const root of roots) {
+      yield* scan(state, root, "*/SKILL.md", { skillScope: "global", logScope: "global" })
+    }
+    for (const entry of yield* readMatches(cached)) {
+      yield* ignoreShadowed(entry)
+    }
+    if (externalEnabled) {
+      yield* scanGlobalExternals()
+      const entries = yield* readMatches(cached)
+      for (const entry of entries) yield* ignoreShadowed(entry)
+      for (const entry of entries) {
+        if (hidden(entry.location)) {
+          yield* ignoreHidden(entry)
+          continue
+        }
+        globalEntries.push(entry)
+      }
+    }
+  }
+
+  if (externalEnabled) {
+    if (!names.size) yield* scanGlobalExternals()
 
     const upDirs = yield* fsys
       .up({ targets: externalDirs, start: directory, stop: worktree })
@@ -301,8 +368,13 @@ const discoverSkills = Effect.fnUntraced(function* (
   for (const entry of defaults) {
     skills[entry.name] = entry.scope === "global" ? { ...entry, bundled: true } : entry
   }
-  for (const entry of yield* readMatches(cached)) {
-    if (names.has(entry.name) && roots.some((root) => FSUtil.contains(root, entry.location))) continue
+  const remaining = [...globalEntries, ...(yield* readMatches(cached))]
+  for (const entry of remaining) yield* ignoreShadowed(entry)
+  for (const entry of remaining) {
+    if (hidden(entry.location)) {
+      yield* ignoreHidden(entry)
+      continue
+    }
     if (skills[entry.name]) {
       yield* Effect.logWarning("duplicate skill name", {
         name: entry.name,

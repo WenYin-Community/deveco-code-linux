@@ -67,8 +67,17 @@ dependency registers its `dist/skill/` directory in `skills.paths`. The host rea
 each top-level manifest there in place. The user can toggle these global Skills.
 
 For duplicate frontmatter names, the host's native Skills take precedence over
-Harness. Both take precedence over global `config/skills/` copies, including
-locally edited ones. Only successfully loaded names shadow configuration entries.
+Harness. Both take precedence over copies in the standard global Skill roots:
+the configured `config/skills/` directories (`~/.config/deveco/skills/`),
+`~/.deveco/skills/`, `~/.agents/skills/`, and `~/.claude/skills/`, including
+locally edited ones; a shadowed directory is skipped with its nested Skills.
+Only successfully loaded names shadow configuration entries. When the built-in
+`hmos-design-to-arkts` loads, the alias names `hmos-design2arkts` and
+`hmos-d2a` are superseded in those same standard global roots; if the built-in
+Skill does not load, the aliases stay available. Global sources configured
+explicitly through `skills.paths` (including `~/` paths) and `skills.urls`
+keep overriding the defaults and are not shadowed. Shadowed copies and
+superseded aliases are logged.
 The loader leaves legacy files in place and retains project overrides.
 
 ## Adding a built-in skill
