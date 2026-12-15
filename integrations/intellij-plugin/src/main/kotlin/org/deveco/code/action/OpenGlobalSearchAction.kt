@@ -12,6 +12,8 @@ class OpenGlobalSearchAction :
     DumbAware {
     init {
         templatePresentation.icon = AllIcons.Actions.Search
+        templatePresentation.text = MyMessageBundle.message("search.global.action")
+        templatePresentation.description = MyMessageBundle.message("search.global.action.description")
     }
 
     override fun actionPerformed(event: AnActionEvent) {
