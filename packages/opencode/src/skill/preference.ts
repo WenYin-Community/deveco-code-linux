@@ -1,5 +1,7 @@
+import fs from "node:fs/promises"
 import path from "node:path"
 import { Flock } from "@opencode-ai/core/util/flock"
+import { renameWithRetry } from "@opencode-ai/core/util/retry"
 import * as Filesystem from "@/util/filesystem"
 
 type Store = {
@@ -51,14 +53,11 @@ export async function disabled(
   configDir: string,
   projectID: string,
 ): Promise<{ global: Set<string>; project: Set<string> }> {
-  const file = path.join(configDir, FILE)
-  return Flock.withLock(`skill-preferences:${file}`, async () => {
-    const store = await read(file)
-    return {
-      global: new Set(store.global),
-      project: new Set(store.projects[projectID] ?? []),
-    }
-  })
+  const store = await read(path.join(configDir, FILE))
+  return {
+    global: new Set(store.global),
+    project: new Set(store.projects[projectID] ?? []),
+  }
 }
 
 export async function setEnabled(
@@ -80,7 +79,16 @@ export async function setEnabled(
       store.projects = Object.fromEntries(
         Object.entries(store.projects).filter(([key]) => key !== projectID),
       )
-    await Filesystem.writeJson(file, store, 0o600)
+    // Atomically replace the file so startup can read a complete snapshot without waiting for the writer lock.
+    const target = Filesystem.resolve(file)
+    const temp = `${target}.${crypto.randomUUID()}.tmp`
+    try {
+      await Filesystem.writeJson(temp, store, 0o600)
+      await renameWithRetry(temp, target)
+    } catch (error) {
+      await fs.rm(temp, { force: true }).catch(() => undefined)
+      throw error
+    }
   })
 }
 

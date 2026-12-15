@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { Flock } from "@opencode-ai/core/util/flock"
 import { SkillPreference } from "../../src/skill/preference"
+import { withTimeout } from "../../src/util/timeout"
 
 const roots: string[] = []
 
@@ -11,12 +13,26 @@ afterEach(async () => {
 })
 
 describe("skill preferences", () => {
-  it("separates global state from per-project state", async () => {
+  it("reads missing and saved preferences while the writer lock is held", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "deveco-skill-preferences-"))
+    roots.push(root)
+    const file = path.join(root, "skill-preferences.json")
+    await using _ = await Flock.acquire(`skill-preferences:${file}`)
+    const read = () => withTimeout(SkillPreference.disabled(root, "project-a"), 1000)
+
+    expect(await read()).toEqual({ global: new Set(), project: new Set() })
+    await fs.writeFile(file, JSON.stringify({ global: ["one"], projects: { "project-a": ["two"] } }))
+    expect(await read()).toEqual({ global: new Set(["one"]), project: new Set(["two"]) })
+  })
+
+  it("keeps concurrent global and per-project updates separate", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "deveco-skill-preferences-"))
     roots.push(root)
 
-    await SkillPreference.setEnabled(root, "project-a", "global", "global-skill", false)
-    await SkillPreference.setEnabled(root, "project-a", "project", "project-skill", false)
+    await Promise.all([
+      SkillPreference.setEnabled(root, "project-a", "global", "global-skill", false),
+      SkillPreference.setEnabled(root, "project-a", "project", "project-skill", false),
+    ])
 
     const projectA = await SkillPreference.disabled(root, "project-a")
     const projectB = await SkillPreference.disabled(root, "project-b")
