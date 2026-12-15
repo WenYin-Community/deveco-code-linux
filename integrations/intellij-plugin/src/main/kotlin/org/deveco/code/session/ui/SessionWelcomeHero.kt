@@ -51,7 +51,7 @@ internal fun SessionWelcomeHeroText(modifier: Modifier = Modifier) {
             fontFamily = FontFamily.Serif,
             maxLines = 1,
         )
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(6.dp))
         Text(
             MyMessageBundle.message("session.welcome.subtitle"),
             color = DevEcoTheme.foreground.copy(alpha = 0.85f),

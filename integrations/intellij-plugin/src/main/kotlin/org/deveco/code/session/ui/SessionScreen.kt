@@ -116,6 +116,12 @@ import org.jetbrains.jewel.ui.icons.AllIconsKeys
 
 private val WIDE_WIDTH_THRESHOLD = 784.dp
 
+// Nudges the welcome block above the exact center without changing its height.
+private val WELCOME_VERTICAL_OFFSET = 16.dp
+
+// Pulls the hero farther from the composer without moving the composer itself.
+private val WELCOME_HERO_OFFSET = 32.dp
+
 /**
  * Clamps a requested subagent pane width against the window-derived maximum.
  * The effective minimum shrinks with the maximum, so coerceIn can never see
@@ -551,7 +557,9 @@ private fun SessionContent(
                     DevEcoTheme.muted,
                 )
                 Column(
-                    Modifier.fillMaxSize(),
+                    Modifier.fillMaxSize().offset(
+                        y = if (centerComposerOnWelcome) -WELCOME_VERTICAL_OFFSET * welcomeAnim.value else 0.dp,
+                    ),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     // Column weight must stay > 0 (it throws at 0); a vanishing
@@ -564,6 +572,7 @@ private fun SessionContent(
                     if (centerComposerOnWelcome) {
                         Box(
                             Modifier
+                                .offset(y = -WELCOME_HERO_OFFSET * welcomeAnim.value)
                                 .graphicsLayer { alpha = welcomeAnim.value }
                                 .clipToBounds()
                                 .layout { measurable, constraints ->
