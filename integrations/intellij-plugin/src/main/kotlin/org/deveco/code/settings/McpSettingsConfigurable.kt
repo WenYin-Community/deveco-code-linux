@@ -8,8 +8,11 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.Disposer
 import com.intellij.ui.DocumentAdapter
+import com.intellij.ui.JBColor
 import com.intellij.ui.SearchTextField
+import com.intellij.ui.components.JBLabel
 import com.intellij.util.Alarm
+import com.intellij.util.ui.JBUI
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.AcpClientService
 import org.deveco.code.acp.DevEcoHttpApi
@@ -109,11 +112,20 @@ class McpSettingsConfigurable(private val project: Project) : Configurable {
         panel.add(north, BorderLayout.NORTH)
 
         val center = JPanel(BorderLayout())
+        val content = JPanel(BorderLayout())
         listPanel?.component?.let { list ->
-            center.add(list, BorderLayout.WEST)
+            content.add(list, BorderLayout.WEST)
             list.maximumSize = Dimension(240, Int.MAX_VALUE)
         }
-        toolPanel?.component?.let { center.add(it, BorderLayout.CENTER) }
+        toolPanel?.component?.let { content.add(it, BorderLayout.CENTER) }
+        center.add(content, BorderLayout.CENTER)
+        // UCD: 8px above only — the dialog's button-bar gap provides the
+        // spacing below, so a bottom margin would double it.
+        val riskHint = JBLabel(MyMessageBundle.message("settings.mcp.riskHint")).apply {
+            foreground = JBColor(0x6F737A, 0x6F737A)
+            border = JBUI.Borders.empty(8, 0, 0, 0)
+        }
+        center.add(riskHint, BorderLayout.SOUTH)
         panel.add(center, BorderLayout.CENTER)
 
         reload()
