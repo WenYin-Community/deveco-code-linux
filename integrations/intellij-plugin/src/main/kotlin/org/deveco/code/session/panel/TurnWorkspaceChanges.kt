@@ -333,15 +333,14 @@ private fun textLineCount(text: String): Int =
  * snapshot describes the same bytes, keep that snapshot instead: writing the
  * diff text back on undo would silently remove the BOM.
  */
-private fun preferSnapshotText(snapshotText: String?, diffText: String?): String? =
-    if (snapshotText != null &&
-        diffText != null &&
-        canonicalTurnChangeText(snapshotText) == canonicalTurnChangeText(diffText)
-    ) {
-        snapshotText
-    } else {
-        diffText
-    }
+private fun preferSnapshotText(snapshotText: String?, diffText: String?): String? = if (snapshotText != null &&
+    diffText != null &&
+    canonicalTurnChangeText(snapshotText) == canonicalTurnChangeText(diffText)
+) {
+    snapshotText
+} else {
+    diffText
+}
 
 /**
  * A modified file that still starts with a BOM almost certainly started with

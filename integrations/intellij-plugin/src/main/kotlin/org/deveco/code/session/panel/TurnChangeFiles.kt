@@ -37,8 +37,10 @@ private fun hasUnsafeLink(base: Path, resolved: Path): Boolean {
  */
 internal fun readTurnChangeFile(path: Path): ChangeFileSide? = when (val snapshot = readTextFileSnapshot(path)) {
     TextFileSnapshot.Missing -> ChangeFileSide(false, null)
+
     // Keep the decoded BOM character: writing the snapshot back must restore
     // the file byte-for-byte. Comparison paths strip it explicitly.
     is TextFileSnapshot.Text -> ChangeFileSide(true, snapshot.value)
+
     TextFileSnapshot.BinaryOrOversized, TextFileSnapshot.Unreadable -> null
 }
