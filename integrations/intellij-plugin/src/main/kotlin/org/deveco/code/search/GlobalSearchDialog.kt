@@ -1,5 +1,6 @@
 package org.deveco.code.search
 
+import androidx.compose.runtime.mutableStateOf
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
@@ -14,6 +15,7 @@ import com.intellij.openapi.wm.WindowManager
 import com.intellij.ui.JBColor
 import com.intellij.ui.awt.RelativePoint
 import com.intellij.ui.components.JBLabel
+import com.intellij.ui.components.JBTextField
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import org.deveco.code.DevEcoTheme
@@ -33,32 +35,107 @@ import java.awt.Font
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.GridBagLayout
+import java.awt.Insets
 import java.awt.LayoutManager
 import java.awt.Point
 import java.awt.RenderingHints
+import java.awt.event.ActionEvent
+import java.awt.event.InputEvent
+import java.awt.event.KeyEvent
 import java.awt.geom.RoundRectangle2D
 import java.util.Collections
 import java.util.WeakHashMap
+import javax.swing.AbstractAction
 import javax.swing.BorderFactory
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JPanel
+import javax.swing.KeyStroke
+import javax.swing.event.DocumentEvent
+import javax.swing.event.DocumentListener
 
 private const val WINDOW_ARC = 24f
 private val log = Logger.getInstance("GlobalSearchDialog")
 
 internal class GlobalSearchDialog private constructor(private val hostProject: Project) {
     private lateinit var popup: JBPopup
+    private lateinit var searchField: JBTextField
 
     private fun show() {
         val frame = WindowManager.getInstance().getFrame(hostProject)
             ?.takeIf { it.isShowing && it.width > 0 && it.height > 0 }
             ?: return
         val service = hostProject.getService(AcpClientService::class.java)
+        val query = mutableStateOf("")
+        val actions = GlobalSearchActions()
+        val field = JBTextField().apply {
+            isOpaque = false
+            border = JBUI.Borders.empty()
+            font = UIUtil.getLabelFont().deriveFont(17f)
+            foreground = JBColor.namedColor("Label.foreground", 0xDFE1E5)
+            caretColor = JBColor.namedColor("Component.accentColor", 0x3574F0)
+            margin = Insets(0, 0, 0, 0)
+            emptyText.setText(MyMessageBundle.message("search.global.placeholder"))
+            emptyText.setFont(getFont())
+        }
+        searchField = field
+        val clearButton = JButton(AllIcons.Actions.Close).apply {
+            toolTipText = MyMessageBundle.message("search.global.clear")
+            isFocusable = false
+            isFocusPainted = false
+            isContentAreaFilled = false
+            isBorderPainted = false
+            isOpaque = false
+            cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+            border = JBUI.Borders.empty(4)
+            preferredSize = Dimension(24, 24)
+            isVisible = false
+            addActionListener {
+                field.text = ""
+                query.value = ""
+                field.requestFocusInWindow()
+            }
+        }
+        field.document.addDocumentListener(
+            object : DocumentListener {
+                override fun insertUpdate(e: DocumentEvent) = update()
+                override fun removeUpdate(e: DocumentEvent) = update()
+                override fun changedUpdate(e: DocumentEvent) = update()
+
+                private fun update() {
+                    query.value = field.text
+                    clearButton.isVisible = field.text.isNotEmpty()
+                    clearButton.parent?.revalidate()
+                }
+            },
+        )
+        installSearchFieldKeys(field, actions)
+        val searchRow = JPanel(BorderLayout()).apply {
+            isOpaque = false
+            border = JBUI.Borders.empty(0, 18, 0, 18)
+            preferredSize = Dimension(0, 54)
+            add(field, BorderLayout.CENTER)
+            add(
+                JPanel(BorderLayout()).apply {
+                    isOpaque = false
+                    border = JBUI.Borders.empty(0, 10, 0, 0)
+                    add(clearButton, BorderLayout.CENTER)
+                },
+                BorderLayout.EAST,
+            )
+        }
+        val setQuery: (String) -> Unit = { value ->
+            if (query.value != value) query.value = value
+            if (field.text != value) field.text = value
+        }
         val content = devEcoComposePanel {
             GlobalSearchScreen(
                 project = hostProject,
                 service = service,
+                query = query.value,
+                onQueryChange = setQuery,
+                actions = actions,
+                onRequestSearchFocus = { field.requestFocusInWindow() },
                 onClose = ::close,
                 onOpenSession = { id, title, archived ->
                     close()
@@ -79,7 +156,15 @@ internal class GlobalSearchDialog private constructor(private val hostProject: P
         }
         content.preferredSize = Dimension(DEFAULT_WIDTH, DEFAULT_HEIGHT)
         val card = SearchDialogSurfacePanel(BorderLayout()).apply {
-            add(createHeader(), BorderLayout.NORTH)
+            add(
+                JPanel().apply {
+                    layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
+                    isOpaque = false
+                    add(createHeader())
+                    add(searchRow)
+                },
+                BorderLayout.NORTH,
+            )
             add(content, BorderLayout.CENTER)
             preferredSize = Dimension(DEFAULT_WIDTH, DEFAULT_HEIGHT + HEADER_HEIGHT)
             minimumSize = Dimension(520, 400)
@@ -91,7 +176,7 @@ internal class GlobalSearchDialog private constructor(private val hostProject: P
             add(card)
         }
         popup = JBPopupFactory.getInstance()
-            .createComponentPopupBuilder(container, content)
+            .createComponentPopupBuilder(container, field)
             .setRequestFocus(true)
             .setFocusable(true)
             .setResizable(false)
@@ -124,7 +209,7 @@ internal class GlobalSearchDialog private constructor(private val hostProject: P
                 ),
             ),
         )
-        content.requestFocusInWindow()
+        field.requestFocusInWindow()
     }
 
     private fun createHeader(): JComponent {
@@ -169,7 +254,7 @@ internal class GlobalSearchDialog private constructor(private val hostProject: P
     private fun isShowing(): Boolean = ::popup.isInitialized && popup.content.isShowing
 
     private fun focusContent() {
-        if (::popup.isInitialized) popup.content.requestFocusInWindow()
+        if (::searchField.isInitialized) searchField.requestFocusInWindow()
     }
 
     private fun removeFromOpenDialogs() {
@@ -253,6 +338,28 @@ internal class GlobalSearchDialog private constructor(private val hostProject: P
             }
         }
     }
+}
+
+private fun installSearchFieldKeys(field: JBTextField, actions: GlobalSearchActions) {
+    fun bind(stroke: KeyStroke, id: String, action: () -> Unit) {
+        field.inputMap.put(stroke, id)
+        field.actionMap.put(
+            id,
+            object : AbstractAction() {
+                override fun actionPerformed(event: ActionEvent) = action()
+            },
+        )
+    }
+
+    bind(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "deveco.search.close") { actions.close() }
+    bind(KeyStroke.getKeyStroke(KeyEvent.VK_TAB, 0), "deveco.search.nextTab") { actions.switchTab(false) }
+    bind(
+        KeyStroke.getKeyStroke(KeyEvent.VK_TAB, InputEvent.SHIFT_DOWN_MASK),
+        "deveco.search.previousTab",
+    ) { actions.switchTab(true) }
+    bind(KeyStroke.getKeyStroke(KeyEvent.VK_DOWN, 0), "deveco.search.down") { actions.moveSelection(1) }
+    bind(KeyStroke.getKeyStroke(KeyEvent.VK_UP, 0), "deveco.search.up") { actions.moveSelection(-1) }
+    bind(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), "deveco.search.activate") { actions.activateSelected() }
 }
 
 private class SearchDialogSurfacePanel(layout: LayoutManager) : JPanel(layout) {

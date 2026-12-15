@@ -2,7 +2,6 @@ package org.deveco.code.search
 
 import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.VerticalScrollbar
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,10 +22,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -36,10 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isShiftPressed
@@ -73,19 +69,28 @@ import org.deveco.code.util.errorMessage
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
-import org.jetbrains.jewel.ui.component.Tooltip
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
+
+internal class GlobalSearchActions {
+    var close: () -> Unit = {}
+    var switchTab: (backward: Boolean) -> Unit = {}
+    var moveSelection: (step: Int) -> Unit = {}
+    var activateSelected: () -> Unit = {}
+}
 
 @Composable
 internal fun GlobalSearchScreen(
     project: Project,
     service: AcpClientService,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    actions: GlobalSearchActions,
+    onRequestSearchFocus: () -> Unit,
     onClose: () -> Unit,
     onOpenSession: (String, String, Boolean) -> Unit,
     onOpenArtifact: (String) -> Unit,
     onOpenSettings: (String, String?) -> Unit,
 ) {
-    var query by remember { mutableStateOf("") }
     var tab by remember { mutableStateOf(GlobalSearchKind.ALL) }
     var result by remember { mutableStateOf(GlobalSearchResult()) }
     var projectFileHits by remember { mutableStateOf(emptyList<GlobalSearchFileHit>()) }
@@ -95,11 +100,6 @@ internal fun GlobalSearchScreen(
     var refresh by remember { mutableIntStateOf(0) }
     var selectedIndex by remember { mutableIntStateOf(0) }
     var scopeFilter by remember { mutableStateOf<GlobalSearchScope?>(null) }
-    val focusRequester = remember { FocusRequester() }
-
-    LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
-    }
     LaunchedEffect(query, tab, scopeFilter?.key, refresh) {
         if (query.isBlank()) {
             result = GlobalSearchResult()
@@ -228,7 +228,8 @@ internal fun GlobalSearchScreen(
     val activate: (SearchDisplayRow) -> Unit = { row ->
         when (row) {
             is SearchDisplayRow.Recent -> {
-                query = row.entry.query
+                onQueryChange(row.entry.query)
+                onRequestSearchFocus()
                 selectedIndex = 0
             }
 
@@ -260,6 +261,21 @@ internal fun GlobalSearchScreen(
         selectedIndex = 0
         if (next != GlobalSearchKind.SESSION) scopeFilter = null
     }
+    val moveSelection: (Int) -> Unit = { step ->
+        if (selectable.isNotEmpty()) {
+            selectedIndex = (selectedIndex + step).coerceIn(0, selectable.lastIndex)
+        }
+    }
+    SideEffect {
+        actions.close = onClose
+        actions.switchTab = { backward ->
+            val entries = GlobalSearchKind.entries
+            val step = if (backward) -1 else 1
+            switchTab(entries[(tab.ordinal + step + entries.size) % entries.size])
+        }
+        actions.moveSelection = moveSelection
+        actions.activateSelected = { selected?.let(activate) }
+    }
     Column(
         Modifier.fillMaxSize()
             .background(DevEcoTheme.searchDialogBackground)
@@ -272,28 +288,22 @@ internal fun GlobalSearchScreen(
                     }
 
                     event.key == Key.Tab -> {
-                        val entries = GlobalSearchKind.entries
-                        val step = if (event.isShiftPressed) -1 else 1
-                        switchTab(entries[(tab.ordinal + step + entries.size) % entries.size])
+                        actions.switchTab(event.isShiftPressed)
                         true
                     }
 
                     event.key == Key.DirectionDown -> {
-                        if (selectable.isNotEmpty()) {
-                            selectedIndex = (selectedIndex + 1).coerceAtMost(selectable.lastIndex)
-                        }
+                        moveSelection(1)
                         true
                     }
 
                     event.key == Key.DirectionUp -> {
-                        if (selectable.isNotEmpty()) {
-                            selectedIndex = (selectedIndex - 1).coerceAtLeast(0)
-                        }
+                        moveSelection(-1)
                         true
                     }
 
                     event.key == Key.Enter || event.key == Key.NumPadEnter -> {
-                        selected?.let(activate)
+                        actions.activateSelected()
                         selected != null
                     }
 
@@ -301,18 +311,6 @@ internal fun GlobalSearchScreen(
                 }
             },
     ) {
-        SearchField(
-            query = query,
-            onQueryChange = {
-                query = it
-                selectedIndex = 0
-            },
-            focusRequester = focusRequester,
-            onClear = {
-                query = ""
-                focusRequester.requestFocus()
-            },
-        )
         SearchTabBar(selected = tab, onSelect = switchTab)
         scopeFilter?.let { scope ->
             Row(
@@ -435,72 +433,6 @@ internal fun GlobalSearchScreen(
             }
         }
         SearchShortcutFooter()
-    }
-}
-
-@Composable
-@OptIn(ExperimentalFoundationApi::class)
-private fun SearchField(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    focusRequester: FocusRequester,
-    onClear: () -> Unit,
-) {
-    Row(
-        Modifier.fillMaxWidth().height(54.dp).padding(horizontal = 18.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        BasicTextField(
-            value = query,
-            onValueChange = onQueryChange,
-            modifier = Modifier.weight(1f).focusRequester(focusRequester),
-            singleLine = true,
-            textStyle = androidx.compose.ui.text.TextStyle(
-                color = DevEcoTheme.foreground,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Normal,
-            ),
-            cursorBrush = SolidColor(DevEcoTheme.accent),
-            decorationBox = { inner ->
-                Box {
-                    if (query.isBlank()) {
-                        Text(
-                            MyMessageBundle.message("search.global.placeholder"),
-                            color = DevEcoTheme.muted.copy(alpha = 0.72f),
-                            fontSize = 17.sp,
-                        )
-                    }
-                    inner()
-                }
-            },
-        )
-        if (query.isNotEmpty()) {
-            Spacer(Modifier.width(10.dp))
-            var clearHovered by remember { mutableStateOf(false) }
-            Tooltip(tooltip = { Text(MyMessageBundle.message("search.global.clear"), fontSize = 12.sp) }) {
-                Box(
-                    Modifier.size(24.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(
-                            if (clearHovered) {
-                                DevEcoTheme.subtleOverlay.copy(alpha = 0.7f)
-                            } else {
-                                androidx.compose.ui.graphics.Color.Transparent
-                            },
-                        )
-                        .clickable(onClick = onClear)
-                        .hoverable { clearHovered = it },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        AllIconsKeys.Actions.Close,
-                        MyMessageBundle.message("search.global.clear"),
-                        Modifier.size(13.dp),
-                        tint = DevEcoTheme.muted,
-                    )
-                }
-            }
-        }
     }
 }
 
