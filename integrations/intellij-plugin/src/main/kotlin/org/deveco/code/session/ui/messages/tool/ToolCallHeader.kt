@@ -5,7 +5,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import org.deveco.code.util.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -143,6 +145,19 @@ private fun ToolCallHeaderRow(
             }
         }
     }
+}
+
+@Composable
+internal fun ToolCallTypeIcon(
+    icon: ToolCallIcon,
+    modifier: Modifier = Modifier,
+) {
+    Icon(
+        key = icon.key,
+        contentDescription = null,
+        modifier = modifier.size(14.dp),
+        tint = DevEcoTheme.muted,
+    )
 }
 
 @Composable

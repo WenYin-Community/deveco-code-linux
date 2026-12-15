@@ -50,6 +50,7 @@ internal fun SubagentToolCard(
 ) {
     if (model.output.isBlank() && !model.running && onOpenSubagentDetails == null) return
     ToolCallCard(
+        icon = model.presentation.icon,
         expanded = expanded,
         onToggle = onToggle,
         header = { SubagentToolHeader(model, it, onOpenSubagentDetails) },

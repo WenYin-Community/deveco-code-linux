@@ -724,6 +724,7 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val title: String?,
         val input: String?,
         val output: String?,
+        val exitCode: Int? = null,
     )
 
     /** One renderable row of a session transcript. */
@@ -874,6 +875,7 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             title = state.str("title"),
             input = state.obj("input")?.let { capTranscriptField(prettyJson(it)) },
             output = output?.let { capTranscriptField(it) },
+            exitCode = AcpToolInputParser.shellExitCode(state.obj("metadata")),
         )
         return TranscriptEntry(
             partId,

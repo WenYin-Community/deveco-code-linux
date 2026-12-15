@@ -113,8 +113,8 @@ internal class PromptTurn(
         val admission = chatSession.admitTurn(input, internalOnly) as? TurnAdmissionResult.Accepted ?: return false
         val admittedUser = conversation.message(input.id) as? ConversationItem.User ?: return false
         val anchor = when {
-            compactionDivider -> conversation.appendCompactionDivider()
-            internalOnly -> conversation.appendTurnBoundary()
+            compactionDivider -> conversation.appendCompactionDivider(createdAt = input.createdAt)
+            internalOnly -> conversation.appendTurnBoundary(createdAt = input.createdAt)
             else -> null
         }
         val turnId = anchor

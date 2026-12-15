@@ -45,6 +45,7 @@ internal fun GlobToolCard(
     onOpenFile: (ToolFileLocation) -> Unit,
 ) {
     ToolCallCard(
+        icon = model.presentation.icon,
         expanded = expanded,
         onToggle = onToggle,
         header = { GlobToolHeader(model, it) },

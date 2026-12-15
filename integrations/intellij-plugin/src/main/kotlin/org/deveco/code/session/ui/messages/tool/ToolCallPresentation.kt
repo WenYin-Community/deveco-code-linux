@@ -7,10 +7,14 @@ import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.name
 import org.deveco.code.session.ui.messages.FileTreeParser
+import org.jetbrains.jewel.ui.icon.IconKey
+import org.jetbrains.jewel.ui.icon.IntelliJIconKey
+import org.jetbrains.jewel.ui.icons.AllIconsKeys
 
 internal class ToolCallPresentation(
     val itemId: String,
     val state: ToolCallState,
+    val icon: ToolCallIcon,
     val detail: String?,
     val runningLabel: (String) -> String,
     val completedLabel: String,
@@ -19,6 +23,7 @@ internal class ToolCallPresentation(
     fun withState(state: ToolCallState): ToolCallPresentation = ToolCallPresentation(
         itemId,
         state,
+        icon,
         detail,
         runningLabel,
         completedLabel,
@@ -40,6 +45,7 @@ internal fun ToolItem.toolCallPresentation(): ToolCallPresentation {
     return ToolCallPresentation(
         itemId = native.toolCallId.value,
         state = toolCallState(),
+        icon = toolCallIcon(name()),
         detail = baselineDetail(),
         runningLabel = labels.running,
         completedLabel = labels.completed,
@@ -54,6 +60,55 @@ private data class ToolCallLabels(
     val completed: String,
     val failed: String,
 )
+
+private val ShellIconKey = shellIconKey {
+    Class.forName(
+        "org.jetbrains.plugins.terminal.TerminalIcons",
+        false,
+        ToolCallPresentation::class.java.classLoader,
+    )
+}
+
+internal fun shellIconKey(loadTerminalIcons: () -> Class<*>): IconKey = runCatching {
+    IntelliJIconKey(
+        oldUiPath = "icons/OpenTerminal_13x13.svg",
+        newUiPath = "icons/expui/toolwindow/terminal.svg",
+        iconClass = loadTerminalIcons(),
+    )
+}.getOrElse {
+    AllIconsKeys.General.ExternalTools
+}
+
+internal enum class ToolCallIcon(val key: IconKey) {
+    SHELL(ShellIconKey),
+    READ(AllIconsKeys.General.ReaderMode),
+    EDIT(AllIconsKeys.Actions.Edit),
+    WRITE(AllIconsKeys.Actions.AddFile),
+    SEARCH(AllIconsKeys.Actions.Find),
+    TASK(AllIconsKeys.General.User),
+    WEB(AllIconsKeys.General.Web),
+    TODO(AllIconsKeys.General.TodoDefault),
+    SKILL(AllIconsKeys.Nodes.Library),
+    QUESTION(AllIconsKeys.General.ContextHelp),
+    DIRECTORY(AllIconsKeys.Nodes.Folder),
+    TOOL(AllIconsKeys.General.ExternalTools),
+}
+
+private fun toolCallIcon(name: String?): ToolCallIcon = when (name?.lowercase()) {
+    "bash", "shell", "pwsh", "powershell", "cmd" -> ToolCallIcon.SHELL
+    "read" -> ToolCallIcon.READ
+    "search", "grep", "glob", "websearch", "web_search" -> ToolCallIcon.SEARCH
+    "task" -> ToolCallIcon.TASK
+    "webfetch" -> ToolCallIcon.WEB
+    "todowrite", "todo_write", "todoread", "todo_read" -> ToolCallIcon.TODO
+    "skill" -> ToolCallIcon.SKILL
+    "question", "ask" -> ToolCallIcon.QUESTION
+    "switch_cwd" -> ToolCallIcon.DIRECTORY
+    "write" -> ToolCallIcon.WRITE
+    "edit", "apply_patch", "patch", "delete", "delete_file", "remove", "move", "rename" ->
+        ToolCallIcon.EDIT
+    else -> ToolCallIcon.TOOL
+}
 
 private fun ToolItem.baselineLabels(): ToolCallLabels = when (name()?.lowercase()) {
     "bash", "shell", "pwsh", "powershell", "cmd" -> ToolCallLabels(
@@ -88,6 +143,12 @@ private fun ToolItem.baselineLabels(): ToolCallLabels = when (name()?.lowercase(
         running = { MyMessageBundle.message("subagent.running", it) },
         completed = MyMessageBundle.message("subagent.completed"),
         failed = MyMessageBundle.message("subagent.failed"),
+    )
+
+    "question", "ask" -> ToolCallLabels(
+        running = { MyMessageBundle.message("question.running", it) },
+        completed = MyMessageBundle.message("question.completed"),
+        failed = MyMessageBundle.message("question.failed"),
     )
 
     "webfetch" -> ToolCallLabels(
@@ -127,6 +188,7 @@ private fun ToolItem.baselineDetail(): String? = when (name()?.lowercase()) {
     "grep" -> GrepToolModel(this).pattern
     "glob" -> GlobToolModel(this).pattern
     "task" -> SubagentToolModel(this).description
+    "question", "ask" -> QuestionToolModel(this).summary
     "webfetch" -> WebFetchToolModel(this).url
     "switch_cwd" -> SwitchCwdToolModel(this).target
     "edit", "write", "apply_patch", "patch", "delete", "delete_file", "remove", "move", "rename" -> {

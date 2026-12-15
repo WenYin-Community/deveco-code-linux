@@ -35,6 +35,7 @@ internal fun SwitchCwdToolCard(
     onToggle: () -> Unit,
 ) {
     ToolCallCard(
+        icon = model.presentation.icon,
         expanded = expanded,
         onToggle = onToggle,
         header = { SwitchCwdToolHeader(model, it) },

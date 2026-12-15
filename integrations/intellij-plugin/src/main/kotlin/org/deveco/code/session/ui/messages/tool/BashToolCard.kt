@@ -63,6 +63,7 @@ internal fun BashToolCard(
     onToggle: () -> Unit,
 ) {
     ToolCallCard(
+        icon = model.presentation.icon,
         expanded = expanded,
         onToggle = onToggle,
         header = { BashToolHeader(model, expanded, it) },

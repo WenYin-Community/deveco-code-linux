@@ -63,6 +63,7 @@ internal fun ToolMessageItem(
             SubagentToolCard(remember(item.id) { SubagentToolModel(item) }, expanded, toggle, onOpenSubagentDetails)
         "webfetch" -> WebFetchToolCard(remember(item.id) { WebFetchToolModel(item) }, expanded, toggle)
         "switch_cwd" -> SwitchCwdToolCard(remember(item.id) { SwitchCwdToolModel(item) }, expanded, toggle)
+        "question", "ask" -> QuestionToolCard(remember(item.id) { QuestionToolModel(item) }, expanded, toggle)
         else ->
             GenericToolCard(
                 remember(item.id) { GenericToolModel(item, toolName) },

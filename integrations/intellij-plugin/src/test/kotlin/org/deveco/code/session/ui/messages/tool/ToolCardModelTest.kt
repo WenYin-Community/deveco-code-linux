@@ -3,12 +3,14 @@ package org.deveco.code.session.ui.messages.tool
 import com.agentclientprotocol.model.ToolCallLocation
 import com.agentclientprotocol.model.ToolCallStatus
 import com.agentclientprotocol.model.ToolKind
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.failureSummary
 import org.deveco.code.session.tool.ToolEditTracker
+import org.jetbrains.jewel.ui.icons.AllIconsKeys
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -24,6 +26,51 @@ internal class ToolCardModelTest {
         assertEquals(ToolCallState.RUNNING, running.toolCallState())
         assertEquals(ToolCallState.COMPLETED, completed.toolCallState())
         assertEquals(ToolCallState.FAILED, failed.toolCallState())
+    }
+
+    @Test
+    fun `mainstream tools use semantic platform icons`() {
+        val icons = listOf(
+            "bash" to ToolCallIcon.SHELL,
+            "shell" to ToolCallIcon.SHELL,
+            "pwsh" to ToolCallIcon.SHELL,
+            "powershell" to ToolCallIcon.SHELL,
+            "cmd" to ToolCallIcon.SHELL,
+            "read" to ToolCallIcon.READ,
+            "edit" to ToolCallIcon.EDIT,
+            "apply_patch" to ToolCallIcon.EDIT,
+            "patch" to ToolCallIcon.EDIT,
+            "delete" to ToolCallIcon.EDIT,
+            "delete_file" to ToolCallIcon.EDIT,
+            "remove" to ToolCallIcon.EDIT,
+            "move" to ToolCallIcon.EDIT,
+            "rename" to ToolCallIcon.EDIT,
+            "write" to ToolCallIcon.WRITE,
+            "search" to ToolCallIcon.SEARCH,
+            "grep" to ToolCallIcon.SEARCH,
+            "glob" to ToolCallIcon.SEARCH,
+            "websearch" to ToolCallIcon.SEARCH,
+            "web_search" to ToolCallIcon.SEARCH,
+            "task" to ToolCallIcon.TASK,
+            "webfetch" to ToolCallIcon.WEB,
+            "todowrite" to ToolCallIcon.TODO,
+            "todo_write" to ToolCallIcon.TODO,
+            "todoread" to ToolCallIcon.TODO,
+            "todo_read" to ToolCallIcon.TODO,
+            "skill" to ToolCallIcon.SKILL,
+            "question" to ToolCallIcon.QUESTION,
+            "ask" to ToolCallIcon.QUESTION,
+            "switch_cwd" to ToolCallIcon.DIRECTORY,
+            "custom_tool" to ToolCallIcon.TOOL,
+        )
+
+        icons.forEach { (name, icon) ->
+            assertEquals(icon, ToolItemTestFactory.create(name = name).toolCallPresentation().icon)
+        }
+        assertEquals(
+            AllIconsKeys.General.ExternalTools,
+            shellIconKey { throw NoClassDefFoundError("terminal plugin unavailable") },
+        )
     }
 
     @Test
@@ -277,6 +324,54 @@ internal class ToolCardModelTest {
         assertEquals("custom_tool", generic.toolCallPresentation().detail)
         assertNull(fallbackToTitle.toolCallPresentation().detail)
         assertEquals("custom_tool", fallbackToName.toolCallPresentation().detail)
+    }
+
+    @Test
+    fun `question presentation uses a single line question summary`() {
+        fun question(vararg prompts: String): ToolItem = ToolItemTestFactory.create(
+            name = "question",
+            rawInput = JsonObject(
+                mapOf(
+                    "questions" to JsonArray(
+                        prompts.map { prompt ->
+                            JsonObject(mapOf("question" to JsonPrimitive(prompt)))
+                        },
+                    ),
+                ),
+            ),
+        )
+
+        assertEquals(
+            "接下来想让我做什么？ 继续",
+            question(" 接下来想让我做什么？\n 继续 ").toolCallPresentation().detail,
+        )
+        assertEquals(
+            "第一问 (+2)",
+            question("第一问", "第二问", "第三问").toolCallPresentation().detail,
+        )
+        assertNull(question().toolCallPresentation().detail)
+        assertNull(question("  \n ").toolCallPresentation().detail)
+        val model = QuestionToolModel(question("接下来想让我做什么？"))
+        assertEquals(
+            "${MyMessageBundle.message("question.completed")} 接下来想让我做什么？",
+            model.presentation.displayText(),
+        )
+        assertEquals(
+            MyMessageBundle.message("question.completed"),
+            model.presentation.completedLabel,
+        )
+        val answered = ToolItemTestFactory.create(
+            name = "question",
+            text = "User has answered your questions",
+            rawOutput = JsonObject(
+                mapOf(
+                    "status" to JsonPrimitive("completed"),
+                    "input" to JsonObject(mapOf("questions" to JsonArray(emptyList()))),
+                    "metadata" to JsonObject(mapOf("answers" to JsonArray(emptyList()))),
+                ),
+            ),
+        )
+        assertEquals("User has answered your questions", QuestionToolModel(answered).output)
     }
 
     @Test

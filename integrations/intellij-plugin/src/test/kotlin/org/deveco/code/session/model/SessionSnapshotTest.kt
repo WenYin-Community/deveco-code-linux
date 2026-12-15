@@ -1065,6 +1065,7 @@ internal class SessionSnapshotTest {
         val boundary = rendered.filterIsInstance<ConversationItem.System>().single()
         assertEquals("TURN-u2", boundary.id)
         assertTrue(boundary.internalOnly)
+        assertEquals(40L, boundary.createdAt)
         assertEquals(
             "second answer",
             org.deveco.code.session.model.conversation.collectTurnAgentText(

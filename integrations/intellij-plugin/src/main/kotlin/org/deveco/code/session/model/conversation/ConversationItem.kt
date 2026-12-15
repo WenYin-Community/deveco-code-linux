@@ -384,13 +384,15 @@ internal fun isTurnBoundary(item: ConversationItem): Boolean = when (item) {
     is ConversationItem.Assistant -> false
 }
 
-internal fun newTurnBoundary(id: String) = ConversationItem.system(
-    id = id,
-    title = "",
-    text = "",
-    internalOnly = true,
-    role = SystemRole.TURN_BOUNDARY,
-)
+internal fun newTurnBoundary(id: String, createdAt: Long = java.lang.System.currentTimeMillis()) =
+    ConversationItem.system(
+        id = id,
+        title = "",
+        text = "",
+        internalOnly = true,
+        role = SystemRole.TURN_BOUNDARY,
+        createdAt = createdAt,
+    )
 
 internal sealed interface AssistantContentState {
     data object Streaming : AssistantContentState

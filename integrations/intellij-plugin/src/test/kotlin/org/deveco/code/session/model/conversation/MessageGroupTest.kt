@@ -554,11 +554,13 @@ internal class MessageGroupTest {
                 "next-normal" to "user-normal-2",
             ),
             subtaskUserIds = setOf("user-subtask"),
+            createdAtBySubtaskUserId = mapOf("user-subtask" to 123),
         )
 
         assertEquals(6, messages.size)
         assertEquals("TURN-user-subtask", messages[1].id)
         assertTrue((messages[1] as ConversationItem.System).turnBoundary)
+        assertEquals(123L, messages[1].createdAt)
     }
 
     @Test

@@ -313,6 +313,56 @@ internal class ConversationRowTest {
     }
 
     @Test
+    fun `compaction divider starts the duration of its summary turn`() {
+        val groups = groupMessages(
+            listOf(
+                ConversationItem.system(
+                    id = "compact-u1",
+                    title = "",
+                    text = "",
+                    createdAt = 100,
+                    role = SystemRole.COMPACTION_DIVIDER,
+                ),
+                ConversationItem.thought("summary-thought", "summarize", createdAt = 110, completedAt = 130),
+                ConversationItem.agent("summary-answer", "summary", createdAt = 140, completedAt = 170),
+            ),
+        )
+
+        val anchors = turnFooterAnchors(groups)
+
+        assertEquals(70L, anchors.turnDurationByAnchorId.getValue("summary-thought"))
+    }
+
+    @Test
+    fun `internal subtask boundary starts the duration of its turn`() {
+        val groups = groupMessages(
+            listOf(
+                newTurnBoundary("review-subtask", createdAt = 100),
+                ConversationItem.thought("review-thought", "review", createdAt = 110, completedAt = 130),
+                ConversationItem.agent("review-answer", "review complete", createdAt = 140, completedAt = 170),
+            ),
+        )
+
+        val anchors = turnFooterAnchors(groups)
+
+        assertEquals(70L, anchors.turnDurationByAnchorId.getValue("review-thought"))
+    }
+
+    @Test
+    fun `transcript timing can start before a hidden dispatch prompt`() {
+        val groups = groupMessages(
+            listOf(
+                ConversationItem.thought("review-thought", "review", createdAt = 110, completedAt = 130),
+                ConversationItem.agent("review-answer", "review complete", createdAt = 140, completedAt = 170),
+            ),
+        )
+
+        val anchors = turnFooterAnchors(groups, initialTurnStartedAt = 100)
+
+        assertEquals(70L, anchors.turnDurationByAnchorId.getValue("review-thought"))
+    }
+
+    @Test
     fun `stopped and failed footers without final body stay outside the activity fold`() {
         listOf(
             AssistantContentState.Interrupted(),

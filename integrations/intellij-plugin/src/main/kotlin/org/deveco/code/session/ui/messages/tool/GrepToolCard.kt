@@ -34,6 +34,7 @@ internal fun GrepToolCard(
     onToggle: () -> Unit,
 ) {
     ToolCallCard(
+        icon = model.presentation.icon,
         expanded = expanded,
         onToggle = onToggle,
         header = { GrepToolHeader(model, it) },

@@ -171,7 +171,10 @@ internal fun renderSessionSnapshotWithOrigins(
                 // across the live→snapshot handover.
                 val marker = if (message.isTurnMarkerUser()) {
                     listOf<ConversationItem>(
-                        org.deveco.code.session.model.conversation.newTurnBoundary("TURN-${message.id}")
+                        org.deveco.code.session.model.conversation.newTurnBoundary(
+                            id = "TURN-${message.id}",
+                            createdAt = message.createdAt,
+                        )
                             .also { origins[it.id] = message.id },
                     )
                 } else {

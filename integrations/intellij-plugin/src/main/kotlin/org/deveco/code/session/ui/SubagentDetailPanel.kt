@@ -70,10 +70,12 @@ import org.deveco.code.session.model.conversation.ToolItem as ConversationToolIt
 import org.deveco.code.session.model.conversation.TurnTerminalStatus
 import org.deveco.code.session.model.conversation.conversationRows
 import org.deveco.code.session.model.conversation.groupMessages
+import org.deveco.code.session.model.conversation.turnFooterAnchors
 import org.deveco.code.session.ui.messages.SubagentAvatar
 import org.deveco.code.session.ui.messages.SubagentState
 import org.deveco.code.session.ui.messages.SubagentStateTexts
 import org.deveco.code.session.ui.messages.TurnFooter
+import org.deveco.code.session.ui.messages.MessageTimeFormatter
 import org.deveco.code.session.ui.messages.formatSubagentElapsed
 import org.deveco.code.session.ui.messages.isSubagentFailure
 import org.deveco.code.session.ui.messages.rememberSecondTicker
@@ -564,6 +566,12 @@ private fun SubagentDetailsTranscript(
 
         else -> {
             val groups = groupMessages(items)
+            val anchors = remember(groups, entry?.startedAt) {
+                turnFooterAnchors(
+                    groups = groups,
+                    initialTurnStartedAt = entry?.startedAt ?: 0,
+                )
+            }
             val running = owner.isSubagentRunning(childSessionId)
             val rows = remember(groups, running) {
                 conversationRows(
@@ -642,10 +650,18 @@ private fun SubagentDetailsTranscript(
                         if (processHasVisibleActivity(activityGroups)) {
                             val rowKey = row.activityRowId ?: row.id
                             val expanded = expandedTools[rowKey] ?: false
+                            val durationText = row.groups.firstNotNullOfOrNull {
+                                anchors.turnDurationByAnchorId[it.group.parent.id]
+                            }?.takeIf { it > 0 }?.let {
+                                MyMessageBundle.message(
+                                    "session.turn.duration.label",
+                                    MessageTimeFormatter.formatDuration(it),
+                                )
+                            }
                             AgentProcessItem(
                                 header = {
                                     AgentProcessTextHeader(
-                                        processHeaderText(
+                                        durationText ?: processHeaderText(
                                             row.groups.flatMap {
                                                 listOf(it.group.parent) + it.group.children
                                             },

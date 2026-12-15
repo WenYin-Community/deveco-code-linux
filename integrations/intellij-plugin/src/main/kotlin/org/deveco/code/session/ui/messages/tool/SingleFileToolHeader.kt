@@ -2,10 +2,11 @@ package org.deveco.code.session.ui.messages.tool
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.runtime.Composable
@@ -44,10 +45,16 @@ internal fun SingleFileToolHeader(
 ) {
     Row(
         Modifier
-            .fillMaxWidth()
-            .padding(start = 20.dp),
+            .fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Box(
+            Modifier.size(14.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            ToolCallTypeIcon(presentation.icon)
+        }
+        Spacer(Modifier.width(7.dp))
         ToolCallStatusText(
             itemId = presentation.itemId,
             state = presentation.state,

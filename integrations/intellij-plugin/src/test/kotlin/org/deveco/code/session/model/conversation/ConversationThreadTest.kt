@@ -129,6 +129,13 @@ internal class ConversationThreadTest {
     }
 
     @Test
+    fun `compaction divider keeps the submitted turn start time`() {
+        val divider = ConversationThread("session-1").appendCompactionDivider(createdAt = 123)
+
+        assertEquals(123L, divider.createdAt)
+    }
+
+    @Test
     fun `apply replay metadata fills missing origins without overwriting`() {
         val thread = ConversationThread("session-1")
         thread.upsertUser(ConversationInput.text("u1", "hello"))

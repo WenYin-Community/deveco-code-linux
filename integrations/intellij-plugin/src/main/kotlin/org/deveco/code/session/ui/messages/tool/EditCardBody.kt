@@ -83,6 +83,7 @@ internal fun EditCardBody(
 ) {
     val rows = model.rows
     ToolCallCard(
+        icon = model.presentation.icon,
         expanded = expanded,
         onToggle = onToggle,
         header = { EditToolHeader(model, it) },

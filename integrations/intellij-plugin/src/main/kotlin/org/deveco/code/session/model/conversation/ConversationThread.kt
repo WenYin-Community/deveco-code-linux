@@ -240,15 +240,21 @@ internal class ConversationThread(
         appendSystemNotice(advice)
     }
 
-    fun appendTurnBoundary(id: String = "TURN-${System.nanoTime()}"): ConversationItem.System =
-        append(newTurnBoundary(id)) as ConversationItem.System
+    fun appendTurnBoundary(
+        id: String = "TURN-${System.nanoTime()}",
+        createdAt: Long = System.currentTimeMillis(),
+    ): ConversationItem.System = append(newTurnBoundary(id, createdAt)) as ConversationItem.System
 
-    fun appendCompactionDivider(id: String = "TURN-COMPACT-${System.nanoTime()}"): ConversationItem.System = append(
+    fun appendCompactionDivider(
+        id: String = "TURN-COMPACT-${System.nanoTime()}",
+        createdAt: Long = System.currentTimeMillis(),
+    ): ConversationItem.System = append(
         ConversationItem.system(
             id = id,
             title = "",
             text = "",
             role = SystemRole.COMPACTION_DIVIDER,
+            createdAt = createdAt,
         ),
     ) as ConversationItem.System
 
@@ -948,11 +954,15 @@ internal class ConversationThread(
             .map { it.id }
             .toSet()
         if (subtaskUserIds.isNotEmpty()) {
+            val subtaskUserCreatedAtById = messages
+                .filter { it.id in subtaskUserIds }
+                .associate { it.id to it.createdAt }
             restore(
                 insertSubtaskTurnBoundaries(
                     items(),
                     parentIdsByLocalItem(messages),
                     subtaskUserIds,
+                    subtaskUserCreatedAtById,
                 ),
                 clearMetadata = true,
             )

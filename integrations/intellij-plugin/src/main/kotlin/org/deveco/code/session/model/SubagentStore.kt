@@ -2,6 +2,7 @@ package org.deveco.code.session.model
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.agentclientprotocol.model.ContentBlock
@@ -21,6 +22,7 @@ import kotlinx.serialization.json.contentOrNull
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.AcpClientService
 import org.deveco.code.acp.DevEcoHttpApi
+import org.deveco.code.session.model.conversation.AssistantContentState
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.ConversationThread
 import org.deveco.code.session.model.conversation.toolItemFrom
@@ -110,6 +112,8 @@ internal class ChildTranscript(val thread: ConversationThread) {
         internal set
     var truncated by mutableStateOf(false)
         internal set
+    var startedAt by mutableLongStateOf(0L)
+        internal set
 }
 
 /**
@@ -147,6 +151,17 @@ internal class SubagentTranscriptCache {
         val entry = synchronized(children) { children[childSessionId] } ?: return
         result.fold(
             onSuccess = {
+                val transcriptStartedAt = it.entries
+                    .filter { transcriptEntry -> transcriptEntry.role == "user" && transcriptEntry.createdAt > 0 }
+                    .minOfOrNull { transcriptEntry -> transcriptEntry.createdAt }
+                    ?: it.entries.filter { transcriptEntry -> transcriptEntry.createdAt > 0 }
+                        .minOfOrNull { transcriptEntry -> transcriptEntry.createdAt }
+                    ?: entry.startedAt
+                val parentStartedAt = owner?.subagentStartedAtForChild(childSessionId) ?: 0L
+                entry.startedAt = listOf(entry.startedAt, parentStartedAt, transcriptStartedAt)
+                    .filter { startedAt -> startedAt > 0 }
+                    .minOrNull()
+                    ?: entry.startedAt
                 entry.thread.restore(transcriptToChatItems(it.entries))
                 entry.loading = false
                 entry.error = null
@@ -195,6 +210,11 @@ internal fun transcriptToChatItems(entries: List<DevEcoHttpApi.TranscriptEntry>)
                 ConversationItem.thought(
                     id = entry.id,
                     text = entry.text,
+                    state = if (entry.completedAt > 0) {
+                        AssistantContentState.Completed
+                    } else {
+                        AssistantContentState.Streaming
+                    },
                     createdAt = entry.createdAt,
                     completedAt = entry.completedAt,
                 )
@@ -216,7 +236,9 @@ internal fun transcriptToChatItems(entries: List<DevEcoHttpApi.TranscriptEntry>)
                         ),
                         locations = emptyList(),
                         rawInput = parseJsonMapToJson(tool.input),
-                        rawOutput = null,
+                        rawOutput = tool.exitCode?.let { exitCode ->
+                            JsonObject(mapOf("exit" to JsonPrimitive(exitCode)))
+                        },
                         _meta = JsonObject(mapOf("toolName" to JsonPrimitive(tool.name))),
                     ),
                     createdAt = entry.createdAt,

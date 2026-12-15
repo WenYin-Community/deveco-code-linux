@@ -74,6 +74,7 @@ internal fun GenericToolCard(
     onToggle: () -> Unit,
 ) {
     ToolCallCard(
+        icon = model.presentation.icon,
         expanded = expanded,
         onToggle = onToggle,
         header = { GenericToolHeader(model, it) },

@@ -28,6 +28,7 @@ import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.conversation.AssistantContentState
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.ui.drawTreeLine
+import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.icon.PathIconKey
@@ -76,6 +77,7 @@ internal fun ThoughtItem(
     val displayText = textOverride ?: item.text
     Column(Modifier.fillMaxWidth()) {
         if (showHeader) {
+            var hovered by remember { mutableStateOf(false) }
             val toggleExpanded = {
                 preserveScroll { expandedThoughts[item.id] = !expanded }
             }
@@ -89,6 +91,7 @@ internal fun ThoughtItem(
                         role = Role.Button
                         contentDescription = if (expanded) "Collapse thinking" else "Expand thinking"
                     }
+                    .hoverable { hovered = it }
                     .onPreviewKeyEvent { event ->
                         if (event.type == KeyEventType.KeyDown &&
                             (event.key == Key.Enter || event.key == Key.Spacebar)
@@ -103,11 +106,19 @@ internal fun ThoughtItem(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) {
-                    Icon(
-                        key = if (expanded) AllIconsKeys.General.ChevronDown else AllIconsKeys.General.ChevronRight,
-                        contentDescription = if (expanded) "Collapse thinking" else "Expand thinking",
-                        modifier = Modifier.size(12.dp),
-                    )
+                    if (hovered) {
+                        Icon(
+                            key = if (expanded) AllIconsKeys.General.ChevronDown else AllIconsKeys.General.ChevronRight,
+                            contentDescription = if (expanded) "Collapse thinking" else "Expand thinking",
+                            modifier = Modifier.size(12.dp),
+                        )
+                    } else {
+                        Icon(
+                            key = AllIconsKeys.Actions.IntentionBulbGrey,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                 }
                 Spacer(Modifier.width(6.dp))
                 Text(

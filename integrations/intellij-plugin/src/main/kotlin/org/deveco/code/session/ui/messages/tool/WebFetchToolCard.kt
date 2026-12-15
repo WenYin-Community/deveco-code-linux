@@ -37,6 +37,7 @@ internal fun WebFetchToolCard(
     onToggle: () -> Unit,
 ) {
     ToolCallCard(
+        icon = model.presentation.icon,
         expanded = expanded,
         onToggle = onToggle,
         header = { WebFetchToolHeader(model, it) },
