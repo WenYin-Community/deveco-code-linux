@@ -288,18 +288,6 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
         modifier = Modifier.fillMaxSize().background(panel)
             .pointerInput(Unit) { detectTapGestures(onTap = { selectedSessionId = null }) },
     ) {
-        SidebarNav(
-            newConversationEnabled = !state.busy,
-            onNewConversation = { actions.newSession() },
-            onOpenTab = { tab ->
-                // Deferred (see openProductSettings): opening the settings
-                // dialog synchronously builds the whole configurable tree on
-                // the EDT, which must not happen inside the Compose click
-                // dispatch that invoked this handler.
-                project.openProductSettings(tab.settingsId)
-            },
-        )
-        org.deveco.code.migration.MigrationPromptBar(project)
         SessionsSection(
             state = state,
             selectedSessionId = selectedSessionId,
@@ -337,6 +325,20 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
             onRecentOrderChange = { ids ->
                 recentOrder = ids
                 SessionStorage.setRecentOrder(project, ids)
+            },
+            header = {
+                SidebarNav(
+                    newConversationEnabled = !state.busy,
+                    onNewConversation = { actions.newSession() },
+                    onOpenTab = { tab ->
+                        // Deferred (see openProductSettings): opening the settings
+                        // dialog synchronously builds the whole configurable tree on
+                        // the EDT, which must not happen inside the Compose click
+                        // dispatch that invoked this handler.
+                        project.openProductSettings(tab.settingsId)
+                    },
+                )
+                org.deveco.code.migration.MigrationPromptBar(project)
             },
             callbacks = SessionListCallbacks(
                 onOpen = { session ->
