@@ -156,7 +156,6 @@ internal class TurnNoResponseListenerTest : LightPlatformTestCase() {
                 context = context,
                 connection = connection,
                 selectedModelId = { null },
-                selectedProviderId = { null },
                 appendError = { appended.add(it) },
                 appendCreditError = { _, _ -> },
             )
