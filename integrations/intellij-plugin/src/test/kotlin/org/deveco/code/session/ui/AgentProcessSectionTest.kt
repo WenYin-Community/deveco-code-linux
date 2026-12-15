@@ -19,6 +19,7 @@ import org.deveco.code.session.ui.messages.tool.ToolItemTestFactory
 import org.deveco.code.session.ui.messages.tool.toolCallPresentation
 import org.deveco.code.session.ui.messages.tool.toolCallTitle
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -403,5 +404,20 @@ internal class AgentProcessSectionTest {
             ConversationRowReveal(expandRow = false),
             conversationRowReveal(row, groupIndex = 1),
         )
+    }
+
+    @Test
+    fun `process fold and nested activity batch use distinct state keys`() {
+        val thought = MessageGroup(ConversationItem.thought("t1", "thinking"))
+        val read = MessageGroup(tool("read-1", name = "read"))
+        val answer = MessageGroup(ConversationItem.agent("answer", "answer"))
+        val row = conversationRows(
+            groupMessages(listOf(thought.parent, read.parent, answer.parent)),
+        )
+            .single() as ConversationRow.Process
+        val batch = agentProcessSections(row.activityGroups)
+            .single() as AgentProcessSection.Batch
+
+        assertNotEquals(row.activityRowId, activityBatchKey(batch.groups))
     }
 }

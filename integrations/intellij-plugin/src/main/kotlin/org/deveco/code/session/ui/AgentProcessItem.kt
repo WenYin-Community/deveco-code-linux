@@ -151,7 +151,7 @@ internal fun processHasVisibleActivity(groups: List<IndexedMessageGroup>): Boole
 }
 
 internal fun activityBatchKey(groups: List<IndexedMessageGroup>): String =
-    "activity:${groups.first().group.parent.id}"
+    "activity-batch:${groups.first().group.parent.id}"
 
 internal sealed interface ActivityHeaderPresentation {
     data class RunningTool(val presentation: ToolCallPresentation) : ActivityHeaderPresentation
