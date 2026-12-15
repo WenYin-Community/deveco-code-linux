@@ -38,3 +38,43 @@ test("npm postinstall installs host resources without a direct CLI dependency or
   expect(await Bun.file(path.join(root, "vendor", "fixture", "resource.txt")).text()).toBe("host resource")
   expect(await Bun.file(path.join(root, "vendor", ".deveco-cli-entry")).exists()).toBe(false)
 })
+
+test("Windows launcher reuses the postinstall binary and only probes AVX2 for package selection", async () => {
+  await using tmp = await tmpdir()
+  const installed = path.join(tmp.path, "bin", "deveco.exe")
+  const cached = path.join(tmp.path, "bin", ".deveco")
+  const packages = path.join(tmp.path, "node_modules/@deveco")
+  const baseline = path.join(packages, "deveco-code-windows-x64-baseline/bin/deveco.exe")
+  await Bun.write(path.join(tmp.path, "bin", "deveco.cjs"), Bun.file(path.resolve(import.meta.dir, "../../bin/deveco")))
+  await Bun.write(path.join(packages, "deveco-code-windows-x64/bin/deveco.exe"), "standard")
+  await Bun.write(baseline, "baseline")
+
+  // Isolate the Windows platform and process probes so this also runs on Unix.
+  const script = `
+    const os = require("os")
+    os.platform = () => "win32"
+    os.arch = () => "x64"
+    const cp = require("child_process")
+    cp.spawnSync = (exe) => { console.log(exe); return { status: 0, stdout: "False" } }
+    cp.spawn = (file) => { console.log(file); process.exit(0) }
+    require("./bin/deveco.cjs")
+  `
+  async function launch(override = "") {
+    const child = Bun.spawn([process.execPath, "-e", script], {
+      cwd: tmp.path,
+      env: { ...process.env, DEVECO_BIN_PATH: override },
+      stdout: "pipe",
+    })
+    expect(await child.exited).toBe(0)
+    return (await Bun.readableStreamToText(child.stdout)).trim().split(/\r?\n/)
+  }
+
+  expect(await launch()).toEqual(["powershell.exe", baseline])
+  await Bun.write(installed, "")
+  expect(await launch()).toEqual(["powershell.exe", baseline])
+  await Bun.write(installed, "installed")
+  expect(await launch()).toEqual([installed])
+  await Bun.write(cached, "cached")
+  expect(await launch()).toEqual([cached])
+  expect(await launch("custom.exe")).toEqual(["custom.exe"])
+})

@@ -182,7 +182,7 @@ describe("util.flock", () => {
     }
   }, 15_000)
 
-  test("recovers after a crashed lock owner", async () => {
+  test("recovers a fresh lock immediately after its owner exits", async () => {
     await using tmp = await tmpdir()
     const dir = path.join(tmp.path, "locks")
     const key = "flock:crash"
@@ -192,27 +192,37 @@ describe("util.flock", () => {
       dir,
       ready,
       holdMs: 20_000,
-      staleMs: 500,
-      timeoutMs: 30_000,
     })
 
-    await wait(ready, 5_000)
-    await stopWorker(proc)
+    try {
+      await wait(ready, 5_000)
+    } finally {
+      await stopWorker(proc)
+    }
+    const file = path.join(lock(dir, key), "meta.json")
+    const original = await fs.readFile(file, "utf8")
+    const owner = JSON.parse(original)
+    // A dead PID is meaningful only in the same host and PID namespace.
+    for (const raw of [
+      "{",
+      JSON.stringify({ ...owner, hostname: owner.hostname + "-other" }),
+      JSON.stringify({ ...owner, pidNamespace: "other" }),
+      JSON.stringify({ ...owner, pid: 0 }),
+    ]) {
+      await fs.writeFile(file, raw)
+      await expect(Flock.acquire(key, { dir, timeoutMs: 0, baseDelayMs: 1 })).rejects.toThrow("Timed out")
+      expect(await fs.readFile(file, "utf8")).toBe(raw)
+    }
 
-    let hit = false
-    await Flock.withLock(
-      key,
-      async () => {
-        hit = true
+    await fs.writeFile(file, original)
+    await using lease = await Flock.acquire(key, {
+      dir,
+      timeoutMs: 2_000,
+      onWait: () => {
+        throw new Error("A dead owner should not require a retry")
       },
-      {
-        dir,
-        staleMs: 500,
-        timeoutMs: 8_000,
-      },
-    )
-
-    expect(hit).toBe(true)
+    })
+    expect((await readJson<{ token: string }>(file)).token).not.toBe(owner.token)
   }, 20_000)
 
   test("breaks stale lock dirs when heartbeat is missing", async () => {
