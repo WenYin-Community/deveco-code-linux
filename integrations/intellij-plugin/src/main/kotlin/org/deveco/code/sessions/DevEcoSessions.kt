@@ -51,6 +51,7 @@ import org.deveco.code.session.editor.revealChatTab
 import org.deveco.code.session.editor.windowOf
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.sessions.ui.SidebarNav
+import org.deveco.code.sessions.ui.SidebarNewConversation
 import org.deveco.code.sessions.ui.SessionDisplayData
 import org.deveco.code.sessions.ui.SessionItem
 import org.deveco.code.sessions.ui.SessionListCallbacks
@@ -326,10 +327,14 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
                 recentOrder = ids
                 SessionStorage.setRecentOrder(project, ids)
             },
-            header = {
-                SidebarNav(
+            fixedHeader = {
+                SidebarNewConversation(
                     newConversationEnabled = !state.busy,
                     onNewConversation = { actions.newSession() },
+                )
+            },
+            header = {
+                SidebarNav(
                     onOpenTab = { tab ->
                         // Deferred (see openProductSettings): opening the settings
                         // dialog synchronously builds the whole configurable tree on
