@@ -13,6 +13,7 @@ import org.deveco.code.session.SessionViewStateStore
 import org.deveco.code.session.model.SessionViewState
 import org.deveco.code.util.PluginStateFiles
 import java.nio.file.Files
+import java.util.Comparator
 
 /**
  * Lifecycle rules of the project-owned side-chat cache against a disconnected
@@ -29,7 +30,7 @@ class SideChatControllersTest : LightPlatformTestCase() {
     override fun setUp() {
         super.setUp()
         Files.deleteIfExists(PluginStateFiles.path(getProject(), "sessions.properties"))
-        Files.deleteIfExists(PluginStateFiles.path(getProject(), "session-view-state.json"))
+        deleteViewStateDirectory()
         Files.deleteIfExists(PluginStateFiles.globalPath("models.json"))
         (ApplicationManager.getApplication() as ComponentManagerImpl).replaceServiceInstance(
             SharedAcpBackend::class.java,
@@ -71,6 +72,14 @@ class SideChatControllersTest : LightPlatformTestCase() {
         sideChats.dispose()
         registry.dispose()
         super.tearDown()
+    }
+
+    private fun deleteViewStateDirectory() {
+        val root = PluginStateFiles.path(getProject(), "session-view-state")
+        if (!Files.exists(root)) return
+        Files.walk(root).use { paths ->
+            paths.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists)
+        }
     }
 
     private fun markLoaded(controller: SessionController) {

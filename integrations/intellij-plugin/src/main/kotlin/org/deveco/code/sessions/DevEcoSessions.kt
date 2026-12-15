@@ -39,7 +39,6 @@ import org.deveco.code.session.SessionRefreshListener
 import org.deveco.code.session.SessionSortMode
 import org.deveco.code.session.SessionStorage
 import org.deveco.code.session.SessionTitlePolicy
-import org.deveco.code.session.SessionViewStateStore
 import org.deveco.code.acp.AcpSessionUpdate
 import org.deveco.code.session.panel.SideChatControllers
 import org.deveco.code.session.editor.SessionEditorRegistry
@@ -596,7 +595,6 @@ private val log = com.intellij.openapi.diagnostic.Logger.getInstance("DevEcoSess
 internal class SessionOps(
     private val project: Project,
     private val service: AcpClientService,
-    private val viewStateStore: SessionViewStateStore,
     private val sessionActions: DevEcoSessionActions,
     private val workingDir: String,
 ) {

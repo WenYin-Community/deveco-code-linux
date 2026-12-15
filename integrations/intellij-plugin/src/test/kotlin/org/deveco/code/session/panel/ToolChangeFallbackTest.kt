@@ -3,6 +3,7 @@ package org.deveco.code.session.panel
 import com.agentclientprotocol.model.SessionUpdate
 import com.agentclientprotocol.model.ToolCallId
 import com.agentclientprotocol.model.ToolCallLocation
+import com.agentclientprotocol.model.ToolCallStatus
 import com.agentclientprotocol.model.ToolKind
 import kotlinx.serialization.json.JsonArrayBuilder
 import kotlinx.serialization.json.JsonObject
@@ -13,6 +14,8 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import org.deveco.code.session.model.conversation.ConversationItem
+import org.deveco.code.session.model.conversation.isFileEdit
+import org.deveco.code.session.model.conversation.mergeConversationToolItem
 import org.deveco.code.session.tool.ToolEditTracker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -138,6 +141,69 @@ internal class ToolChangeFallbackTest {
         assertEquals(0, entry.deletions)
         assertNull(entry.beforeText)
         assertEquals(body, entry.afterText)
+    }
+
+    @Test
+    fun `a file created and edited in one turn reports its complete diff everywhere`() {
+        val initial = "one\ntwo\nthree\nfour\nfive\n"
+        val latest = "one\nTWO\nthree\nfour\nfive\n"
+        val cards = listOf(
+            userCard("u1", "create and edit"),
+            editCard(
+                path = "entry/Index.ets",
+                rawInput = buildJsonObject {
+                    put("filePath", "entry/Index.ets")
+                    put("content", initial)
+                },
+                rawOutput = buildJsonObject {
+                    putJsonObject("metadata") {
+                        put("filepath", "entry/Index.ets")
+                        put("exists", false)
+                    }
+                },
+                createdAt = 10L,
+            ),
+            editCard(
+                path = "entry/Index.ets",
+                rawInput = buildJsonObject {
+                    put("filePath", "entry/Index.ets")
+                    put("oldString", "two\n")
+                    put("newString", "TWO\n")
+                },
+                rawOutput = fileDiffOutput("entry/Index.ets", "@@ -2 +2 @@\n-two\n+TWO\n", 1, 1),
+                createdAt = 20L,
+                id = "tool-2",
+                fileEdits = listOf(
+                    ToolEditTracker.FileEdit(
+                        path = "entry/Index.ets",
+                        additions = 1,
+                        deletions = 1,
+                        beforeText = initial,
+                        afterText = latest,
+                        beforeExists = true,
+                        afterExists = true,
+                    ),
+                ),
+            ),
+        )
+
+        val aggregated = toolChangeEntries(cards).single()
+        val rebuilt = reconstructTurnChangeSnapshots(cards, basePath = null).getValue(0).single()
+        val lastTurn = lastChangedTurnChangeEntries(
+            cards,
+            turnActive = false,
+            turnChanges = emptyMap(),
+            basePath = null,
+        ).single()
+
+        listOf(aggregated, rebuilt, lastTurn).forEach { entry ->
+            assertEquals(ChangeStatus.ADDED, entry.status)
+            assertEquals(5, entry.additions)
+            assertEquals(0, entry.deletions)
+            assertEquals(false, entry.beforeExists)
+            assertEquals(true, entry.afterExists)
+            assertEquals(latest, entry.afterText)
+        }
     }
 
     @Test
@@ -630,6 +696,179 @@ internal class ToolChangeFallbackTest {
         assertEquals(0, repaired.deletions)
     }
 
+    @Test
+    fun `a failed file tool is still collected from its tracker snapshot`() {
+        val card = failedCard(
+            path = "entry/Index.ets",
+            rawInput = buildJsonObject {
+                put("filePath", "entry/Index.ets")
+                put("content", "intended body\n")
+            },
+            rawOutput = fileDiffOutput("entry/Index.ets", "@@ -1 +1 @@\n-a\n+b\n", 1, 1),
+            fileEdits = listOf(
+                ToolEditTracker.FileEdit(
+                    path = "entry/Index.ets",
+                    additions = 1,
+                    deletions = 1,
+                    beforeText = "a\n",
+                    afterText = "b\n",
+                    beforeExists = true,
+                    afterExists = true,
+                ),
+            ),
+        )
+
+        val entry = toolChangeEntriesForItem(card).single()
+
+        // The path cannot be silently omitted from a revert, and the sides come
+        // from the tracker: neither the hunk nor the intended body is trusted.
+        assertEquals("entry/Index.ets", entry.path)
+        assertEquals("a\n", entry.beforeText)
+        assertEquals("b\n", entry.afterText)
+        assertTrue(entry.hasFullSnapshot)
+    }
+
+    @Test
+    fun `a failed file tool without a snapshot exposes no writable side`() {
+        val card = failedCard(
+            path = "entry/Index.ets",
+            rawInput = buildJsonObject {
+                put("filePath", "entry/Index.ets")
+                put("content", "intended body\n")
+            },
+            rawOutput = fileDiffOutput("entry/Index.ets", "@@ -1 +1 @@\n-a\n+b\n", 1, 1),
+        )
+
+        val entry = toolChangeEntriesForItem(card).single()
+
+        assertEquals("entry/Index.ets", entry.path)
+        assertNull(entry.beforeText)
+        assertNull(entry.afterText)
+        assertFalse(entry.hasReversibleSides())
+        assertFalse(entry.hasFullSnapshot)
+        // Nothing proves what the failed call left on disk, so its counts stay
+        // unknown instead of reporting the intended diff.
+        assertEquals(-1, entry.additions)
+        assertEquals(-1, entry.deletions)
+    }
+
+    @Test
+    fun `tool kind identifies edits without degrading rebuilds or read-only tools`() {
+        val edit = genericTool("custom_edit", ToolKind.EDIT)
+        assertTrue(edit.isFileEdit())
+        listOf("task", "read", "bash").forEach { name ->
+            assertFalse(name, genericTool(name, ToolKind.EDIT).isFileEdit())
+        }
+
+        val current = ConversationItem.Assistant.ToolItem.FileMutation(
+            native = edit.native,
+            createdAt = edit.createdAt,
+        )
+        val merged = mergeConversationToolItem(current, genericTool("custom_edit", kind = null))
+
+        assertTrue(merged is ConversationItem.Assistant.ToolItem.FileMutation)
+        assertEquals(ToolKind.EDIT, merged.native.kind)
+    }
+
+    @Test
+    fun `an ide mcp create that overwrites an existing file is not reported as added`() {
+        val card = editCard(
+            path = "entry/Index.ets",
+            rawInput = buildJsonObject {
+                put("pathInProject", "entry/Index.ets")
+                put("text", "replaced\n")
+                put("overwrite", true)
+            },
+            rawOutput = null,
+            createdAt = 100L,
+            toolName = "ide_create_new_file",
+        )
+
+        val entry = toolChangeEntries(listOf(card)).single()
+
+        assertEquals(ChangeStatus.MODIFIED, entry.status)
+    }
+
+    @Test
+    fun `a regex replacement never rebuilds the after side`() {
+        val cards = listOf(
+            userCard("u1", "create"),
+            editCard(
+                path = "note.md",
+                rawInput = buildJsonObject {
+                    put("filePath", "note.md")
+                    put("content", "a.*\n")
+                },
+                rawOutput = buildJsonObject {
+                    putJsonObject("metadata") {
+                        put("filepath", "note.md")
+                        put("exists", false)
+                    }
+                },
+                createdAt = 10L,
+                id = "tool-1",
+            ),
+            userCard("u2", "regex replace"),
+            editCard(
+                path = "note.md",
+                rawInput = buildJsonObject {
+                    put("pathInProject", "note.md")
+                    put("oldText", "a.*")
+                    put("newText", "b")
+                    put("regex", true)
+                },
+                rawOutput = null,
+                createdAt = 20L,
+                id = "tool-2",
+                toolName = "ide_replace_text_in_file",
+            ),
+        )
+
+        val entry = reconstructTurnChangeSnapshots(cards, basePath = null).getValue(1).single()
+
+        assertNull(entry.afterText)
+        assertFalse(entry.hasFullSnapshot)
+    }
+
+    @Test
+    fun `an ide mcp replace replaces every occurrence by default`() {
+        val cards = listOf(
+            userCard("u1", "create"),
+            editCard(
+                path = "note.md",
+                rawInput = buildJsonObject {
+                    put("filePath", "note.md")
+                    put("content", "x\nx\n")
+                },
+                rawOutput = buildJsonObject {
+                    putJsonObject("metadata") {
+                        put("filepath", "note.md")
+                        put("exists", false)
+                    }
+                },
+                createdAt = 10L,
+                id = "tool-1",
+            ),
+            userCard("u2", "replace all"),
+            editCard(
+                path = "note.md",
+                rawInput = buildJsonObject {
+                    put("pathInProject", "note.md")
+                    put("oldText", "x")
+                    put("newText", "y")
+                },
+                rawOutput = null,
+                createdAt = 20L,
+                id = "tool-2",
+                toolName = "ide_replace_text_in_file",
+            ),
+        )
+
+        val entry = reconstructTurnChangeSnapshots(cards, basePath = null).getValue(1).single()
+
+        assertEquals("y\ny\n", entry.afterText)
+    }
+
     private fun userCard(id: String, text: String) = ConversationItem.user(id = id, text = text)
 
     private fun change(path: String, before: String, after: String) = ChangeEntry(
@@ -709,4 +948,34 @@ internal class ToolChangeFallbackTest {
         ),
         createdAt = createdAt,
     ).apply { setFileEdits(fileEdits) }
+
+    private fun failedCard(
+        path: String,
+        rawInput: JsonObject,
+        rawOutput: JsonObject?,
+        fileEdits: List<ToolEditTracker.FileEdit> = emptyList(),
+    ) = ConversationItem.Assistant.ToolItem.FileMutation(
+        native = SessionUpdate.ToolCall(
+            toolCallId = ToolCallId("tool-failed"),
+            title = path,
+            kind = ToolKind.EDIT,
+            status = ToolCallStatus.FAILED,
+            locations = listOf(ToolCallLocation(path = path)),
+            rawInput = rawInput,
+            rawOutput = rawOutput,
+            _meta = JsonObject(mapOf("toolName" to JsonPrimitive("edit"))),
+        ),
+        createdAt = 100L,
+    ).apply { setFileEdits(fileEdits) }
+
+    private fun genericTool(name: String, kind: ToolKind?) = ConversationItem.Assistant.ToolItem.Generic(
+        native = SessionUpdate.ToolCall(
+            toolCallId = ToolCallId("tool-$name"),
+            title = name,
+            kind = kind,
+            status = ToolCallStatus.COMPLETED,
+            _meta = JsonObject(mapOf("toolName" to JsonPrimitive(name))),
+        ),
+        createdAt = 100L,
+    )
 }

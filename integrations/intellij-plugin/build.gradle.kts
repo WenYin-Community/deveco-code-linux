@@ -76,6 +76,7 @@ kotlin {
                 "**/PlatformComposePanel261.kt",
                 "**/PlatformComposeTab261.kt",
                 "**/SessionMarkdownTheme261.kt",
+                "**/SessionFindMarkdown261.kt",
                 "**/TokenUsageShadow.kt",
             )
             kotlin.srcDir("src/compat243/kotlin")

@@ -28,12 +28,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.sp
+import org.deveco.code.session.model.sessionFindRunKeyForMarkdown
 import org.deveco.code.session.ui.CHIP_ANNOTATION_TAG
 import org.deveco.code.session.ui.CHIP_ICON_TAG
 import org.deveco.code.session.ui.CHIP_KIND_CODE
 import org.deveco.code.session.ui.CHIP_KIND_FILE
 import org.deveco.code.session.ui.CHIP_KIND_LINK
 import org.deveco.code.session.ui.CHIP_TARGET_TAG
+import org.deveco.code.session.ui.LocalSessionFindItemId
+import org.deveco.code.session.ui.LocalSessionFindState
+import org.deveco.code.session.ui.drawFindHighlights
+import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.ui.findHitTap
 import org.deveco.code.session.ui.drawInlineChips
 import org.deveco.code.session.ui.localFileDisplayName
 import org.deveco.code.session.ui.localFileTarget
@@ -82,6 +88,12 @@ internal fun MarkdownInlineContent(
         inline.text.length,
     ).isNotEmpty()
     val fontSize = style.fontSize
+    val layoutState = remember { mutableStateOf<TextLayoutResult?>(null) }
+    val runKey = remember(inline.text) { sessionFindRunKeyForMarkdown(inline.text.text) }
+    val findModifier = Modifier
+        .drawFindHighlights(layoutState, LocalSessionFindState.current, LocalSessionFindItemId.current)
+        .findHitTap(runKey, layoutState)
+        .findHitReveal(runKey, layoutState)
     val chipStyle = if (hasChips) {
         val lineHeight = if (fontSize.value.isFinite() && fontSize.value > 0f) fontSize * 1.5f else 21.sp
         style.copy(lineHeight = lineHeight)
@@ -92,15 +104,15 @@ internal fun MarkdownInlineContent(
     if (!hasChips && !hasAbbreviations) {
         Text(
             text = inline.text,
-            modifier = modifier,
+            modifier = modifier.then(findModifier),
             style = style,
             softWrap = softWrap,
             inlineContent = inline.inlineContent,
+            onTextLayout = { layoutState.value = it },
         )
         return
     }
 
-    val layoutState = remember { mutableStateOf<TextLayoutResult?>(null) }
     var hoveredTooltip by remember { mutableStateOf<String?>(null) }
     val hoverModifier = Modifier.pointerInput(inlines, chips) {
         awaitPointerEventScope {
@@ -133,6 +145,7 @@ internal fun MarkdownInlineContent(
             text = inline.text,
             modifier = modifier
                 .then(if (hasChips) Modifier.drawInlineChips(layoutState) else Modifier)
+                .then(findModifier)
                 .then(hoverModifier),
             style = chipStyle,
             softWrap = softWrap,

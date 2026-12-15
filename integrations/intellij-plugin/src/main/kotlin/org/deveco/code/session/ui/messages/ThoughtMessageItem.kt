@@ -27,6 +27,10 @@ import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.conversation.AssistantContentState
 import org.deveco.code.session.model.conversation.ConversationItem
+import org.deveco.code.session.model.SESSION_FIND_THOUGHT_RUN
+import org.deveco.code.session.ui.findHighlightedText
+import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.ui.rememberFindHitLayout
 import org.deveco.code.session.ui.drawTreeLine
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Icon
@@ -144,11 +148,15 @@ internal fun ThoughtItem(
                         color = DevEcoTheme.thoughtTextColor,
                         fontSize = DevEcoTheme.thoughtLabelSize.sp,
                     )
+                    val hitLayout = rememberFindHitLayout()
                     Text(
-                        text = displayText,
-                        modifier = Modifier.fillMaxWidth(),
+                        text = findHighlightedText(displayText, SESSION_FIND_THOUGHT_RUN),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .findHitReveal(SESSION_FIND_THOUGHT_RUN, hitLayout),
                         style = thoughtTextStyle,
                         softWrap = true,
+                        onTextLayout = { hitLayout.value = it },
                     )
                 }
             }

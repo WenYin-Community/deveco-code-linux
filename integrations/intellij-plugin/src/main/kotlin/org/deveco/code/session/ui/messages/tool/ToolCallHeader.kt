@@ -35,6 +35,11 @@ import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.status
+import org.deveco.code.session.ui.addFindHighlights
+import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.ui.LocalSessionFindState
+import org.deveco.code.session.ui.LocalSessionFindItemId
+import org.deveco.code.session.model.SESSION_FIND_TOOL_DETAIL_RUN
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
@@ -173,6 +178,8 @@ internal fun ToolCallStatusText(
     style: TextStyle? = null,
 ) {
     val dots = rememberRunningDots(itemId, state == ToolCallState.RUNNING)
+    val findState = LocalSessionFindState.current
+    val findItemId = LocalSessionFindItemId.current
     Text(
         buildAnnotatedString {
             when (state) {
@@ -186,15 +193,17 @@ internal fun ToolCallStatusText(
                 ToolCallState.COMPLETED -> append(completedLabel)
                 ToolCallState.FAILED -> append(failedLabel)
             }
-            detail?.takeIf { it.isNotBlank() }?.let {
+            detail?.takeIf { it.isNotBlank() }?.let { text ->
                 append(" ")
-                append(it)
+                val base = length
+                append(text)
+                addFindHighlights(text, findState, findItemId, SESSION_FIND_TOOL_DETAIL_RUN, base)
             }
         },
         style = style ?: toolCallStatusStyle(),
         maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
-        modifier = modifier,
+        modifier = modifier.findHitReveal(SESSION_FIND_TOOL_DETAIL_RUN),
     )
 }
 

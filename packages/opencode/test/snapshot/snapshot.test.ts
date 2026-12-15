@@ -1035,6 +1035,7 @@ it.instance(
       expect(diffs[0].patch).toContain("+modified content")
       expect(diffs[0].additions).toBeGreaterThan(0)
       expect(diffs[0].deletions).toBeGreaterThan(0)
+      expect(diffs[0].fullContext).toBe(true)
     }),
   ),
   { git: true },
@@ -1148,6 +1149,7 @@ it.instance(
       expect(diffs.length).toBe(1)
       expect(diffs[0].file).toBe("binary.bin")
       expect(diffs[0].patch).toBe("")
+      expect(diffs[0].fullContext).toBe(false)
     }),
   ),
   { git: true },

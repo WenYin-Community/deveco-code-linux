@@ -20,6 +20,10 @@ import org.deveco.code.session.model.conversation.outputText
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.rawOutput
 import org.deveco.code.session.ui.messages.tool.output.ToolTextOutput
+import org.deveco.code.session.ui.findHighlightedText
+import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.ui.rememberFindHitLayout
+import org.deveco.code.session.model.SESSION_FIND_TOOL_BODY_RUN
 import org.jetbrains.jewel.bridge.theme.retrieveEditorTextStyle
 import org.jetbrains.jewel.ui.component.Text
 
@@ -109,12 +113,18 @@ private fun BashToolContent(command: String?, output: String, exitCode: Int?) {
             )
             Spacer(Modifier.height(8.dp))
         }
+        val hitLayout = rememberFindHitLayout()
         Text(
-            text = output.ifBlank { MyMessageBundle.message("message.noOutput") },
+            text = findHighlightedText(
+                output.ifBlank { MyMessageBundle.message("message.noOutput") },
+                SESSION_FIND_TOOL_BODY_RUN,
+            ),
             color = if (output.isBlank()) DevEcoTheme.muted else DevEcoTheme.toolExecFg,
             fontFamily = editorStyle.fontFamily,
             fontSize = editorStyle.fontSize,
             lineHeight = editorStyle.lineHeight,
+            onTextLayout = { hitLayout.value = it },
+            modifier = Modifier.findHitReveal(SESSION_FIND_TOOL_BODY_RUN, hitLayout),
         )
         exitCode?.let {
             Spacer(Modifier.height(4.dp))

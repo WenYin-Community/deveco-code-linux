@@ -2,8 +2,6 @@ package org.deveco.code.session.panel
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -44,7 +42,6 @@ import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.editor.SessionEditorPreview
 import org.deveco.code.session.model.ToolFileLocation
-import org.deveco.code.session.ui.TooltipPopup
 import org.deveco.code.session.ui.composer.isSupportedImageFile
 import org.deveco.code.session.ui.messages.ActionButton
 import org.deveco.code.session.ui.messages.DropdownIconKey
@@ -183,30 +180,23 @@ internal fun PanelFilePreview(
                 val modeLabel = MyMessageBundle.message(
                     if (readMode) "panel.file.markdown.edit" else "panel.file.markdown.read",
                 )
-                val modeInteraction = remember { MutableInteractionSource() }
-                val modeHovered by modeInteraction.collectIsHoveredAsState()
-                Box {
-                    ActionButton(
-                        onClick = {
-                            val next = !readMode
-                            readMode = next
-                            previewRef.value?.setMarkdownReadMode(next)
-                        },
-                        tint = DevEcoTheme.muted,
-                        hoverTint = DevEcoTheme.linkAccent,
-                        contentDescription = modeLabel,
-                        interactionSource = modeInteraction,
-                    ) { color ->
-                        Icon(
-                            if (readMode) AllIconsKeys.Actions.Edit else AllIconsKeys.General.ReaderMode,
-                            modeLabel,
-                            Modifier.size(16.dp),
-                            tint = color,
-                        )
-                    }
-                    if (modeHovered) {
-                        TooltipPopup(modeLabel)
-                    }
+                ActionButton(
+                    onClick = {
+                        val next = !readMode
+                        readMode = next
+                        previewRef.value?.setMarkdownReadMode(next)
+                    },
+                    tint = DevEcoTheme.muted,
+                    hoverTint = DevEcoTheme.linkAccent,
+                    tooltipText = modeLabel,
+                    contentDescription = modeLabel,
+                ) { color ->
+                    Icon(
+                        if (readMode) AllIconsKeys.Actions.Edit else AllIconsKeys.General.ReaderMode,
+                        modeLabel,
+                        Modifier.size(16.dp),
+                        tint = color,
+                    )
                 }
                 Spacer(Modifier.width(2.dp))
             }

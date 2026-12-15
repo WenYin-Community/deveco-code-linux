@@ -1,10 +1,12 @@
 package org.deveco.code.session.tool
 
 import com.agentclientprotocol.model.ToolCallContent
+import com.agentclientprotocol.model.ToolCallStatus
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import org.deveco.code.session.model.conversation.ConversationItem
@@ -12,9 +14,12 @@ import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.callId
 import org.deveco.code.session.model.conversation.content
 import org.deveco.code.session.model.conversation.isFileEdit
+import org.deveco.code.session.model.conversation.isIdeMcpWriteTool
 import org.deveco.code.session.model.conversation.locations
+import org.deveco.code.session.model.conversation.name
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.rawOutput
+import org.deveco.code.session.model.conversation.status
 import org.deveco.code.util.TextFileSnapshot
 import org.deveco.code.util.readTextFileSnapshot
 import java.nio.file.Path
@@ -101,6 +106,13 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
                 mergeEdit(edits, inputPath, diffLineCounts(oldStr, newStr))
             } else if (rawInput.has("content") || rawInput.has("text") || rawInput.has("file_text")) {
                 mergeEdit(edits, inputPath, intArrayOf(-1, -1))
+            } else if (isIdeMcpWriteTool(tool.name())) {
+                // `create_new_file` without `text` carries only its target. The call
+                // still creates the file, so the path must enter the result for the
+                // pending capture to snapshot the pre-write state; the count stays
+                // unknown. Scoped to the explicit IDE MCP write tools so a call that
+                // merely mentions a path never becomes a phantom entry.
+                mergeEdit(edits, inputPath, intArrayOf(-1, -1))
             }
         }
         if (edits.isEmpty() && tool.isFileEdit()) {
@@ -109,7 +121,10 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
         if (edits.isEmpty() && tool.isFileEdit()) {
             for (loc in locations) {
                 val p = loc.path.takeIf { it.isNotBlank() } ?: continue
-                edits.putIfAbsent(p, intArrayOf(0, 0))
+                // A path without a diff is not proof that the file did not
+                // change. Keep it in the result so the snapshot/card knows the
+                // path, but make the count explicitly unknown.
+                edits.putIfAbsent(p, intArrayOf(-1, -1))
             }
         }
         return edits.map { (p, c) -> FileEdit(p, c[0], c[1], isMove = p in moves) }
@@ -147,8 +162,8 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
 
     fun resolve(tool: ConversationItem.Assistant.ToolItem.FileMutation, parsed: List<FileEdit>): List<FileEdit> {
         val key = snapshotKey(tool.callId())
-        val snaps = snapshots.remove(key) ?: return parsed
-        if (snaps.isEmpty()) return parsed
+        val snaps = snapshots.remove(key)
+        if (snaps.isNullOrEmpty()) return fillFromExactReplacement(tool, parsed)
         val protocolPrecise = protocolCountsPrecise(tool)
         val byPath = parsed.associateBy { it.path }.toMutableMap()
         val resolved = ArrayList<FileEdit>()
@@ -181,7 +196,7 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
             )
         }
         resolved.addAll(byPath.values)
-        return resolved
+        return fillFromExactReplacement(tool, resolved)
     }
 
     fun discard(tool: ConversationItem.Assistant.ToolItem.FileMutation) {
@@ -222,6 +237,75 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
     }
 
     private data class TextFile(val exists: Boolean, val text: String?)
+
+    private data class ExactReplacement(val path: String?, val old: String, val new: String, val all: Boolean)
+
+    /**
+     * Fast edit tools can finish before the queued pending event reads the file.
+     * The completed call still carries a literal replacement, so the current
+     * file can prove both full sides when that replacement occurs exactly once.
+     */
+    private fun fillFromExactReplacement(
+        tool: ConversationItem.Assistant.ToolItem.FileMutation,
+        edits: List<FileEdit>,
+    ): List<FileEdit> {
+        if (tool.status() != ToolCallStatus.COMPLETED) return edits
+        val replacement = exactReplacement(tool) ?: return edits
+        val replacementPath = replacement.path?.let(::resolvePath)
+        return edits.map { edit ->
+            if (edit.hasFullText || edit.isMove) return@map edit
+            val path = resolvePath(edit.path) ?: return@map edit
+            if (replacementPath != null && replacementPath != path) return@map edit
+            val current = readFile(path) ?: return@map edit
+            if (!current.exists) return@map edit
+            val after = current.text ?: return@map edit
+            val before = reverseReplacement(after, replacement) ?: return@map edit
+            val counts = diffLineCounts(before, after)
+            edit.copy(
+                additions = counts[0].takeIf { it >= 0 } ?: edit.additions,
+                deletions = counts[1].takeIf { it >= 0 } ?: edit.deletions,
+                beforeText = before,
+                afterText = after,
+                beforeExists = true,
+                afterExists = true,
+            )
+        }
+    }
+
+    private fun exactReplacement(tool: ConversationItem.Assistant.ToolItem.FileMutation): ExactReplacement? {
+        val input = tool.rawInput() as? JsonObject ?: return null
+        if ((input["regex"] as? JsonPrimitive)?.booleanOrNull == true) return null
+        val pair = listOf(
+            "oldString" to "newString",
+            "oldText" to "newText",
+            "old_string" to "new_string",
+            "old_text" to "new_text",
+        ).firstNotNullOfOrNull { (oldKey, newKey) ->
+            val old = (input[oldKey] as? JsonPrimitive)?.contentOrNull
+            val new = (input[newKey] as? JsonPrimitive)?.contentOrNull
+            if (old == null || new == null) null else old to new
+        } ?: return null
+        if (pair.first.isEmpty() || pair.second.isEmpty() || pair.first == pair.second) return null
+        val path = firstNonBlank(
+            input.str("filePath"),
+            input.str("filepath"),
+            input.str("path"),
+            input.str("pathInProject"),
+        )
+        val all = (input["replaceAll"] as? JsonPrimitive)?.booleanOrNull == true
+        return ExactReplacement(path, pair.first, pair.second, all)
+    }
+
+    private fun reverseReplacement(after: String, replacement: ExactReplacement): String? {
+        if (replacement.all) {
+            if (!after.contains(replacement.new)) return null
+            return after.replace(replacement.new, replacement.old)
+        }
+        val index = after.indexOf(replacement.new)
+        if (index < 0) return null
+        if (after.indexOf(replacement.new, index + replacement.new.length) >= 0) return null
+        return after.substring(0, index) + replacement.old + after.substring(index + replacement.new.length)
+    }
 
     private fun readFile(path: Path?): TextFile? = when (val snapshot = readTextFileSnapshot(path)) {
         TextFileSnapshot.Missing -> TextFile(false, null)

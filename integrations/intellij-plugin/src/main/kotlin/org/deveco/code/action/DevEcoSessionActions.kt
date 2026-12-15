@@ -2,7 +2,6 @@ package org.deveco.code.action
 
 import com.intellij.openapi.project.Project
 import org.deveco.code.acp.AcpClientService
-import org.deveco.code.session.SessionViewStateStore
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.sessions.SessionOps
 import org.deveco.code.sessions.ui.SessionsUiState
@@ -84,7 +83,6 @@ class DevEcoSessionActions(private val project: Project) {
         SessionOps(
             project = project,
             service = project.getService(AcpClientService::class.java),
-            viewStateStore = project.getService(SessionViewStateStore::class.java),
             sessionActions = this,
             workingDir = project.basePath ?: "",
         )

@@ -28,6 +28,11 @@ import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.interaction.InteractionState
 import org.deveco.code.session.model.interaction.PermissionInteraction
+import org.deveco.code.session.model.SESSION_FIND_SYSTEM_TEXT_RUN
+import org.deveco.code.session.model.SESSION_FIND_SYSTEM_TITLE_RUN
+import org.deveco.code.session.ui.findHighlightedText
+import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.ui.rememberFindHitLayout
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.icon.PathIconKey
@@ -275,8 +280,9 @@ internal fun SystemItem(
                     )
                     Spacer(Modifier.width(6.dp))
                 }
+                val titleHitLayout = rememberFindHitLayout()
                 Text(
-                    item.title,
+                    findHighlightedText(item.title, SESSION_FIND_SYSTEM_TITLE_RUN),
                     color = when (state) {
                         PermissionCardState.SUCCESS -> DevEcoTheme.green
                         PermissionCardState.DENIED -> DevEcoTheme.warning
@@ -284,6 +290,8 @@ internal fun SystemItem(
                     },
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
+                    onTextLayout = { titleHitLayout.value = it },
+                    modifier = Modifier.findHitReveal(SESSION_FIND_SYSTEM_TITLE_RUN, titleHitLayout),
                 )
             }
         }
@@ -292,8 +300,9 @@ internal fun SystemItem(
         // scope; monospace for asks, prose font for the success scope sentence.
         if (item.text.isNotBlank()) {
             if (item.title.isNotBlank()) Spacer(Modifier.height(6.dp))
+            val textHitLayout = rememberFindHitLayout()
             Text(
-                item.text,
+                findHighlightedText(item.text, SESSION_FIND_SYSTEM_TEXT_RUN),
                 color = if (state == PermissionCardState.SYSTEM) DevEcoTheme.foreground else muted,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Normal,
@@ -302,6 +311,8 @@ internal fun SystemItem(
                 } else {
                     FontFamily.Default
                 },
+                onTextLayout = { textHitLayout.value = it },
+                modifier = Modifier.findHitReveal(SESSION_FIND_SYSTEM_TEXT_RUN, textHitLayout),
             )
         }
 

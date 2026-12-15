@@ -7,6 +7,8 @@ internal data class TurnChangeTarget(
     val path: Path,
     val leave: ChangeFileSide,
     val target: ChangeFileSide,
+    /** The target removes a file the turn itself created, so empty parents can go. */
+    val pruneEmptyParents: Boolean = false,
 )
 
 internal data class TurnChangeWrite(
@@ -15,6 +17,7 @@ internal data class TurnChangeWrite(
     /** Real content on disk before the write, restored on failure. */
     val backup: ChangeFileSide,
     val target: ChangeFileSide,
+    val pruneEmptyParents: Boolean = false,
 )
 
 internal enum class TurnChangeRejectReason {
@@ -62,8 +65,9 @@ internal fun planTurnChangeWrites(
     for (target in unique) {
         val current = read(target.path)
             ?: return TurnChangeWritePlan.Reject(TurnChangeRejectReason.CONFLICT, listOf(target.displayPath))
-        val atLeave = current == target.leave
-        val atTarget = current == target.target
+        val comparableCurrent = current.forTurnChangeComparison()
+        val atLeave = comparableCurrent == target.leave.forTurnChangeComparison()
+        val atTarget = comparableCurrent == target.target.forTurnChangeComparison()
         if (!atLeave && !atTarget) {
             return TurnChangeWritePlan.Reject(TurnChangeRejectReason.CONFLICT, listOf(target.displayPath))
         }
@@ -77,6 +81,7 @@ internal fun planTurnChangeWrites(
             path = target.path,
             backup = current,
             target = target.target,
+            pruneEmptyParents = target.pruneEmptyParents,
         )
     }
     return when {
@@ -90,3 +95,14 @@ internal fun planTurnChangeWrites(
         )
     }
 }
+
+/**
+ * Tool diffs carry LF text while PowerShell and other writers may emit CRLF.
+ * Line endings are not part of the edit's identity, so compare canonically;
+ * the untouched [ChangeFileSide] is still kept as the real backup.
+ */
+private fun ChangeFileSide.forTurnChangeComparison(): ChangeFileSide =
+    if (!exists) this else copy(text = text?.let(::canonicalTurnChangeText))
+
+private fun canonicalTurnChangeText(text: String): String =
+    text.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n')

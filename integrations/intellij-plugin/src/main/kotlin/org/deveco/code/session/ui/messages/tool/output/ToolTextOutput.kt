@@ -16,6 +16,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.session.model.SESSION_FIND_TOOL_BODY_RUN
+import org.deveco.code.session.ui.findHighlightedText
+import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.ui.rememberFindHitLayout
 import org.deveco.code.session.ui.messages.ToolOutputViewport
 import org.jetbrains.jewel.ui.component.Text
 
@@ -57,12 +61,14 @@ internal fun ToolEmptyOutput() {
 }
 
 @Composable
-internal fun ToolPlainTextOutput(text: String) {
+internal fun ToolPlainTextOutput(text: String, runKey: String = SESSION_FIND_TOOL_BODY_RUN) {
+    val hitLayout = rememberFindHitLayout()
     Text(
-        text = text,
+        text = findHighlightedText(text, runKey),
         color = DevEcoTheme.foreground,
         fontSize = 13.sp,
         lineHeight = 18.sp,
-        modifier = Modifier.fillMaxWidth(),
+        onTextLayout = { hitLayout.value = it },
+        modifier = Modifier.fillMaxWidth().findHitReveal(runKey, hitLayout),
     )
 }

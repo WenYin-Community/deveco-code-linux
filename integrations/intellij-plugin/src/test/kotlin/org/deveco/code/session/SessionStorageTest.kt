@@ -13,6 +13,8 @@ import org.deveco.code.session.panel.TurnChangeSnapshot
 import org.deveco.code.session.replay.ConversationReplay
 import org.deveco.code.util.PluginStateFiles
 import java.nio.file.Files
+import java.nio.file.Path
+import java.util.Comparator
 
 /**
  * Platform-fixture unit tests for [SessionStorage]: the properties-backed
@@ -31,6 +33,7 @@ class SessionStorageTest : LightPlatformTestCase() {
         Files.deleteIfExists(PluginStateFiles.path(getProject(), "sessions.properties"))
         Files.deleteIfExists(PluginStateFiles.path(getProject(), "durations.properties"))
         Files.deleteIfExists(PluginStateFiles.path(getProject(), "turn-changes-s1.json"))
+        deleteViewStateDirectory()
         (getProject() as com.intellij.serviceContainer.ComponentManagerImpl).replaceServiceInstance(
             SessionViewStateStore::class.java,
             SessionViewStateStore(getProject()).also { viewStateStore = it },
@@ -39,6 +42,14 @@ class SessionStorageTest : LightPlatformTestCase() {
     }
 
     private fun project() = getProject()
+
+    private fun deleteViewStateDirectory() {
+        val root = PluginStateFiles.path(getProject(), "session-view-state")
+        if (!Files.exists(root)) return
+        Files.walk(root).use { paths ->
+            paths.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists)
+        }
+    }
 
     private fun sessionInfo(id: String, title: String? = "Title $id", updatedAt: String? = "2026-11-11T10:00:00Z") =
         SessionInfo(SessionId(id), "/work/dir", title, updatedAt)
@@ -467,7 +478,17 @@ class SessionStorageTest : LightPlatformTestCase() {
         SessionStorage.saveOriginalTexts(project(), "s1", mapOf(0 to "text"))
         SessionStorage.saveInterruptedIndices(project(), "s1", setOf(2))
         SessionStorage.setBackendUserMsgCount(project(), "s1", 4)
-        viewStateStore.save("s1", org.deveco.code.session.model.SessionViewState.initial())
+        viewStateStore.save(
+            "s1",
+            org.deveco.code.session.model.SessionViewState.initial().copy(anchorMessageId = "s1"),
+        )
+        viewStateStore.save(
+            "s2",
+            org.deveco.code.session.model.SessionViewState.initial().copy(anchorMessageId = "s2"),
+        )
+        val s1File = SessionViewStateFiles.sessionFile(project(), "s1")
+        val s2File = SessionViewStateFiles.sessionFile(project(), "s2")
+        awaitFiles(s1File, s2File)
 
         SessionStorage.deleteLocalSession(project(), "s1")
 
@@ -482,5 +503,19 @@ class SessionStorageTest : LightPlatformTestCase() {
         assertTrue(SessionStorage.loadInterruptedIndices(project(), "s1").isEmpty())
         assertEquals(0, SessionStorage.getBackendUserMsgCount(project(), "s1"))
         assertNull(viewStateStore.get("s1"))
+        assertFalse(Files.exists(s1File))
+        assertTrue(Files.exists(s2File))
+        val index = SessionViewStateFiles.readIndex(project()).index
+        assertNotNull(index)
+        assertFalse(index!!.sessions.orEmpty().containsKey("s1"))
+        assertTrue(index.sessions.orEmpty().containsKey("s2"))
+    }
+
+    private fun awaitFiles(vararg files: Path) {
+        val deadline = System.currentTimeMillis() + 10_000
+        while (files.any { !Files.exists(it) } && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20)
+        }
+        files.forEach { assertTrue("timed out waiting for $it", Files.exists(it)) }
     }
 }

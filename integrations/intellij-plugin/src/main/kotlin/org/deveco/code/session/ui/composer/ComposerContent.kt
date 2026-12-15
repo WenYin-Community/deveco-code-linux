@@ -1004,13 +1004,17 @@ internal fun ComposerContent(
                 val showModelProvider = showModelText && maxWidth >= 490.dp
                 val showModelEffort = showModelText && maxWidth >= 450.dp
                 val showSelectorChevron = maxWidth >= 260.dp
-                val compactSelectorRow = !showModeLabel && !showPermissionLabel && !showSelectorChevron
+                val showTokenUsage = maxWidth >= 220.dp
+                val showModelSelector = maxWidth >= 150.dp
                 Row(
                     Modifier.fillMaxWidth().padding(top = 0.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier.weight(1f).clipToBounds(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         AddAttachmentButton(
                             active = mentionPickerOpen,
                             onOpenMentionPicker = {
@@ -1045,7 +1049,7 @@ internal fun ComposerContent(
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (controller.conversationThread.tokenUsage.effectiveTotalTokens > 0L) {
+                        if (showTokenUsage && controller.conversationThread.tokenUsage.effectiveTotalTokens > 0L) {
                             TokenUsageRing(
                                 controller = controller,
                                 muted = muted,
@@ -1056,17 +1060,19 @@ internal fun ComposerContent(
                             )
                             Spacer(Modifier.width(4.dp))
                         }
-                        ModelSelector(
-                            controller = controller,
-                            muted = muted,
-                            project = project,
-                            inputFocusRequester = focusRequester,
-                            showText = showModelText,
-                            showProvider = showModelProvider,
-                            showEffort = showModelEffort,
-                            showChevron = showSelectorChevron,
-                        )
-                        Spacer(Modifier.width(6.dp))
+                        if (showModelSelector) {
+                            ModelSelector(
+                                controller = controller,
+                                muted = muted,
+                                project = project,
+                                inputFocusRequester = focusRequester,
+                                showText = showModelText,
+                                showProvider = showModelProvider,
+                                showEffort = showModelEffort,
+                                showChevron = showSelectorChevron,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                        }
                         val sendInteractionSource = remember { MutableInteractionSource() }
                         val bgIconKey = DevEcoIcons.iconKey("button-icon")
                         val sendIconKey = DevEcoIcons.iconKey("send")

@@ -20,6 +20,8 @@ import org.deveco.code.session.model.prompt.pathToPromptUri
 import org.deveco.code.session.panel.SideChatControllers
 import org.deveco.code.util.PluginStateFiles
 import java.nio.file.Files
+import java.nio.file.Paths
+import java.util.Comparator
 
 /**
  * Platform-fixture unit tests for the chat editor machinery: the fixed-title
@@ -37,6 +39,7 @@ class SessionEditorTest : LightPlatformTestCase() {
         super.setUp()
         val project = getProject()
         Files.deleteIfExists(PluginStateFiles.path(project, "sessions.properties"))
+        deleteViewStateDirectory(project)
         Files.deleteIfExists(PluginStateFiles.globalPath("models.json"))
         (ApplicationManager.getApplication() as ComponentManagerImpl).replaceServiceInstance(
             SharedAcpBackend::class.java,
@@ -80,6 +83,14 @@ class SessionEditorTest : LightPlatformTestCase() {
             SessionEditorRegistry(project),
             testRootDisposable,
         )
+    }
+
+    private fun deleteViewStateDirectory(project: Project) {
+        val root = PluginStateFiles.path(project, "session-view-state")
+        if (!Files.exists(root)) return
+        Files.walk(root).use { paths ->
+            paths.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists)
+        }
     }
 
     override fun tearDown() {
@@ -194,7 +205,12 @@ class SessionEditorTest : LightPlatformTestCase() {
     }
 
     fun testDisposeAndReopenRestoresDraftContextParts() {
-        val fileReference = FileReference("/src/example.kt", 1, 3, "selected text")
+        val fileReference = FileReference(
+            Paths.get("src", "example.kt").toAbsolutePath().normalize().toString(),
+            1,
+            3,
+            "selected text",
+        )
         val editor = SessionFileEditor(getProject(), sessionFile("s1"))
         editor.controller.chatSession.draft.apply {
             addFileReference(fileReference)

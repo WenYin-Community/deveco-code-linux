@@ -77,7 +77,9 @@ internal fun ConversationGroupBody(
     }
     val groupKey = "subagents:${group.parent.id}"
 
-    when {
+    // Every nested card inherits the group whose item ID owns its find hits.
+    ProvideSessionFindItem(group.parent.id) {
+        when {
         subagentMembers.isNotEmpty() -> SubagentsGroup(
             members = subagentMembers,
             expandedTools = expandedTools,
@@ -161,22 +163,23 @@ internal fun ConversationGroupBody(
             }
         }
 
-        else -> SessionMessageItem(
-            group.parent,
-            card,
-            muted,
-            accent,
-            conversationBackground,
-            expandedThoughts,
-            expandedTools,
-            onOpenFile,
-            preserveScroll,
-            onOpenUrl = onOpenUrl,
-            controller = controller,
-            textOverride = group.displayText,
-            onOverlayLift = onOverlayLift,
-            onOpenSubagentDetails = onOpenSubagentDetails,
-        )
+            else -> SessionMessageItem(
+                group.parent,
+                card,
+                muted,
+                accent,
+                conversationBackground,
+                expandedThoughts,
+                expandedTools,
+                onOpenFile,
+                preserveScroll,
+                onOpenUrl = onOpenUrl,
+                controller = controller,
+                textOverride = group.displayText,
+                onOverlayLift = onOverlayLift,
+                onOpenSubagentDetails = onOpenSubagentDetails,
+            )
+        }
     }
 }
 

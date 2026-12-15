@@ -85,7 +85,17 @@ internal class EditToolHandler(
         val after = event.after as? ConversationItem.Assistant.ToolItem.FileMutation ?: return
         val parsed = editTracker.parseEdits(after)
         when {
-            after.status() == ToolCallStatus.FAILED -> editTracker.discard(after)
+            after.status() == ToolCallStatus.FAILED -> {
+                if (parsed.isEmpty()) {
+                    editTracker.discard(after)
+                    return
+                }
+                // A failure can happen before or after the write. Resolve the
+                // pending snapshot so the card can prove whether the file moved
+                // instead of treating every failed edit as an unknown write.
+                val resolved = editTracker.resolve(after, parsed)
+                applyOnEdt(after, resolved)
+            }
 
             after.status() == ToolCallStatus.COMPLETED && parsed.isNotEmpty() -> {
                 val resolved = editTracker.resolve(after, parsed)

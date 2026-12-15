@@ -337,61 +337,11 @@ private fun ChangesContent(
     }
     val minListPx = with(density) { PanelMetrics.CHANGES_LIST_MIN_WIDTH_DP.dp.toPx() }
     val diffMinPx = with(density) { PanelMetrics.DIFF_MIN_WIDTH_DP.dp.toPx() }
-    val dividerPx = with(density) { 5.dp.toPx() }
     Column(Modifier.fillMaxSize()) {
         StaleNote(store.changesFailed)
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val totalPx = constraints.maxWidth.toFloat()
-            // Too narrow for both panes: the list takes the whole tab and the
-            // diff is a detail level with its own Back action (spec: degrade to
-            // a single column).
-            val singlePane = totalPx < minListPx + diffMinPx + dividerPx
-            if (singlePane) {
-                ChangesSinglePane(project, visibleChanges, selected, tabState, onTabState)
-            } else {
-                ChangesSplitPane(project, visibleChanges, selected, tabState, onTabState, totalPx, minListPx, diffMinPx)
-            }
-        }
-    }
-}
-
-@Composable
-private fun ChangesSinglePane(
-    project: Project,
-    visibleChanges: List<ChangeEntry>,
-    selected: ChangeEntry,
-    tabState: PanelTabState,
-    onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
-) {
-    // List and diff share one column; `diffVisible` is a transient local so a
-    // collapsed panel does not persist a half-open detail level. Picking a file
-    // from the list opens the diff; Back returns to the list.
-    var diffVisible by remember { mutableStateOf(false) }
-    if (!diffVisible) {
-        ChangesListPane(
-            visibleChanges,
-            selected.path,
-            tabState,
-            onTabState,
-            Modifier.fillMaxSize(),
-            onOpen = { diffVisible = true },
-        )
-        return
-    }
-    Box(Modifier.fillMaxSize()) {
-        DiffPane(project, selected, Modifier.fillMaxSize())
-        Box(
-            Modifier
-                .align(Alignment.TopStart)
-                .padding(6.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .background(DevEcoTheme.messageBackground.copy(alpha = 0.82f)),
-        ) {
-            PanelAction(
-                icon = AllIconsKeys.General.ArrowLeft,
-                tooltip = MyMessageBundle.message("panel.back"),
-                onClick = { diffVisible = false },
-            )
+            ChangesSplitPane(project, visibleChanges, selected, tabState, onTabState, totalPx, minListPx, diffMinPx)
         }
     }
 }
@@ -411,10 +361,14 @@ private fun ChangesSplitPane(
     var dividerHovered by remember { mutableStateOf(false) }
     val resizeCursor = remember { PointerIcon(Cursor.getPredefinedCursor(Cursor.W_RESIZE_CURSOR)) }
     val dividerPx = with(density) { 5.dp.toPx() }
-    val available = totalPx - dividerPx
-    val listPx = (available * tabState.listFraction).coerceIn(minListPx, (available - diffMinPx).coerceAtLeast(minListPx))
-    val loFraction = minListPx / available
-    val hiFraction = ((available - diffMinPx) / available).coerceAtLeast(loFraction)
+    val available = (totalPx - dividerPx).coerceAtLeast(1f)
+    // Below the normal two-pane minimum the leftover width is shared evenly
+    // instead of collapsing to a full-width list, so the diff always stays visible.
+    val minList = minOf(minListPx, available * 0.5f)
+    val maxList = (available - minOf(diffMinPx, available * 0.5f)).coerceAtLeast(minList)
+    val listPx = (available * tabState.listFraction).coerceIn(minList, maxList)
+    val loFraction = minList / available
+    val hiFraction = maxList / available
     Row(Modifier.fillMaxSize()) {
         ChangesListPane(
             visibleChanges,
@@ -477,7 +431,6 @@ private fun ChangesListPane(
     tabState: PanelTabState,
     onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
     modifier: Modifier = Modifier,
-    onOpen: (() -> Unit)? = null,
 ) {
     val groups = remember(changes) { groupChangesByDirectory(changes) }
     // Directories are expanded unless the user collapsed them (v8).
@@ -499,7 +452,6 @@ private fun ChangesListPane(
                     items(group.entries, key = { it.path }) { entry ->
                         ChangeRow(entry, entry.path == selectedPath) {
                             onTabState { it.copy(selectedPath = entry.path) }
-                            onOpen?.invoke()
                         }
                     }
                 }
@@ -790,7 +742,7 @@ internal class DiffRequest(private val project: Project, private val entry: Chan
             diffViewer.init()
             listOf(diffViewer.editor1, diffViewer.editor2).forEach { editor ->
                 editor.settings.isLineNumbersShown = true
-                editor.setVerticalScrollbarVisible(false)
+                editor.setVerticalScrollbarVisible(true)
             }
             host.removeAll()
             host.add(diffViewer.component, BorderLayout.CENTER)

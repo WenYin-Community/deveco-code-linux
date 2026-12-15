@@ -78,6 +78,7 @@ internal fun DiffCounts(
 ) {
     // Same palette as the conversation's inline edit counts, so a file's
     // numbers look identical in the tool card and in the panel.
+    if (additions == 0 && deletions == 0) return
     val baseStyle = textStyle ?: TextStyle(fontSize = fontSize)
     if (additions >= 0) {
         Text("+$additions", style = baseStyle.copy(color = additionsColor), maxLines = 1)

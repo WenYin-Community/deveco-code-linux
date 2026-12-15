@@ -13,6 +13,18 @@ import java.nio.file.Paths
 internal class PanelStateMachineTest {
     private var counter = 0
     private val newId: () -> String = { "tab-${counter++}" }
+    private val projectRoot: String = Paths.get("project").toAbsolutePath().normalize().toString()
+
+    private fun projectPath(vararg parts: String): String = Paths.get(projectRoot, *parts).toString()
+
+    @Test
+    fun `conversation minimum width takes precedence over proportion when space allows`() {
+        assertEquals(0.32f, PanelStateMachine.minimumConversationProportion(1000, 320))
+        assertEquals(1f, PanelStateMachine.minimumConversationProportion(300, 320))
+        assertEquals(0.8f, PanelStateMachine.minimumConversationProportion(400, 320))
+        assertEquals(0.25f, PanelStateMachine.minimumConversationProportion(0, 320))
+        assertEquals(0.5f, PanelStateMachine.resize(PanelState(), 0.25f, 640).proportion)
+    }
 
     @Test
     fun `first open creates exactly one blank tab`() {
@@ -294,66 +306,94 @@ internal class PanelStateMachineTest {
     }
 
     @Test
-    fun `file tabs open one per file and reuse the same file tab`() {
-        val first = PanelStateMachine.openFileTab(PanelState(), "C:\\project\\entry\\A.ets", newId, line = 10)
+    fun `file links reuse the project files tab with its directory tree`() {
+        val first = PanelStateMachine.openFileTab(PanelState(), projectPath("entry", "A.ets"), newId, line = 10)
         val firstTab = first.tabs.single()
 
         assertTrue(first.opened)
-        assertEquals(PanelTabType.FILE, firstTab.type)
-        assertEquals("A.ets", firstTab.title)
+        assertEquals(PanelTabType.PROJECT_FILES, firstTab.type)
+        assertEquals(true, first.tabState(firstTab.id).projectTreeVisible)
         assertEquals(firstTab.id, first.activeTabId)
-        assertEquals("C:\\project\\entry\\A.ets", first.tabState(firstTab.id).previewPath)
+        assertEquals(projectPath("entry", "A.ets"), first.tabState(firstTab.id).previewPath)
         assertEquals(10, first.tabState(firstTab.id).previewLine)
 
-        // A second file gets its own tab; both stay open side by side.
-        val second = PanelStateMachine.openFileTab(first, "C:\\project\\entry\\B.ets", newId)
-        assertEquals(2, second.tabs.size)
-        assertEquals(second.tabs[1].id, second.activeTabId)
+        // A second file replaces the preview in the same files tab.
+        val second = PanelStateMachine.openFileTab(first, projectPath("entry", "B.ets"), newId)
+        assertEquals(1, second.tabs.size)
+        assertEquals(firstTab.id, second.activeTabId)
+        assertEquals(projectPath("entry", "B.ets"), second.tabState(firstTab.id).previewPath)
 
         // Clicking the first file again reuses its tab instead of stacking a
         // duplicate, and refreshes the line to jump to the new match.
-        val again = PanelStateMachine.openFileTab(second, "C:\\project\\entry\\A.ets", newId, line = 42)
-        assertEquals(2, again.tabs.size)
+        val again = PanelStateMachine.openFileTab(second, projectPath("entry", "A.ets"), newId, line = 42)
+        assertEquals(1, again.tabs.size)
         assertEquals(firstTab.id, again.activeTabId)
+        assertEquals(projectPath("entry", "A.ets"), again.tabState(firstTab.id).previewPath)
         assertEquals(42, again.tabState(firstTab.id).previewLine)
     }
 
     @Test
     fun `reopening a file tab with unchanged line and limit still re-reads the preview`() {
-        val opened = PanelStateMachine.openFileTab(PanelState(), "C:\\project\\entry\\A.ets", newId, line = 10)
+        val opened = PanelStateMachine.openFileTab(PanelState(), projectPath("entry", "A.ets"), newId, line = 10)
 
         // Identical path, line and limit must not turn the click into a no-op:
         // the nonce change re-runs the preview's read effect.
-        val again = PanelStateMachine.openFileTab(opened, "C:\\project\\entry\\A.ets", newId, line = 10)
+        val again = PanelStateMachine.openFileTab(opened, projectPath("entry", "A.ets"), newId, line = 10)
 
         assertEquals(opened.tabs, again.tabs)
         assertEquals(opened.activeTabId, again.activeTabId)
-        assertEquals(1, again.tabState(again.activeTabId!!).previewNonce)
-        assertEquals(10, again.tabState(again.activeTabId!!).previewLine)
+        val tabId = again.activeTabId!!
+        assertEquals(2, again.tabState(tabId).previewNonce)
+        assertEquals(10, again.tabState(tabId).previewLine)
+
+        val hidden = PanelStateMachine.updateTabState(again, tabId) {
+            it.copy(projectTreeVisible = false)
+        }
+        val reopened = PanelStateMachine.openFileTab(hidden, projectPath("entry", "A.ets"), newId, line = 10)
+        assertEquals(true, reopened.tabState(tabId).projectTreeVisible)
     }
 
     @Test
     fun `openFilePanelTab converts a read offset into the tab line`() {
         val state = openFilePanelTab(
             PanelState(),
-            "C:\\project",
-            ToolFileLocation(path = "entry\\A.ets", offset = 9, limit = 5),
+            projectRoot,
+            ToolFileLocation(path = "entry/A.ets", offset = 9, limit = 5),
             newId,
         )
         val tab = state.tabs.single()
 
-        assertEquals(PanelTabType.FILE, tab.type)
+        assertEquals(PanelTabType.PROJECT_FILES, tab.type)
         assertEquals(10, state.tabState(tab.id).previewLine)
         assertEquals(5, state.tabState(tab.id).previewLimit)
 
         // An explicit line wins over the offset: mutation cards carry both.
         val line = openFilePanelTab(
             PanelState(),
-            "C:\\project",
-            ToolFileLocation(path = "entry\\A.ets", line = 7, offset = 9),
+            projectRoot,
+            ToolFileLocation(path = "entry/A.ets", line = 7, offset = 9),
             newId,
         )
         assertEquals(7, line.tabState(line.tabs.single().id).previewLine)
+    }
+
+    @Test
+    fun `directory navigation reveals the project tree and repeats the reveal request`() {
+        val first = PanelStateMachine.openProjectDirectory(PanelState(), projectPath("entry"), newId)
+        val tab = first.tabs.single()
+        val firstState = first.tabState(tab.id)
+
+        assertEquals(PanelTabType.PROJECT_FILES, tab.type)
+        assertEquals(true, firstState.projectTreeVisible)
+        assertEquals(projectPath("entry"), firstState.projectTreeTargetPath)
+        assertEquals(1, firstState.projectTreeTargetNonce)
+
+        val hidden = PanelStateMachine.updateTabState(first, tab.id) { it.copy(projectTreeVisible = false) }
+        val again = PanelStateMachine.openProjectDirectory(hidden, projectPath("entry", "src"), newId)
+        assertEquals(1, again.tabs.size)
+        assertEquals(true, again.tabState(tab.id).projectTreeVisible)
+        assertEquals(projectPath("entry", "src"), again.tabState(tab.id).projectTreeTargetPath)
+        assertEquals(2, again.tabState(tab.id).projectTreeTargetNonce)
     }
 
     @Test
@@ -384,17 +424,17 @@ internal class PanelStateMachineTest {
             tabs = listOf(PanelTab(tabId, PanelTabType.ARTIFACTS, "A.ets")),
             activeTabId = tabId,
             tabStates = mapOf(
-                tabId to PanelTabState(previewPath = "C:\\project\\entry\\A.ets", previewLine = 10, previewLimit = 3),
+                tabId to PanelTabState(previewPath = projectPath("entry", "A.ets"), previewLine = 10, previewLimit = 3),
             ),
         )
 
-        val replaced = PanelStateMachine.replacePreviewFile(linked, tabId, "C:\\project\\entry\\B.ets")
-        assertEquals("C:\\project\\entry\\B.ets", replaced.tabState(tabId).previewPath)
+        val replaced = PanelStateMachine.replacePreviewFile(linked, tabId, projectPath("entry", "B.ets"))
+        assertEquals(projectPath("entry", "B.ets"), replaced.tabState(tabId).previewPath)
         assertNull(replaced.tabState(tabId).previewLine)
         assertNull(replaced.tabState(tabId).previewLimit)
 
-        val searched = PanelStateMachine.previewFile(replaced, tabId, "C:\\project\\entry\\C.ets")
-        assertEquals("C:\\project\\entry\\C.ets", searched.tabState(tabId).previewPath)
+        val searched = PanelStateMachine.previewFile(replaced, tabId, projectPath("entry", "C.ets"))
+        assertEquals(projectPath("entry", "C.ets"), searched.tabState(tabId).previewPath)
         assertNull(searched.tabState(tabId).previewLine)
         assertNull(searched.tabState(tabId).previewLimit)
 

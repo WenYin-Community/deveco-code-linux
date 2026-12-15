@@ -57,6 +57,7 @@ import org.deveco.code.session.panel.PanelDivider
 import org.deveco.code.session.panel.PanelTextButton
 import org.deveco.code.session.panel.panelBackground
 import org.deveco.code.session.panel.panelPath
+import org.deveco.code.session.panel.turnChangeRevertBlockedKey
 import org.deveco.code.session.ui.OrbitingLoadingIndicator
 import org.deveco.code.util.AnchorPopupPositionProvider
 import org.jetbrains.jewel.ui.component.Icon
@@ -323,8 +324,14 @@ private fun TurnChangeCard(
 ) {
     if (changes.isEmpty()) return
     var expanded by remember(changes) { mutableStateOf(false) }
+    // An unknown count is not a zero count: summing it as 0 would report a
+    // changed file as unchanged. Such a card shows no numbers at all.
+    val countsKnown = changes.all { it.additions >= 0 && it.deletions >= 0 }
     val additions = changes.sumOf { it.additions.coerceAtLeast(0) }
     val deletions = changes.sumOf { it.deletions.coerceAtLeast(0) }
+    // Revert writes every file of the turn as one group, so one file without a
+    // reversible state disables the whole action and names the reason.
+    val blockedReason = turnChangeRevertBlockedKey(changes)?.let(MyMessageBundle::message)
     val shape = RoundedCornerShape(12.dp)
     val visibleChanges = if (expanded) changes else changes.take(3)
 
@@ -361,8 +368,10 @@ private fun TurnChangeCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (!undone) {
-                    Spacer(Modifier.height(3.dp))
-                    Row { DiffCounts(additions, deletions, fontSize = 12.sp) }
+                    if (countsKnown) {
+                        Spacer(Modifier.height(3.dp))
+                        Row { DiffCounts(additions, deletions, fontSize = 12.sp) }
+                    }
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -375,7 +384,7 @@ private fun TurnChangeCard(
                                 MyMessageBundle.message("session.turn.changes.redo")
                             },
                             DevEcoTheme.foreground.copy(alpha = 0.82f),
-                            enabled = !redoing && changes.none { it.isMove },
+                            enabled = !redoing && blockedReason == null,
                             busy = redoing,
                             icon = if (redoing) null else AllIconsKeys.Actions.Rollback,
                             onClick = onRedo,
@@ -390,7 +399,7 @@ private fun TurnChangeCard(
                         },
                         DevEcoTheme.foreground.copy(alpha = 0.82f),
                         danger = true,
-                        enabled = !undoing && changes.none { it.isMove },
+                        enabled = !undoing && blockedReason == null,
                         busy = undoing,
                         icon = if (undoing) null else AllIconsKeys.Actions.Rollback,
                         onClick = onUndo,
@@ -408,6 +417,14 @@ private fun TurnChangeCard(
             Text(
                 errorText,
                 color = DevEcoTheme.danger,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            )
+        } else if (blockedReason != null && !undone) {
+            Text(
+                blockedReason,
+                color = DevEcoTheme.muted,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),

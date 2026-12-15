@@ -818,26 +818,6 @@ internal class ConversationThread(
         card
     }
 
-    fun markAgentError(id: String, errorText: String, errorType: String? = null): Boolean {
-        terminalErrorHandled = true
-        return inTransaction {
-            val agent = message(id) as? ConversationItem.Assistant.Text
-            if (agent != null) {
-                mutateMessage(id) {
-                    (it as ConversationItem.Assistant.Text).apply {
-                        setState(AssistantContentState.Failed(errorText))
-                        setCreditExhausted(isCreditFailureType(errorType))
-                        updateCompletedAt(System.currentTimeMillis())
-                    }
-                }
-                return@inTransaction true
-            }
-            // Settling the turn finishes its activity; finishing it here would
-            // leave activeTurnId pointing at a terminal activity.
-            false
-        }
-    }
-
     fun turnAgentText(item: ConversationItem): String = collectTurnAgentText(items(), item)
 
     fun applyToolCall(update: SessionUpdate): ToolChange? = inTransaction {

@@ -27,6 +27,7 @@ export const FileDiff = Schema.Struct({
   additions: Schema.Finite,
   deletions: Schema.Finite,
   status: Schema.optional(Schema.Literals(["added", "deleted", "modified"])),
+  fullContext: Schema.optional(Schema.Boolean),
 }).annotate({ identifier: "SnapshotFileDiff" })
 export type FileDiff = typeof FileDiff.Type
 
@@ -885,6 +886,7 @@ export const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Serv
                     additions: row.additions,
                     deletions: row.deletions,
                     status: row.status,
+                    fullContext: !row.binary,
                   })
                 }
               }

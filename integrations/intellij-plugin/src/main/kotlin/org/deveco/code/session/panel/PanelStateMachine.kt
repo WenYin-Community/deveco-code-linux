@@ -74,16 +74,7 @@ internal object PanelStateMachine {
         )
     }
 
-    /**
-     * One preview tab per opened file, an identity-bearing exception to R5 in
-     * the same spirit as subagent transcripts: clicking a file the panel
-     * already shows activates its tab instead of stacking a duplicate. The tab
-     * title is the file name; the per-tab [PanelTabState.previewPath] carries
-     * the identity. [line] is the 1-based line the opening entry asked to
-     * reveal (search match rows and file links carry one). Every repeat open
-     * writes [PanelTabState.previewNonce], so even an unchanged line re-reads
-     * the preview instead of the click becoming a no-op.
-     */
+    /** File links use the project-files tab so its directory tree stays available. */
     fun openFileTab(
         state: PanelState,
         path: String,
@@ -91,31 +82,29 @@ internal object PanelStateMachine {
         line: Int? = null,
         limit: Int? = null,
     ): PanelState {
-        val openedState = reveal(state)
-        val existing = openedState.tabs.firstOrNull {
-            it.type == PanelTabType.FILE && openedState.tabState(it.id).previewPath == path
-        }
-        if (existing != null) {
-            val activated = openedState.copy(activeTabId = existing.id)
-            val previous = activated.tabState(existing.id)
-            return activated.copy(
-                tabStates = activated.tabStates + (
-                    existing.id to previous.copy(
-                        previewLine = line,
-                        previewLimit = limit,
-                        previewNonce = previous.previewNonce + 1,
-                    )
-                    ),
+        val opened = openView(state, PanelTabType.PROJECT_FILES, newId)
+        val tabId = opened.activeTabId ?: return opened
+        return updateTabState(opened, tabId) {
+            it.copy(
+                previewPath = path,
+                previewLine = line,
+                previewLimit = limit,
+                previewNonce = it.previewNonce + 1,
+                projectTreeVisible = true,
             )
         }
-        val tab = PanelTab(newId(), PanelTabType.FILE, panelFileName(path))
-        return openedState.copy(
-            tabs = openedState.tabs + tab,
-            activeTabId = tab.id,
-            tabStates = openedState.tabStates + (
-                tab.id to PanelTabState(previewPath = path, previewLine = line, previewLimit = limit)
-                ),
-        )
+    }
+
+    fun openProjectDirectory(state: PanelState, path: String, newId: () -> String): PanelState {
+        val opened = openView(state, PanelTabType.PROJECT_FILES, newId)
+        val tabId = opened.activeTabId ?: return opened
+        return updateTabState(opened, tabId) {
+            it.copy(
+                projectTreeVisible = true,
+                projectTreeTargetPath = path,
+                projectTreeTargetNonce = it.projectTreeTargetNonce + 1,
+            )
+        }
     }
 
     /**
@@ -448,8 +437,15 @@ internal object PanelStateMachine {
     }
 
     /** §7.4: dragging is the only writer of the width, clamped to the configured range. */
-    fun resize(state: PanelState, proportion: Float): PanelState =
-        state.copy(proportion = proportion.coerceIn(PanelMetrics.MIN_PROPORTION, PanelMetrics.MAX_PROPORTION))
+    fun minimumConversationProportion(totalWidth: Int, minimumConversationWidth: Int): Float {
+        val widthProportion = if (totalWidth > 0) minimumConversationWidth.toFloat() / totalWidth else 0f
+        return maxOf(PanelMetrics.MIN_PROPORTION, widthProportion).coerceAtMost(1f)
+    }
+
+    fun resize(state: PanelState, proportion: Float, totalWidth: Int = 0): PanelState {
+        val minimum = minimumConversationProportion(totalWidth, PanelMetrics.CONVERSATION_MIN_WIDTH_DP)
+        return state.copy(proportion = proportion.coerceIn(minimum, maxOf(minimum, PanelMetrics.MAX_PROPORTION)))
+    }
 
     fun enterFullscreen(state: PanelState): PanelState = if (state.opened) state.copy(fullscreen = true) else state
 

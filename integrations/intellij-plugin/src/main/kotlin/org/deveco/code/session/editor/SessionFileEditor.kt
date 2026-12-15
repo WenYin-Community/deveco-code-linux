@@ -52,9 +52,12 @@ import org.deveco.code.session.panel.PanelTabHosts
 import org.deveco.code.session.panel.PanelTabType
 import org.deveco.code.session.panel.SideChatControllers
 import org.deveco.code.session.panel.openFilePanelTab
+import org.deveco.code.session.panel.openPanelLocation
 import org.deveco.code.session.panel.panelPath
 import org.deveco.code.session.panel.routePanelView
 import org.deveco.code.session.ui.LocalOpenChatSession
+import org.deveco.code.session.ui.SessionFindBar
+import org.deveco.code.session.ui.SessionFindState
 import org.deveco.code.session.ui.SessionLinkOpener
 import org.deveco.code.session.ui.SessionScreen
 import org.deveco.code.session.ui.composer.ComposerDropHandle
@@ -146,6 +149,11 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
     )
 
     private val draftText = mutableStateOf("")
+
+    // The find bar lives in the header row, above SessionScreen, so its state
+    // is owned here and shared: the header shows the bar, the screen owns
+    // matching, highlighting and scrolling.
+    private val findState = SessionFindState(restoredViewState?.findQuery.orEmpty())
 
     // Mirrors whether an OS file drag is currently over this chat panel; the
     // composer reads it to show the drop affordance (see installComposerFileDrop).
@@ -389,6 +397,23 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                             updatePanel { PanelStateMachine.openSubagentList(it, ::newPanelId) }
                         },
                         onTogglePanel = { updatePanel { PanelStateMachine.toggle(it, ::newPanelId) } },
+                        findBar = if (findState.visible) {
+                            {
+                                SessionFindBar(
+                                    query = findState.query,
+                                    hasMatches = findState.matchCount > 0,
+                                    activeIndex = findState.activeIndex,
+                                    matchCount = findState.matchCount,
+                                    focusTick = findState.focusTick,
+                                    onQueryChange = { findState.query = it },
+                                    onPrevious = { findState.step(-1) },
+                                    onNext = { findState.step(1) },
+                                    onClose = { findState.close() },
+                                )
+                            }
+                        } else {
+                            null
+                        },
                     )
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         SessionScreen(
@@ -441,6 +466,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                                     (existing ?: SessionViewState.initial()).copy(findQuery = query)
                                 }
                             },
+                            findState = findState,
                             dragOverHighlight = composerDropActive.value,
                         )
                     }
@@ -518,14 +544,20 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         divider.background = JBColor(0xD0D0D0, 0x393B40)
         divider.preferredSize = Dimension(1, 1)
         divider.isVisible = false
+        addComponentListener(object : java.awt.event.ComponentAdapter() {
+            override fun componentResized(event: java.awt.event.ComponentEvent) {
+                updateConversationMinimumWidth()
+            }
+        })
         addPropertyChangeListener("proportion") {
             if (panelState.value.opened && !animatingSplit && !panelState.value.fullscreen) {
                 val current = proportion
-                val clamped = current.coerceIn(PanelMetrics.MIN_PROPORTION, PanelMetrics.MAX_PROPORTION)
+                val maximum = maxOf(minimumConversationProportion, PanelMetrics.MAX_PROPORTION)
+                val clamped = current.coerceIn(minimumConversationProportion, maximum)
                 if (clamped != current) {
                     this.proportion = clamped
                 } else {
-                    updatePanel { PanelStateMachine.resize(it, current) }
+                    updatePanel { PanelStateMachine.resize(it, current, this@apply.width) }
                 }
             }
         }
@@ -766,6 +798,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         restoredViewState = viewStateStore.get(sessionId)
         composeRestoredState = restoredViewState
         draftText.value = ""
+        findState.reset(restoredViewState?.findQuery.orEmpty())
         viewportState = SessionViewportState(
             restoredViewState?.anchorMessageId,
             restoredViewState?.firstVisibleItemIndex ?: 0,
@@ -875,7 +908,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         // Every conversation-side file click opens the extension panel's
         // per-file tab; the IDE editor stays one hop away through the tab's
         // open-in-IDE action, and the panel opens itself when collapsed.
-        updatePanel { openFilePanelTab(it, project.basePath, location, ::newPanelId) }
+        openPanelLocation(project, location, ::updatePanel, ::newPanelId)
     }
 
     private fun openSessionLink(raw: String) {
@@ -900,14 +933,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                 val limit = target.endLine?.let { end ->
                     target.line?.let { start -> (end - start + 1).coerceAtLeast(1) }
                 }
-                updatePanel { state ->
-                    openFilePanelTab(
-                        state,
-                        project.basePath,
-                        ToolFileLocation(path = target.path, line = target.line, limit = limit),
-                        ::newPanelId,
-                    )
-                }
+                openPanelFileTab(ToolFileLocation(path = target.path, line = target.line, limit = limit))
             }
 
             null -> Unit
@@ -939,11 +965,21 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
      * zero, otherwise the panel could never finish closing.
      */
     private fun setPanelMinimumWidth(visible: Boolean) {
+        updateConversationMinimumWidth()
         val width = if (visible) JBUI.scale(PanelMetrics.PANEL_MIN_WIDTH_DP) else 0
         if (panelContainer.minimumSize.width != width) {
             panelContainer.minimumSize = Dimension(width, 0)
             panelContainer.revalidate()
         }
+    }
+
+    private var minimumConversationProportion = PanelMetrics.MIN_PROPORTION
+
+    private fun updateConversationMinimumWidth() {
+        minimumConversationProportion = PanelStateMachine.minimumConversationProportion(
+            splitter.width,
+            JBUI.scale(PanelMetrics.CONVERSATION_MIN_WIDTH_DP),
+        )
     }
 
     private fun setPreviewSplitterVisible(visible: Boolean) {

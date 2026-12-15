@@ -30,6 +30,10 @@ import kotlinx.coroutines.withContext
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.session.panel.panelPath
 import org.deveco.code.session.ui.LocalMarkdownProject
+import org.deveco.code.session.model.SESSION_FIND_TOOL_FILE_RUN
+import org.deveco.code.session.model.sessionFindIndexedRun
+import org.deveco.code.session.ui.findHighlightedText
+import org.deveco.code.session.ui.findHitReveal
 import org.deveco.code.util.fileNameFromPath
 import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.component.Icon as JewelIcon
@@ -198,6 +202,7 @@ internal fun FileTreeItem(
     isPreviewed: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    runKey: String = SESSION_FIND_TOOL_FILE_RUN,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
@@ -240,13 +245,13 @@ internal fun FileTreeItem(
             Spacer(Modifier.width(8.dp))
 
             Text(
-                text = FileTreeParser.normalizePath(filePath),
+                text = findHighlightedText(FileTreeParser.normalizePath(filePath), runKey),
                 color = textColor,
                 fontSize = 12.sp,
                 fontFamily = FontFamily.Monospace,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).findHitReveal(runKey),
             )
         }
     }
@@ -284,6 +289,7 @@ internal fun FileTreeList(
                         onFileClick(filePath)
                     },
                     modifier = Modifier.fillMaxWidth(),
+                    runKey = sessionFindIndexedRun(SESSION_FIND_TOOL_FILE_RUN, index),
                 )
                 if (index < filePaths.lastIndex) {
                     Spacer(Modifier.height(1.dp))

@@ -129,12 +129,33 @@ class DevEcoHttpApiTest {
     }
 
     @Test
+    fun sessionMessagesReadOnlyNumericErrorStatusCodes() {
+        server.stub(
+            "/session",
+            body = """
+                [{"info":{"id":"a-1","role":"assistant","time":{"created":1,"completed":2},
+                "error":{"name":"APIError","data":{"message":"gateway rejected","statusCode":502}}}},
+                {"info":{"id":"a-2","role":"assistant","time":{"created":1,"completed":2},
+                "error":{"name":"APIError","data":{"message":"gateway rejected","statusCode":"502"}}}},
+                {"info":{"id":"a-3","role":"assistant","time":{"created":1,"completed":2},
+                "error":{"name":"APIError","data":{"message":"gateway rejected"}}}}]
+            """.trimIndent(),
+        )
+
+        val messages = api.sessionMessages("s-1", "/dir").associateBy { it.id }
+
+        assertEquals(502, messages.getValue("a-1").errorStatusCode)
+        assertNull(messages.getValue("a-2").errorStatusCode)
+        assertNull(messages.getValue("a-3").errorStatusCode)
+    }
+
+    @Test
     fun sessionDiffParsesPatchTexts() {
         server.stub(
             "/session",
             body = """
                 [{"file":"a.kt","additions":2,"deletions":1,
-                "patch":"@@ -1,2 +1,3 @@\n line0\n-old\n+new\n+extra\n"}]
+                "fullContext":true,"patch":"@@ -1,2 +1,3 @@\n line0\n-old\n+new\n+extra\n"}]
             """.trimIndent(),
         )
         val diff = api.sessionDiff("s-1", "/dir").single()
@@ -143,6 +164,22 @@ class DevEcoHttpApiTest {
         assertEquals(1, diff.deletions)
         assertEquals("line0\nold\n", diff.beforeText)
         assertEquals("line0\nnew\nextra\n", diff.afterText)
+        assertTrue(diff.fullContext)
+    }
+
+    @Test
+    fun sessionDiffPreservesCrLfContentAndNoNewlineMarker() {
+        server.stub(
+            "/session",
+            body = """
+                [{"file":"q.txt","additions":3,"deletions":1,"status":"modified","fullContext":true,
+                "patch":"@@ -1,1 +1,3 @@\n-22\n\\ No newline at end of file\n+22\n+line1\n+line2\r\n"}]
+            """.trimIndent(),
+        )
+        val diff = api.sessionDiff("s-1", "/dir").single()
+        assertEquals("22", diff.beforeText)
+        assertEquals("22\nline1\nline2\r\n", diff.afterText)
+        assertTrue(diff.fullContext)
     }
 
     @Test

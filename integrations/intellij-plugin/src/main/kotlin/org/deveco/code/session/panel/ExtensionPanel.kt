@@ -18,12 +18,18 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.VfsUtil
+import com.intellij.openapi.vfs.VirtualFile
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.SessionController
 import org.deveco.code.session.model.ToolFileLocation
+import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.ui.SessionMarkdownTheme
 import org.deveco.code.session.model.SubagentStore
 import org.deveco.code.session.ui.SubagentPane
+import org.deveco.code.util.runInEdt
 
 internal fun mountedTabTypes(activeTab: PanelTab?): Set<PanelTabType> = when (activeTab?.type) {
     // The browser is a real CEF component now. Both it and the terminal mount a
@@ -270,6 +276,8 @@ private fun PanelTabContent(
                     onOpenView = { type, target ->
                         onState { PanelStateMachine.openViewInTab(it, tab.id, type, target) }
                     },
+                    canOpenSideChat = controller.conversationThread.items()
+                        .any { it is ConversationItem.User && !it.internalOnly },
                     // The subagent card routes exactly like the chat header's
                     // entry button: activate this session's list tab or append
                     // one, instead of converting this blank tab in place, so
@@ -354,7 +362,7 @@ private fun PanelTabContent(
                 // File rows in a side chat open the panel's per-file tab like
                 // the main chat, through the same shared path-resolving route.
                 onOpenFileTab = { location ->
-                    onState { openFilePanelTab(it, project.basePath, location, newId) }
+                    openPanelLocation(project, location, onState, newId)
                 },
                 dragOverHighlight = sideChatDragOver,
             )
@@ -394,8 +402,8 @@ private fun PanelTabContent(
         }
 
         PanelTabType.FILE -> if (visible) {
-            // One preview tab per file (see openFilePanelTab); the tab's close
-            // is the only exit, so no back button and no in-tab file picker.
+            // Legacy per-file tabs keep their close as the only exit; file
+            // links now open the shared project-files tab instead.
             val filePath = tabState.previewPath
             if (filePath != null) {
                 PanelFilePreview(
@@ -428,7 +436,7 @@ private fun PanelTabContent(
                     // route; the IDE editor stays one hop away via the tab's
                     // open-in-IDE action.
                     onOpenFile = { location ->
-                        onState { openFilePanelTab(it, project.basePath, location, newId) }
+                        openPanelLocation(project, location, onState, newId)
                     },
                     // Markdown links in the transcript (linkified file
                     // references and grep rows) route through the session link
@@ -486,8 +494,8 @@ internal fun routePanelView(
 /**
  * File-click routing shared by every entry surface (main chat, side chat,
  * subagent transcript, markdown file links): resolves the path against the
- * project so all entries agree on one tab identity per file — the same file
- * opened from different spellings reuses one tab. A blank path is a no-op.
+ * project so all entries agree on the shared project-files tab. A blank path
+ * is a no-op.
  * Read cards carry a 0-based [ToolFileLocation.offset] instead of a line; it
  * enters the tab as the equivalent 1-based line so the preview positions on
  * the read range.
@@ -500,4 +508,58 @@ internal fun openFilePanelTab(
 ): PanelState {
     val path = location.path.takeIf { it.isNotBlank() }?.let { resolvePanelPreviewPath(basePath, it) } ?: return state
     return PanelStateMachine.openFileTab(state, path, newId, location.line ?: location.offset?.plus(1), location.limit)
+}
+
+internal fun openPanelLocation(
+    project: Project,
+    location: ToolFileLocation,
+    onState: ((PanelState) -> PanelState) -> Unit,
+    newId: () -> String,
+) {
+    val path = location.path.trim()
+    if (path.isEmpty()) return
+    val resolved = resolvePanelPreviewPath(project.basePath, path)
+    val fileSystem = LocalFileSystem.getInstance()
+    val directory = fileSystem.findFileByPathIfCached(resolved.replace('\\', '/'))
+    if (directory != null) {
+        if (directory.isDirectory) {
+            openProjectDirectory(project, directory, onState, newId)
+        } else {
+            onState { openFilePanelTab(it, project.basePath, location, newId) }
+        }
+        return
+    }
+    ApplicationManager.getApplication().executeOnPooledThread {
+        if (java.io.File(resolved).isDirectory) {
+            val rootPath = project.basePath?.replace('\\', '/')?.trimEnd('/') ?: return@executeOnPooledThread
+            val virtualDirectory = resolveProjectDirectory(rootPath, resolved) ?: return@executeOnPooledThread
+            project.runInEdt { openProjectDirectory(project, virtualDirectory, onState, newId) }
+        } else {
+            project.runInEdt {
+                onState { openFilePanelTab(it, project.basePath, location, newId) }
+            }
+        }
+    }
+}
+
+private fun openProjectDirectory(
+    project: Project,
+    directory: VirtualFile,
+    onState: ((PanelState) -> PanelState) -> Unit,
+    newId: () -> String,
+) {
+    val rootPath = project.basePath?.replace('\\', '/')?.trimEnd('/') ?: return
+    val root = LocalFileSystem.getInstance().findFileByPathIfCached(rootPath) ?: return
+    if (!com.intellij.openapi.vfs.VfsUtilCore.isAncestor(root, directory, false)) return
+    onState { PanelStateMachine.openProjectDirectory(it, directory.path, newId) }
+}
+
+private fun resolveProjectDirectory(rootPath: String, path: String): VirtualFile? {
+    val file = java.io.File(path)
+    if (!file.isDirectory) return null
+    // Resolve an existing directory without refreshing its subtree. Unlike the
+    // cache-only lookup, this also works before the file watcher sees a new dir.
+    val directory = VfsUtil.findFile(file.toPath(), false) ?: return null
+    val root = LocalFileSystem.getInstance().findFileByPathIfCached(rootPath) ?: return null
+    return directory.takeIf { it.isDirectory && com.intellij.openapi.vfs.VfsUtilCore.isAncestor(root, it, false) }
 }

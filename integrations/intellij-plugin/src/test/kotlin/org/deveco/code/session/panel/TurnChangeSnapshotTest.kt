@@ -82,6 +82,22 @@ internal class TurnChangeSnapshotTest {
         assertEquals(snapshot, repaired)
     }
 
+    @Test
+    fun `an added card normalizes counts from its absent before and complete after`() {
+        val added = change(
+            ChangeStatus.ADDED,
+            before = null,
+            after = "one\ntwo\nthree\n",
+            additions = 1,
+            deletions = 1,
+        ).copy(beforeExists = false, afterExists = true)
+
+        val normalized = added.normalizedTurnCounts()
+
+        assertEquals(3, normalized.additions)
+        assertEquals(0, normalized.deletions)
+    }
+
     private fun change(
         status: ChangeStatus,
         before: String?,

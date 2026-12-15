@@ -31,25 +31,10 @@ internal class ConversationStream(
     fun onAgentMessage(update: SessionUpdate.AgentMessageChunk) {
         val messageId = update.messageId?.value
         val meta = update._meta as? JsonObject
-        val error = meta?.get("error") as? JsonObject
         val debugState = meta?.get("debugState") as? JsonObject
         val text = (update.content as? ContentBlock.Text)?.text
         when {
             debugState != null -> appendDebugStateMarker(debugState, text)
-
-            error != null && !text.isNullOrEmpty() -> {
-                val firstTerminalError = !chatSession.conversation.terminalErrorHandled
-                val errorType = (error["type"] as? JsonPrimitive)?.contentOrNull
-                if (messageId != null && !messageId.startsWith("error-")) {
-                    chatSession.conversation.markAgentError(messageId, text, errorType)
-                } else {
-                    chatSession.conversation.markLastAgentWithError(text, errorType = errorType)
-                }
-                // Invalidate any snapshot fetched before the live failure, then
-                // let the turn-dirty refresh reconcile it against durable state.
-                if (firstTerminalError) chatSession.markSnapshotDirty()
-            }
-
             text != null -> appendAgent(messageId ?: "streaming-agent", text)
         }
     }

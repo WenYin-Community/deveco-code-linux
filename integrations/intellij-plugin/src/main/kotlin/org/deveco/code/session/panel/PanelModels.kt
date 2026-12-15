@@ -68,11 +68,14 @@ internal data class PanelTabState(
     val previewPath: String? = null,
     val previewLine: Int? = null,
     val previewLimit: Int? = null,
-    // Bumped on every open of a per-file tab (PanelStateMachine.openFileTab):
+    // Bumped whenever a file link opens the preview again:
     // the preview re-runs its read effect when this changes, so a repeat click
     // with unchanged line/limit still re-reads the file.
     val previewNonce: Int = 0,
     val previewSource: PanelTabType? = null,
+    val projectTreeVisible: Boolean? = null,
+    val projectTreeTargetPath: String? = null,
+    val projectTreeTargetNonce: Int = 0,
     val draft: String = "",
     val anchorMessageId: String? = null,
     val firstVisibleItemIndex: Int = 0,
@@ -134,6 +137,7 @@ internal object PanelMetrics {
     const val DEFAULT_PROPORTION = 0.55f
     const val MIN_PROPORTION = 0.25f
     const val MAX_PROPORTION = 0.75f
+    const val CONVERSATION_MIN_WIDTH_DP = 320
     const val PANEL_MIN_WIDTH_DP = 360
     const val TAB_MAX_TITLE_WIDTH_DP = 188
     const val COLLAPSED_PROPORTION = 0.999f

@@ -34,22 +34,31 @@ internal fun TooltipPopup(
         popupPositionProvider = ActionTooltipPositionProvider,
         properties = PopupProperties(focusable = false),
     ) {
-        DisableSelection {
-            Box(
-                Modifier
-                    .then(if (maxWidth != null) Modifier.widthIn(max = maxWidth) else Modifier)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(DevEcoTheme.actionTooltipBackground)
-                    .border(1.dp, DevEcoTheme.popupBorder, RoundedCornerShape(4.dp))
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = text,
-                    color = DevEcoTheme.actionTooltipForeground,
-                    fontSize = 11.sp,
-                    fontFamily = fontFamily ?: FontFamily.SansSerif,
-                )
-            }
+        TooltipContent(text, maxWidth, fontFamily)
+    }
+}
+
+@Composable
+internal fun TooltipContent(
+    text: String,
+    maxWidth: Dp? = null,
+    fontFamily: FontFamily? = null,
+) {
+    DisableSelection {
+        Box(
+            Modifier
+                .then(if (maxWidth != null) Modifier.widthIn(max = maxWidth) else Modifier)
+                .clip(RoundedCornerShape(4.dp))
+                .background(DevEcoTheme.actionTooltipBackground)
+                .border(1.dp, DevEcoTheme.popupBorder, RoundedCornerShape(4.dp))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+        ) {
+            Text(
+                text = text,
+                color = DevEcoTheme.actionTooltipForeground,
+                fontSize = 11.sp,
+                fontFamily = fontFamily ?: FontFamily.SansSerif,
+            )
         }
     }
 }

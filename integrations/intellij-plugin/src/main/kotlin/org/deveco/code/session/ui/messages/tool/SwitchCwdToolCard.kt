@@ -13,6 +13,10 @@ import org.deveco.code.session.model.conversation.callId
 import org.deveco.code.session.model.conversation.outputText
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.ui.messages.tool.output.ToolTextOutput
+import org.deveco.code.session.ui.findHighlightedText
+import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.ui.rememberFindHitLayout
+import org.deveco.code.session.model.SESSION_FIND_TOOL_BODY_RUN
 import org.jetbrains.jewel.ui.component.Text
 
 internal class SwitchCwdToolModel(private val item: ToolItem) {
@@ -52,11 +56,14 @@ private fun SwitchCwdToolHeader(model: SwitchCwdToolModel, modifier: Modifier) {
 @Composable
 private fun SwitchCwdContent(text: String) {
     ToolTextOutput {
+        val hitLayout = rememberFindHitLayout()
         Text(
-            text.ifBlank { MyMessageBundle.message("message.noOutput") },
+            findHighlightedText(text.ifBlank { MyMessageBundle.message("message.noOutput") }, SESSION_FIND_TOOL_BODY_RUN),
             color = if (text.isBlank()) DevEcoTheme.muted else DevEcoTheme.foreground,
             fontSize = 13.sp,
             lineHeight = 18.sp,
+            onTextLayout = { hitLayout.value = it },
+            modifier = Modifier.findHitReveal(SESSION_FIND_TOOL_BODY_RUN, hitLayout),
         )
     }
 }

@@ -112,6 +112,7 @@ internal fun newTabLayout(widthDp: Float, heightDp: Float): NewTabLayout {
 internal fun NewTabView(
     onOpenView: (PanelTabType, String?) -> Unit,
     onOpenSubagent: () -> Unit,
+    canOpenSideChat: Boolean = true,
 ) {
     var query by remember { mutableStateOf("") }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -129,6 +130,7 @@ internal fun NewTabView(
     }
 
     fun openCard(card: NewTabCardModel) {
+        if (card.action == PanelTabType.SIDE_CHAT && !canOpenSideChat) return
         if (card.action == PanelTabType.SUBAGENTS) onOpenSubagent()
         else onOpenView(card.action, null)
     }
@@ -183,7 +185,12 @@ internal fun NewTabView(
                         horizontalArrangement = Arrangement.spacedBy(layout.gapDp.dp),
                     ) {
                         rowCards.forEach { card ->
-                            NewTabCard(card, layout, Modifier.weight(1f)) {
+                            NewTabCard(
+                                card,
+                                layout,
+                                Modifier.weight(1f),
+                                enabled = card.action != PanelTabType.SIDE_CHAT || canOpenSideChat,
+                            ) {
                                 openCard(card)
                             }
                         }
@@ -303,30 +310,36 @@ private fun NewTabCard(
     card: NewTabCardModel,
     layout: NewTabLayout,
     modifier: Modifier,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     var hovered by remember { mutableStateOf(false) }
     val background by animateColorAsState(
-        targetValue = if (hovered) DevEcoTheme.lightOverlay.copy(alpha = 0.34f) else DevEcoTheme.toolOutputBg,
+        targetValue = if (enabled && hovered) {
+            DevEcoTheme.lightOverlay.copy(alpha = 0.34f)
+        } else {
+            DevEcoTheme.toolOutputBg
+        },
         animationSpec = tween(110),
         label = "newTabCardBackground",
     )
+    val contentColor = if (enabled) DevEcoTheme.foreground else DevEcoTheme.muted
     val shape = RoundedCornerShape(if (layout.compact) 8.dp else 10.dp)
     Column(
         modifier
             .height(layout.cardHeightDp.dp)
             .clip(shape)
             .background(background)
-            .hoverable { hovered = it }
+            .hoverable { if (enabled) hovered = it }
             .semantics { role = Role.Button }
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(layout.cardPaddingDp.dp),
     ) {
-        TabTypeIcon(card.action, Modifier.size(layout.iconSizeDp.dp), DevEcoTheme.foreground)
+        TabTypeIcon(card.action, Modifier.size(layout.iconSizeDp.dp), contentColor)
         Spacer(Modifier.weight(1f))
         Text(
             text = MyMessageBundle.message(card.titleKey),
-            color = DevEcoTheme.foreground,
+            color = contentColor,
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
             lineHeight = 16.sp,

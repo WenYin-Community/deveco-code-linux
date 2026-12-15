@@ -34,6 +34,10 @@ import org.deveco.code.session.model.conversation.failureSummary
 import org.deveco.code.session.model.conversation.name
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.panel.toolChangeEntriesForItem
+import org.deveco.code.session.ui.findHighlightedText
+import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.model.SESSION_FIND_TOOL_ROW_RUN
+import org.deveco.code.session.model.sessionFindIndexedRun
 import org.deveco.code.session.ui.messages.ToolOutputViewport
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Text
@@ -130,14 +134,15 @@ private fun EditToolContent(
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val runKey = sessionFindIndexedRun(SESSION_FIND_TOOL_ROW_RUN, index)
                     Text(
-                        text = row.path,
+                        text = findHighlightedText(row.path, runKey),
                         color = DevEcoTheme.muted,
                         fontSize = 12.sp,
                         fontFamily = FontFamily.Monospace,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).findHitReveal(runKey),
                     )
                     if (row.additions > 0) {
                         Spacer(Modifier.width(8.dp))

@@ -6,12 +6,14 @@ import com.intellij.util.messages.MessageBusConnection
 import org.deveco.code.acp.DevEcoHttpApi
 import org.deveco.code.session.SessionContext
 import org.deveco.code.session.model.conversation.ActivityResult
+import org.deveco.code.session.model.conversation.ActivityState
 import org.deveco.code.session.replay.canonicalActivityResult
 import org.deveco.code.session.replay.terminalAssistantMessage
 
 internal class CanonicalResultHandler(
     private val context: SessionContext,
     connection: MessageBusConnection,
+    private val onCanonicalUnavailable: (activityId: String, userMessageId: String?) -> Unit = { _, _ -> },
     private val retryDelay: (Long) -> Unit = Thread::sleep,
     private val log: Logger = Logger.getInstance(CanonicalResultHandler::class.java),
 ) : TurnEventListener {
@@ -45,7 +47,8 @@ internal class CanonicalResultHandler(
 
     private fun refresh(activityId: String, userMessageId: String?, turnUserOrdinal: Int?, fallback: ActivityResult) {
         ApplicationManager.getApplication().executeOnPooledThread {
-            val canonicalMessage = awaitCanonicalMessage(userMessageId, turnUserOrdinal) ?: return@executeOnPooledThread
+            val canonicalMessage = awaitCanonicalMessage(activityId, userMessageId, turnUserOrdinal)
+                ?: return@executeOnPooledThread
             sessionUpdateQueue.enqueue {
                 if (chatSession.conversation.activity(activityId) == null) return@enqueue
                 val result = canonicalActivityResult(canonicalMessage, acpFallback = fallback)
@@ -80,6 +83,7 @@ internal class CanonicalResultHandler(
     }
 
     private fun awaitCanonicalMessage(
+        activityId: String,
         userMessageId: String?,
         turnUserOrdinal: Int?,
     ): DevEcoHttpApi.SessionMessageTime? {
@@ -98,6 +102,22 @@ internal class CanonicalResultHandler(
                     }
             }
             attempt++
+        }
+        if (terminal == null) {
+            // Retries are exhausted without a durable terminal. Silence here is
+            // what leaves a turn with metadata only and no visible outcome.
+            log.warn(
+                "Canonical outcome unavailable after $attempt attempts: " +
+                    "sessionId=${chatSession.id}, activityId=$activityId, userMessageId=$userMessageId",
+            )
+            sessionUpdateQueue.enqueue {
+                // The activity keeps its own result; a later refined read may
+                // still converge, so this only makes the gap visible.
+                val activity = chatSession.conversation.activity(activityId)
+                if ((activity?.state as? ActivityState.Finished)?.result is ActivityResult.Incomplete) {
+                    onCanonicalUnavailable(activityId, userMessageId)
+                }
+            }
         }
         return terminal
     }

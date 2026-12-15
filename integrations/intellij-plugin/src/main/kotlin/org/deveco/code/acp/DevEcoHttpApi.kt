@@ -157,6 +157,7 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val afterText: String?,
         val status: String? = null,
         val patch: String? = null,
+        val fullContext: Boolean = false,
     )
 
     data class VcsInfo(
@@ -174,6 +175,8 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val errorName: String? = null,
         val errorMessage: String? = null,
         val errorType: String? = null,
+        /** HTTP status the persisted error carries; null when it is absent or not a number. */
+        val errorStatusCode: Int? = null,
         val parentID: String? = null,
         val partIds: Set<String> = emptySet(),
         val hasSubtaskPart: Boolean = false,
@@ -436,7 +439,16 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             val deletions = file["deletions"]?.jsonPrimitive?.intOrNull ?: -1
             val patch = file.str("patch")
             val texts = patchTexts(patch)
-            FileEditDiff(pathValue, additions, deletions, texts.first, texts.second, file.str("status"), patch)
+            FileEditDiff(
+                pathValue,
+                additions,
+                deletions,
+                texts.first,
+                texts.second,
+                file.str("status"),
+                patch,
+                file["fullContext"]?.jsonPrimitive?.booleanOrNull == true,
+            )
         }
     }
 
@@ -461,6 +473,10 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             val errorName = error?.str("name")
             val errorMessage = error?.obj("data")?.str("message")
             val errorType = error?.obj("data")?.str("responseBody")?.let(::gatewayErrorType)
+            // Only a JSON number is a status code; a quoted value stays unknown.
+            val errorStatusCode = (error?.obj("data")?.get("statusCode") as? JsonPrimitive)
+                ?.takeUnless { it.isString }
+                ?.intOrNull
             val parentID = info.str("parentID")
             val providerId = info.str("providerID")
             val modelId = info.str("modelID")
@@ -484,6 +500,7 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
                 errorName = errorName,
                 errorMessage = errorMessage,
                 errorType = errorType,
+                errorStatusCode = errorStatusCode,
                 parentID = parentID,
                 partIds = partIds,
                 hasSubtaskPart = hasSubtaskPart,
@@ -2138,21 +2155,25 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         internal fun sessionPath(sessionId: String, directory: String): String =
             "session/${encode(sessionId)}?directory=${encQuery(directory)}"
 
-        /** Reconstructs the two sides of a unified patch for session diff and tool fallback views. */
+        /**
+         * Reconstructs the two sides of a unified patch for session diff and tool fallback views.
+         * The backend joins patch records with LF, so a CR retained from split('\n') is file content.
+         */
         internal fun patchTexts(patch: String?): Pair<String?, String?> {
             if (patch.isNullOrBlank()) return null to null
             val before = StringBuilder()
             val after = StringBuilder()
             var hunk = false
             var previous = 0.toChar()
-            for (line in patch.lines()) {
-                if (line.startsWith("@@")) {
+            for (line in patch.split('\n')) {
+                val structural = line.removeSuffix("\r")
+                if (structural.startsWith("@@")) {
                     hunk = true
                     previous = 0.toChar()
                     continue
                 }
                 if (!hunk) continue
-                if (line == "\\ No newline at end of file") {
+                if (structural == "\\ No newline at end of file") {
                     if ((previous == ' ' || previous == '-') && before.isNotEmpty()) before.setLength(before.length - 1)
                     if ((previous == ' ' || previous == '+') && after.isNotEmpty()) after.setLength(after.length - 1)
                     continue

@@ -37,6 +37,10 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.deveco.code.DevEcoIcons
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.session.ui.findHighlightedText
+import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.model.SESSION_FIND_SUBAGENT_RUN
+import org.deveco.code.session.model.sessionFindIndexedRun
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.MessageGroup
 import org.deveco.code.session.model.conversation.ToolItem
@@ -241,7 +245,15 @@ internal fun SubagentsGroup(
             Column(Modifier.fillMaxWidth()) {
                 members.forEachIndexed { index, member ->
                     if (index > 0) Spacer(Modifier.height(8.dp))
-                    SubagentRow(member, onOpenDetails, stateOf, ordinalOf(member), startedAt, now)
+                    SubagentRow(
+                        member,
+                        onOpenDetails,
+                        stateOf,
+                        ordinalOf(member),
+                        startedAt,
+                        now,
+                        runKey = sessionFindIndexedRun(SESSION_FIND_SUBAGENT_RUN, index),
+                    )
                 }
             }
         }
@@ -262,6 +274,7 @@ internal fun SubagentRow(
     ordinal: Int,
     startedAt: (ConversationItem) -> Long,
     now: Long,
+    runKey: String = SESSION_FIND_SUBAGENT_RUN,
 ) {
     val state = stateOf(item)
     var hovered by remember { mutableStateOf(false) }
@@ -276,12 +289,12 @@ internal fun SubagentRow(
         SubagentAvatar(ordinal)
         Spacer(Modifier.width(8.dp))
         Text(
-            subagentCardTitle(item),
+            findHighlightedText(subagentCardTitle(item), runKey),
             color = textColor,
             fontSize = DevEcoTheme.toolLabelSize.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
+            modifier = Modifier.weight(1f, fill = false).findHitReveal(runKey),
         )
         Spacer(Modifier.width(12.dp))
         SubagentStateTexts(
@@ -342,6 +355,8 @@ internal fun SubagentCompletionCard(
         // long title before it can squeeze the status out.
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             Text(
+                // The completion banner duplicates a title the expanded block
+                // already counts, so it must not paint a hit of its own.
                 subagentCardTitle(item),
                 color = DevEcoTheme.foreground,
                 fontSize = DevEcoTheme.toolLabelSize.sp,

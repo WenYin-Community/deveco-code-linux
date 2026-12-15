@@ -9,10 +9,12 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -57,9 +59,11 @@ internal fun PanelHeaderActions(
     onOpenChanges: () -> Unit,
     onOpenSubagents: () -> Unit,
     onTogglePanel: () -> Unit,
+    findBar: (@Composable () -> Unit)? = null,
 ) {
     val focusManager = LocalFocusManager.current
     val rowCoordinates = remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val findCoordinates = remember { mutableStateOf<LayoutCoordinates?>(null) }
     val changesCoordinates = remember { mutableStateOf<LayoutCoordinates?>(null) }
     val subagentsCoordinates = remember { mutableStateOf<LayoutCoordinates?>(null) }
     val toggleCoordinates = remember { mutableStateOf<LayoutCoordinates?>(null) }
@@ -76,11 +80,18 @@ internal fun PanelHeaderActions(
             .onGloballyPositioned { rowCoordinates.value = it }
             .pointerInput(Unit) {
                 detectTapGestures { position ->
-                    focusManager.clearFocus()
                     val row = rowCoordinates.value ?: return@detectTapGestures
+                    val windowPosition = row.localToWindow(position)
+                    // A tap inside the find bar belongs to its input and
+                    // buttons: never clear focus there, or typing would stop
+                    // the moment the caret is placed.
+                    if (findCoordinates.value?.boundsInWindow()?.contains(windowPosition) == true) {
+                        return@detectTapGestures
+                    }
+                    focusManager.clearFocus()
                     when (
                         panelHeaderActionAt(
-                            position = row.localToWindow(position),
+                            position = windowPosition,
                             changes = changesCoordinates.value?.boundsInWindow() ?: Rect.Zero,
                             subagents = subagentsCoordinates.value?.boundsInWindow() ?: Rect.Zero,
                             toggle = if (panelOpened) {
@@ -100,6 +111,12 @@ internal fun PanelHeaderActions(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.weight(1f))
+        if (findBar != null) {
+            Box(Modifier.onGloballyPositioned { findCoordinates.value = it }) {
+                findBar()
+            }
+            Spacer(Modifier.width(4.dp))
+        }
         HeaderButton(
             icon = "panel-changes",
             tooltip = MyMessageBundle.message("panel.entry.changes.tooltip"),

@@ -16,6 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -29,6 +30,10 @@ import org.deveco.code.session.panel.DiffCounts
 import org.deveco.code.session.panel.resolvePanelPreviewPath
 import org.deveco.code.session.ui.LocalMarkdownProject
 import org.deveco.code.session.ui.messages.FileTreeParser
+import org.deveco.code.session.ui.findHighlightedText
+import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.model.SESSION_FIND_TOOL_FAILURE_RUN
+import org.deveco.code.session.model.SESSION_FIND_TOOL_FILE_RUN
 import org.deveco.code.util.clickable
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Text
@@ -119,24 +124,29 @@ private fun ClickableFileName(
             },
             modifier = modifier,
         ) {
+            val label = if (isDirectory) {
+                AnnotatedString("$fileName/")
+            } else {
+                findHighlightedText(fileName, SESSION_FIND_TOOL_FILE_RUN)
+            }
             Text(
-                // Directory rows are static: neutral color, trailing slash,
-                // no underline and no click — the preview cannot render them.
-                text = if (isDirectory) "$fileName/" else fileName,
+                // Every row uses the shared navigation route: directories open
+                // the tree and files open the preview.
+                text = label,
                 style = toolCallStatusStyle().copy(
-                    color = if (isDirectory) DevEcoTheme.foreground else DevEcoTheme.linkAccent,
+                    color = DevEcoTheme.linkAccent,
                 ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                textDecoration = if (hovered && !isDirectory) TextDecoration.Underline else null,
+                textDecoration = if (hovered) TextDecoration.Underline else null,
                 modifier = Modifier
                     .clickable(
                         interactionSource = interactionSource,
                         indication = null,
-                        enabled = !isDirectory,
                         onClick = onClick,
                     )
-                    .hoverable { hovered = it },
+                    .hoverable { hovered = it }
+                    .findHitReveal(SESSION_FIND_TOOL_FILE_RUN),
             )
         }
     }
@@ -162,11 +172,11 @@ private fun FailureSummary(
         modifier = modifier,
     ) {
         Text(
-            text = summary,
+            text = findHighlightedText(summary, SESSION_FIND_TOOL_FAILURE_RUN),
             style = toolCallStatusStyle().copy(color = DevEcoTheme.muted),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().findHitReveal(SESSION_FIND_TOOL_FAILURE_RUN),
         )
     }
 }

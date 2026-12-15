@@ -76,6 +76,27 @@ internal class SessionMessageOutcomeTest {
     }
 
     @Test
+    fun `persisted status code reaches the canonical failure`() {
+        assertEquals(
+            ActivityResult.Failed(
+                ActivityError(
+                    name = "APIError",
+                    message = "gateway rejected",
+                    statusCode = 502,
+                ),
+            ),
+            canonicalActivityResult(
+                assistant(
+                    id = "agent",
+                    errorName = "APIError",
+                    errorMessage = "gateway rejected",
+                    errorStatusCode = 502,
+                ),
+            ),
+        )
+    }
+
+    @Test
     fun `stop with completed time maps to completed`() {
         assertEquals(
             ActivityResult.Completed,
@@ -153,6 +174,7 @@ internal class SessionMessageOutcomeTest {
         errorName: String? = null,
         errorMessage: String? = null,
         errorType: String? = null,
+        errorStatusCode: Int? = null,
         parentID: String = "user",
     ) = DevEcoHttpApi.SessionMessageTime(
         id = id,
@@ -163,6 +185,7 @@ internal class SessionMessageOutcomeTest {
         errorName = errorName,
         errorMessage = errorMessage,
         errorType = errorType,
+        errorStatusCode = errorStatusCode,
         parentID = parentID,
     )
 

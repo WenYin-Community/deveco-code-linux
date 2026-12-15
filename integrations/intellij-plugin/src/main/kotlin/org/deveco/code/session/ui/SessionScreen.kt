@@ -72,7 +72,8 @@ import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.SessionController
 import org.deveco.code.session.tool.parseTodoDockItems
-import org.deveco.code.session.model.findSessionResults
+import org.deveco.code.session.model.findSessionMatches
+import org.deveco.code.session.model.SessionFindContent
 import org.deveco.code.session.panel.PanelTabType
 import org.deveco.code.session.panel.TurnChangeSnapshot
 import org.deveco.code.session.model.conversation.ConversationItem
@@ -122,6 +123,9 @@ private val WELCOME_VERTICAL_OFFSET = 16.dp
 // Pulls the hero farther from the composer without moving the composer itself.
 private val WELCOME_HERO_OFFSET = 32.dp
 
+/** How long a content change settles before the find hits are rescanned. */
+private const val FIND_CONTENT_SETTLE_MS = 120L
+
 /**
  * Clamps a requested subagent pane width against the window-derived maximum.
  * The effective minimum shrinks with the maximum, so coerceIn can never see
@@ -146,6 +150,7 @@ internal fun SessionScreen(
     onPromptBookmarksChanged: (Set<String>) -> Unit = {},
     onViewedTurnsChanged: (Set<String>) -> Unit = {},
     onFindQueryChanged: (String) -> Unit = {},
+    findState: SessionFindState? = null,
     welcomeHero: (@Composable (Modifier) -> Unit)? = null,
     centerComposerOnWelcome: Boolean = true,
     dragOverHighlight: Boolean = false,
@@ -155,10 +160,15 @@ internal fun SessionScreen(
     // the rebuilt session resume from the live viewport captured before the
     // switch; remember {} keeps it fixed for the lifetime of one composition.
     val restoredState = remember { restoredStateProvider() }
+    // The find bar itself lives in the header, above this screen, so it must
+    // outlive a composition rebuild; a screen without a shared state (side
+    // chat, preview) keeps its own and renders the bar in place.
+    val find = findState ?: remember { SessionFindState(restoredState?.findQuery.orEmpty()) }
     var previewImageBytes by remember { mutableStateOf<ByteArray?>(null) }
     SessionMarkdownTheme(project) {
         CompositionLocalProvider(
             LocalImagePreview provides { bytes -> previewImageBytes = bytes },
+            LocalSessionFindState provides find,
         ) {
             SessionContent(
                 project,
@@ -175,6 +185,8 @@ internal fun SessionScreen(
                 onPromptBookmarksChanged,
                 onViewedTurnsChanged,
                 onFindQueryChanged,
+                find,
+                findState,
                 welcomeHero,
                 centerComposerOnWelcome,
                 dragOverHighlight,
@@ -202,6 +214,8 @@ private fun SessionContent(
     onPromptBookmarksChanged: (Set<String>) -> Unit,
     onViewedTurnsChanged: (Set<String>) -> Unit,
     onFindQueryChanged: (String) -> Unit,
+    find: SessionFindState,
+    findState: SessionFindState?,
     welcomeHero: (@Composable (Modifier) -> Unit)?,
     centerComposerOnWelcome: Boolean,
     dragOverHighlight: Boolean = false,
@@ -223,13 +237,8 @@ private fun SessionContent(
     var contentLayoutVersion by remember { mutableIntStateOf(0) }
     var promptBookmarks by remember { mutableStateOf(restoredState?.promptBookmarks.orEmpty()) }
     var viewedTurnIds by remember { mutableStateOf(restoredState?.viewedTurnIds.orEmpty()) }
-    var findVisible by remember { mutableStateOf(false) }
-    var findQuery by remember { mutableStateOf(restoredState?.findQuery.orEmpty()) }
-    var findIndex by remember { mutableIntStateOf(0) }
-    var findFocusTick by remember { mutableIntStateOf(0) }
     var composerFocusTick by remember { mutableIntStateOf(0) }
     var pinnedPromptId by remember { mutableStateOf<String?>(null) }
-    var findResultsQuery by remember { mutableStateOf(findQuery) }
     // `conversationThread.items()` returns a plain list snapshot, so it must be read inside the
     // derived block: capturing the list above would freeze the transcript at the first
     // composition and never observe appended/removed messages.
@@ -328,18 +337,90 @@ private fun SessionContent(
             standaloneSystemIds = standaloneSystemIds.value,
         )
     }
-    val findResults = remember(groups, findResultsQuery) { findSessionResults(groups, findResultsQuery) }
-    LaunchedEffect(findResultsQuery, findResults.size) {
-        if (findResults.isEmpty()) {
-            findIndex = 0
-        } else if (findIndex > findResults.lastIndex) {
-            findIndex = findResults.lastIndex
+    val activeActivityFallbacks = run {
+        if (activeTurnStartIndex == null) return@run emptyMap()
+        val fallbacks = mutableMapOf<String, Boolean>()
+        var previousExpanded: Boolean? = null
+        rows.forEach { row ->
+            when (row) {
+                is ConversationRow.Process -> previousExpanded = null
+                is ConversationRow.Activity -> {
+                    val explicit = controller.expandedTools[row.id]
+                    val prior = previousExpanded
+                    if (explicit == null && prior != null) {
+                        fallbacks[row.id] = prior
+                    }
+                    previousExpanded = explicit ?: prior ?: false
+                }
+
+                else -> Unit
+            }
+        }
+        fallbacks
+    }
+    // The scan must see the same folds the list draws. A finished process starts
+    // expanded, and an active activity row inherits the previous row's state.
+    val defaultExpandedProcesses = rows.filterIsInstance<ConversationRow.Process>()
+        .mapNotNull { row ->
+            val status = row.groups.asReversed().firstNotNullOfOrNull { indexed ->
+                anchors.terminalStatusByAnchorId[indexed.group.parent.id]
+            }
+            (row.activityRowId ?: row.id).takeIf { processStartsExpanded(status) }
+        }
+        .toSet()
+    // Only what the list paints can match, so expanding or collapsing a reasoning
+    // block or a tool body changes the hit list without any extra wiring.
+    // A plain snapshot of everything a scan reads. Reading the live expansion maps
+    // inside the derived block would rescan per keystroke of a stream, so the
+    // content is collected as one value and settled by the debounce below.
+    val findContent = SessionFindContent(
+        rows = rows,
+        expandedThoughts = controller.expandedThoughts.toMap(),
+        expandedTools = controller.expandedTools.toMap(),
+        commands = controller.commands,
+        defaultExpandedProcesses = defaultExpandedProcesses,
+        inheritedActivityExpansion = activeActivityFallbacks,
+    )
+    var scannedContent by remember(find) { mutableStateOf(findContent) }
+    val findMatches by remember(find) {
+        derivedStateOf {
+            if (!find.visible) {
+                emptyList()
+            } else {
+                findSessionMatches(
+                    scannedContent.rows,
+                    find.query,
+                    scannedContent.expandedThoughts,
+                    scannedContent.expandedTools,
+                    scannedContent.commands,
+                    scannedContent.defaultExpandedProcesses,
+                    scannedContent.inheritedActivityExpansion,
+                )
+            }
         }
     }
-    LaunchedEffect(findQuery) {
+    // Typing must count at once; a content change settles for a moment first so a
+    // streaming reply or an expand does not rescan per frame.
+    LaunchedEffect(findContent) {
+        if (scannedContent == findContent) return@LaunchedEffect
+        if (find.query.isBlank()) {
+            scannedContent = findContent
+            return@LaunchedEffect
+        }
+        delay(FIND_CONTENT_SETTLE_MS)
+        scannedContent = findContent
+    }
+    // The hit list is rescanned whenever the query or the painted content changes,
+    // so the count and the current occurrence follow an expand, a collapse or a
+    // streaming chunk without any extra wiring.
+    LaunchedEffect(find.visible, find.query, findMatches) {
+        find.applyMatches(findMatches)
+    }
+    LaunchedEffect(find.query) {
+        // Persist the query per session, debounced so typing does not write the
+        // view state on every keystroke.
         delay(300)
-        findResultsQuery = findQuery
-        onFindQueryChanged(findQuery)
+        onFindQueryChanged(find.query)
     }
     val viewportPromptId by remember(rows) {
         derivedStateOf {
@@ -357,23 +438,29 @@ private fun SessionContent(
             pinnedPromptId = null
         }
     }
-    fun revealProcessGroup(rowIndex: Int, groupIndex: Int) {
-        val row = rows.getOrNull(rowIndex) ?: return
-        val reveal = conversationRowReveal(row, groupIndex)
-        if (reveal.expandRow) controller.expandedTools[row.id] = true
-        reveal.batchKey?.let { key -> controller.expandedTools[key] = true }
-    }
-    fun jumpToGroup(groupIndex: Int, thoughtId: String? = null, toolId: String? = null) {
-        if (groupIndex !in groups.indices) return
-        val rowIndex = rows.indexOfFirst { row ->
-            row.groups.any { it.index == groupIndex }
+    // The find handler below is installed once, so it must not close over a
+    // transcript snapshot: a late history load or a new turn replaces groups.
+    val currentGroups by rememberUpdatedState(groups)
+    val currentRows by rememberUpdatedState(rows)
+
+    fun jumpToGroup(groupIndex: Int, itemId: String? = null) {
+        val targetGroups = currentGroups
+        // The stored group index can predate a rescan; the stable item id wins.
+        val targetGroupIndex = itemId
+            ?.let { id -> targetGroups.indexOfFirst { it.parent.id == id } }
+            ?.takeIf { it >= 0 }
+            ?: groupIndex
+        if (targetGroupIndex !in targetGroups.indices) return
+        val targetRows = currentRows
+        val rowIndex = targetRows.indexOfFirst { row ->
+            row.groups.any { it.index == targetGroupIndex }
         }
         if (rowIndex < 0) return
-        val targetId = groups[groupIndex].parent.id
-        revealProcessGroup(rowIndex, groupIndex)
-        thoughtId?.let { controller.expandedThoughts[it] = true }
-        toolId?.let { controller.expandedTools[it] = true }
-        toolId?.let { controller.expandedTools["${it}_plain"] = true }
+        val row = targetRows[rowIndex]
+        val reveal = conversationRowReveal(row, targetGroupIndex)
+        if (reveal.expandRow) controller.expandedTools[row.id] = true
+        reveal.batchKey?.let { key -> controller.expandedTools[key] = true }
+        val targetId = targetGroups[targetGroupIndex].parent.id
         followTail = false
         scope.launch {
             try {
@@ -399,10 +486,31 @@ private fun SessionContent(
     }
 
     fun closeFind() {
-        findVisible = false
-        findQuery = ""
-        findIndex = 0
+        find.close()
         composerFocusTick++
+    }
+
+    // Previous/next step one occurrence, not one row, and wrap around so the
+    // buttons never dead-end at either end.
+    fun stepFind(delta: Int) {
+        if (findMatches.isEmpty()) return
+        val next = (find.activeIndex + delta).mod(findMatches.size)
+        val match = findMatches[next]
+        find.setCurrent(findMatches, next)
+        jumpToGroup(match.groupIndex, match.itemId)
+    }
+    DisposableEffect(find) {
+        find.stepHandler = { delta -> stepFind(delta) }
+        find.selectHandler = { itemId, runKey, ordinal ->
+            val index = findMatches.indexOfFirst {
+                it.itemId == itemId && it.runKey == runKey && it.ordinal == ordinal
+            }
+            if (index >= 0) find.setCurrent(findMatches, index)
+        }
+        onDispose {
+            find.stepHandler = null
+            find.selectHandler = null
+        }
     }
 
     fun togglePromptBookmark(promptId: String) {
@@ -512,8 +620,13 @@ private fun SessionContent(
                         if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                         when {
                             event.key == Key.F && (event.isCtrlPressed || event.isMetaPressed) -> {
-                                findVisible = true
-                                findFocusTick++
+                                find.open()
+                                true
+                            }
+                            // The find bar owns Esc while it is open, so the
+                            // conversation never sees a stray Escape.
+                            event.key == Key.Escape && find.visible -> {
+                                closeFind()
                                 true
                             }
                             else -> false
@@ -604,6 +717,7 @@ private fun SessionContent(
                                 projectBasePath = project.basePath,
                                 groups = groups,
                                 rows = rows,
+                                activeActivityFallbacks = activeActivityFallbacks,
                                 activeTurnStartIndex = activeTurnStartIndex,
                                 anchors = anchors,
                                 anchorItemsById = anchorItemsById,
@@ -640,20 +754,23 @@ private fun SessionContent(
                                     else SessionWelcomeHeroText(Modifier.padding(bottom = 32.dp))
                                 }
                             }
-                            if (findVisible) SessionFindPanel(
-                                query = findQuery,
-                                results = findResults,
-                                selectedIndex = findIndex,
-                                onQueryChange = { findQuery = it; findIndex = 0 },
-                                onSelectedIndexChange = { findIndex = it },
-                                onSelect = {
-                                    findIndex = findResults.indexOf(it).coerceAtLeast(0)
-                                    jumpToGroup(it.groupIndex, it.expandThoughtId, it.expandToolId)
-                                    closeFind()
-                                },
-                                onClose = ::closeFind,
-                                selectAllTick = findFocusTick,
-                            )
+                            // Only a screen without the shared header (side chat,
+                            // preview) renders the bar itself; the main chat shows
+                            // it in the header, left of the panel entry buttons.
+                            if (findState == null && find.visible) {
+                                SessionFindBar(
+                                    query = find.query,
+                                    hasMatches = findMatches.isNotEmpty(),
+                                    activeIndex = find.activeIndex,
+                                    matchCount = find.matchCount,
+                                    focusTick = find.focusTick,
+                                    onQueryChange = { find.query = it },
+                                    onPrevious = { stepFind(-1) },
+                                    onNext = { stepFind(1) },
+                                    onClose = ::closeFind,
+                                    modifier = Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 12.dp),
+                                )
+                            }
                             SessionVerticalScrollbar(
                                 adapter = scrollbarAdapter,
                                 canScroll = {
@@ -951,6 +1068,7 @@ private fun MessageList(
     projectBasePath: String?,
     groups: List<MessageGroup>,
     rows: List<ConversationRow>,
+    activeActivityFallbacks: Map<String, Boolean>,
     activeTurnStartIndex: Int?,
     anchors: TurnFooterAnchors,
     anchorItemsById: Map<String, ConversationItem>,
@@ -1042,28 +1160,6 @@ private fun MessageList(
                 autoScrolling.value -= 1
             }
         }
-    }
-
-    val activeActivityFallbacks = run {
-        if (activeTurnStartIndex == null) return@run emptyMap()
-        val fallbacks = mutableMapOf<String, Boolean>()
-        var previousExpanded: Boolean? = null
-        rows.forEach { row ->
-            when (row) {
-                is ConversationRow.Process -> previousExpanded = null
-                is ConversationRow.Activity -> {
-                    val explicit = controller.expandedTools[row.id]
-                    val prior = previousExpanded
-                    if (explicit == null && prior != null) {
-                        fallbacks[row.id] = prior
-                    }
-                    previousExpanded = explicit ?: prior ?: false
-                }
-
-                else -> Unit
-            }
-        }
-        fallbacks
     }
 
     LazyColumn(
@@ -1195,7 +1291,10 @@ private fun MessageList(
                     ),
             ) {
                 SelectionContainer {
-                    Column {
+                    // Marks this row as the one the find bar sits on, so its
+                    // hits use the stronger "current hit" color.
+                    ProvideSessionFindItem(group.parent.id) {
+                        Column {
                         // Turn duration sits at the start of the reply (like Codex),
                         // not in the footer: it is a property of the whole turn, and
                         // the footer only sees the last assistant text message.
@@ -1330,6 +1429,7 @@ private fun MessageList(
                                 onOpenUrl = onOpenUrl,
                             )
                         }
+                    }
                     }
                 }
             }
