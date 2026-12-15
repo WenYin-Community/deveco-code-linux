@@ -109,6 +109,8 @@ import kotlin.math.roundToInt
 
 private val TAB_HEIGHT = 30.dp
 internal val PANEL_TAB_STRIP_HEIGHT = TAB_HEIGHT + 6.dp
+internal val PANEL_ACTION_BUTTON_SIZE = 28.dp
+internal val PANEL_ACTION_ICON_SIZE = 16.dp
 private val DRAG_SLOP_DP = 6.dp
 private val TAB_GAP = 4.dp
 private val TAB_STRIP_INSET = 8.dp
@@ -691,8 +693,9 @@ private fun PanelTabListAction(
             tint = DevEcoTheme.foreground,
             hoverTint = DevEcoTheme.linkAccent,
             tooltipText = MyMessageBundle.message("panel.tabs.list"),
+            buttonSize = PANEL_ACTION_BUTTON_SIZE,
         ) { color ->
-            ChevronDownGlyph(Modifier.size(DevEcoTheme.actionIconSize.dp), color)
+            ChevronDownGlyph(Modifier.size(PANEL_ACTION_ICON_SIZE), color)
         }
     }
 }
@@ -978,8 +981,9 @@ private fun PanelPlusAction(tooltip: String, onClick: () -> Unit) {
         hoverTint = DevEcoTheme.linkAccent,
         enabled = true,
         tooltipText = tooltip,
+        buttonSize = PANEL_ACTION_BUTTON_SIZE,
     ) { color ->
-        PlusGlyph(Modifier.size(DevEcoTheme.actionIconSize.dp), color)
+        PlusGlyph(Modifier.size(PANEL_ACTION_ICON_SIZE), color)
     }
 }
 
@@ -990,10 +994,11 @@ private fun PanelExpandAction(tooltip: String, onClick: () -> Unit) {
         tint = DevEcoTheme.foreground,
         hoverTint = DevEcoTheme.linkAccent,
         tooltipText = tooltip,
+        buttonSize = PANEL_ACTION_BUTTON_SIZE,
     ) { color ->
         ExpandPanelGlyph(
             fullscreen = false,
-            modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
+            modifier = Modifier.size(PANEL_ACTION_ICON_SIZE),
             tint = color,
         )
     }
@@ -1009,7 +1014,7 @@ private fun PanelToggleAction(onClick: () -> Unit) {
     val button = @Composable {
         Box(
             Modifier
-                .size(DevEcoTheme.actionButtonSize.dp)
+                .size(PANEL_ACTION_BUTTON_SIZE)
                 .clip(RoundedCornerShape(8.dp))
                 .background(if (active) DevEcoTheme.lightOverlay else DevEcoTheme.subtleOverlay)
                 .hoverable { hovered = it }
@@ -1025,7 +1030,7 @@ private fun PanelToggleAction(onClick: () -> Unit) {
             Icon(
                 key = DevEcoIcons.iconKey("panel-toggle"),
                 contentDescription = MyMessageBundle.message("panel.entry.toggle.tooltip"),
-                modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
+                modifier = Modifier.size(PANEL_ACTION_ICON_SIZE),
                 tint = if (active) DevEcoTheme.linkAccent else DevEcoTheme.foreground,
             )
         }
@@ -1063,7 +1068,7 @@ private fun PanelExitFullscreenAction(label: String, onClick: () -> Unit) {
         ) {
             ExpandPanelGlyph(
                 fullscreen = true,
-                modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
+                modifier = Modifier.size(PANEL_ACTION_ICON_SIZE),
                 tint = color,
             )
             Spacer(Modifier.width(6.dp))

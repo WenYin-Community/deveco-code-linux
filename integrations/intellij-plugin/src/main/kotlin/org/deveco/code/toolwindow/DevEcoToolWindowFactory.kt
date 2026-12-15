@@ -19,6 +19,7 @@ class DevEcoToolWindowFactory :
         ToolImprovementConsentMigrator.migrateAsync()
         toolWindow.addDevEcoComposeTab(project)
         toolWindow.setTitleActions(listOf(OpenGlobalSearchAction()))
+        toolWindow.installAnimatedHideAction()
         toolWindow.component.putClientProperty(ToolWindowContentUi.DONT_HIDE_TOOLBAR_IN_HEADER, true)
         val content = toolWindow.contentManager.contents.firstOrNull() ?: return
         content.displayName = null

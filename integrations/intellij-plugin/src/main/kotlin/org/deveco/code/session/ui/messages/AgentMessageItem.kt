@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
@@ -711,6 +712,7 @@ internal fun ActionButton(
     contentDescription: String? = tooltipText,
     hoverBackground: Color? = null,
     interactionSource: MutableInteractionSource? = null,
+    buttonSize: Dp = DevEcoTheme.actionButtonSize.dp,
     content: @Composable (Color) -> Unit,
 ) {
     val source = interactionSource ?: remember { MutableInteractionSource() }
@@ -729,7 +731,7 @@ internal fun ActionButton(
     val button = @Composable {
         Box(
             Modifier
-                .size(DevEcoTheme.actionButtonSize.dp)
+                .size(buttonSize)
                 .clip(RoundedCornerShape(DevEcoTheme.actionButtonRadius.dp))
                 .background(bgColor)
                 .hoverable(source, enabled = enabled)

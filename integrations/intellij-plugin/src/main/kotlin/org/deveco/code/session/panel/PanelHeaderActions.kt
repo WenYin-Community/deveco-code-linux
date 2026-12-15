@@ -178,7 +178,7 @@ private fun HeaderButton(
     val button = @Composable {
         Box(
             Modifier
-                .size(DevEcoTheme.actionButtonSize.dp)
+                .size(PANEL_ACTION_BUTTON_SIZE)
                 .clip(shape)
                 .background(background)
                 .handCursor()
@@ -209,7 +209,7 @@ private fun HeaderButton(
             Icon(
                 key = DevEcoIcons.iconKey(icon),
                 contentDescription = tooltip,
-                modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
+                modifier = Modifier.size(PANEL_ACTION_ICON_SIZE),
                 tint = color,
             )
         }
