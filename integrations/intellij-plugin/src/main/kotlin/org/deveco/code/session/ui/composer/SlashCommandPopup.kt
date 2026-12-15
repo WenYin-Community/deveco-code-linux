@@ -360,6 +360,8 @@ internal fun SlashCommandPopupContent(
     onHoverIndexChange: (Int) -> Unit,
 ) {
     var hoveredItem by remember { mutableStateOf<SlashItem?>(null) }
+    // Keep the detail pane populated before the pointer enters the list.
+    val detailItem = hoveredItem ?: items.getOrNull(selectedIndex)
     Row(
         Modifier
             .width(SLASH_POPUP_TOTAL_WIDTH)
@@ -381,7 +383,7 @@ internal fun SlashCommandPopupContent(
             onHoverIndex = onHoverIndexChange,
         )
         Spacer(Modifier.width(SLASH_DETAIL_GAP))
-        SlashDetailCard(hoveredItem, background, muted)
+        SlashDetailCard(detailItem, background, muted)
     }
 }
 
