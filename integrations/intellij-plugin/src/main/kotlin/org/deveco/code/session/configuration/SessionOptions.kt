@@ -353,7 +353,7 @@ internal class SessionOptions(
             val slashIdx = value.indexOf('/')
             val providerId = if (slashIdx >= 0) value.substring(0, slashIdx) else ""
             val modelId = if (slashIdx >= 0) value.substring(slashIdx + 1) else value
-            ModelChoice(value, it.name, providerId, modelId)
+            ModelChoice(value, it.name, providerId, modelId, modelStore.detailsFor(providerId, modelId))
         } ?: run {
             log.debug(
                 "updateModels: model Select not found in configOptions, selects=${selects.map { it.id.value }}",

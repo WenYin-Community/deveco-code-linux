@@ -27,6 +27,7 @@ import org.deveco.code.search.GlobalSearchScope
 import org.deveco.code.search.GlobalSearchSessionHit
 import org.deveco.code.search.GlobalSearchTotals
 import org.deveco.code.search.SearchArtifactKind
+import org.deveco.code.session.model.configuration.ModelDetails
 import java.io.IOException
 import java.io.InputStream
 import java.net.Proxy
@@ -116,6 +117,7 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val modelId: String,
         val modelName: String,
         val source: String,
+        val details: ModelDetails? = null,
     )
     data class ProviderInfo(
         val id: String,
@@ -1459,7 +1461,7 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
                 val model = value as? JsonObject
                 val modelId = model?.str("id") ?: key
                 val modelName = model?.str("name") ?: modelId
-                ModelInfo(providerId, providerName, modelId, modelName, source)
+                ModelInfo(providerId, providerName, modelId, modelName, source, model?.details())
             }
         }.flatten()
         return result.sortedWith(
@@ -1976,6 +1978,33 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
 
     private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
     private fun JsonObject.array(key: String): JsonArray? = this[key] as? JsonArray
+    private fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
+    private fun JsonObject.double(key: String): Double? = (this[key] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+    private fun JsonObject.bool(key: String): Boolean = (this[key] as? JsonPrimitive)?.booleanOrNull ?: false
+
+    private fun JsonObject.details(): ModelDetails {
+        val limit = obj("limit")
+        val cost = obj("cost")
+        val capabilities = obj("capabilities")
+        return ModelDetails(
+            contextLimit = limit?.long("context"),
+            inputLimit = limit?.long("input"),
+            outputLimit = limit?.long("output"),
+            inputCost = cost?.double("input"),
+            outputCost = cost?.double("output"),
+            cacheReadCost = cost?.obj("cache")?.double("read"),
+            cacheWriteCost = cost?.obj("cache")?.double("write"),
+            releaseDate = str("release_date"),
+            reasoning = capabilities?.bool("reasoning") ?: false,
+            toolCall = capabilities?.bool("toolcall") ?: false,
+            attachment = capabilities?.bool("attachment") ?: false,
+            inputModalities = capabilities?.obj("input")?.modalities().orEmpty(),
+            outputModalities = capabilities?.obj("output")?.modalities().orEmpty(),
+        )
+    }
+
+    private fun JsonObject.modalities(): List<String> =
+        listOf("text", "image", "audio", "video", "pdf").filter { bool(it) }
 
     /** Blanks an inline `data:` URI (base64 media body) while keeping the part's other fields. */
     private fun JsonObject.withoutInlineDataUri(): JsonObject {

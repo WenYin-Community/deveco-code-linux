@@ -8,10 +8,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * Unit tests for [DropdownPositionProvider] in ModelSelector.kt: the default
- * above-anchor placement (which deliberately tolerates clipping off-screen),
- * the end-aligned variant, and the flip-on-overflow variant that keeps the
- * popup fully inside the window. The fixed anchor gap is 2px.
+ * Unit tests for ModelSelector helpers: token-limit formatting and
+ * [DropdownPositionProvider] placement.
  */
 class ModelSelectorPositionTest {
 
@@ -82,5 +80,17 @@ class ModelSelectorPositionTest {
                 windowSize = IntSize(120, 600),
             ),
         )
+    }
+
+    @Test
+    fun tokenLimitsUseHumanFriendlyBinaryAndDecimalUnits() {
+        assertEquals("1M", formatTokenLimit(1_000_000))
+        assertEquals("1M", formatTokenLimit(1_048_576))
+        assertEquals("384K", formatTokenLimit(384_000))
+        assertEquals("384K", formatTokenLimit(393_216))
+        assertEquals("128K", formatTokenLimit(131_072))
+        assertEquals("1.5M", formatTokenLimit(1_500_000))
+        assertEquals("512", formatTokenLimit(512))
+        assertEquals(null, formatTokenLimit(0))
     }
 }

@@ -311,6 +311,9 @@ internal fun ModelSelector(
             val scope = rememberCoroutineScope()
             val itemHeightPx = with(density) { MODEL_ROW_HEIGHT.roundToPx() }
             var viewportHeightPx by remember { mutableStateOf(0) }
+            // Right-side details flyout follows the model under the pointer, so
+            // hovering a row never covers the list the user is browsing.
+            var hoveredModel by remember { mutableStateOf<ModelChoice?>(null) }
 
             // Keep the highlighted model row inside the visible viewport. The
             // add-model row is pinned below the scroll area, so it needs no
@@ -390,139 +393,160 @@ internal fun ModelSelector(
                 },
                 properties = PopupProperties(focusable = true, dismissOnBackPress = true, dismissOnClickOutside = true),
             ) {
-                Column(
-                    Modifier.width(320.dp)
-                        .shadow(8.dp, RoundedCornerShape(12.dp))
-                        .background(DevEcoTheme.popupBackground, RoundedCornerShape(12.dp))
-                        .border(
-                            1.dp,
-                            DevEcoTheme.popupBorder.copy(alpha = 0.55f),
-                            RoundedCornerShape(12.dp),
-                        )
-                        .padding(6.dp),
-                ) {
-                    if (showModels) {
-                        LaunchedEffect(Unit) {
-                            withFrameNanos { }
-                            searchFocusRequester.requestFocus()
-                        }
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 1.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                MyMessageBundle.message("session.model.selector"),
-                                color = DevEcoTheme.foreground,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f),
+                Row {
+                    Column(
+                        Modifier.width(332.dp)
+                            .shadow(8.dp, RoundedCornerShape(12.dp))
+                            .background(DevEcoTheme.popupBackground, RoundedCornerShape(12.dp))
+                            .border(
+                                1.dp,
+                                DevEcoTheme.popupBorder.copy(alpha = 0.55f),
+                                RoundedCornerShape(12.dp),
                             )
-                            Text(
-                                if (queryValue.isBlank()) {
-                                    controller.models.size.toString()
-                                } else {
-                                    "${filteredModels.size}/${controller.models.size}"
-                                },
-                                color = muted,
-                                fontSize = 11.sp,
-                            )
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        ModelSearchField(
-                            query = queryValue,
-                            onQueryChange = { newValue ->
-                                queryValue = newValue
-                                // Stay on the selected model when it still matches
-                                // the filter, else land back on the first row.
-                                highlightIndex = filterFor(newValue)
-                                    .indexOfFirst { it.id == controller.selectedModel?.id }
-                                    .takeIf { it >= 0 } ?: 0
-                            },
-                            focusRequester = searchFocusRequester,
-                            muted = muted,
-                            onPreviewKey = handleSearchKeyEvent,
-                        )
-                        Box(
-                            Modifier.heightIn(max = MODEL_LIST_MAX_HEIGHT)
-                                .onSizeChanged { viewportHeightPx = it.height },
-                        ) {
-                            Column(
-                                Modifier
-                                    .verticalScroll(scrollState)
-                                    .onSizeChanged { listHeightPx = it.height }
-                            ) {
-                                if (filteredModels.isEmpty()) {
-                                    val emptyText = if (controller.models.isEmpty()) {
-                                        MyMessageBundle.message("composer.model.empty")
-                                    } else {
-                                        MyMessageBundle.message("composer.model.search.empty")
-                                    }
-                                    Text(
-                                        emptyText,
-                                        color = DevEcoTheme.muted,
-                                        fontSize = 12.sp,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 8.dp, vertical = 10.dp),
-                                    )
-                                } else {
-                                    filteredModels.forEachIndexed { index, model ->
-                                        val (modelName, providerName) = modelLabelParts(model)
-                                        ModelDropdownItem(
-                                            text = modelName,
-                                            description = providerName,
-                                            iconKey = ModelIconKey,
-                                            selected = model.id == controller.selectedModel?.id,
-                                            highlighted = index == highlight,
-                                            onHoverChange = { hovered -> if (hovered) highlightIndex = index },
-                                            onClick = {
-                                                expanded = false
-                                                controller.selectModel(model.id)
-                                                pendingRefocus = true
-                                            },
-                                        )
-                                    }
-                                }
+                            .padding(6.dp),
+                    ) {
+                        if (showModels) {
+                            LaunchedEffect(Unit) {
+                                withFrameNanos { }
+                                searchFocusRequester.requestFocus()
                             }
-                            // Only draw the thumb when the list actually overflows;
-                            // otherwise it would render as a full-height gray bar.
-                            if (scrollState.maxValue > 0) {
-                                VerticalScrollbar(
-                                    adapter = rememberScrollbarAdapter(scrollState),
-                                    modifier = Modifier
-                                        .align(Alignment.CenterEnd)
-                                        .height(with(density) { listHeightPx.toDp() })
-                                        .padding(end = 2.dp),
-                                    style = ScrollbarStyle(
-                                        minimalHeight = 16.dp,
-                                        thickness = 6.dp,
-                                        shape = RoundedCornerShape(3.dp),
-                                        hoverDurationMillis = 300,
-                                        unhoverColor = JBColor(0x33000000, 0x33FFFFFF).toComposeColor(),
-                                        hoverColor = JBColor(0x66000000, 0x66FFFFFF).toComposeColor(),
-                                    ),
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 1.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    MyMessageBundle.message("session.model.selector"),
+                                    color = DevEcoTheme.foreground,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    if (queryValue.isBlank()) {
+                                        controller.models.size.toString()
+                                    } else {
+                                        "${filteredModels.size}/${controller.models.size}"
+                                    },
+                                    color = muted,
+                                    fontSize = 11.sp,
                                 )
                             }
+                            Spacer(Modifier.height(2.dp))
+                            ModelSearchField(
+                                query = queryValue,
+                                onQueryChange = { newValue ->
+                                    queryValue = newValue
+                                    hoveredModel = null
+                                    // Stay on the selected model when it still matches
+                                    // the filter, else land back on the first row.
+                                    highlightIndex = filterFor(newValue)
+                                        .indexOfFirst { it.id == controller.selectedModel?.id }
+                                        .takeIf { it >= 0 } ?: 0
+                                },
+                                focusRequester = searchFocusRequester,
+                                muted = muted,
+                                onPreviewKey = handleSearchKeyEvent,
+                            )
+                            Box(
+                                Modifier.heightIn(max = MODEL_LIST_MAX_HEIGHT)
+                                    .onSizeChanged { viewportHeightPx = it.height },
+                            ) {
+                                Column(
+                                    Modifier
+                                        .verticalScroll(scrollState)
+                                        .onSizeChanged { listHeightPx = it.height },
+                                ) {
+                                    if (filteredModels.isEmpty()) {
+                                        val emptyText = if (controller.models.isEmpty()) {
+                                            MyMessageBundle.message("composer.model.empty")
+                                        } else {
+                                            MyMessageBundle.message("composer.model.search.empty")
+                                        }
+                                        Text(
+                                            emptyText,
+                                            color = DevEcoTheme.muted,
+                                            fontSize = 12.sp,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                                        )
+                                    } else {
+                                        filteredModels.forEachIndexed { index, model ->
+                                            val (modelName, providerName) = modelLabelParts(model)
+                                            ModelDropdownItem(
+                                                text = modelName,
+                                                description = providerName,
+                                                iconKey = ModelIconKey,
+                                                selected = model.id == controller.selectedModel?.id,
+                                                highlighted = index == highlight,
+                                                onHoverChange = { hovered ->
+                                                    if (hovered) {
+                                                        highlightIndex = index
+                                                        hoveredModel = model
+                                                    } else if (hoveredModel?.id == model.id) {
+                                                        hoveredModel = null
+                                                    }
+                                                },
+                                                onClick = {
+                                                    expanded = false
+                                                    controller.selectModel(model.id)
+                                                    pendingRefocus = true
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                                // Only draw the thumb when the list actually overflows;
+                                // otherwise it would render as a full-height gray bar.
+                                if (scrollState.maxValue > 0) {
+                                    VerticalScrollbar(
+                                        adapter = rememberScrollbarAdapter(scrollState),
+                                        modifier = Modifier
+                                            .align(Alignment.CenterEnd)
+                                            .height(with(density) { listHeightPx.toDp() })
+                                            .padding(end = 2.dp),
+                                        style = ScrollbarStyle(
+                                            minimalHeight = 16.dp,
+                                            thickness = 6.dp,
+                                            shape = RoundedCornerShape(3.dp),
+                                            hoverDurationMillis = 300,
+                                            unhoverColor = JBColor(0x33000000, 0x33FFFFFF).toComposeColor(),
+                                            hoverColor = JBColor(0x66000000, 0x66FFFFFF).toComposeColor(),
+                                        ),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            ModelDropdownItem(
+                                text = MyMessageBundle.message("composer.addModel"),
+                                iconKey = AddIconKey,
+                                highlighted = highlight == filteredModels.size,
+                                onHoverChange = { hovered ->
+                                    if (hovered) {
+                                        highlightIndex = filteredModels.size
+                                        hoveredModel = null
+                                    }
+                                },
+                                onClick = openModelSettings,
+                            )
+                        } else {
+                            EffortPickerContent(
+                                controller = controller,
+                                muted = muted,
+                                onModelClick = { showModels = true },
+                                onDismiss = {
+                                    expanded = false
+                                    pendingRefocus = true
+                                },
+                            )
                         }
-                        Spacer(Modifier.height(2.dp))
-                        ModelDropdownItem(
-                            text = MyMessageBundle.message("composer.addModel"),
-                            iconKey = AddIconKey,
-                            highlighted = highlight == filteredModels.size,
-                            onHoverChange = { hovered -> if (hovered) highlightIndex = filteredModels.size },
-                            onClick = openModelSettings,
-                        )
-                    } else {
-                        EffortPickerContent(
-                            controller = controller,
-                            muted = muted,
-                            onModelClick = { showModels = true },
-                            onDismiss = {
-                                expanded = false
-                                pendingRefocus = true
-                            },
-                        )
                     }
+                    hoveredModel
+                        ?.takeIf { candidate -> filteredModels.any { it.id == candidate.id } }
+                        ?.let { model ->
+                            Spacer(Modifier.width(6.dp))
+                            ModelDetailsPane(model, muted)
+                        }
                 }
             }
         }
@@ -656,6 +680,150 @@ internal fun ModelDropdownItem(
             )
         }
     }
+}
+
+@Composable
+private fun ModelDetailsPane(model: ModelChoice, muted: Color) {
+    val details = model.details
+    Column(
+        Modifier.width(248.dp)
+            .shadow(8.dp, RoundedCornerShape(12.dp))
+            .background(DevEcoTheme.popupBackground, RoundedCornerShape(12.dp))
+            .border(1.dp, DevEcoTheme.popupBorder.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        val (modelName, providerName) = modelLabelParts(model)
+        Text(
+            modelName,
+            color = DevEcoTheme.foreground,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (providerName.isNotBlank()) {
+            Text(
+                providerName,
+                color = muted,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+
+        if (details == null || details.isEmpty) {
+            Text(
+                MyMessageBundle.message("composer.model.details.empty"),
+                color = muted,
+                fontSize = 11.sp,
+            )
+            return@Column
+        }
+
+        listOfNotNull(
+            formatTokenLimit(details.contextLimit)?.let {
+                MyMessageBundle.message("composer.model.details.context") to it
+            },
+            formatTokenLimit(details.inputLimit)?.let {
+                MyMessageBundle.message("composer.model.details.maxInput") to it
+            },
+            formatTokenLimit(details.outputLimit)?.let {
+                MyMessageBundle.message("composer.model.details.maxOutput") to it
+            },
+        ).forEach { (label, value) -> ModelDetailRow(label, value, muted) }
+
+        val capabilities = buildList {
+            if (details.reasoning) add(MyMessageBundle.message("composer.model.details.reasoning"))
+            if (details.toolCall) add(MyMessageBundle.message("composer.model.details.tools"))
+            if (details.attachment) add(MyMessageBundle.message("composer.model.details.attachments"))
+        }
+        if (capabilities.isNotEmpty()) {
+            ModelDetailsSection(MyMessageBundle.message("composer.model.details.capabilities"), muted)
+            Text(
+                capabilities.joinToString(" · "),
+                color = DevEcoTheme.foreground,
+                fontSize = 10.sp,
+                lineHeight = 14.sp,
+            )
+        }
+
+        if (details.inputModalities.isNotEmpty() || details.outputModalities.isNotEmpty()) {
+            ModelDetailsSection(MyMessageBundle.message("composer.model.details.modalities"), muted)
+            Text(
+                "${details.inputModalities.joinToString(", ")} → ${details.outputModalities.joinToString(", ")}",
+                color = DevEcoTheme.foreground,
+                fontSize = 10.sp,
+                lineHeight = 14.sp,
+            )
+        }
+
+        details.releaseDate?.takeIf { it.isNotBlank() }?.let {
+            ModelDetailsSection(MyMessageBundle.message("composer.model.details.released"), muted)
+            Text(
+                it,
+                color = DevEcoTheme.foreground,
+                fontSize = 10.sp,
+                lineHeight = 14.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModelDetailsSection(title: String, muted: Color) {
+    Text(
+        title,
+        color = muted,
+        fontSize = 10.sp,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier.padding(top = 9.dp, bottom = 3.dp),
+    )
+}
+
+@Composable
+private fun ModelDetailRow(label: String, value: String, muted: Color) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 1.dp)) {
+        Text(
+            label,
+            color = muted,
+            fontSize = 10.sp,
+            modifier = Modifier.width(74.dp),
+        )
+        Text(
+            value,
+            color = DevEcoTheme.foreground,
+            fontSize = 10.sp,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+internal fun formatTokenLimit(value: Long?): String? {
+    if (value == null || value <= 0) return null
+    if (value >= 1_000_000) {
+        val divisor = when {
+            value % 1_000_000L == 0L -> 1_000_000L
+            value % 1_048_576L == 0L -> 1_048_576L
+            else -> 1_000_000L
+        }
+        return formatTokenUnit(value, divisor, "M")
+    }
+    if (value >= 1_000) {
+        val divisor = when {
+            value % 1_000L == 0L -> 1_000L
+            value % 1_024L == 0L -> 1_024L
+            else -> 1_000L
+        }
+        return formatTokenUnit(value, divisor, "K")
+    }
+    return value.toString()
+}
+
+private fun formatTokenUnit(value: Long, divisor: Long, suffix: String): String {
+    val units = value / divisor.toDouble()
+    if (units == units.toLong().toDouble()) return "${units.toLong()}$suffix"
+    return String.format("%.1f$suffix", units)
 }
 
 internal fun modelLabelParts(model: ModelChoice): Pair<String, String> {
