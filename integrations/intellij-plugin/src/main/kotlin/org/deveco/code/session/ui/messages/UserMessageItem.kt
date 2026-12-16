@@ -275,7 +275,7 @@ internal fun UserMessage(
                             text = MessageTimeFormatter.formatHover(item.createdAt),
                             color = DevEcoTheme.muted,
                             fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = FontFamily.SansSerif,
                             modifier = Modifier
                                 .fillMaxHeight()
                                 .wrapContentHeight(Alignment.CenterVertically)
