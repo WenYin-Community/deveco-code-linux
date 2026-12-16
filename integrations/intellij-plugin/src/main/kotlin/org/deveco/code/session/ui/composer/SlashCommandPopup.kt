@@ -38,7 +38,11 @@ import org.jetbrains.jewel.ui.component.Text
 
 // Mirrors the TUI autocomplete cap (packages/tui/src/component/prompt/autocomplete.tsx).
 private val SLASH_POPUP_MAX_ITEMS = 10
-internal val SLASH_POPUP_WIDTH = 560.dp
+private val SLASH_PIN_ACTION_WIDTH = 22.dp
+private val SLASH_PIN_ACTION_GAP = 6.dp
+// Skill rows always reserve the pin slot; add its width here so ordinary rows
+// keep their original description width and hover never reflows the list.
+internal val SLASH_POPUP_WIDTH = 560.dp + SLASH_PIN_ACTION_WIDTH + SLASH_PIN_ACTION_GAP
 private val SLASH_DETAIL_WIDTH = 340.dp
 private val SLASH_DETAIL_GAP = 10.dp
 internal val SLASH_POPUP_TOTAL_WIDTH = SLASH_POPUP_WIDTH + SLASH_DETAIL_WIDTH + SLASH_DETAIL_GAP
@@ -639,7 +643,6 @@ private fun SlashItemRow(
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
         )
         Spacer(Modifier.width(10.dp))
         Text(
@@ -650,9 +653,13 @@ private fun SlashItemRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        if (onTogglePin != null && (hovered || selected || pinned)) {
-            Spacer(Modifier.width(6.dp))
-            SlashPinButton(pinned, accent, muted, onTogglePin)
+        if (onTogglePin != null) {
+            Spacer(Modifier.width(SLASH_PIN_ACTION_GAP))
+            if (hovered || selected || pinned) {
+                SlashPinButton(pinned, accent, muted, onTogglePin)
+            } else {
+                Spacer(Modifier.size(SLASH_PIN_ACTION_WIDTH))
+            }
         }
         item.tag?.takeIf { it != "Skill" }?.let { tag ->
             Spacer(Modifier.width(8.dp))
@@ -732,7 +739,7 @@ private fun SlashPinButton(
     val label = MyMessageBundle.message(if (pinned) "composer.slash.unpin" else "composer.slash.pin")
     Box(
         Modifier
-            .size(22.dp)
+            .size(SLASH_PIN_ACTION_WIDTH)
             .clip(RoundedCornerShape(4.dp))
             .hoverable { hovered = it }
             .clickable(onClick = onTogglePin)
