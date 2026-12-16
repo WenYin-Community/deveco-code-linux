@@ -141,6 +141,14 @@ type FrameOutcome = { _tag: "continue" } | { _tag: "exit"; code: number } | { _t
 function readFrames(reader: ResponseReader, chunk: Buffer): FrameOutcome {
   reader.buffer = Buffer.concat([reader.buffer, chunk])
   while (reader.buffer.length >= HdcProtocol.LENGTH_PREFIX_BYTES) {
+    const frameLength = reader.buffer.readUInt32BE(0)
+    if (frameLength > HdcProtocol.MAX_FRAME_BYTES) {
+      return { _tag: "fail", error: new Error("response frame exceeds size limit") }
+    }
+    // Partial frame (e.g. macOS UDS splits ~10KB frames across data
+    // events): stop looping on the same buffer and wait for the next
+    // chunk, otherwise this spins synchronously forever.
+    if (reader.buffer.length < HdcProtocol.LENGTH_PREFIX_BYTES + frameLength) return { _tag: "continue" }
     const outcome = readOneFrame(reader)
     if (outcome._tag !== "continue") return outcome
   }
@@ -148,13 +156,7 @@ function readFrames(reader: ResponseReader, chunk: Buffer): FrameOutcome {
 }
 
 function readOneFrame(reader: ResponseReader): FrameOutcome {
-  const frameLength = reader.buffer.readUInt32BE(0)
-  if (frameLength > HdcProtocol.MAX_FRAME_BYTES) {
-    return { _tag: "fail", error: new Error("response frame exceeds size limit") }
-  }
-  const total = HdcProtocol.LENGTH_PREFIX_BYTES + frameLength
-  if (reader.buffer.length < total) return { _tag: "continue" }
-
+  const total = HdcProtocol.LENGTH_PREFIX_BYTES + reader.buffer.readUInt32BE(0)
   const body = reader.buffer.subarray(HdcProtocol.LENGTH_PREFIX_BYTES, total)
   reader.buffer = reader.buffer.subarray(total)
 
