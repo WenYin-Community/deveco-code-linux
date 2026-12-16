@@ -9,7 +9,7 @@ import { Skill } from "@/skill"
 import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
-import { ApiVcsApplyError } from "../groups/instance"
+import { ApiVcsApplyError, ApiVcsDiffQueryError } from "../groups/instance"
 import { markInstanceForDisposal } from "../lifecycle"
 import { refreshInstanceConfig } from "@/server/config-refresh"
 import { SkillNotFoundError } from "../errors"
@@ -66,8 +66,26 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
     })
 
     const getVcsDiff = Effect.fn("InstanceHttpApi.vcsDiff")(function* (ctx: {
-      query: { mode: Vcs.Mode; context?: number }
+      query: { mode: Vcs.Mode; context?: number; summary?: boolean; file?: string }
     }) {
+      if (ctx.query.summary && ctx.query.file) {
+        return yield* Effect.fail(
+          new ApiVcsDiffQueryError({
+            name: "VcsDiffQueryError",
+            data: { message: "summary and file are mutually exclusive" },
+          }),
+        )
+      }
+      if (ctx.query.file === "" || (ctx.query.file && !Vcs.isSafeDiffPath(ctx.query.file))) {
+        return yield* Effect.fail(
+          new ApiVcsDiffQueryError({
+            name: "VcsDiffQueryError",
+            data: { message: "file must be a repository-relative path" },
+          }),
+        )
+      }
+      if (ctx.query.summary) return yield* vcs.diffSummary(ctx.query.mode)
+      if (ctx.query.file) return yield* vcs.diffFile(ctx.query.mode, ctx.query.file)
       return yield* vcs.diff(ctx.query.mode, { context: ctx.query.context })
     })
 

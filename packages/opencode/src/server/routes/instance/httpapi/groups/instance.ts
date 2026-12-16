@@ -14,6 +14,7 @@ import {
   WorkspaceRoutingQueryFields,
 } from "../middleware/workspace-routing"
 import { described } from "./metadata"
+import { QueryBoolean } from "./query"
 import { SkillNotFoundError } from "../errors"
 
 const PathInfo = Schema.Struct({
@@ -30,7 +31,21 @@ export const VcsDiffQuery = Schema.Struct({
   ...WorkspaceRoutingQueryFields,
   mode: Vcs.Mode,
   context: Schema.optional(Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0))),
+  /** Return `{ base, files }` with counts only; no patches. */
+  summary: Schema.optional(QueryBoolean),
+  /** Return one full-context patch for this repository-root-relative path. */
+  file: Schema.optional(Schema.String),
 })
+
+export class ApiVcsDiffQueryError extends Schema.ErrorClass<ApiVcsDiffQueryError>("VcsDiffQueryError")(
+  {
+    name: Schema.Literal("VcsDiffQueryError"),
+    data: Schema.Struct({
+      message: Schema.String,
+    }),
+  },
+  { httpApiStatus: 400 },
+) {}
 
 export class ApiVcsApplyError extends Schema.ErrorClass<ApiVcsApplyError>("VcsApplyError")(
   {
@@ -119,7 +134,8 @@ export const InstanceApi = HttpApi.make("instance")
         ),
         HttpApiEndpoint.get("vcsDiff", InstancePaths.vcsDiff, {
           query: VcsDiffQuery,
-          success: described(Schema.Array(Vcs.FileDiff), "VCS diff"),
+          success: described(Schema.Union([Vcs.DiffSummary, Schema.Array(Vcs.FileDiff)]), "VCS diff"),
+          error: ApiVcsDiffQueryError,
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "vcs.diff",

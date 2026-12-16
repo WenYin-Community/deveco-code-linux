@@ -3728,6 +3728,30 @@
               "minimum": 0
             },
             "required": false
+          },
+          {
+            "name": "summary",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "string",
+                  "enum": ["true", "false"]
+                }
+              ]
+            },
+            "required": false
+          },
+          {
+            "name": "file",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
           }
         ],
         "responses": {
@@ -3736,21 +3760,35 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/VcsFileDiff"
-                  },
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/VcsDiffSummary"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/VcsFileDiff"
+                      }
+                    }
+                  ],
                   "description": "VCS diff"
                 }
               }
             }
           },
           "400": {
-            "description": "Bad request",
+            "description": "VcsDiffQueryError | InvalidRequestError",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/BadRequestError"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/VcsDiffQueryError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestError"
+                    }
+                  ]
                 }
               }
             }
@@ -4265,6 +4303,9 @@
                       },
                       "enabled": {
                         "type": "boolean"
+                      },
+                      "bundled": {
+                        "type": "boolean"
                       }
                     },
                     "required": ["name", "location", "content", "scope", "enabled"],
@@ -4371,6 +4412,9 @@
                       "enum": ["global", "project", "builtin"]
                     },
                     "enabled": {
+                      "type": "boolean"
+                    },
+                    "bundled": {
                       "type": "boolean"
                     }
                   },
@@ -9626,7 +9670,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/SnapshotFileDiff"
+                    "$ref": "#/components/schemas/SnapshotFileDiff1"
                   },
                   "description": "Successfully retrieved diff"
                 }
@@ -22425,6 +22469,32 @@
         "required": ["text"],
         "additionalProperties": false
       },
+      "SnapshotFileDiff1": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "patch": {
+            "type": "string"
+          },
+          "additions": {
+            "type": "number"
+          },
+          "deletions": {
+            "type": "number"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["added", "deleted", "modified"]
+          },
+          "fullContext": {
+            "type": "boolean"
+          }
+        },
+        "required": ["additions", "deletions"],
+        "additionalProperties": false
+      },
       "Pty": {
         "type": "object",
         "properties": {
@@ -24314,7 +24384,7 @@
                       "diff": {
                         "type": "array",
                         "items": {
-                          "$ref": "#/components/schemas/SnapshotFileDiff"
+                          "$ref": "#/components/schemas/SnapshotFileDiff1"
                         }
                       }
                     },
@@ -27989,7 +28059,7 @@
               "diffs": {
                 "type": "array",
                 "items": {
-                  "$ref": "#/components/schemas/SnapshotFileDiff"
+                  "$ref": "#/components/schemas/SnapshotFileDiff1"
                 }
               }
             },
@@ -28370,6 +28440,26 @@
         "required": ["file", "additions", "deletions", "status"],
         "additionalProperties": false
       },
+      "VcsBaseInfo": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": ["ok", "unknownBase", "baseMissing", "noMergeBase", "noHead"]
+          },
+          "name": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "mergeBase": {
+            "type": "string"
+          }
+        },
+        "required": ["state"],
+        "additionalProperties": false
+      },
       "VcsFileDiff": {
         "type": "object",
         "properties": {
@@ -28388,9 +28478,55 @@
           "status": {
             "type": "string",
             "enum": ["added", "deleted", "modified"]
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "noTextDiff": {
+            "type": "boolean"
+          },
+          "binary": {
+            "type": "boolean"
           }
         },
         "required": ["file", "additions", "deletions"],
+        "additionalProperties": false
+      },
+      "VcsDiffSummary": {
+        "type": "object",
+        "properties": {
+          "base": {
+            "$ref": "#/components/schemas/VcsBaseInfo"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VcsFileDiff"
+            }
+          }
+        },
+        "required": ["base", "files"],
+        "additionalProperties": false
+      },
+      "VcsDiffQueryError": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "enum": ["VcsDiffQueryError"]
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": ["message"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["name", "data"],
         "additionalProperties": false
       },
       "VcsApplyError": {
@@ -30407,6 +30543,32 @@
           }
         },
         "required": ["name", "data"],
+        "additionalProperties": false
+      },
+      "SnapshotFileDiff3": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "patch": {
+            "type": "string"
+          },
+          "additions": {
+            "type": "number"
+          },
+          "deletions": {
+            "type": "number"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["added", "deleted", "modified"]
+          },
+          "fullContext": {
+            "type": "boolean"
+          }
+        },
+        "required": ["additions", "deletions"],
         "additionalProperties": false
       },
       "Event.tui.prompt.append": {
@@ -36936,7 +37098,7 @@
               "diff": {
                 "type": "array",
                 "items": {
-                  "$ref": "#/components/schemas/SnapshotFileDiff"
+                  "$ref": "#/components/schemas/SnapshotFileDiff3"
                 }
               }
             },

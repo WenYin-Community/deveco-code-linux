@@ -2356,6 +2356,8 @@ export class Vcs extends HeyApiClient {
       workspace?: string
       mode: "git" | "branch" | "unstaged" | "staged" | "committed"
       context?: number
+      summary?: boolean | "true" | "false"
+      file?: string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2368,6 +2370,8 @@ export class Vcs extends HeyApiClient {
             { in: "query", key: "workspace" },
             { in: "query", key: "mode" },
             { in: "query", key: "context" },
+            { in: "query", key: "summary" },
+            { in: "query", key: "file" },
           ],
         },
       ],

@@ -123,7 +123,7 @@ function DiffViewer(props: { api: TuiPluginApi }) {
       { directory: input.directory, mode: "git", context: WORKING_TREE_DIFF_CONTEXT_LINES },
       { throwOnError: true },
     )
-    return normalizeDiffs(result.data ?? [])
+    return normalizeDiffs(Array.isArray(result.data) ? result.data : [])
   })
   const files = createMemo(() => diff() ?? [])
   const [focus, setFocus] = createSignal<DiffViewerFocus>("patches")

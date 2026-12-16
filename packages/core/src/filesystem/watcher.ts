@@ -79,7 +79,11 @@ export const layer = Layer.effect(
     const w = watcher()
     if (!w) return Service.of({})
 
-    yield* Effect.logInfo("watcher backend", { directory: sanitizePath(location.directory), platform: process.platform, backend })
+    yield* Effect.logInfo("watcher backend", {
+      directory: sanitizePath(location.directory),
+      platform: process.platform,
+      backend,
+    })
     const events = yield* EventV2.Service
     const fs = yield* FSUtil.Service
     const git = yield* Git.Service
@@ -105,7 +109,10 @@ export const layer = Layer.effect(
         Effect.timeout(SUBSCRIBE_TIMEOUT_MS),
         Effect.catchCause((cause) => {
           pending.then((subscription) => subscription.unsubscribe()).catch(() => {})
-          return Effect.logError("failed to subscribe", { directory: sanitizePath(directory), cause: Cause.pretty(cause) })
+          return Effect.logError("failed to subscribe", {
+            directory: sanitizePath(directory),
+            cause: Cause.pretty(cause),
+          })
         }),
       )
     }
@@ -123,9 +130,14 @@ export const layer = Layer.effect(
       const resolved = yield* git.dir(location.directory)
       const vcs = resolved ? yield* fs.realPath(resolved).pipe(Effect.catch(() => Effect.succeed(resolved))) : undefined
       if (vcs && !config.includes(".git") && !config.includes(vcs) && (!resolved || !config.includes(resolved))) {
-        const ignore = (yield* fs.readDirectoryEntries(vcs).pipe(Effect.catch(() => Effect.succeed([])))).flatMap(
-          (entry) => (entry.name === "HEAD" ? [] : [entry.name]),
-        )
+        // Watch HEAD plus refs/packed-refs so commits, amends, resets and a
+        // late-configured default branch reach the Vcs state. Everything else
+        // in the git directory (objects, logs, hooks, config, index, ...) would
+        // only create event storms, so the top-level ignore list is a whitelist.
+        const watched = new Set(["HEAD", "refs", "packed-refs"])
+        const ignore = (yield* fs.readDirectoryEntries(vcs).pipe(Effect.catch(() => Effect.succeed([]))))
+          .map((entry) => entry.name)
+          .filter((name) => !watched.has(name))
         yield* Effect.forkScoped(subscribe(vcs, ignore))
       }
     }

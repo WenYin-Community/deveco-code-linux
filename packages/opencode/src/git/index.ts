@@ -45,6 +45,11 @@ export type Stat = {
   readonly file: string
   readonly additions: number
   readonly deletions: number
+  /**
+   * `git diff --numstat` prints `-` instead of a count for binary files. Keep
+   * that fact so callers can distinguish "binary" from a real zero-line change.
+   */
+  readonly binary?: boolean
 }
 
 export type Patch = {
@@ -55,6 +60,8 @@ export type Patch = {
 export interface PatchOptions {
   readonly context?: number
   readonly maxOutputBytes?: number
+  /** Treat `file` as a literal path relative to the repository root. */
+  readonly literal?: boolean
 }
 
 /**
@@ -67,6 +74,8 @@ export interface PatchOptions {
 export interface DiffQuery {
   readonly cached?: boolean
   readonly to?: string
+  /** Limit the diff to one repository-root-relative literal path. */
+  readonly path?: string
 }
 
 export interface Result {
@@ -92,7 +101,7 @@ export interface Interface {
   readonly hasHead: (cwd: string) => Effect.Effect<boolean>
   readonly mergeBase: (cwd: string, base: string, head?: string) => Effect.Effect<string | undefined>
   readonly show: (cwd: string, ref: string, file: string, prefix?: string) => Effect.Effect<string>
-  readonly status: (cwd: string) => Effect.Effect<Item[]>
+  readonly status: (cwd: string, file?: string) => Effect.Effect<Item[]>
   readonly diff: (cwd: string, ref?: string, query?: DiffQuery) => Effect.Effect<Item[]>
   readonly stats: (cwd: string, ref?: string, query?: DiffQuery) => Effect.Effect<Stat[]>
   readonly patch: (
@@ -126,6 +135,7 @@ export const layer = Layer.effect(
 
     const run = Effect.fn("Git.run")(
       function* (args: string[], opts: Options) {
+        const started = Date.now()
         const result = yield* appProcess.run(
           ChildProcess.make("git", [...cfg, ...args], {
             cwd: opts.cwd,
@@ -137,6 +147,12 @@ export const layer = Layer.effect(
           }),
           { maxOutputBytes: opts.maxOutputBytes },
         )
+        yield* Effect.logDebug("git.process", {
+          args: args.join(" "),
+          exitCode: result.exitCode,
+          outputBytes: result.stdout.length,
+          ms: Date.now() - started,
+        })
         return {
           exitCode: result.exitCode,
           text: () => result.stdout.toString("utf8"),
@@ -229,9 +245,10 @@ export const layer = Layer.effect(
       return result.text()
     })
 
-    const status = Effect.fn("Git.status")(function* (cwd: string) {
+    const status = Effect.fn("Git.status")(function* (cwd: string, file?: string) {
+      const target = file ? `:(top,literal)${file}` : "."
       return nuls(
-        yield* text(["status", "--porcelain=v1", "--untracked-files=all", "--no-renames", "-z", "--", "."], {
+        yield* text(["status", "--porcelain=v1", "--untracked-files=all", "--no-renames", "-z", "--", target], {
           cwd,
         }),
       ).flatMap((item) => {
@@ -249,12 +266,14 @@ export const layer = Layer.effect(
       ...(ref ? [ref] : []),
       ...(query?.to ? [query.to] : []),
     ]
+    const pathspec = (query?: DiffQuery) => (query?.path ? `:(top,literal)${query.path}` : ".")
 
     const diff = Effect.fn("Git.diff")(function* (cwd: string, ref?: string, query?: DiffQuery) {
       const list = nuls(
-        yield* text(["diff", "--no-ext-diff", "--no-renames", "--name-status", "-z", ...range(ref, query), "--", "."], {
-          cwd,
-        }),
+        yield* text(
+          ["diff", "--no-ext-diff", "--no-renames", "--name-status", "-z", ...range(ref, query), "--", pathspec(query)],
+          { cwd },
+        ),
       )
       return list.flatMap((code, idx) => {
         if (idx % 2 !== 0) return []
@@ -266,9 +285,10 @@ export const layer = Layer.effect(
 
     const stats = Effect.fn("Git.stats")(function* (cwd: string, ref?: string, query?: DiffQuery) {
       return nuls(
-        yield* text(["diff", "--no-ext-diff", "--no-renames", "--numstat", "-z", ...range(ref, query), "--", "."], {
-          cwd,
-        }),
+        yield* text(
+          ["diff", "--no-ext-diff", "--no-renames", "--numstat", "-z", ...range(ref, query), "--", pathspec(query)],
+          { cwd },
+        ),
       ).flatMap((item) => {
         const a = item.indexOf("\t")
         const b = item.indexOf("\t", a + 1)
@@ -277,13 +297,15 @@ export const layer = Layer.effect(
         if (!file) return []
         const adds = item.slice(0, a)
         const dels = item.slice(a + 1, b)
-        const additions = adds === "-" ? 0 : Number.parseInt(adds || "0", 10)
-        const deletions = dels === "-" ? 0 : Number.parseInt(dels || "0", 10)
+        const binary = adds === "-" || dels === "-"
+        const additions = binary ? 0 : Number.parseInt(adds || "0", 10)
+        const deletions = binary ? 0 : Number.parseInt(dels || "0", 10)
         return [
           {
             file,
             additions: Number.isFinite(additions) ? additions : 0,
             deletions: Number.isFinite(deletions) ? deletions : 0,
+            ...(binary ? { binary: true } : {}),
           } satisfies Stat,
         ]
       })
@@ -295,6 +317,7 @@ export const layer = Layer.effect(
       file: string,
       options?: PatchOptions & DiffQuery,
     ) {
+      const target = options?.literal ? `:(top,literal)${file}` : file
       const result = yield* run(
         [
           "diff",
@@ -304,7 +327,7 @@ export const layer = Layer.effect(
           `--unified=${options?.context ?? 3}`,
           ...range(ref, options),
           "--",
-          file,
+          target,
         ],
         { cwd, maxOutputBytes: options?.maxOutputBytes },
       )
@@ -353,12 +376,14 @@ export const layer = Layer.effect(
       const parts = text.split("\t")
       if (parts.length < 2) return
 
-      const additions = parts[0] === "-" ? 0 : Number.parseInt(parts[0] || "0", 10)
-      const deletions = parts[1] === "-" ? 0 : Number.parseInt(parts[1] || "0", 10)
+      const binary = parts[0] === "-" || parts[1] === "-"
+      const additions = binary ? 0 : Number.parseInt(parts[0] || "0", 10)
+      const deletions = binary ? 0 : Number.parseInt(parts[1] || "0", 10)
       return {
         file,
         additions: Number.isFinite(additions) ? additions : 0,
         deletions: Number.isFinite(deletions) ? deletions : 0,
+        ...(binary ? { binary: true } : {}),
       } satisfies Stat
     })
 

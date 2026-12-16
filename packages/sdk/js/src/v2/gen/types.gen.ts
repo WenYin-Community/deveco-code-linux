@@ -734,6 +734,15 @@ export type Prompt = {
   agents?: Array<PromptAgentAttachment>
 }
 
+export type SnapshotFileDiff1 = {
+  file?: string
+  patch?: string
+  additions: number
+  deletions: number
+  status?: "added" | "deleted" | "modified"
+  fullContext?: boolean
+}
+
 export type Pty = {
   id: string
   title: string
@@ -1311,7 +1320,7 @@ export type GlobalEvent = {
         type: "session.diff"
         properties: {
           sessionID: string
-          diff: Array<SnapshotFileDiff>
+          diff: Array<SnapshotFileDiff1>
         }
       }
     | {
@@ -2474,7 +2483,7 @@ export type GlobalSession = {
     additions: number
     deletions: number
     files: number
-    diffs?: Array<SnapshotFileDiff>
+    diffs?: Array<SnapshotFileDiff1>
   }
   cost?: number
   tokens?: {
@@ -2595,12 +2604,34 @@ export type VcsFileStatus = {
   status: "added" | "deleted" | "modified"
 }
 
+export type VcsBaseInfo = {
+  state: "ok" | "unknownBase" | "baseMissing" | "noMergeBase" | "noHead"
+  name?: string
+  ref?: string
+  mergeBase?: string
+}
+
 export type VcsFileDiff = {
   file: string
   patch?: string
   additions: number
   deletions: number
   status?: "added" | "deleted" | "modified"
+  truncated?: boolean
+  noTextDiff?: boolean
+  binary?: boolean
+}
+
+export type VcsDiffSummary = {
+  base: VcsBaseInfo
+  files: Array<VcsFileDiff>
+}
+
+export type VcsDiffQueryError = {
+  name: "VcsDiffQueryError"
+  data: {
+    message: string
+  }
 }
 
 export type VcsApplyError = {
@@ -3265,6 +3296,15 @@ export type QueueError1 = {
     message: string
     responseBody?: string
   }
+}
+
+export type SnapshotFileDiff3 = {
+  file?: string
+  patch?: string
+  additions: number
+  deletions: number
+  status?: "added" | "deleted" | "modified"
+  fullContext?: boolean
 }
 
 export type EventTuiPromptAppend2 = {
@@ -5293,7 +5333,7 @@ export type EventSessionDiff = {
   type: "session.diff"
   properties: {
     sessionID: string
-    diff: Array<SnapshotFileDiff>
+    diff: Array<SnapshotFileDiff3>
   }
 }
 
@@ -7399,15 +7439,17 @@ export type VcsDiffData = {
     workspace?: string
     mode: "git" | "branch" | "unstaged" | "staged" | "committed"
     context?: number
+    summary?: boolean | "true" | "false"
+    file?: string
   }
   url: "/vcs/diff"
 }
 
 export type VcsDiffErrors = {
   /**
-   * Bad request
+   * VcsDiffQueryError | InvalidRequestError
    */
-  400: BadRequestError
+  400: VcsDiffQueryError | InvalidRequestError
   /**
    * DirectoryMissingError
    */
@@ -7424,7 +7466,7 @@ export type VcsDiffResponses = {
   /**
    * VCS diff
    */
-  200: Array<VcsFileDiff>
+  200: VcsDiffSummary | Array<VcsFileDiff>
 }
 
 export type VcsDiffResponse = VcsDiffResponses[keyof VcsDiffResponses]
@@ -7656,6 +7698,7 @@ export type AppSkillsStatusResponses = {
     content: string
     scope: "global" | "project" | "builtin"
     enabled: boolean
+    bundled?: boolean
   }>
 }
 
@@ -7708,6 +7751,7 @@ export type AppSkillsUpdateResponses = {
     content: string
     scope: "global" | "project" | "builtin"
     enabled: boolean
+    bundled?: boolean
   }
 }
 
@@ -9878,7 +9922,7 @@ export type SessionDiffResponses = {
   /**
    * Successfully retrieved diff
    */
-  200: Array<SnapshotFileDiff>
+  200: Array<SnapshotFileDiff1>
 }
 
 export type SessionDiffResponse = SessionDiffResponses[keyof SessionDiffResponses]

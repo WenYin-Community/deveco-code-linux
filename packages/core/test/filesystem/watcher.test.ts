@@ -243,6 +243,39 @@ describeWatcher("Watcher", () => {
     ),
   )
 
+  it.live("publishes .git/refs events", () =>
+    withTmp(
+      (directory) =>
+        Effect.gen(function* () {
+          const fs = yield* FSUtil.Service
+          const ref = path.join(directory, ".git", "refs", "heads", "watched-ref")
+          yield* ready(directory)
+          expect(yield* nextUpdate((event) => event.file === ref, fs.writeFileString(ref, "0".repeat(40)))).toEqual({
+            file: ref,
+            event: "add",
+          })
+        }),
+      { git: true },
+    ),
+  )
+
+  it.live("ignores git metadata outside the HEAD/refs/packed-refs whitelist", () =>
+    withTmp(
+      (directory) =>
+        Effect.gen(function* () {
+          const fs = yield* FSUtil.Service
+          const config = path.join(directory, ".git", "config")
+          const message = path.join(directory, ".git", "COMMIT_EDITMSG")
+          const object = path.join(directory, ".git", "objects", "ab", "cdef")
+          yield* ready(directory)
+          yield* noUpdate((event) => event.file === config, fs.writeFileString(config, "[core]\n\tfilemode = false\n"))
+          yield* noUpdate((event) => event.file === message, fs.writeFileString(message, "ignored"))
+          yield* noUpdate((event) => event.file === object, fs.writeWithDirs(object, "ignored"))
+        }),
+      { git: true },
+    ),
+  )
+
   const describeSymlink = process.platform !== "win32" ? describe : describe.skip
   describeSymlink("symlinked .git", () => {
     it.live("publishes .git/HEAD events through a symlinked .git directory", () =>

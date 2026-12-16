@@ -697,29 +697,46 @@ export const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Serv
                 ref: string
               }
 
+              type Loaded = {
+                before: string
+                after: string
+                fullContext: boolean
+              }
+
+              const empty: Loaded = { before: "", after: "", fullContext: true }
+
               const show = Effect.fnUntraced(function* (row: Row) {
-                if (row.binary) return ["", ""]
+                // `git show` is decoded through the process layer's loose UTF-8
+                // conversion, so this fallback cannot prove that the bytes round
+                // trip. It may still repair the displayed patch, but it must never
+                // become a full snapshot used for undo.
+                if (row.binary) return { before: "", after: "", fullContext: false }
                 if (row.status === "added") {
-                  return [
-                    "",
-                    yield* git([...cfg, ...args(["show", `${to}:${row.file}`])]).pipe(Effect.map((item) => item.text)),
-                  ]
-                }
-                if (row.status === "deleted") {
-                  return [
-                    yield* git([...cfg, ...args(["show", `${from}:${row.file}`])]).pipe(
+                  return {
+                    before: "",
+                    after: yield* git([...cfg, ...args(["show", `${to}:${row.file}`])]).pipe(
                       Effect.map((item) => item.text),
                     ),
-                    "",
-                  ]
+                    fullContext: false,
+                  }
                 }
-                return yield* Effect.all(
+                if (row.status === "deleted") {
+                  return {
+                    before: yield* git([...cfg, ...args(["show", `${from}:${row.file}`])]).pipe(
+                      Effect.map((item) => item.text),
+                    ),
+                    after: "",
+                    fullContext: false,
+                  }
+                }
+                const [before, after] = yield* Effect.all(
                   [
                     git([...cfg, ...args(["show", `${from}:${row.file}`])]).pipe(Effect.map((item) => item.text)),
                     git([...cfg, ...args(["show", `${to}:${row.file}`])]).pipe(Effect.map((item) => item.text)),
                   ],
                   { concurrency: 2 },
                 )
+                return { before, after, fullContext: false }
               })
 
               const load = Effect.fnUntraced(
@@ -736,7 +753,7 @@ export const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Serv
                       { file: row.file, side: "after", ref: `${to}:${row.file}` } satisfies Ref,
                     ]
                   })
-                  if (!refs.length) return new Map<string, { before: string; after: string }>()
+                  if (!refs.length) return new Map<string, Loaded>()
 
                   const batch = yield* appProcess.run(
                     ChildProcess.make("git", [...cfg, ...args(["cat-file", "--batch"])], {
@@ -761,8 +778,21 @@ export const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Serv
                     return undefined
                   }
 
-                  const map = new Map<string, { before: string; after: string }>()
-                  const dec = new TextDecoder()
+                  const map = new Map<string, Loaded>()
+                  const header = new TextDecoder()
+                  // Git classifies any NUL-free file as text, including Latin-1
+                  // and other non-UTF-8 byte streams. A lossy decode would let
+                  // the plugin write those replacement characters back on undo,
+                  // so decode strictly and keep the BOM as a real character.
+                  const strict = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+                  const loose = new TextDecoder("utf-8", { ignoreBOM: true })
+                  const decode = (bytes: Uint8Array) => {
+                    try {
+                      return { text: strict.decode(bytes), valid: true }
+                    } catch {
+                      return { text: loose.decode(bytes), valid: false }
+                    }
+                  }
                   let i = 0
                   for (const ref of refs) {
                     let end = i
@@ -773,10 +803,11 @@ export const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Serv
                       )
                     }
 
-                    const head = dec.decode(out.slice(i, end))
+                    const head = header.decode(out.slice(i, end))
                     i = end + 1
-                    const hit = map.get(ref.file) ?? { before: "", after: "" }
+                    const hit = map.get(ref.file) ?? { ...empty }
                     if (head.endsWith(" missing")) {
+                      hit.fullContext = false
                       map.set(ref.file, hit)
                       continue
                     }
@@ -797,9 +828,10 @@ export const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Serv
                       )
                     }
 
-                    const text = dec.decode(out.slice(i, i + size))
-                    if (ref.side === "before") hit.before = text
-                    if (ref.side === "after") hit.after = text
+                    const decoded = decode(out.slice(i, i + size))
+                    if (!decoded.valid) hit.fullContext = false
+                    if (ref.side === "before") hit.before = decoded.text
+                    if (ref.side === "after") hit.after = decoded.text
                     map.set(ref.file, hit)
                     i += size + 1
                   }
@@ -813,9 +845,7 @@ export const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Serv
                   return map
                 },
                 Effect.scoped,
-                Effect.catch(() =>
-                  Effect.succeed<Map<string, { before: string; after: string }> | undefined>(undefined),
-                ),
+                Effect.catch(() => Effect.succeed<Map<string, Loaded> | undefined>(undefined)),
               )
 
               const result: FileDiff[] = []
@@ -878,15 +908,17 @@ export const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Serv
                 const text = yield* load(run)
 
                 for (const row of run) {
-                  const hit = text?.get(row.file) ?? { before: "", after: "" }
-                  const [before, after] = row.binary ? ["", ""] : text ? [hit.before, hit.after] : yield* show(row)
+                  const hit = row.binary ? undefined : text?.get(row.file)
+                  const shown = !row.binary && !hit ? yield* show(row) : undefined
+                  const before = hit?.before ?? shown?.before ?? ""
+                  const after = hit?.after ?? shown?.after ?? ""
                   result.push({
                     file: row.file,
                     patch: row.binary ? "" : patch(row.file, before, after),
                     additions: row.additions,
                     deletions: row.deletions,
                     status: row.status,
-                    fullContext: !row.binary,
+                    fullContext: !row.binary && (hit?.fullContext ?? shown?.fullContext ?? false),
                   })
                 }
               }

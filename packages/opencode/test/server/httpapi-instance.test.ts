@@ -264,72 +264,153 @@ describe("instance HttpApi", () => {
     }),
   )
 
-  it.live("committed range includes the repository root commit", () =>
-    Effect.gen(function* () {
-      const dir = yield* tmpdirScoped()
-      const fs = yield* FileSystem.FileSystem
-      const path = yield* Path.Path
-      const run = (command: string[]) => Effect.promise(() => $`git ${command}`.cwd(dir).quiet())
+  it.live(
+    "committed range includes the repository root commit",
+    () =>
+      Effect.gen(function* () {
+        const dir = yield* tmpdirScoped()
+        const fs = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const run = (command: string[]) => Effect.promise(() => $`git ${command}`.cwd(dir).quiet())
 
-      // No fixture commit: HEAD~1 must not exist, so this exercises the
-      // empty-tree fallback used by the first commit.
-      yield* run(["init"])
-      yield* run(["config", "user.email", "test@opencode.test"])
-      yield* run(["config", "user.name", "Test"])
-      yield* fs.writeFileString(path.join(dir, "root.txt"), "root\n")
-      yield* run(["add", "root.txt"])
-      yield* run(["commit", "-m", "root"])
+        // No fixture commit: HEAD~1 must not exist, so this exercises the
+        // empty-tree fallback used by the first commit.
+        yield* run(["init"])
+        yield* run(["config", "user.email", "test@opencode.test"])
+        yield* run(["config", "user.name", "Test"])
+        yield* fs.writeFileString(path.join(dir, "root.txt"), "root\n")
+        yield* run(["add", "root.txt"])
+        yield* run(["commit", "-m", "root"])
 
-      const response = yield* HttpClientRequest.get(InstancePaths.vcsDiff).pipe(
-        HttpClientRequest.setUrlParam("mode", "committed"),
-        directoryHeader(dir),
-        HttpClient.execute,
-      )
-      expect(response.status).toBe(200)
+        const response = yield* HttpClientRequest.get(InstancePaths.vcsDiff).pipe(
+          HttpClientRequest.setUrlParam("mode", "committed"),
+          directoryHeader(dir),
+          HttpClient.execute,
+        )
+        expect(response.status).toBe(200)
 
-      const rows = (yield* response.json) as { file: string; status: string; additions: number }[]
-      expect(rows.map((item) => item.file)).toEqual(["root.txt"])
-      expect(rows[0]).toMatchObject({ status: "added", additions: 1 })
-    }),
+        const rows = (yield* response.json) as { file: string; status: string; additions: number }[]
+        expect(rows.map((item) => item.file)).toEqual(["root.txt"])
+        expect(rows[0]).toMatchObject({ status: "added", additions: 1 })
+      }),
     20_000,
   )
 
-  it.live("separates staged, unstaged and committed ranges", () =>
-    Effect.gen(function* () {
-      const dir = yield* tmpdirScoped({ git: true })
-      const fs = yield* FileSystem.FileSystem
-      const path = yield* Path.Path
-      const run = (command: string[]) => Effect.promise(() => $`git ${command}`.cwd(dir).quiet())
+  it.live(
+    "separates staged, unstaged and committed ranges",
+    () =>
+      Effect.gen(function* () {
+        const dir = yield* tmpdirScoped({ git: true })
+        const fs = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const run = (command: string[]) => Effect.promise(() => $`git ${command}`.cwd(dir).quiet())
 
-      // staged.txt: index only; committed.txt: its own commit, then modified in
-      // the worktree; unstaged.txt: untracked.
-      yield* fs.writeFileString(path.join(dir, "staged.txt"), "staged\n")
-      yield* run(["add", "staged.txt"])
-      yield* fs.writeFileString(path.join(dir, "committed.txt"), "first\n")
-      yield* run(["add", "committed.txt"])
-      // Commit that one path only: a bare `git commit` would also take the
-      // staged.txt entry, leaving nothing in the index to compare.
-      yield* run(["commit", "-m", "add committed", "--", "committed.txt"])
-      yield* fs.writeFileString(path.join(dir, "committed.txt"), "second\n")
-      yield* fs.writeFileString(path.join(dir, "unstaged.txt"), "dirty\n")
+        // staged.txt: index only; committed.txt: its own commit, then modified in
+        // the worktree; unstaged.txt: untracked.
+        yield* fs.writeFileString(path.join(dir, "staged.txt"), "staged\n")
+        yield* run(["add", "staged.txt"])
+        yield* fs.writeFileString(path.join(dir, "committed.txt"), "first\n")
+        yield* run(["add", "committed.txt"])
+        // Commit that one path only: a bare `git commit` would also take the
+        // staged.txt entry, leaving nothing in the index to compare.
+        yield* run(["commit", "-m", "add committed", "--", "committed.txt"])
+        yield* fs.writeFileString(path.join(dir, "committed.txt"), "second\n")
+        yield* fs.writeFileString(path.join(dir, "unstaged.txt"), "dirty\n")
 
-      const read = (mode: string) =>
-        HttpClientRequest.get(InstancePaths.vcsDiff)
-          .pipe(HttpClientRequest.setUrlParam("mode", mode), directoryHeader(dir), HttpClient.execute)
+        const read = (mode: string) =>
+          HttpClientRequest.get(InstancePaths.vcsDiff)
+            .pipe(HttpClientRequest.setUrlParam("mode", mode), directoryHeader(dir), HttpClient.execute)
+            .pipe(Effect.flatMap((response) => response.json))
+
+        const [staged, unstaged, committed] = yield* Effect.all([read("staged"), read("unstaged"), read("committed")], {
+          concurrency: "unbounded",
+        })
+
+        const files = (rows: unknown) => (rows as { file: string }[]).map((item) => item.file).sort()
+
+        expect(files(staged)).toEqual(["staged.txt"])
+        // committed.txt is modified in the worktree, so it is unstaged too;
+        // untracked files belong to the unstaged side.
+        expect(files(unstaged)).toEqual(["committed.txt", "unstaged.txt"])
+        expect(files(committed)).toEqual(["committed.txt"])
+      }),
+    20_000,
+  )
+
+  it.live(
+    "serves a patch-free vcs diff summary and one full-context detail",
+    () =>
+      Effect.gen(function* () {
+        const dir = yield* tmpdirScoped({ git: true })
+        const fs = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const run = (command: string[]) => Effect.promise(() => $`git ${command}`.cwd(dir).quiet())
+        const lines = Array.from({ length: 20 }, (_, index) => `row ${index + 1}`).join("\n") + "\n"
+        yield* fs.writeFileString(path.join(dir, "a.txt"), lines)
+        yield* run(["add", "a.txt"])
+        yield* run(["commit", "-m", "add a"])
+        yield* fs.writeFileString(path.join(dir, "a.txt"), lines.replace("row 1", "ROW 1"))
+
+        const summary = yield* HttpClientRequest.get(InstancePaths.vcsDiff)
+          .pipe(
+            HttpClientRequest.setUrlParam("mode", "git"),
+            HttpClientRequest.setUrlParam("summary", "true"),
+            directoryHeader(dir),
+            HttpClient.execute,
+          )
           .pipe(Effect.flatMap((response) => response.json))
 
-      const [staged, unstaged, committed] = yield* Effect.all([read("staged"), read("unstaged"), read("committed")], {
-        concurrency: "unbounded",
-      })
+        expect(summary).toMatchObject({
+          base: { state: "ok" },
+          files: [expect.objectContaining({ file: "a.txt", additions: 1, deletions: 1 })],
+        })
+        expect((summary as { files: { patch?: string }[] }).files[0]?.patch).toBeUndefined()
 
-      const files = (rows: unknown) => (rows as { file: string }[]).map((item) => item.file).sort()
+        const detail = yield* HttpClientRequest.get(InstancePaths.vcsDiff)
+          .pipe(
+            HttpClientRequest.setUrlParam("mode", "git"),
+            HttpClientRequest.setUrlParam("file", "a.txt"),
+            directoryHeader(dir),
+            HttpClient.execute,
+          )
+          .pipe(Effect.flatMap((response) => response.json))
 
-      expect(files(staged)).toEqual(["staged.txt"])
-      // committed.txt is modified in the worktree, so it is unstaged too;
-      // untracked files belong to the unstaged side.
-      expect(files(unstaged)).toEqual(["committed.txt", "unstaged.txt"])
-      expect(files(committed)).toEqual(["committed.txt"])
-    }),
+        expect(detail).toHaveLength(1)
+        expect((detail as { patch: string }[])[0]?.patch).toContain("+ROW 1")
+        expect((detail as { patch: string }[])[0]?.patch).toContain(" row 20")
+      }),
+    20_000,
+  )
+
+  it.live(
+    "rejects a summary with a file and paths outside the repository",
+    () =>
+      Effect.gen(function* () {
+        const dir = yield* tmpdirScoped({ git: true })
+        const both = yield* HttpClientRequest.get(InstancePaths.vcsDiff).pipe(
+          HttpClientRequest.setUrlParam("mode", "git"),
+          HttpClientRequest.setUrlParam("summary", "true"),
+          HttpClientRequest.setUrlParam("file", "a.txt"),
+          directoryHeader(dir),
+          HttpClient.execute,
+        )
+        const escape = yield* HttpClientRequest.get(InstancePaths.vcsDiff).pipe(
+          HttpClientRequest.setUrlParam("mode", "git"),
+          HttpClientRequest.setUrlParam("file", "../outside.txt"),
+          directoryHeader(dir),
+          HttpClient.execute,
+        )
+        const invalidBoolean = yield* HttpClientRequest.get(InstancePaths.vcsDiff).pipe(
+          HttpClientRequest.setUrlParam("mode", "git"),
+          HttpClientRequest.setUrlParam("summary", "abc"),
+          directoryHeader(dir),
+          HttpClient.execute,
+        )
+
+        expect(both.status).toBe(400)
+        expect(escape.status).toBe(400)
+        expect(invalidBoolean.status).toBe(400)
+      }),
     20_000,
   )
 })
