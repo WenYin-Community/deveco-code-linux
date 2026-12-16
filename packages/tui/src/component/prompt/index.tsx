@@ -1630,7 +1630,12 @@ export function Prompt(props: PromptProps) {
       }),
     }
   })
-  const maxHeight = createMemo(() => tuiConfig.prompt?.max_height ?? Math.max(6, Math.floor(dimensions().height / 3)))
+  const maxHeight = createMemo(() =>
+    Math.min(
+      tuiConfig.prompt?.max_height ?? Math.max(6, Math.floor(dimensions().height / 3)),
+      Math.max(1, dimensions().height - 6),
+    ),
+  )
   const moveLabelWidth = createMemo(() => Math.max(12, Math.min(44, dimensions().width - 48)))
 
   function IdleKeybindHintRow() {
@@ -1693,7 +1698,7 @@ export function Prompt(props: PromptProps) {
           <box
             paddingLeft={isHomeRoute() ? 1 : 2}
             paddingRight={isHomeRoute() ? 1 : 2}
-            paddingTop={isHomeRoute() ? 0 : 1}
+            paddingTop={isHomeRoute() || dimensions().height < 10 ? 0 : 1}
             flexShrink={0}
             backgroundColor={isHomeRoute() ? undefined : theme.backgroundElement}
             flexGrow={1}
@@ -1790,6 +1795,7 @@ export function Prompt(props: PromptProps) {
               flexShrink={0}
               paddingTop={1}
               gap={1}
+              visible={isHomeRoute() || dimensions().height >= 12}
               justifyContent={isHomeRoute() ? "flex-start" : "space-between"}
             >
               <box flexDirection="row" gap={1}>
@@ -1836,6 +1842,7 @@ export function Prompt(props: PromptProps) {
         <Show when={!isHomeRoute()}>
           <box
             height={1}
+            visible={dimensions().height >= 14}
             border={["left"]}
             borderColor={borderHighlight()}
             customBorderChars={{
