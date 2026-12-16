@@ -47,7 +47,7 @@ internal class SubagentToolHandler(
         mergeBackgroundCard(wrapper.id, wrapper.body, wrapper.state)
     }
 
-    fun onBackgroundSettled(childSessionId: String, state: String?, finalText: String?) {
+    fun onBackgroundSettled(childSessionId: String, state: String, finalText: String?) {
         mergeBackgroundCard(childSessionId, finalText, state)
     }
 
@@ -114,7 +114,7 @@ internal class SubagentToolHandler(
         )
     }
 
-    private fun mergeBackgroundCard(id: String, body: String?, state: String?) {
+    private fun mergeBackgroundCard(id: String, body: String?, state: String) {
         updateUi {
             val items = chatSession.conversation.items()
             val index =
@@ -143,14 +143,13 @@ internal class SubagentToolHandler(
  * dispatch side table — so a card orphaned by a backend restart converges here
  * instead of spinning forever.
  *
- * A null [state] means the probe found no finalized assistant message. A
- * background card keeps the shipped completed default; a foreground card
- * settles as failed — its child died mid-turn, and "completed" would be a lie.
- *
  * The fold is in-memory only: a later snapshot restore re-lands the card at
- * its durable running receipt. A terminal failure therefore also records in
- * [outcomes] — the owner's ledger that survives restores — so the failed
- * display stays sticky instead of reverting to "completed, result returned".
+ * its durable running receipt. Terminal outcomes therefore also land in
+ * [outcomes] — the owner's ledger that survives restores — so a failed display
+ * stays sticky instead of reverting to "completed, result returned", while a
+ * completed fold lifts a stale failure: a task resume reuses the same child
+ * session id, and the resumed run's success must not inherit the earlier
+ * run's ledger entry.
  *
  * [childLinkOf] supplies the same three-source child link the reconcile
  * collect uses (rawOutput metadata, task wrapper, dispatch side table); with
@@ -165,7 +164,7 @@ internal fun mergeBackgroundCardInto(
     items: List<ConversationItem>,
     id: String,
     body: String?,
-    state: String?,
+    state: String,
     now: Long = System.currentTimeMillis(),
     outcomes: MutableMap<String, Boolean>? = null,
     childLinkOf: ((ConversationItem) -> String?)? = null,
@@ -182,11 +181,9 @@ internal fun mergeBackgroundCardInto(
         item?.status() == ToolCallStatus.PENDING || item?.status() == ToolCallStatus.IN_PROGRESS
     } ?: matches.lastOrNull() ?: return null
     val card = items[index] as? ToolItem ?: return null
-    val background = AcpToolInputParser.backgroundJobId(card.rawOutput()) == id
-    val settledState = state ?: if (background) "completed" else "error"
     card.apply {
         native = native.copy(
-            status = if (settledState == "completed") ToolCallStatus.COMPLETED else ToolCallStatus.FAILED,
+            status = if (state == "completed") ToolCallStatus.COMPLETED else ToolCallStatus.FAILED,
             content = body
                 ?.takeIf { it.isNotBlank() }
                 ?.let { listOf(ToolCallContent.Content(ContentBlock.Text(it))) }
@@ -197,7 +194,7 @@ internal fun mergeBackgroundCardInto(
             backgroundMerged = true,
         )
     }
-    if (outcomes != null && card.status() == ToolCallStatus.FAILED) outcomes[id] = true
+    if (state == "completed") outcomes?.remove(id) else outcomes?.put(id, true)
     return index
 }
 

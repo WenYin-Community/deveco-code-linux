@@ -139,28 +139,6 @@ internal class SubagentSettleStampTest {
     }
 
     @Test
-    fun `a null reconcile outcome fails an orphaned foreground card instead of completing it`() {
-        // Null means no finalized assistant message: the child died mid-turn.
-        // Settling such a card as completed would be a lie; it stays terminal
-        // at failed while background cards keep their shipped default.
-        val card = foregroundCard("tool-1", "ses-child")
-
-        val index = mergeBackgroundCardInto(listOf(card), "ses-child", null, null, now = 5_000)
-
-        assertEquals(0, index)
-        assertEquals(ToolCallStatus.FAILED, card.status())
-    }
-
-    @Test
-    fun `a null reconcile outcome keeps the completed default for background cards`() {
-        val card = backgroundCard("tool-1", "ses-child")
-
-        mergeBackgroundCardInto(listOf(card), "ses-child", null, null, now = 5_000)
-
-        assertEquals(ToolCallStatus.COMPLETED, card.status())
-    }
-
-    @Test
     fun `a failed settle fold records the terminal outcome in the owner ledger`() {
         // The fold is in-memory; the ledger entry is what survives a snapshot
         // restore that re-lands the card at its durable running receipt, so a
@@ -175,9 +153,12 @@ internal class SubagentSettleStampTest {
     }
 
     @Test
-    fun `a completed settle fold leaves the owner ledger untouched`() {
+    fun `a completed settle fold lifts a stale failure from the ledger`() {
+        // A task resume reuses the same child session id: the earlier failed
+        // run's ledger entry must not poison the resumed run's success, so a
+        // completed fold clears it instead of leaving the one-way failure.
         val card = backgroundCard("tool-1", "ses-child")
-        val outcomes = mutableMapOf<String, Boolean>()
+        val outcomes = mutableMapOf("ses-child" to true)
 
         mergeBackgroundCardInto(listOf(card), "ses-child", "done", "completed", now = 5_000, outcomes = outcomes)
 

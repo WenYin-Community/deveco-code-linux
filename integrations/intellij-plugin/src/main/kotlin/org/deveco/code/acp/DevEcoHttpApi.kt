@@ -777,22 +777,28 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         return SubagentProbe(roots, busy, parents, rows >= SESSION_PAGE_LIMIT)
     }
 
-    /** Terminal outcome of a finished subagent, read from its own session. */
-    data class SubagentOutcome(val state: String, val body: String?)
-
     /**
-     * Outcome of a session's newest assistant message, picked by created-time
-     * because the paged message endpoint returns newest-first. The backend has no
-     * failed session status, so the message's error is the only terminal kind.
-     * Returns null when that message is not finalized yet (no time.completed):
-     * the child's idle event can outrun the abort finalization that stamps the
-     * error. Callers read once and settle a null (or a non-array response) as
-     * completed — the merged card is corrected by the next replay — rather
-     * than retry.
+     * Terminal-state probe of a finished subagent, read from its own session
+     * (newest assistant message, picked by created-time because the paged
+     * message endpoint returns newest-first; the backend has no failed session
+     * status, so a finalized message's error is the only terminal kind). A
+     * transport failure or malformed response is [ProbeFailed], and an
+     * unfinalized message is [NotFinalized] — neither may settle a card: both
+     * also occur transiently while the child is alive (finalization lag, one
+     * flaky request), and the settle fold locks the card against later
+     * corrections.
      */
-    fun sessionFinalAssistant(sessionId: String, directory: String): SubagentOutcome? {
+    sealed interface SubagentProbeOutcome {
+        data class Finalized(val state: String, val body: String?) : SubagentProbeOutcome
+        data object NotFinalized : SubagentProbeOutcome
+        data object ProbeFailed : SubagentProbeOutcome
+    }
+
+    fun sessionFinalAssistant(sessionId: String, directory: String): SubagentProbeOutcome {
         val path = "session/${encode(sessionId)}/message?directory=${encQuery(directory)}&limit=50"
-        val parsed = Json.parseToJsonElement(get(path)) as? JsonArray ?: return SubagentOutcome("completed", null)
+        val parsed = runCatching { Json.parseToJsonElement(get(path)) as? JsonArray }
+            .onFailure { log.debug("Failed to read finished subagent output", it) }
+            .getOrNull() ?: return SubagentProbeOutcome.ProbeFailed
         var bestCreated = -1L
         var best: JsonObject? = null
         for (item in parsed) {
@@ -805,17 +811,22 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
                 best = message
             }
         }
-        val message = best ?: return SubagentOutcome("completed", null)
-        val info = message.obj("info") ?: return SubagentOutcome("completed", null)
-        if (info.obj("time")?.get("completed")?.jsonPrimitive?.longOrNull == null) return null
+        // No assistant message at all: nothing terminal has happened yet.
+        val message = best ?: return SubagentProbeOutcome.NotFinalized
+        val info = message.obj("info") ?: return SubagentProbeOutcome.ProbeFailed
+        // Unfinalized: either finalization lag on a live child or a turn frozen
+        // by a lost backend — a later trigger re-probes instead of folding.
+        if (info.obj("time")?.get("completed")?.jsonPrimitive?.longOrNull == null) {
+            return SubagentProbeOutcome.NotFinalized
+        }
         val text = message.array("parts")?.mapNotNull { part ->
             val obj = part as? JsonObject ?: return@mapNotNull null
             if (obj.str("type") != "text") null else obj.str("text")
         }?.joinToString("\n")?.takeIf { it.isNotBlank() }
-        val error = info.obj("error") ?: return SubagentOutcome("completed", text)
+        val error = info.obj("error") ?: return SubagentProbeOutcome.Finalized("completed", text)
         val reason = error.obj("data")?.str("message")
         val state = if (error.str("name") == "MessageAbortedError") "cancelled" else "error"
-        return SubagentOutcome(state, text ?: reason)
+        return SubagentProbeOutcome.Finalized(state, text ?: reason)
     }
 
     // ── Subagent transcript (details view) ─────────────────────────────────
