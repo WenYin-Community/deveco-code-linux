@@ -88,15 +88,20 @@ class AcpClientService(val project: Project) : Disposable {
     // probe by design, and clearing would unlearn every not-currently-busy root.
     private val rootOnlySessions = ConcurrentHashMap.newKeySet<String>()
 
-    private val backgroundSettledHandlers = CopyOnWriteArrayList<(String, String, String?) -> Unit>()
+    private val backgroundSettledHandlers = CopyOnWriteArrayList<(String, String?, String?) -> Unit>()
 
-    /** Called when a background subagent leaves the backend's busy set. */
-    fun addBackgroundSettledHandler(handler: (childSessionId: String, state: String, finalText: String?) -> Unit) {
+    /**
+     * Called when a subagent leaves the backend's busy set. [state] is null when
+     * the reconcile probe found no finalized assistant message — the child died
+     * mid-turn (backend lost across an IDE restart); handlers decide per card
+     * kind what a null outcome settles to.
+     */
+    fun addBackgroundSettledHandler(handler: (childSessionId: String, state: String?, finalText: String?) -> Unit) {
         backgroundSettledHandlers.add(handler)
     }
 
     fun removeBackgroundSettledHandler(
-        handler: (childSessionId: String, state: String, finalText: String?) -> Unit,
+        handler: (childSessionId: String, state: String?, finalText: String?) -> Unit,
     ) {
         backgroundSettledHandlers.remove(handler)
     }
@@ -1148,11 +1153,14 @@ class AcpClientService(val project: Project) : Disposable {
     }
 
     /**
-     * Replay-time repair for background cards: the backend defers a settled
-     * task's completion notice to the next user prompt after an abort, so a
-     * restarted IDE replays only the dispatch "running" receipt and the card
-     * spins forever. Children the backend still reports busy keep running (the
-     * status stream settles them); the rest get one final-state read.
+     * Replay-time repair for stale task cards: the backend defers a settled
+     * task's completion notice to the next user prompt after an abort, and a
+     * backend lost across an IDE restart freezes a running foreground part
+     * forever — both leave the card spinning. Covers background cards (matched
+     * by job wrapper) and foreground cards (matched by child session link).
+     * Children the backend still reports busy keep running (the status stream
+     * settles them); the rest get one final-state read whose outcome state
+     * reaches handlers raw — null when no assistant message finalized.
      */
     fun reconcileBackgroundCards(childSessionIds: Set<String>) {
         if (project.isDisposed || childSessionIds.isEmpty()) return
@@ -1167,7 +1175,7 @@ class AcpClientService(val project: Project) : Disposable {
                     .getOrNull()
                 // A resumed task re-busies the child while the read is in flight.
                 if (child in busyChildren) continue
-                for (handler in backgroundSettledHandlers) handler(child, outcome?.state ?: "completed", outcome?.body)
+                for (handler in backgroundSettledHandlers) handler(child, outcome?.state, outcome?.body)
             }
         }
     }
