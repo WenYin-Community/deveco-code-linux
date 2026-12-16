@@ -414,6 +414,7 @@ describe("instance HttpApi", () => {
           HttpClient.execute,
         )
         const base = yield* run(["rev-parse", "HEAD"])
+        yield* run(["branch", "-M", "main"])
         yield* run(["branch", "feature"])
         yield* run(["switch", "feature"])
         const options = yield* HttpClientRequest.get(InstancePaths.vcsBases)
@@ -423,7 +424,7 @@ describe("instance HttpApi", () => {
           .pipe(
             HttpClientRequest.setUrlParam("mode", "branch"),
             HttpClientRequest.setUrlParam("summary", "true"),
-            HttpClientRequest.setUrlParam("base", "refs/heads/master"),
+            HttpClientRequest.setUrlParam("base", "refs/heads/main"),
             directoryHeader(dir),
             HttpClient.execute,
           )
@@ -433,11 +434,9 @@ describe("instance HttpApi", () => {
         expect(escape.status).toBe(400)
         expect(invalidBoolean.status).toBe(400)
         expect(invalidBase.status).toBe(400)
-        expect(options).toEqual([
-          { name: "master", ref: "refs/heads/master", kind: "local", isDefault: true },
-        ])
+        expect(options).toEqual([{ name: "main", ref: "refs/heads/main", kind: "local", isDefault: true }])
         expect(selected).toMatchObject({
-          base: { state: "ok", ref: "refs/heads/master", mergeBase: base.stdout.toString().trim() },
+          base: { state: "ok", ref: "refs/heads/main", mergeBase: base.stdout.toString().trim() },
           files: [],
         })
       }),

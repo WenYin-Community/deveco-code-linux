@@ -705,6 +705,93 @@ export const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Serv
 
               const empty: Loaded = { before: "", after: "", fullContext: true }
 
+              const collectRefs = (rows: Row[]) =>
+                rows.flatMap((row) => {
+                  if (row.binary) return []
+                  if (row.status === "added") {
+                    return [{ file: row.file, side: "after", ref: `${to}:${row.file}` } satisfies Ref]
+                  }
+                  if (row.status === "deleted") {
+                    return [{ file: row.file, side: "before", ref: `${from}:${row.file}` } satisfies Ref]
+                  }
+                  return [
+                    { file: row.file, side: "before", ref: `${from}:${row.file}` } satisfies Ref,
+                    { file: row.file, side: "after", ref: `${to}:${row.file}` } satisfies Ref,
+                  ]
+                })
+
+              const parseBatch = (out: Uint8Array, refs: Ref[]) => {
+                const fail = (msg: string, extra?: Record<string, string>) => {
+                  return undefined
+                }
+
+                const map = new Map<string, Loaded>()
+                const header = new TextDecoder()
+                // Git classifies any NUL-free file as text, including Latin-1
+                // and other non-UTF-8 byte streams. A lossy decode would let
+                // the plugin write those replacement characters back on undo,
+                // so decode strictly and keep the BOM as a real character.
+                const strict = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+                const loose = new TextDecoder("utf-8", { ignoreBOM: true })
+                const decode = (bytes: Uint8Array) => {
+                  try {
+                    return { text: strict.decode(bytes), valid: true }
+                  } catch {
+                    return { text: loose.decode(bytes), valid: false }
+                  }
+                }
+                let i = 0
+                for (const ref of refs) {
+                  let end = i
+                  while (end < out.length && out[end] !== 10) end += 1
+                  if (end >= out.length) {
+                    return fail(
+                      "git cat-file --batch returned a truncated header during snapshot diff, falling back to per-file git show",
+                    )
+                  }
+
+                  const head = header.decode(out.slice(i, end))
+                  i = end + 1
+                  const hit = map.get(ref.file) ?? { ...empty }
+                  if (head.endsWith(" missing")) {
+                    hit.fullContext = false
+                    map.set(ref.file, hit)
+                    continue
+                  }
+
+                  const match = head.match(/^[0-9a-f]+ blob (\d+)$/)
+                  if (!match) {
+                    return fail(
+                      "git cat-file --batch returned an unexpected header during snapshot diff, falling back to per-file git show",
+                      { head },
+                    )
+                  }
+
+                  const size = Number(match[1])
+                  if (!Number.isInteger(size) || size < 0 || i + size >= out.length || out[i + size] !== 10) {
+                    return fail(
+                      "git cat-file --batch returned truncated content during snapshot diff, falling back to per-file git show",
+                      { head },
+                    )
+                  }
+
+                  const decoded = decode(out.slice(i, i + size))
+                  if (!decoded.valid) hit.fullContext = false
+                  if (ref.side === "before") hit.before = decoded.text
+                  if (ref.side === "after") hit.after = decoded.text
+                  map.set(ref.file, hit)
+                  i += size + 1
+                }
+
+                if (i !== out.length) {
+                  return fail(
+                    "git cat-file --batch returned trailing data during snapshot diff, falling back to per-file git show",
+                  )
+                }
+
+                return map
+              }
+
               const show = Effect.fnUntraced(function* (row: Row) {
                 // `git show` is decoded through the process layer's loose UTF-8
                 // conversion, so this fallback cannot prove that the bytes round
@@ -741,18 +828,7 @@ export const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Serv
 
               const load = Effect.fnUntraced(
                 function* (rows: Row[]) {
-                  const refs = rows.flatMap((row) => {
-                    if (row.binary) return []
-                    if (row.status === "added")
-                      return [{ file: row.file, side: "after", ref: `${to}:${row.file}` } satisfies Ref]
-                    if (row.status === "deleted") {
-                      return [{ file: row.file, side: "before", ref: `${from}:${row.file}` } satisfies Ref]
-                    }
-                    return [
-                      { file: row.file, side: "before", ref: `${from}:${row.file}` } satisfies Ref,
-                      { file: row.file, side: "after", ref: `${to}:${row.file}` } satisfies Ref,
-                    ]
-                  })
+                  const refs = collectRefs(rows)
                   if (!refs.length) return new Map<string, Loaded>()
 
                   const batch = yield* appProcess.run(
@@ -772,77 +848,7 @@ export const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Serv
                     )
                     return
                   }
-                  const out = batch.stdout
-
-                  const fail = (msg: string, extra?: Record<string, string>) => {
-                    return undefined
-                  }
-
-                  const map = new Map<string, Loaded>()
-                  const header = new TextDecoder()
-                  // Git classifies any NUL-free file as text, including Latin-1
-                  // and other non-UTF-8 byte streams. A lossy decode would let
-                  // the plugin write those replacement characters back on undo,
-                  // so decode strictly and keep the BOM as a real character.
-                  const strict = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
-                  const loose = new TextDecoder("utf-8", { ignoreBOM: true })
-                  const decode = (bytes: Uint8Array) => {
-                    try {
-                      return { text: strict.decode(bytes), valid: true }
-                    } catch {
-                      return { text: loose.decode(bytes), valid: false }
-                    }
-                  }
-                  let i = 0
-                  for (const ref of refs) {
-                    let end = i
-                    while (end < out.length && out[end] !== 10) end += 1
-                    if (end >= out.length) {
-                      return fail(
-                        "git cat-file --batch returned a truncated header during snapshot diff, falling back to per-file git show",
-                      )
-                    }
-
-                    const head = header.decode(out.slice(i, end))
-                    i = end + 1
-                    const hit = map.get(ref.file) ?? { ...empty }
-                    if (head.endsWith(" missing")) {
-                      hit.fullContext = false
-                      map.set(ref.file, hit)
-                      continue
-                    }
-
-                    const match = head.match(/^[0-9a-f]+ blob (\d+)$/)
-                    if (!match) {
-                      return fail(
-                        "git cat-file --batch returned an unexpected header during snapshot diff, falling back to per-file git show",
-                        { head },
-                      )
-                    }
-
-                    const size = Number(match[1])
-                    if (!Number.isInteger(size) || size < 0 || i + size >= out.length || out[i + size] !== 10) {
-                      return fail(
-                        "git cat-file --batch returned truncated content during snapshot diff, falling back to per-file git show",
-                        { head },
-                      )
-                    }
-
-                    const decoded = decode(out.slice(i, i + size))
-                    if (!decoded.valid) hit.fullContext = false
-                    if (ref.side === "before") hit.before = decoded.text
-                    if (ref.side === "after") hit.after = decoded.text
-                    map.set(ref.file, hit)
-                    i += size + 1
-                  }
-
-                  if (i !== out.length) {
-                    return fail(
-                      "git cat-file --batch returned trailing data during snapshot diff, falling back to per-file git show",
-                    )
-                  }
-
-                  return map
+                  return parseBatch(batch.stdout, refs)
                 },
                 Effect.scoped,
                 Effect.catch(() => Effect.succeed<Map<string, Loaded> | undefined>(undefined)),

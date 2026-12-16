@@ -294,6 +294,28 @@ const track = Effect.fnUntraced(function* (
  * changes view rebuilds both sides from them) and bounded by the same byte caps
  * as the snapshot.
  */
+const rangeTarget = Effect.fnUntraced(function* (
+  git: Git.Interface,
+  cwd: string,
+  mode: "unstaged" | "staged" | "committed" | "branch",
+  branchBase?: string,
+) {
+  if (mode === "branch") {
+    if (!branchBase) return
+    return { ref: branchBase, query: { to: "HEAD" } satisfies Git.DiffQuery }
+  }
+  const hasHead = yield* git.hasHead(cwd)
+  if (mode === "committed") {
+    if (!hasHead) return
+    const parent = yield* git.run(["rev-parse", "--verify", "--quiet", "HEAD~1"], { cwd })
+    return { ref: parent.exitCode === 0 ? "HEAD~1" : EMPTY_TREE, query: { to: "HEAD" } satisfies Git.DiffQuery }
+  }
+  if (mode === "staged") {
+    return { ref: hasHead ? "HEAD" : undefined, query: { cached: true } satisfies Git.DiffQuery }
+  }
+  return { ref: undefined, query: {} satisfies Git.DiffQuery }
+})
+
 const rangeDiff = Effect.fnUntraced(function* (
   git: Git.Interface,
   cwd: string,
@@ -301,24 +323,9 @@ const rangeDiff = Effect.fnUntraced(function* (
   options?: DiffOptions,
   branchBase?: string,
 ) {
-  let ref: string | undefined = undefined
-  let query: Git.DiffQuery = {}
-  if (mode === "branch") {
-    if (!branchBase) return []
-    ref = branchBase
-    query = { to: "HEAD" }
-  } else {
-    const hasHead = yield* git.hasHead(cwd)
-    if (mode === "committed") {
-      if (!hasHead) return []
-      const parent = yield* git.run(["rev-parse", "--verify", "--quiet", "HEAD~1"], { cwd })
-      ref = parent.exitCode === 0 ? "HEAD~1" : EMPTY_TREE
-      query = { to: "HEAD" }
-    } else if (mode === "staged") {
-      ref = hasHead ? "HEAD" : undefined
-      query = { cached: true }
-    }
-  }
+  const target = yield* rangeTarget(git, cwd, mode, branchBase)
+  if (!target) return []
+  const { ref, query } = target
 
   // Only the unstaged side has untracked files to merge in, so the status read is
   // skipped for the other modes (it is the most expensive of the calls).
@@ -384,7 +391,7 @@ const rangeDiff = Effect.fnUntraced(function* (
   return out
 })
 
-const BASE_CANDIDATES = ["develop", "main", "master"]
+const BASE_CANDIDATES = ["develop", "main"]
 
 export const isSafeBaseRef = (ref: string) =>
   (ref.startsWith("refs/heads/") || ref.startsWith("refs/remotes/")) &&
@@ -440,7 +447,10 @@ const resolveBase = Effect.fnUntraced(function* (git: Git.Interface, cwd: string
   }
 
   const configured = (yield* git.run(["config", "init.defaultBranch"], { cwd })).text().trim()
-  const candidates = configured ? [configured, ...BASE_CANDIDATES] : BASE_CANDIDATES
+  // `git var` reports the configured default or Git's own default branch, so
+  // legacy default names stay supported without hardcoding them here.
+  const implicit = configured ? configured : (yield* git.run(["var", "GIT_DEFAULT_BRANCH"], { cwd })).text().trim()
+  const candidates = [...new Set([configured, ...BASE_CANDIDATES, implicit].filter(Boolean))]
   for (const name of candidates) {
     if (primary) {
       const remote = `refs/remotes/${primary}/${name}`

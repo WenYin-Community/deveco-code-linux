@@ -896,7 +896,7 @@ describe("Vcs diff", () => {
       Effect.gen(function* () {
         const test = yield* TestInstance
         yield* git(test.directory, ["branch", "-M", "develop"])
-        for (const branch of ["main", "master", "trunk"]) {
+        for (const branch of ["main", "release", "trunk"]) {
           yield* git(test.directory, ["branch", branch])
         }
         yield* git(test.directory, ["config", "init.defaultBranch", "develop"])
