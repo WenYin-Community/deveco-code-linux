@@ -219,22 +219,17 @@ internal fun Modifier.composerDropHighlight(highlight: Color, active: Boolean): 
     },
 )
 
-// Extracted from the drop handler so the javaFileListFlavor read is testable
-// without the IDE application.
 internal fun transferableFiles(transferable: Transferable): List<File>? = runCatching {
-    @Suppress("UNCHECKED_CAST")
-    transferable.getTransferData(DataFlavor.javaFileListFlavor) as? List<File>
-}.getOrNull()
+    fileListFromPayload(transferable.getTransferData(DataFlavor.javaFileListFlavor))
+}.getOrNull()?.takeIf { files -> files.isNotEmpty() }
 
-// A dropped file may live outside the project index (e.g. the desktop), so it
-// resolves through a synchronous single-file refresh; directories never attach.
+// A dropped file or folder may live outside the project index (e.g. the
+// desktop), so it resolves through a synchronous single-path refresh.
 // The refresh requires a write action: legal from this pooled thread, but it
 // trips TransactionGuard's "Write-unsafe context!" on the EDT (same constraint
 // as the SessionController directory refresh, verified in 243 and 261 bytecode),
 // so it must neither move to the EDT nor wrap itself in a read action.
-internal fun dropFileToVirtualFile(file: File): VirtualFile? {
-    if (file.isDirectory) return null
-    return runCatching { LocalFileSystem.getInstance().refreshAndFindFileByIoFile(file) }
+internal fun dropFileToVirtualFile(file: File): VirtualFile? =
+    runCatching { LocalFileSystem.getInstance().refreshAndFindFileByIoFile(file) }
         .onFailure { log.warn("Failed to resolve dropped file: ${file.path}", it) }
         .getOrNull()
-}
