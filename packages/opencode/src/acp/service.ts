@@ -467,9 +467,15 @@ export function make(input: {
 
     if (params.configId === "model") {
       const selected = yield* parseSelectedModel(snapshot, params.value)
-      const variant = selected.variant ?? selectVariant(snapshot, selected.model)
+      const variants = Directory.variants(snapshot, selected.model)
+      const sameModel =
+        current.model?.providerID === selected.model.providerID && current.model.modelID === selected.model.modelID
+      const keepCurrentVariant =
+        sameModel && current.variant && variants && Object.keys(variants).includes(current.variant)
+      const variant =
+        selected.variant ?? (keepCurrentVariant ? current.variant : selectVariant(snapshot, selected.model))
       const state = yield* session
-        .setVariant(params.sessionId, Directory.variants(snapshot, selected.model) ? variant : undefined)
+        .setVariant(params.sessionId, variants ? variant : undefined)
         .pipe(Effect.andThen(session.setModel(params.sessionId, selected.model)))
       return {
         configOptions: configOptions(snapshot, {

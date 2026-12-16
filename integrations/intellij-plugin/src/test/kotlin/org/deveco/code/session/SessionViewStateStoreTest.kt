@@ -108,6 +108,29 @@ class SessionViewStateStoreTest {
     }
 
     @Test
+    fun configurationSelectionsSurviveStoreReload() {
+        val locationHash = location("view-state-configuration")
+        val project = project(locationHash)
+        val first = SessionViewStateStore(project)
+        first.save(
+            "s1",
+            state("config").copy(
+                selectedEffortId = "max",
+                permissionModeId = "auto",
+            ),
+        )
+        first.dispose()
+
+        val second = SessionViewStateStore(project)
+        try {
+            assertEquals("max", second.get("s1")?.selectedEffortId)
+            assertEquals("auto", second.get("s1")?.permissionModeId)
+        } finally {
+            second.dispose()
+        }
+    }
+
+    @Test
     fun updateTransformsExistingStateAtomically() {
         val locationHash = location("view-state-update")
         val store = store(locationHash)

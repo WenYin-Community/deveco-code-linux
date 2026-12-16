@@ -47,6 +47,8 @@ internal data class PersistedView(
     var draft: String? = null,
     var promptParts: MutableList<PersistedPromptPart>? = null,
     var textFollowsContext: Boolean? = null,
+    var selectedEffortId: String? = null,
+    var permissionModeId: String? = null,
     var fileReferences: MutableList<PersistedFileReference>? = null,
     var attachments: MutableList<PersistedAttachment>? = null,
     var anchorMessageId: String? = null,
@@ -284,6 +286,8 @@ internal fun PersistedView.normalized(): PersistedView = copy(
     draft = draft
         ?.take(SessionViewStateLimits.MAX_DRAFT_CHARS)
         ?.takeIf { it.isNotEmpty() },
+    selectedEffortId = selectedEffortId?.takeIf { it.isNotBlank() },
+    permissionModeId = permissionModeId?.takeIf { it.isNotBlank() },
     promptParts = promptParts
         ?.takeLast(SessionViewStateLimits.MAX_PROMPT_PARTS)
         ?.toMutableList()
@@ -313,7 +317,9 @@ internal fun PersistedView.normalized(): PersistedView = copy(
 internal fun PersistedView.hasUserInput(): Boolean = !draft.isNullOrEmpty() ||
     !promptParts.isNullOrEmpty() ||
     !fileReferences.isNullOrEmpty() ||
-    !attachments.isNullOrEmpty()
+    !attachments.isNullOrEmpty() ||
+    !selectedEffortId.isNullOrBlank() ||
+    !permissionModeId.isNullOrBlank()
 
 internal fun PersistedView.isEffectivelyEmpty(): Boolean = normalized() == PersistedView()
 
@@ -338,6 +344,8 @@ internal fun SessionViewState.toPersistedView(): PersistedView = PersistedView(
     draft = draft
         .take(SessionViewStateLimits.MAX_DRAFT_CHARS)
         .takeIf { it.isNotEmpty() },
+    selectedEffortId = selectedEffortId?.takeIf { it.isNotBlank() },
+    permissionModeId = permissionModeId?.takeIf { it.isNotBlank() },
     promptParts = promptParts
         .takeLast(SessionViewStateLimits.MAX_PROMPT_PARTS)
         .mapNotNull { part -> part.toPersistedPromptPart() }
@@ -421,6 +429,8 @@ internal fun PersistedView.toSessionViewState(): SessionViewState = SessionViewS
     draft = draft.orEmpty(),
     promptParts = restoredPromptParts(),
     textFollowsContext = textFollowsContext == true,
+    selectedEffortId = selectedEffortId?.takeIf { it.isNotBlank() },
+    permissionModeId = permissionModeId?.takeIf { it.isNotBlank() },
     promptBookmarks = promptBookmarks.orEmpty().toSet(),
     viewedTurnIds = viewedTurnIds.orEmpty()
         .takeLast(SessionViewStateLimits.MAX_VIEWED_TURNS)

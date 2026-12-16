@@ -361,6 +361,7 @@ internal class ConversationLoader(
                     service.loadSession(chatSession.id, replay = !isNew || isSideChat(), sideChat = isSideChat()),
                     isNew,
                 )
+                sessionOptions.restoreRememberedEffort()
                 val loadRpcAt = System.currentTimeMillis()
                 val cachedCommands = service.getAvailableCommands(chatSession.id)
                 val cachedUsage = service.getCachedUsage(chatSession.id)

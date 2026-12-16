@@ -441,7 +441,10 @@ internal class SessionController(
     @Volatile
     var onReady: (() -> Unit)? = null
 
-    var permissionMode by mutableStateOf(PermissionMode.RECOMMENDED)
+    var permissionMode by mutableStateOf(
+        PermissionMode.entries.firstOrNull { it.id == restoredState?.permissionModeId }
+            ?: PermissionMode.RECOMMENDED,
+    )
         private set
 
     val queuedPrompts = mutableStateListOf<QueuedPrompt>()
@@ -524,6 +527,8 @@ internal class SessionController(
             addSystemMessage(MyMessageBundle.message("session.message.system"), error(key, cause))
         },
         dispatchUi = ::enqueueSessionUiUpdate,
+        initialEffortId = restoredState?.selectedEffortId,
+        onEffortSelected = { id -> persistSessionConfiguration(effortId = id) },
         log = log,
     )
     val models get() = sessionOptions.models
@@ -2821,6 +2826,16 @@ internal class SessionController(
         }
     }
 
+    private fun persistSessionConfiguration(effortId: String? = null, permissionModeId: String? = null) {
+        project.getService(SessionViewStateStore::class.java)?.update(sessionId) { existing ->
+            val current = existing ?: SessionViewState.initial()
+            current.copy(
+                selectedEffortId = effortId ?: current.selectedEffortId,
+                permissionModeId = permissionModeId ?: current.permissionModeId,
+            )
+        }
+    }
+
     private fun dispatchNextQueuedPrompt() {
         if (disposed || dispatchingQueuedPrompt ||
             !ready || responding || serverTurn || memoryLimitReached
@@ -2891,7 +2906,9 @@ internal class SessionController(
     }
 
     fun selectPermissionMode(mode: PermissionMode) {
+        if (permissionMode == mode) return
         permissionMode = mode
+        persistSessionConfiguration(permissionModeId = mode.id)
     }
 
     fun selectPermissionModeById(id: String) {

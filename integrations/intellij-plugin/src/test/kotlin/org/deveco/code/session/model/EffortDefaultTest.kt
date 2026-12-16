@@ -59,4 +59,24 @@ class EffortDefaultTest {
     fun `does nothing without a forwarded default`() {
         assertNull(defaultEffortToApply(listOf("low", "high"), "low", null))
     }
+
+    @Test
+    fun `restores a remembered tier when the model supports it`() {
+        assertEquals("max", rememberedEffortTarget(listOf("low", "high", "max"), "max"))
+    }
+
+    @Test
+    fun `ignores a remembered tier the current model does not support`() {
+        assertNull(rememberedEffortTarget(listOf("low", "high"), "max"))
+    }
+
+    @Test
+    fun `restores the remembered tier after a background refresh resets the current value`() {
+        assertEquals("max", effortToApply(listOf("low", "high", "max"), "low", "low", "max"))
+    }
+
+    @Test
+    fun `leaves the backend alone when it still matches the remembered tier`() {
+        assertNull(effortToApply(listOf("low", "high", "max"), "max", "low", "max"))
+    }
 }

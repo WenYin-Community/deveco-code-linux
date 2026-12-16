@@ -452,6 +452,20 @@ describe("ACP service sessions", () => {
     expect(select(updated, "effort")?.currentValue).toBe("default")
   })
 
+  it("keeps the current effort when the same model is re-applied", async () => {
+    const { service } = makeService()
+    const created = await Effect.runPromise(service.newSession({ cwd: "/workspace", mcpServers: [] }))
+    await Effect.runPromise(
+      service.setSessionConfigOption({ sessionId: created.sessionId, configId: "effort", value: "high" }),
+    )
+
+    const updated = await Effect.runPromise(
+      service.setSessionConfigOption({ sessionId: created.sessionId, configId: "model", value: "test/test-model" }),
+    )
+
+    expect(select(updated, "effort")?.currentValue).toBe("high")
+  })
+
   it("closes local ACP state and aborts the backing session best-effort", async () => {
     const { service, aborts } = makeService()
     const created = await Effect.runPromise(service.newSession({ cwd: "/workspace", mcpServers: [] }))
