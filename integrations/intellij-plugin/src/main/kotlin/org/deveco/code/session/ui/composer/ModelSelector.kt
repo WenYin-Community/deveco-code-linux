@@ -874,6 +874,7 @@ internal fun modelLabelParts(model: ModelChoice): Pair<String, String> {
 internal class DropdownPositionProvider(
     private val endAligned: Boolean = false,
     private val flipOnOverflow: Boolean = false,
+    private val preferBelow: Boolean = false,
 ) : PopupPositionProvider {
     override fun calculatePosition(
         anchorBounds: IntRect,
@@ -890,7 +891,14 @@ internal class DropdownPositionProvider(
         }
         // flipOnOverflow: open below when above would clip, and keep the whole
         // popup inside the window on every edge.
-        val y = if (aboveY < 0) anchorBounds.bottom + POPUP_ANCHOR_GAP else aboveY
+        val belowY = anchorBounds.bottom + POPUP_ANCHOR_GAP
+        val y = if (preferBelow) {
+            if (belowY + popupContentSize.height <= windowSize.height || aboveY < 0) belowY else aboveY
+        } else if (aboveY < 0) {
+            belowY
+        } else {
+            aboveY
+        }
         return IntOffset(
             x.coerceIn(0, maxOf(0, windowSize.width - popupContentSize.width)),
             y.coerceIn(0, maxOf(0, windowSize.height - popupContentSize.height)),

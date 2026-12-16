@@ -93,7 +93,9 @@ export type Event =
   | EventMcpBrowserOpenFailed
   | EventCommandExecuted
   | EventProjectUpdated
+  | EventVcsUpdated
   | EventVcsBranchUpdated
+  | EventVcsIndexUpdated
   | EventWorkspaceReady
   | EventWorkspaceFailed
   | EventWorkspaceStatus
@@ -1788,9 +1790,23 @@ export type GlobalEvent = {
       }
     | {
         id: string
+        type: "vcs.updated"
+        properties: {
+          [key: string]: unknown
+        }
+      }
+    | {
+        id: string
         type: "vcs.branch.updated"
         properties: {
           branch?: string
+        }
+      }
+    | {
+        id: string
+        type: "vcs.index.updated"
+        properties: {
+          [key: string]: unknown
         }
       }
     | {
@@ -2602,6 +2618,13 @@ export type VcsFileStatus = {
   additions: number
   deletions: number
   status: "added" | "deleted" | "modified"
+}
+
+export type VcsBaseOption = {
+  name: string
+  ref: string
+  kind: "remote" | "local"
+  isDefault: boolean
 }
 
 export type VcsBaseInfo = {
@@ -5790,11 +5813,27 @@ export type EventProjectUpdated = {
   }
 }
 
+export type EventVcsUpdated = {
+  id: string
+  type: "vcs.updated"
+  properties: {
+    [key: string]: unknown
+  }
+}
+
 export type EventVcsBranchUpdated = {
   id: string
   type: "vcs.branch.updated"
   properties: {
     branch?: string
+  }
+}
+
+export type EventVcsIndexUpdated = {
+  id: string
+  type: "vcs.index.updated"
+  properties: {
+    [key: string]: unknown
   }
 }
 
@@ -7431,6 +7470,42 @@ export type VcsStatusResponses = {
 
 export type VcsStatusResponse = VcsStatusResponses[keyof VcsStatusResponses]
 
+export type VcsBasesData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/vcs/bases"
+}
+
+export type VcsBasesErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * DirectoryMissingError
+   */
+  409: DirectoryMissingError
+  /**
+   * DirectoryUnreadableError
+   */
+  500: DirectoryUnreadableError
+}
+
+export type VcsBasesError = VcsBasesErrors[keyof VcsBasesErrors]
+
+export type VcsBasesResponses = {
+  /**
+   * VCS branch comparison bases
+   */
+  200: Array<VcsBaseOption>
+}
+
+export type VcsBasesResponse = VcsBasesResponses[keyof VcsBasesResponses]
+
 export type VcsDiffData = {
   body?: never
   path?: never
@@ -7441,6 +7516,7 @@ export type VcsDiffData = {
     context?: number
     summary?: boolean | "true" | "false"
     file?: string
+    base?: string
   }
   url: "/vcs/diff"
 }

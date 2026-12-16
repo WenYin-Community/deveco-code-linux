@@ -12,6 +12,7 @@ import { MessageV2 } from "@/session/message-v2"
 import { SessionPrompt } from "@/session/prompt"
 import { SessionRevert } from "@/session/revert"
 import { SessionRunState } from "@/session/run-state"
+import { SideChat } from "@/session/side-chat"
 import { SessionStatus } from "@/session/status"
 import { SessionSummary } from "@/session/summary"
 import { Todo } from "@/session/todo"
@@ -214,7 +215,33 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     })
 
     const remove = Effect.fn("SessionHttpApi.remove")(function* (ctx: { params: { sessionID: SessionID } }) {
-      yield* SessionError.mapStorageNotFound(session.remove(ctx.params.sessionID))
+      const sessionID = ctx.params.sessionID
+      // Deleting a conversation clears its cloud title. Keep the same gates as
+      // title updates: third-party, subagent, side-chat and memory-fork sessions
+      // never touch the credit gateway. Preparation is best-effort so a title
+      // report failure can never block the delete itself.
+      const shouldReport = yield* Effect.gen(function* () {
+        const current = yield* requireSession(sessionID)
+        const { isForkedSession } = yield* Effect.promise(() => import("@/plugin/memory/util/forkManager"))
+        if (isForkedSession(sessionID) || current.parentID || SideChat.fromMetadata(current.metadata)) return false
+        return (yield* session.lastUsedProvider(sessionID)) === "deveco"
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logDebug("skipping deleted title report", { error: Cause.squash(cause) }).pipe(Effect.as(false)),
+        ),
+      )
+      yield* SessionError.mapStorageNotFound(session.remove(sessionID))
+      if (shouldReport) {
+        yield* Effect.gen(function* () {
+          const { reportSessionTitle } = yield* Effect.promise(() => import("@/plugin/deveco/usage-report"))
+          yield* Effect.promise(() => reportSessionTitle(sessionID, ""))
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("failed to report deleted title", { error: Cause.squash(cause) }),
+          ),
+          Effect.forkIn(scope, { startImmediately: true }),
+        )
+      }
       return true
     })
 

@@ -333,6 +333,24 @@ internal class PanelStateMachineTest {
     }
 
     @Test
+    fun `local html reports open in browser tabs while retaining their source`() {
+        val source = projectPath("reports", "report.html")
+        val url = localFileBrowserUrl(source)!!
+
+        val state = PanelStateMachine.newLocalBrowserTab(PanelState(), source, url, newId)
+        val tab = state.tabs.single()
+
+        assertEquals(PanelTabType.BROWSER, tab.type)
+        assertEquals("report.html", tab.title)
+        assertEquals(url, state.tabState(tab.id).url)
+        assertEquals(source, state.tabState(tab.id).previewPath)
+        assertEquals(listOf(tab.id), state.browserHistory)
+
+        val renamed = PanelStateMachine.renameTab(state, tab.id, "HTML report")
+        assertEquals("HTML report", renamed.tabs.single().title)
+    }
+
+    @Test
     fun `reopening a file tab with unchanged line and limit still re-reads the preview`() {
         val opened = PanelStateMachine.openFileTab(PanelState(), projectPath("entry", "A.ets"), newId, line = 10)
 

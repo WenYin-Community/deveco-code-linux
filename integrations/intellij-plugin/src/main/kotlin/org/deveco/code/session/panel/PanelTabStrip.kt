@@ -82,15 +82,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.intellij.openapi.ui.popup.JBPopup
-import com.intellij.openapi.ui.popup.JBPopupFactory
-import com.intellij.ui.awt.RelativePoint
 import com.intellij.ui.JBColor
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.deveco.code.DevEcoIcons
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
-import org.deveco.code.platform.devEcoComposePanel
 import org.deveco.code.session.ui.messages.ActionButton
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Icon
@@ -98,11 +95,9 @@ import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.icon.PathIconKey
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
-import java.awt.BorderLayout
 import java.awt.Dimension
 import java.awt.Rectangle
 import javax.swing.JComponent
-import javax.swing.JPanel
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -864,38 +859,13 @@ private fun showTabListPopup(
     anchorGap: Int,
     onActivate: (String) -> Unit,
 ): JBPopup {
-    lateinit var popup: JBPopup
-    val menu = devEcoComposePanel {
+    val bounds = tabListPopupBounds(anchor, width, height, anchorGap)
+    return showPanelPopup(host, bounds) { dismiss ->
         PanelTabListMenu(tabs, activeTabId) { id ->
-            popup.cancel()
+            dismiss()
             onActivate(id)
         }
-    }.apply {
-        isOpaque = false
     }
-    // ComposePanel derives its preferred size from the scene, which is unbounded
-    // inside a popup. A fixed-size Swing wrapper gives JBPopup the compact menu
-    // bounds while the Compose content fills it.
-    val menuContainer = JPanel(BorderLayout()).apply {
-        isOpaque = false
-        preferredSize = Dimension(width, height)
-        minimumSize = Dimension(width, height)
-        maximumSize = Dimension(width, height)
-        add(menu, BorderLayout.CENTER)
-    }
-    popup = JBPopupFactory.getInstance()
-        .createComponentPopupBuilder(menuContainer, menu)
-        .setRequestFocus(true)
-        .setResizable(false)
-        .setMovable(false)
-        .setShowBorder(false)
-        .setCancelOnClickOutside(true)
-        .setCancelOnOtherWindowOpen(true)
-        .createPopup()
-    val bounds = tabListPopupBounds(anchor, width, height, anchorGap)
-    popup.setSize(Dimension(width, height))
-    popup.show(RelativePoint(host, bounds.location))
-    return popup
 }
 
 internal fun tabListPopupBounds(

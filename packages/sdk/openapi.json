@@ -3690,6 +3690,84 @@
         ]
       }
     },
+    "/vcs/bases": {
+      "get": {
+        "tags": ["instance"],
+        "operationId": "vcs.bases",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "VCS branch comparison bases",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/VcsBaseOption"
+                  },
+                  "description": "VCS branch comparison bases"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "DirectoryMissingError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryMissingError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "DirectoryUnreadableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryUnreadableError"
+                }
+              }
+            }
+          }
+        },
+        "description": "List local and remote-tracking refs available for branch comparison.",
+        "summary": "List branch comparison bases",
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.vcs.bases({\n  ...\n})"
+          }
+        ]
+      }
+    },
     "/vcs/diff": {
       "get": {
         "tags": ["instance"],
@@ -3747,6 +3825,14 @@
           },
           {
             "name": "file",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "base",
             "in": "query",
             "schema": {
               "type": "string"
@@ -20458,7 +20544,13 @@
             "$ref": "#/components/schemas/EventProjectUpdated"
           },
           {
+            "$ref": "#/components/schemas/EventVcsUpdated"
+          },
+          {
             "$ref": "#/components/schemas/EventVcsBranchUpdated"
+          },
+          {
+            "$ref": "#/components/schemas/EventVcsIndexUpdated"
           },
           {
             "$ref": "#/components/schemas/EventWorkspaceReady"
@@ -26135,6 +26227,25 @@
                   },
                   "type": {
                     "type": "string",
+                    "enum": ["vcs.updated"]
+                  },
+                  "properties": {
+                    "type": "object",
+                    "properties": {}
+                  }
+                },
+                "required": ["id", "type", "properties"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^evt_"
+                  },
+                  "type": {
+                    "type": "string",
                     "enum": ["vcs.branch.updated"]
                   },
                   "properties": {
@@ -26145,6 +26256,25 @@
                       }
                     },
                     "additionalProperties": false
+                  }
+                },
+                "required": ["id", "type", "properties"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^evt_"
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": ["vcs.index.updated"]
+                  },
+                  "properties": {
+                    "type": "object",
+                    "properties": {}
                   }
                 },
                 "required": ["id", "type", "properties"],
@@ -28438,6 +28568,26 @@
           }
         },
         "required": ["file", "additions", "deletions", "status"],
+        "additionalProperties": false
+      },
+      "VcsBaseOption": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["remote", "local"]
+          },
+          "isDefault": {
+            "type": "boolean"
+          }
+        },
+        "required": ["name", "ref", "kind", "isDefault"],
         "additionalProperties": false
       },
       "VcsBaseInfo": {
@@ -38653,6 +38803,25 @@
         "required": ["id", "type", "properties"],
         "additionalProperties": false
       },
+      "EventVcsUpdated": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^evt_"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["vcs.updated"]
+          },
+          "properties": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        "required": ["id", "type", "properties"],
+        "additionalProperties": false
+      },
       "EventVcsBranchUpdated": {
         "type": "object",
         "properties": {
@@ -38672,6 +38841,25 @@
               }
             },
             "additionalProperties": false
+          }
+        },
+        "required": ["id", "type", "properties"],
+        "additionalProperties": false
+      },
+      "EventVcsIndexUpdated": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^evt_"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["vcs.index.updated"]
+          },
+          "properties": {
+            "type": "object",
+            "properties": {}
           }
         },
         "required": ["id", "type", "properties"],

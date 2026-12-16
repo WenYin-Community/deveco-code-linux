@@ -24,14 +24,12 @@ internal val fileStatusFilters: Set<ChangesFilter> = setOf(
     ChangesFilter.UNCOMMITTED,
     ChangesFilter.UNSTAGED,
     ChangesFilter.STAGED,
-    ChangesFilter.BRANCH,
 )
 
 /** A tool write reaches the worktree; the index and history do not move. */
 internal val toolWriteFilters: Set<ChangesFilter> = setOf(
     ChangesFilter.UNCOMMITTED,
     ChangesFilter.UNSTAGED,
-    ChangesFilter.BRANCH,
 )
 
 internal fun withSelected(filters: Set<ChangesFilter>, selected: ChangesFilter): Set<ChangesFilter> =
@@ -52,7 +50,6 @@ internal fun changesInvalidation(path: String): ChangesInvalidation? {
         }
         return null
     }
-    // Branch includes the worktree and untracked files, so a plain edit moves it too.
     return ChangesInvalidation(
         toolWriteFilters,
         refreshVcsInfo = false,

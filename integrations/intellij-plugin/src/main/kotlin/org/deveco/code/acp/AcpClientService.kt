@@ -130,6 +130,8 @@ class AcpClientService(val project: Project) : Disposable {
     private val serverTurnDoneListeners = CopyOnWriteArrayList<(String) -> Unit>()
     private val abnormalChangedListeners = CopyOnWriteArrayList<(String) -> Unit>()
     private val sessionTitleListeners = CopyOnWriteArrayList<(String, String) -> Unit>()
+    private val vcsUpdatedListeners = CopyOnWriteArrayList<() -> Unit>()
+    private val vcsIndexUpdatedListeners = CopyOnWriteArrayList<() -> Unit>()
     // Mirrors the TUI's synced session store: session.updated titles stay
     // authoritative even when a subsequent session list is briefly stale.
     private val liveSessionTitles = ConcurrentHashMap<String, String>()
@@ -199,6 +201,23 @@ class AcpClientService(val project: Project) : Disposable {
 
     fun removeOnSessionTitleChanged(callback: (String, String) -> Unit) {
         sessionTitleListeners.remove(callback)
+    }
+
+    internal fun addOnVcsUpdated(callback: () -> Unit) {
+        vcsUpdatedListeners.add(callback)
+    }
+
+    internal fun removeOnVcsUpdated(callback: () -> Unit) {
+        vcsUpdatedListeners.remove(callback)
+    }
+
+    /** Index-only changes refresh the index-derived ranges without re-reading VCS info. */
+    internal fun addOnVcsIndexUpdated(callback: () -> Unit) {
+        vcsIndexUpdatedListeners.add(callback)
+    }
+
+    internal fun removeOnVcsIndexUpdated(callback: () -> Unit) {
+        vcsIndexUpdatedListeners.remove(callback)
     }
 
     fun sessionTitle(sessionId: String): String? =
@@ -520,15 +539,18 @@ class AcpClientService(val project: Project) : Disposable {
         shared.httpApi()?.vcsDiff(workingDirectory(), mode)
 
     /** Counts-only range list: no patch, so the panel never rebuilds every file. */
-    internal fun vcsDiffSummary(mode: String): DevEcoHttpApi.VcsDiffSummary? =
-        shared.httpApi()?.vcsDiffSummary(workingDirectory(), mode)
+    internal fun vcsDiffSummary(mode: String, base: String? = null): DevEcoHttpApi.VcsDiffSummary? =
+        shared.httpApi()?.vcsDiffSummary(workingDirectory(), mode, base)
 
     /** Full-context patch for one selected file in the current range. */
-    internal fun vcsFileDiff(mode: String, path: String): List<DevEcoHttpApi.FileEditDiff>? =
-        shared.httpApi()?.vcsFileDiff(workingDirectory(), mode, path)
+    internal fun vcsFileDiff(mode: String, path: String, base: String? = null): List<DevEcoHttpApi.FileEditDiff>? =
+        shared.httpApi()?.vcsFileDiff(workingDirectory(), mode, path, base)
 
     /** Repository identity for the changes range menu; null on transport failure. */
     internal fun vcsInfo(): DevEcoHttpApi.VcsInfo? = shared.httpApi()?.vcsInfo(workingDirectory())
+
+    internal fun vcsBaseOptions(): List<DevEcoHttpApi.VcsBaseOption>? =
+        shared.httpApi()?.vcsBaseOptions(workingDirectory())
 
     internal fun sessionMessagesOrNull(
         sessionId: String,
@@ -1031,6 +1053,34 @@ class AcpClientService(val project: Project) : Disposable {
         log.info("onConfigUpdatedEvent: refreshing UI state for ${project.name}")
         ApplicationManager.getApplication().invokeLater {
             project.messageBus.syncPublisher(SESSION_REFRESH_TOPIC).onSessionsChanged()
+        }
+    }
+
+    /** Driven by the backend's vcs.updated event stream; refreshes visible changes views. */
+    internal fun onVcsUpdatedEvent() {
+        ApplicationManager.getApplication().invokeLater {
+            if (project.isDisposed) return@invokeLater
+            for (listener in vcsUpdatedListeners) {
+                try {
+                    listener()
+                } catch (e: RuntimeException) {
+                    log.warn("VCS update listener failed", e)
+                }
+            }
+        }
+    }
+
+    /** Driven by the backend's vcs.index.updated event stream. */
+    internal fun onVcsIndexUpdatedEvent() {
+        ApplicationManager.getApplication().invokeLater {
+            if (project.isDisposed) return@invokeLater
+            for (listener in vcsIndexUpdatedListeners) {
+                try {
+                    listener()
+                } catch (e: RuntimeException) {
+                    log.warn("VCS index update listener failed", e)
+                }
+            }
         }
     }
 

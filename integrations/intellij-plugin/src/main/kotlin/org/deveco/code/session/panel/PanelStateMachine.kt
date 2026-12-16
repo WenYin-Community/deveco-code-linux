@@ -232,6 +232,31 @@ internal object PanelStateMachine {
     fun newBrowserTab(state: PanelState, url: String, newId: () -> String, afterTabId: String? = null): PanelState {
         val address = normalizeAddress(url) ?: return state
         val tab = PanelTab(newId(), PanelTabType.BROWSER, PanelTitles.of(PanelTabType.BROWSER))
+        return appendBrowserTab(state, tab, PanelTabState(url = address), afterTabId)
+    }
+
+    /**
+     * A model-linked local HTML report opens in a Browser tab but keeps its
+     * source path in the existing preview field, so “view source” and restore
+     * reuse the regular file-preview path without adding a second tab model.
+     */
+    fun newLocalBrowserTab(
+        state: PanelState,
+        path: String,
+        url: String,
+        newId: () -> String,
+        afterTabId: String? = null,
+    ): PanelState {
+        val tab = PanelTab(newId(), PanelTabType.BROWSER, panelFileName(path))
+        return appendBrowserTab(state, tab, PanelTabState(url = url, previewPath = path), afterTabId)
+    }
+
+    private fun appendBrowserTab(
+        state: PanelState,
+        tab: PanelTab,
+        tabState: PanelTabState,
+        afterTabId: String?,
+    ): PanelState {
         val anchor = state.tabs.indexOfFirst { it.id == afterTabId }.takeIf { it >= 0 }
         val tabs = state.tabs.toMutableList()
         if (anchor != null) tabs.add(anchor + 1, tab) else tabs.add(tab)
@@ -239,7 +264,7 @@ internal object PanelStateMachine {
             opened = true,
             tabs = tabs,
             activeTabId = tab.id,
-            tabStates = state.tabStates + (tab.id to PanelTabState(url = address)),
+            tabStates = state.tabStates + (tab.id to tabState),
         )
         return recordBrowserTab(next, tab.id)
     }
@@ -379,7 +404,7 @@ internal object PanelStateMachine {
     fun renameTab(state: PanelState, tabId: String, title: String): PanelState {
         val index = state.tabs.indexOfFirst { it.id == tabId }
         if (index < 0 || title.isBlank() || state.tabs[index].title == title) return state
-        if (state.tabState(tabId).previewPath != null) return state
+        if (state.tabState(tabId).previewPath != null && state.tabs[index].type != PanelTabType.BROWSER) return state
         val tabs = state.tabs.toMutableList()
         tabs[index] = tabs[index].copy(title = title)
         return state.copy(tabs = tabs)

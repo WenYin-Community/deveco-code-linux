@@ -94,7 +94,10 @@ internal fun ChangesView(
     onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
 ) {
     // The range lives in the persisted tab state; the store only mirrors it.
-    LaunchedEffect(tabState.changesFilter) { store.selectFilter(tabState.changesFilter) }
+    LaunchedEffect(tabState.changesFilter, tabState.branchBaseRef) {
+        store.selectBranchBase(tabState.branchBaseRef)
+        store.selectFilter(tabState.changesFilter)
+    }
     Column(Modifier.fillMaxSize()) {
         ChangesRangeBar(store, tabState, onTabState)
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -195,38 +198,8 @@ private fun ChangesRangeBar(
                 }
             }
         }
-        VcsRangeContext(store, tabState.changesFilter)
+        VcsRangeContext(store, tabState, onTabState)
     }
-}
-
-/** Current branch/base for git ranges; non-git projects get an explicit label. */
-@Composable
-private fun VcsRangeContext(store: PanelDataStore, filter: ChangesFilter) {
-    if (!filter.isVcs) return
-    val info = store.vcsInfo ?: return
-    val base = store.changesBase
-    val text = when {
-        !info.isGit -> MyMessageBundle.message("panel.changes.vcs.nonGit")
-        base?.state == "ok" && !base.name.isNullOrBlank() -> MyMessageBundle.message(
-            "panel.changes.vcs.context",
-            info.branch ?: MyMessageBundle.message("panel.changes.vcs.detached"),
-            base.name,
-        )
-        info.branch.isNullOrBlank() -> MyMessageBundle.message("panel.changes.vcs.detached")
-        else -> MyMessageBundle.message(
-            "panel.changes.vcs.context",
-            info.branch,
-            info.defaultBranch ?: MyMessageBundle.message("panel.changes.vcs.unknownBase"),
-        )
-    }
-    Text(
-        text,
-        color = DevEcoTheme.muted,
-        fontSize = 10.sp,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp),
-    )
 }
 
 /**

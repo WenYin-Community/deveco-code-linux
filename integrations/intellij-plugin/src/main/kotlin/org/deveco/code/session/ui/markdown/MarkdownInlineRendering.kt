@@ -6,6 +6,7 @@
 package org.deveco.code.session.ui.markdown
 
 import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -140,7 +141,14 @@ internal fun MarkdownInlineContent(
     }
 
     Tooltip(
-        tooltip = { hoveredTooltip?.let { Text(it, fontSize = 11.sp) } },
+        tooltip = {
+            // The popup renders in a separate layout root but inherits the
+            // message SelectionRegistrar. Keep its text out of that registrar
+            // so selection sorting never sees nodes from two hierarchies.
+            DisableSelection {
+                hoveredTooltip?.let { Text(it, fontSize = 11.sp) }
+            }
+        },
         enabled = hoveredTooltip != null,
     ) {
         Text(

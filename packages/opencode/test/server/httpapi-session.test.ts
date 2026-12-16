@@ -1371,6 +1371,97 @@ describe("session HttpApi", () => {
   )
 
   it.instance(
+    "reports an empty title when a credit session is deleted",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const headers = { "x-deveco-directory": test.directory, "content-type": "application/json" }
+
+        const credit = yield* createSession({
+          model: { providerID: ProviderV2.ID.make("deveco"), id: ModelV2.ID.make("deveco-model") },
+        })
+        const child = yield* createSession({ title: "child", parentID: credit.id })
+        const thirdParty = yield* createSession({
+          model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+        })
+        const memoryFork = yield* requestJson<Session.Info>(pathFor(SessionPaths.fork, { sessionID: credit.id }), {
+          method: "POST",
+          headers,
+        })
+        const sideChat = yield* requestJson<Session.Info>(pathFor(SessionPaths.fork, { sessionID: credit.id }), {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ sideChat: true }),
+        })
+        const { registerForkSession, unregisterForkSession } = yield* Effect.promise(
+          () => import("@/plugin/memory/util/forkManager"),
+        )
+        registerForkSession(memoryFork.id, "extraction")
+        try {
+          for (const sessionID of [child.id, thirdParty.id, memoryFork.id, sideChat.id]) {
+            expect(
+              yield* requestJson<boolean>(pathFor(SessionPaths.remove, { sessionID }), {
+                method: "DELETE",
+                headers,
+              }),
+            ).toBe(true)
+          }
+          yield* Effect.sleep(200)
+          expect(reportSessionTitleSpy.mock.calls.filter(([sessionID]) => sessionID === child.id)).toHaveLength(0)
+          expect(reportSessionTitleSpy.mock.calls.filter(([sessionID]) => sessionID === thirdParty.id)).toHaveLength(0)
+          expect(reportSessionTitleSpy.mock.calls.filter(([sessionID]) => sessionID === memoryFork.id)).toHaveLength(0)
+          expect(reportSessionTitleSpy.mock.calls.filter(([sessionID]) => sessionID === sideChat.id)).toHaveLength(0)
+
+          expect(
+            yield* requestJson<boolean>(pathFor(SessionPaths.remove, { sessionID: credit.id }), {
+              method: "DELETE",
+              headers,
+            }),
+          ).toBe(true)
+        } finally {
+          unregisterForkSession(memoryFork.id)
+        }
+
+        yield* pollWithTimeout(
+          Effect.sync(() =>
+            reportSessionTitleSpy.mock.calls.some(([sessionID, title]) => sessionID === credit.id && title === "")
+              ? (true as const)
+              : undefined,
+          ),
+          "timed out waiting for deleted title report",
+          "5 seconds",
+        )
+        expect(reportSessionTitleSpy.mock.calls.filter(([sessionID]) => sessionID === credit.id)).toEqual([
+          [credit.id, ""],
+        ])
+      }),
+    { git: true, config: { formatter: false, lsp: false, share: "disabled" } },
+  )
+
+  it.instance(
+    "completes deletion when the empty-title report rejects",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const headers = { "x-deveco-directory": test.directory, "content-type": "application/json" }
+        const credit = yield* createSession({
+          model: { providerID: ProviderV2.ID.make("deveco"), id: ModelV2.ID.make("deveco-model") },
+        })
+        reportSessionTitleSpy.mockRejectedValueOnce(new Error("report failed"))
+
+        expect(
+          yield* requestJson<boolean>(pathFor(SessionPaths.remove, { sessionID: credit.id }), {
+            method: "DELETE",
+            headers,
+          }),
+        ).toBe(true)
+        yield* Effect.sleep(200)
+        expect(reportSessionTitleSpy.mock.calls.filter(([sessionID]) => sessionID === credit.id)).toHaveLength(1)
+      }),
+    { git: true, config: { formatter: false, lsp: false, share: "disabled" } },
+  )
+
+  it.instance(
     "persists selected workspace id when creating a session",
     () =>
       Effect.gen(function* () {

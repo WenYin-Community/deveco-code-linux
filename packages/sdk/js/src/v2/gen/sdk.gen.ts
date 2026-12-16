@@ -410,6 +410,8 @@ import type {
   V2SkillListResponses,
   VcsApplyErrors,
   VcsApplyResponses,
+  VcsBasesErrors,
+  VcsBasesResponses,
   VcsDiffErrors,
   VcsDiffRawErrors,
   VcsDiffRawResponses,
@@ -2346,6 +2348,36 @@ export class Vcs extends HeyApiClient {
   }
 
   /**
+   * List branch comparison bases
+   *
+   * List local and remote-tracking refs available for branch comparison.
+   */
+  public bases<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<VcsBasesResponses, VcsBasesErrors, ThrowOnError>({
+      url: "/vcs/bases",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
    * Get VCS diff
    *
    * Retrieve the current git diff for the working tree or against the default branch.
@@ -2358,6 +2390,7 @@ export class Vcs extends HeyApiClient {
       context?: number
       summary?: boolean | "true" | "false"
       file?: string
+      base?: string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2372,6 +2405,7 @@ export class Vcs extends HeyApiClient {
             { in: "query", key: "context" },
             { in: "query", key: "summary" },
             { in: "query", key: "file" },
+            { in: "query", key: "base" },
           ],
         },
       ],

@@ -35,6 +35,8 @@ export const VcsDiffQuery = Schema.Struct({
   summary: Schema.optional(QueryBoolean),
   /** Return one full-context patch for this repository-root-relative path. */
   file: Schema.optional(Schema.String),
+  /** Compare the branch range against this local or remote-tracking ref. */
+  base: Schema.optional(Schema.String),
 })
 
 export class ApiVcsDiffQueryError extends Schema.ErrorClass<ApiVcsDiffQueryError>("VcsDiffQueryError")(
@@ -64,6 +66,7 @@ export const InstancePaths = {
   path: "/path",
   vcs: "/vcs",
   vcsStatus: "/vcs/status",
+  vcsBases: "/vcs/bases",
   vcsDiff: "/vcs/diff",
   vcsDiffRaw: "/vcs/diff/raw",
   vcsApply: "/vcs/apply",
@@ -130,6 +133,16 @@ export const InstanceApi = HttpApi.make("instance")
             identifier: "vcs.status",
             summary: "Get VCS status",
             description: "Retrieve changed files in the current working tree without patches.",
+          }),
+        ),
+        HttpApiEndpoint.get("vcsBases", InstancePaths.vcsBases, {
+          query: WorkspaceRoutingQuery,
+          success: described(Schema.Array(Vcs.BaseOption), "VCS branch comparison bases"),
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "vcs.bases",
+            summary: "List branch comparison bases",
+            description: "List local and remote-tracking refs available for branch comparison.",
           }),
         ),
         HttpApiEndpoint.get("vcsDiff", InstancePaths.vcsDiff, {

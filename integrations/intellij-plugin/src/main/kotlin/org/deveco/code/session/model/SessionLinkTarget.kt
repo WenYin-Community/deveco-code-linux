@@ -18,6 +18,7 @@ private val HASH_LINE = Regex("""#L(\d+)(?:-L?(\d+))?$""", RegexOption.IGNORE_CA
 private val COLON_LINE = Regex(""":(\d+)(?::\d+)?$""")
 private val NPM_VERSIONED_PACKAGE =
     Regex("""^@[^/\s]+/[^/\s]+@(?:[~^]|>=|<=|>|<|=)?\d+(?:\.\d+){0,2}(?:[-+][0-9A-Za-z.-]+)?$""")
+private val HTML_PAGE_EXTENSIONS = setOf("html", "htm", "xhtml")
 
 /**
  * Classifies a Markdown link without opening it. HTTP(S) and mailto are the
@@ -68,6 +69,13 @@ internal fun parseSessionLink(raw: String): SessionLinkTarget? {
         endLine = endLine?.takeIf { it > 0 },
     )
 }
+
+internal val SessionLinkTarget.File.isHtmlPage: Boolean
+    get() {
+        if (line != null || endLine != null) return false
+        val name = path.substringAfterLast('/').substringAfterLast('\\')
+        return name.substringAfterLast('.', "").lowercase() in HTML_PAGE_EXTENSIONS
+    }
 
 // Shared with MarkdownLinks preview resolution. `+` is protected so literal
 // plus signs in file names survive; invalid %NN sequences fall back to the

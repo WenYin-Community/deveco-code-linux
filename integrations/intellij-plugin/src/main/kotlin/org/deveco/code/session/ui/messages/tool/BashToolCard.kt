@@ -1,16 +1,30 @@
 package org.deveco.code.session.ui.messages.tool
 
-import androidx.compose.runtime.Composable
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import org.deveco.code.DevEcoIcons
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.AcpToolInputParser
@@ -19,14 +33,20 @@ import org.deveco.code.session.model.conversation.callId
 import org.deveco.code.session.model.conversation.outputText
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.rawOutput
-import org.deveco.code.session.ui.messages.tool.output.ToolTextOutput
 import org.deveco.code.session.ui.findHighlightedText
 import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.ui.messages.ActionButton
+import org.deveco.code.session.ui.messages.tool.output.ToolTextOutput
 import org.deveco.code.session.ui.rememberFindHitLayout
 import org.deveco.code.session.model.SESSION_FIND_TOOL_BODY_RUN
 import org.deveco.code.session.model.SESSION_FIND_TOOL_DETAIL_RUN
 import org.jetbrains.jewel.bridge.theme.retrieveEditorTextStyle
+import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
+import org.jetbrains.jewel.ui.icon.PathIconKey
+
+private val ToolCopyCheckmarkIconKey = PathIconKey("/icons/checkmark.svg", DevEcoTheme::class.java)
+private const val TOOL_COPIED_INDICATOR_MS = 1500L
 
 private fun stripAnsiCodes(text: String): String {
     if (text.isEmpty()) return text
@@ -98,16 +118,25 @@ private fun BashToolContent(command: String?, output: String, exitCode: Int?) {
         borderColor = DevEcoTheme.toolExecBorder,
     ) {
         command?.let {
-            val commandLayout = rememberFindHitLayout()
-            Text(
-                text = findHighlightedText("$ $it", SESSION_FIND_TOOL_DETAIL_RUN),
-                color = DevEcoTheme.toolExecFg,
-                fontFamily = editorStyle.fontFamily,
-                fontSize = editorStyle.fontSize,
-                lineHeight = editorStyle.lineHeight,
-                onTextLayout = { commandLayout.value = it },
-                modifier = Modifier.findHitReveal(SESSION_FIND_TOOL_DETAIL_RUN, commandLayout),
-            )
+            Row(verticalAlignment = Alignment.Top) {
+                val commandLayout = rememberFindHitLayout()
+                Text(
+                    text = findHighlightedText("$ $it", SESSION_FIND_TOOL_DETAIL_RUN),
+                    color = DevEcoTheme.toolExecFg,
+                    fontFamily = editorStyle.fontFamily,
+                    fontSize = editorStyle.fontSize,
+                    lineHeight = editorStyle.lineHeight,
+                    onTextLayout = { commandLayout.value = it },
+                    modifier = Modifier
+                        .weight(1f)
+                        .findHitReveal(SESSION_FIND_TOOL_DETAIL_RUN, commandLayout),
+                )
+                Spacer(Modifier.width(4.dp))
+                ToolSectionCopyButton(
+                    text = it,
+                    tooltip = MyMessageBundle.message("tool.command.copy"),
+                )
+            }
             Spacer(Modifier.height(8.dp))
             Box(
                 Modifier
@@ -117,19 +146,30 @@ private fun BashToolContent(command: String?, output: String, exitCode: Int?) {
             )
             Spacer(Modifier.height(8.dp))
         }
-        val hitLayout = rememberFindHitLayout()
-        Text(
-            text = findHighlightedText(
-                output.ifBlank { MyMessageBundle.message("message.noOutput") },
-                SESSION_FIND_TOOL_BODY_RUN,
-            ),
-            color = if (output.isBlank()) DevEcoTheme.muted else DevEcoTheme.toolExecFg,
-            fontFamily = editorStyle.fontFamily,
-            fontSize = editorStyle.fontSize,
-            lineHeight = editorStyle.lineHeight,
-            onTextLayout = { hitLayout.value = it },
-            modifier = Modifier.findHitReveal(SESSION_FIND_TOOL_BODY_RUN, hitLayout),
-        )
+        Row(verticalAlignment = Alignment.Top) {
+            val hitLayout = rememberFindHitLayout()
+            Text(
+                text = findHighlightedText(
+                    output.ifBlank { MyMessageBundle.message("message.noOutput") },
+                    SESSION_FIND_TOOL_BODY_RUN,
+                ),
+                color = if (output.isBlank()) DevEcoTheme.muted else DevEcoTheme.toolExecFg,
+                fontFamily = editorStyle.fontFamily,
+                fontSize = editorStyle.fontSize,
+                lineHeight = editorStyle.lineHeight,
+                onTextLayout = { hitLayout.value = it },
+                modifier = Modifier
+                    .weight(1f)
+                    .findHitReveal(SESSION_FIND_TOOL_BODY_RUN, hitLayout),
+            )
+            if (output.isNotBlank()) {
+                Spacer(Modifier.width(4.dp))
+                ToolSectionCopyButton(
+                    text = output,
+                    tooltip = MyMessageBundle.message("tool.output.copy"),
+                )
+            }
+        }
         exitCode?.let {
             Spacer(Modifier.height(4.dp))
             Text(
@@ -139,6 +179,55 @@ private fun BashToolContent(command: String?, output: String, exitCode: Int?) {
                 fontSize = editorStyle.fontSize,
                 lineHeight = editorStyle.lineHeight,
             )
+        }
+    }
+}
+
+@Composable
+private fun ToolSectionCopyButton(
+    text: String,
+    tooltip: String,
+) {
+    val clipboardManager = LocalClipboardManager.current
+    var copied by remember(text) { mutableStateOf(false) }
+    DisableSelection {
+        ActionButton(
+            onClick = {
+                clipboardManager.setText(AnnotatedString(text))
+                copied = true
+            },
+            tint = DevEcoTheme.muted,
+            hoverTint = DevEcoTheme.toolExecFg,
+            tooltipText = tooltip,
+            contentDescription = if (copied) {
+                MyMessageBundle.message("tool.copied")
+            } else {
+                tooltip
+            },
+            hoverBackground = DevEcoTheme.copyActionHoverBackground,
+            buttonSize = 22.dp,
+        ) { color ->
+            if (copied) {
+                Icon(
+                    key = ToolCopyCheckmarkIconKey,
+                    contentDescription = MyMessageBundle.message("tool.copied"),
+                    tint = DevEcoTheme.green,
+                    modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
+                )
+            } else {
+                Icon(
+                    key = DevEcoIcons.iconKey("copy"),
+                    contentDescription = tooltip,
+                    tint = color,
+                    modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
+                )
+            }
+        }
+    }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(TOOL_COPIED_INDICATOR_MS)
+            copied = false
         }
     }
 }

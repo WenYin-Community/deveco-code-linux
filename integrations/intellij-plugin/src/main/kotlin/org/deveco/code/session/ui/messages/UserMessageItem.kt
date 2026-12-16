@@ -477,12 +477,7 @@ private fun InlineUserMessageEditor(
             },
             modifier = Modifier
                 .widthIn(max = USER_EDITOR_MAX_WIDTH_DP.dp)
-                .clip(UserBubbleShape)
-                .border(
-                    1.dp,
-                    DevEcoTheme.linkAccent.copy(alpha = 0.55f),
-                    UserBubbleShape,
-                ),
+                .clip(UserBubbleShape),
         )
     }
 

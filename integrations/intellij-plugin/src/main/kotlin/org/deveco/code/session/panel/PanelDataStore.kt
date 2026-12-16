@@ -64,6 +64,13 @@ internal class PanelDataStore(
     var changesBase by mutableStateOf<DevEcoHttpApi.VcsBase?>(null)
         private set
 
+    var branchBaseRef by mutableStateOf<String?>(null)
+        private set
+    var vcsBaseOptions by mutableStateOf<List<DevEcoHttpApi.VcsBaseOption>>(emptyList())
+        private set
+    var vcsBaseOptionsFailed by mutableStateOf(false)
+        private set
+
     /** Path whose single-file detail is being read, if any. */
     var changeDetailLoading by mutableStateOf<String?>(null)
         private set
@@ -138,6 +145,7 @@ internal class PanelDataStore(
     private val vcsProbeInFlight = AtomicBoolean(false)
     private val diffGeneration = AtomicLong(0)
     private val detailGeneration = AtomicLong(0)
+    private val baseOptionsGeneration = AtomicLong(0)
 
     // Latest summary per VCS range, guarded by a per-range invalidation epoch.
     // Never persisted and never given a TTL.
@@ -172,6 +180,12 @@ internal class PanelDataStore(
         if (notification.sessionId.value == sessionId) onLiveUpdate(notification.update)
     }
     private val runningListener: () -> Unit = { scheduleRefresh() }
+    private val vcsUpdatedListener: () -> Unit = {
+        if (!disposed) refreshVcsViews()
+    }
+    private val vcsIndexUpdatedListener: () -> Unit = {
+        if (!disposed) refreshVcsIndexViews()
+    }
     private val doneListener: (String) -> Unit = { id ->
         if (id == sessionId) {
             if (panelVisible) scheduleRefresh()
@@ -255,9 +269,7 @@ internal class PanelDataStore(
         override fun branchWillChange(branchName: String) {}
 
         override fun branchHasChanged(branchName: String) {
-            invalidateSummaries(*ChangesFilter.entries.filter { it.isVcs }.toTypedArray())
-            refreshVcsInfo()
-            scheduleRefresh()
+            refreshVcsViews()
         }
     }
     private val changeListListener = object : ChangeListListener {
@@ -281,6 +293,8 @@ internal class PanelDataStore(
         turnChangesByPromptOrdinal = SessionStorage.loadTurnChanges(project, sessionId)
         service.addSessionListener(sessionListener)
         service.addOnRunningChanged(runningListener)
+        service.addOnVcsUpdated(vcsUpdatedListener)
+        service.addOnVcsIndexUpdated(vcsIndexUpdatedListener)
         service.addOnSessionDone(doneListener)
         service.addServerTurnDoneListener(serverTurnDoneListener)
         controller.addTurnChangesStorageListener(turnChangesStorageListener)
@@ -360,6 +374,9 @@ internal class PanelDataStore(
                         invalidateSummaries(*ChangesFilter.entries.filter { it.isVcs }.toTypedArray())
                     }
                     vcsInfo = info
+                    vcsBaseOptions = emptyList()
+                    vcsBaseOptionsFailed = false
+                    baseOptionsGeneration.incrementAndGet()
                     vcsAvailable = info.isGit
                     vcsProbeFailed = false
                     // A branch-name change is refreshed by the caller; only the
@@ -402,6 +419,17 @@ internal class PanelDataStore(
 
     private fun invalidateSummaries(vararg filters: ChangesFilter) {
         summaryCache.invalidate(*filters)
+    }
+
+    private fun refreshVcsViews() {
+        invalidateSummaries(*ChangesFilter.entries.filter { it.isVcs }.toTypedArray())
+        refreshVcsInfo()
+        scheduleRefresh()
+    }
+
+    private fun refreshVcsIndexViews() {
+        invalidateSummaries(*fileStatusFilters.toTypedArray())
+        if (panelVisible && filter in fileStatusFilters) scheduleRefresh()
     }
 
     /**
@@ -464,6 +492,36 @@ internal class PanelDataStore(
         changeDetailEpoch++
         if (panelVisible) refreshChanges()
         probeVcs()
+    }
+
+    fun selectBranchBase(ref: String?) {
+        if (ref == branchBaseRef) return
+        branchBaseRef = ref
+        if (filter != ChangesFilter.BRANCH) return
+        changes = emptyList()
+        changesBase = null
+        changeDetailLoading = null
+        changeDetailFailed = null
+        changesLoaded = false
+        changesFailed = false
+        changesLoading = true
+        diffGeneration.incrementAndGet()
+        detailGeneration.incrementAndGet()
+        changeDetailEpoch++
+        if (panelVisible) refreshChanges(force = true)
+    }
+
+    fun loadVcsBaseOptions() {
+        if (disposed || vcsInfo?.isGit != true || vcsProbeInFlight.get()) return
+        val request = baseOptionsGeneration.incrementAndGet()
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val options = runCatching { service.vcsBaseOptions() }.getOrNull()
+            onEdt {
+                if (disposed || request != baseOptionsGeneration.get()) return@onEdt
+                vcsBaseOptions = options.orEmpty()
+                vcsBaseOptionsFailed = options == null
+            }
+        }
     }
 
     /**
@@ -635,7 +693,7 @@ internal class PanelDataStore(
         // A cached summary is a completed read of this exact range. Only an
         // event or an explicit refresh clears it.
         if (!force && filter.isVcs) {
-            val cached = summaryCache.get(filter)
+            val cached = summaryCache.get(filter, branchBaseRef)
             if (cached != null) {
                 applyDiffSummary(cached)
                 changesLoading = false
@@ -662,6 +720,7 @@ internal class PanelDataStore(
         val cards = controller.conversationThread.items().toList()
         val turnSnapshots = turnChangesByPromptOrdinal
         val selected = filter
+        val selectedBase = branchBaseRef
         val summaryEpoch = summaryCache.epoch(selected)
         ApplicationManager.getApplication().executeOnPooledThread {
             // Without git there is no index, so "uncommitted" and "unstaged" both
@@ -670,7 +729,7 @@ internal class PanelDataStore(
             // worktree was never snapshotted). With git they read the repository.
             val fromSession = changeUsesSessionFallback(selected, vcsAvailable)
             val summary = if (!fromSession) {
-                runCatching { service.vcsDiffSummary(selected.vcsMode!!) }
+                runCatching { service.vcsDiffSummary(selected.vcsMode!!, selectedBase) }
                     .onFailure { log.debug("panel: ${selected.name} diff summary read failed", it) }
                     .getOrNull()
             } else {
@@ -722,7 +781,7 @@ internal class PanelDataStore(
                             // no branch).
                             if (selected.isVcs && summary.files.isNotEmpty()) vcsAvailable = true
                             // Publication stays atomic with a concurrent invalidation.
-                            if (summaryCache.putIfCurrent(selected, summaryEpoch, summary)) {
+                            if (summaryCache.putIfCurrent(selected, summaryEpoch, summary, selectedBase)) {
                                 applyDiffSummary(summary)
                             } else {
                                 diffPending.request(force = true)
@@ -813,16 +872,25 @@ internal class PanelDataStore(
         val entry = changes.firstOrNull { it.path == path } ?: return
         if (!entry.needsDetailRead()) return
         val selected = filter
+        val selectedBase = branchBaseRef
         val request = detailGeneration.incrementAndGet()
         changeDetailLoading = path
         changeDetailFailed = null
         ApplicationManager.getApplication().executeOnPooledThread {
-            val diff = runCatching { service.vcsFileDiff(selected.vcsMode!!, path) }
+            val diff = runCatching { service.vcsFileDiff(selected.vcsMode!!, path, selectedBase) }
                 .onFailure { log.debug("panel: ${selected.name} detail read failed for $path", it) }
                 .getOrNull()
                 ?.firstOrNull()
             onEdt {
-                if (disposed || !changeDetailResponseIsCurrent(request, detailGeneration.get(), selected, filter)) {
+                if (disposed || !changeDetailResponseIsCurrent(
+                        request,
+                        detailGeneration.get(),
+                        selected,
+                        filter,
+                        selectedBase,
+                        branchBaseRef,
+                    )
+                ) {
                     return@onEdt
                 }
                 changeDetailLoading = null
@@ -989,6 +1057,8 @@ internal class PanelDataStore(
         diffGeneration.incrementAndGet()
         service.removeSessionListener(sessionListener)
         service.removeOnRunningChanged(runningListener)
+        service.removeOnVcsUpdated(vcsUpdatedListener)
+        service.removeOnVcsIndexUpdated(vcsIndexUpdatedListener)
         service.removeOnSessionDone(doneListener)
         service.removeServerTurnDoneListener(serverTurnDoneListener)
         controller.removeTurnChangesStorageListener(turnChangesStorageListener)

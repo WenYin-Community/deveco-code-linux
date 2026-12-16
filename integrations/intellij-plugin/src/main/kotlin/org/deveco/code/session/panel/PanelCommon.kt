@@ -28,14 +28,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.intellij.openapi.ui.popup.JBPopup
+import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.ui.awt.RelativePoint
 import com.intellij.openapi.editor.colors.EditorColorsManager
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.platform.devEcoComposePanel
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
+import java.awt.BorderLayout
+import java.awt.Rectangle
 import javax.swing.JComponent
+import javax.swing.JPanel
 
 /**
  * The Swing component hosting the panel's Compose scene. Compose popups render
@@ -44,6 +51,43 @@ import javax.swing.JComponent
  * tabs are shown as native JBPopups anchored to this host instead.
  */
 internal val LocalPanelSwingHost = staticCompositionLocalOf<JComponent?> { null }
+
+/**
+ * Shows Compose content in a native popup so it stays above panel SwingPanels.
+ * The fixed Swing wrapper gives JBPopup compact bounds instead of the unbounded
+ * preferred size of a standalone ComposePanel.
+ */
+internal fun showPanelPopup(
+    host: JComponent,
+    bounds: Rectangle,
+    content: @Composable (dismiss: () -> Unit) -> Unit,
+): JBPopup {
+    lateinit var popup: JBPopup
+    val panel = devEcoComposePanel {
+        content { popup.cancel() }
+    }.apply {
+        isOpaque = false
+    }
+    val container = JPanel(BorderLayout()).apply {
+        isOpaque = false
+        preferredSize = bounds.size
+        minimumSize = bounds.size
+        maximumSize = bounds.size
+        add(panel, BorderLayout.CENTER)
+    }
+    popup = JBPopupFactory.getInstance()
+        .createComponentPopupBuilder(container, panel)
+        .setRequestFocus(true)
+        .setResizable(false)
+        .setMovable(false)
+        .setShowBorder(false)
+        .setCancelOnClickOutside(true)
+        .setCancelOnOtherWindowOpen(true)
+        .createPopup()
+    popup.setSize(bounds.size)
+    popup.show(RelativePoint(host, bounds.location))
+    return popup
+}
 
 /** Shared empty state (§9.4 / §10.2 / §11.3 / §13.4): icon, headline, hint. */
 @Composable

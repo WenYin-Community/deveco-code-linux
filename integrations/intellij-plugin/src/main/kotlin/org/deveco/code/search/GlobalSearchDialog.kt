@@ -29,6 +29,7 @@ import org.deveco.code.util.openProductSettings
 import org.deveco.code.util.runInEdt
 import java.awt.BorderLayout
 import java.awt.Color
+import java.awt.Component
 import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.Font
@@ -50,6 +51,7 @@ import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JPanel
 import javax.swing.KeyStroke
+import javax.swing.SwingUtilities
 import javax.swing.event.DocumentEvent
 import javax.swing.event.DocumentListener
 
@@ -60,10 +62,7 @@ internal class GlobalSearchDialog private constructor(private val hostProject: P
     private lateinit var popup: JBPopup
     private lateinit var searchField: JBTextField
 
-    private fun show() {
-        val frame = WindowManager.getInstance().getFrame(hostProject)
-            ?.takeIf { it.isShowing && it.width > 0 && it.height > 0 }
-            ?: return
+    private fun show(host: JComponent) {
         val service = hostProject.getService(AcpClientService::class.java)
         val query = mutableStateOf("")
         val actions = GlobalSearchActions()
@@ -187,7 +186,7 @@ internal class GlobalSearchDialog private constructor(private val hostProject: P
             .setCancelOnWindowDeactivation(true)
             .setNormalWindowLevel(true)
             .setCancelKeyEnabled(false)
-            .setFocusOwners(arrayOf(frame.rootPane))
+            .setFocusOwners(arrayOf(host))
             .setCancelCallback {
                 removeFromOpenDialogs()
                 true
@@ -198,7 +197,6 @@ internal class GlobalSearchDialog private constructor(private val hostProject: P
         }
         val size = Dimension(DEFAULT_WIDTH, DEFAULT_HEIGHT + HEADER_HEIGHT)
         popup.setSize(size)
-        val host = frame.rootPane
         popup.show(
             RelativePoint(
                 host,
@@ -323,7 +321,7 @@ internal class GlobalSearchDialog private constructor(private val hostProject: P
         private const val HEADER_HEIGHT = 42
         private val openDialogs = Collections.synchronizedMap(WeakHashMap<Project, GlobalSearchDialog>())
 
-        fun open(project: Project) {
+        fun open(project: Project, anchor: Component? = null) {
             ApplicationManager.getApplication().invokeLater {
                 val existing = synchronized(openDialogs) { openDialogs[project] }
                 if (existing != null && existing.isShowing()) {
@@ -333,7 +331,12 @@ internal class GlobalSearchDialog private constructor(private val hostProject: P
                 synchronized(openDialogs) {
                     if (openDialogs[project] === existing) openDialogs.remove(project)
                 }
-                GlobalSearchDialog(project).show()
+                val host = anchor?.let { SwingUtilities.getRootPane(it) }
+                    ?.takeIf { it.isShowing && it.width > 0 && it.height > 0 }
+                    ?: WindowManager.getInstance().getFrame(project)?.rootPane
+                        ?.takeIf { it.isShowing && it.width > 0 && it.height > 0 }
+                    ?: return@invokeLater
+                GlobalSearchDialog(project).show(host)
             }
         }
     }

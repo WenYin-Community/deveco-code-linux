@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -141,7 +142,13 @@ private fun MarkdownTableCopyButton(
     )
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
-    Tooltip(tooltip = { Text(label, fontSize = 11.sp) }) {
+    Tooltip(
+        tooltip = {
+            DisableSelection {
+                Text(label, fontSize = 11.sp)
+            }
+        },
+    ) {
         Box(
             modifier = Modifier
                 .size(22.dp)

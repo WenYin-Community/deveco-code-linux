@@ -1,12 +1,16 @@
 package org.deveco.code.action
 
+import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import org.deveco.code.acp.AcpClientService
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.sessions.SessionOps
 import org.deveco.code.sessions.ui.SessionsUiState
+import java.util.concurrent.CopyOnWriteArrayList
 
 class DevEcoSessionActions(private val project: Project) {
+    private val log = Logger.getInstance(DevEcoSessionActions::class.java)
+
     @Volatile
     var newSessionHandler: (() -> Unit)? = null
 
@@ -43,12 +47,22 @@ class DevEcoSessionActions(private val project: Project) {
     @Volatile
     var lastJumpSessionId: String? = null
 
-    /** Live sidebar list-state callbacks; null while the tool window composition is disposed. */
-    @Volatile
-    internal var uiOnStateChange: (((SessionsUiState) -> SessionsUiState) -> Unit)? = null
+    private val uiStateListeners =
+        CopyOnWriteArrayList<(((SessionsUiState) -> SessionsUiState) -> Unit)>()
+    private val uiRefreshListeners = CopyOnWriteArrayList<() -> Unit>()
 
-    @Volatile
-    internal var uiOnRefresh: (() -> Unit)? = null
+    internal fun addUiHandlers(onStateChange: ((SessionsUiState) -> SessionsUiState) -> Unit, onRefresh: () -> Unit) {
+        uiStateListeners.add(onStateChange)
+        uiRefreshListeners.add(onRefresh)
+    }
+
+    internal fun removeUiHandlers(
+        onStateChange: ((SessionsUiState) -> SessionsUiState) -> Unit,
+        onRefresh: () -> Unit,
+    ) {
+        uiStateListeners.remove(onStateChange)
+        uiRefreshListeners.remove(onRefresh)
+    }
 
     /** Stages [handoff] for the editor that binds [sessionId]. */
     internal fun stageHandoff(sessionId: String, handoff: PendingChatHandoff) {
@@ -91,22 +105,39 @@ class DevEcoSessionActions(private val project: Project) {
     @Volatile
     private var headlessState = SessionsUiState()
 
-    private val effectiveOnStateChange: ((SessionsUiState) -> SessionsUiState) -> Unit = { f ->
-        val ui = uiOnStateChange
-        if (ui != null) {
-            ui { current ->
-                val newState = f(current)
-                if (!newState.busy) busy = false
-                newState
-            }
-        } else {
-            val newState = f(headlessState)
-            headlessState = newState
+    internal fun updateUiState(change: (SessionsUiState) -> SessionsUiState) {
+        val wrapped: (SessionsUiState) -> SessionsUiState = { current ->
+            val newState = change(current)
             if (!newState.busy) busy = false
+            newState
+        }
+        for (listener in uiStateListeners) {
+            try {
+                listener(wrapped)
+            } catch (error: RuntimeException) {
+                log.warn("Session UI state listener failed", error)
+            }
+        }
+        if (uiStateListeners.isNotEmpty()) return
+        headlessState = wrapped(headlessState)
+        if (!headlessState.busy) busy = false
+    }
+
+    private val effectiveOnStateChange: ((SessionsUiState) -> SessionsUiState) -> Unit = { change ->
+        updateUiState(change)
+    }
+
+    internal fun refreshUi() {
+        for (listener in uiRefreshListeners) {
+            try {
+                listener()
+            } catch (error: RuntimeException) {
+                log.warn("Session UI refresh listener failed", error)
+            }
         }
     }
 
-    private val effectiveOnRefresh: () -> Unit = { uiOnRefresh?.invoke() }
+    private val effectiveOnRefresh: () -> Unit = { refreshUi() }
 
     init {
         newSessionHandler = {

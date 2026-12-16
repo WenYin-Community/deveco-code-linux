@@ -544,6 +544,8 @@ class SharedAcpBackend : Disposable {
             ::dispatchSessionTitle,
             ::resyncSubagents,
             ::dispatchConfigUpdated,
+            ::dispatchVcsUpdated,
+            ::dispatchVcsIndexUpdated,
         )
     }
 
@@ -591,6 +593,22 @@ class SharedAcpBackend : Disposable {
         }
     }
 
+    private fun dispatchVcsUpdated(directory: String) {
+        val facades = facadesFor(directory)
+        if (facades.isEmpty()) return
+        postStatusTask {
+            for (facade in facades) facade.onVcsUpdatedEvent()
+        }
+    }
+
+    private fun dispatchVcsIndexUpdated(directory: String) {
+        val facades = facadesFor(directory)
+        if (facades.isEmpty()) return
+        postStatusTask {
+            for (facade in facades) facade.onVcsIndexUpdatedEvent()
+        }
+    }
+
     private fun dispatchSessionTitle(directory: String, sessionId: String, title: String) {
         val facades = facadesFor(directory)
         if (facades.isEmpty()) return
@@ -611,6 +629,7 @@ class SharedAcpBackend : Disposable {
         val mayHaveMissedEvents = seenEventStreamConnect.getAndSet(true)
         postStatusTask {
             for (facade in facades) facade.resyncSubagents()
+            for (facade in facades) facade.onVcsUpdatedEvent()
         }
         if (!mayHaveMissedEvents) return
         // The freshly spawned backend can keep booting its per-directory

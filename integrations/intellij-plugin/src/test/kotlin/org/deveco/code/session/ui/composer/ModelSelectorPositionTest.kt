@@ -22,8 +22,9 @@ class ModelSelectorPositionTest {
         anchor: IntRect,
         endAligned: Boolean = false,
         flipOnOverflow: Boolean = false,
+        preferBelow: Boolean = false,
         windowSize: IntSize = window,
-    ): IntOffset = DropdownPositionProvider(endAligned, flipOnOverflow)
+    ): IntOffset = DropdownPositionProvider(endAligned, flipOnOverflow, preferBelow)
         .calculatePosition(anchor, windowSize, ltr, content)
 
     @Test
@@ -128,6 +129,22 @@ class ModelSelectorPositionTest {
                 IntSize(1200, 800),
                 ltr,
                 modelPopupContent,
+            ),
+        )
+    }
+
+    @Test
+    fun testPreferBelowStillFlipsAboveWhenBottomWouldClip() {
+        assertEquals(
+            IntOffset(10, 42),
+            position(IntRect(10, 20, 50, 40), flipOnOverflow = true, preferBelow = true),
+        )
+        assertEquals(
+            IntOffset(10, 518),
+            position(
+                IntRect(10, 560, 50, 580),
+                flipOnOverflow = true,
+                preferBelow = true,
             ),
         )
     }

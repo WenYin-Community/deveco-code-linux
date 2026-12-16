@@ -387,6 +387,7 @@ describe("instance HttpApi", () => {
     () =>
       Effect.gen(function* () {
         const dir = yield* tmpdirScoped({ git: true })
+        const run = (command: string[]) => Effect.promise(() => $`git ${command}`.cwd(dir).quiet())
         const both = yield* HttpClientRequest.get(InstancePaths.vcsDiff).pipe(
           HttpClientRequest.setUrlParam("mode", "git"),
           HttpClientRequest.setUrlParam("summary", "true"),
@@ -406,10 +407,39 @@ describe("instance HttpApi", () => {
           directoryHeader(dir),
           HttpClient.execute,
         )
+        const invalidBase = yield* HttpClientRequest.get(InstancePaths.vcsDiff).pipe(
+          HttpClientRequest.setUrlParam("mode", "branch"),
+          HttpClientRequest.setUrlParam("base", "HEAD~1"),
+          directoryHeader(dir),
+          HttpClient.execute,
+        )
+        const base = yield* run(["rev-parse", "HEAD"])
+        yield* run(["branch", "feature"])
+        yield* run(["switch", "feature"])
+        const options = yield* HttpClientRequest.get(InstancePaths.vcsBases)
+          .pipe(directoryHeader(dir), HttpClient.execute)
+          .pipe(Effect.flatMap((response) => response.json))
+        const selected = yield* HttpClientRequest.get(InstancePaths.vcsDiff)
+          .pipe(
+            HttpClientRequest.setUrlParam("mode", "branch"),
+            HttpClientRequest.setUrlParam("summary", "true"),
+            HttpClientRequest.setUrlParam("base", "refs/heads/master"),
+            directoryHeader(dir),
+            HttpClient.execute,
+          )
+          .pipe(Effect.flatMap((response) => response.json))
 
         expect(both.status).toBe(400)
         expect(escape.status).toBe(400)
         expect(invalidBoolean.status).toBe(400)
+        expect(invalidBase.status).toBe(400)
+        expect(options).toEqual([
+          { name: "master", ref: "refs/heads/master", kind: "local", isDefault: true },
+        ])
+        expect(selected).toMatchObject({
+          base: { state: "ok", ref: "refs/heads/master", mergeBase: base.stdout.toString().trim() },
+          files: [],
+        })
       }),
     20_000,
   )

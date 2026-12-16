@@ -48,6 +48,7 @@ import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.icon.IconKey
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
+import java.nio.file.Paths
 
 /**
  * A browser tab mounts a real JCEF browser component. The page renders through
@@ -64,6 +65,7 @@ internal fun BrowserView(
     historyForward: Boolean = false,
     onHistoryBack: () -> Unit = {},
     onHistoryForward: () -> Unit = {},
+    onOpenSource: (String) -> Unit = {},
 ) {
     val service = browserService()
     if (!JcefBrowser.isSupported()) {
@@ -85,6 +87,7 @@ internal fun BrowserView(
         historyForward = historyForward,
         onHistoryBack = onHistoryBack,
         onHistoryForward = onHistoryForward,
+        onOpenSource = onOpenSource,
     )
 }
 
@@ -104,6 +107,7 @@ private fun BrowserPage(
     historyForward: Boolean,
     onHistoryBack: () -> Unit,
     onHistoryForward: () -> Unit,
+    onOpenSource: (String) -> Unit,
 ) {
     var address by remember(browser) { mutableStateOf(tabState.url.orEmpty()) }
     var addressError by remember(browser) { mutableStateOf<String?>(null) }
@@ -115,6 +119,7 @@ private fun BrowserPage(
     val currentTabState by rememberUpdatedState(onTabState)
     val currentTitle by rememberUpdatedState(onTitle)
     val currentAddress by rememberUpdatedState(address)
+    val localSource = tabState.previewPath
 
     DisposableEffect(browser) {
         val listener = object : JcefBrowser.Listener {
@@ -159,12 +164,18 @@ private fun BrowserPage(
     // the CEF-reported address changed or the tab was re-composed.
     LaunchedEffect(browser) {
         val url = tabState.url ?: return@LaunchedEffect
-        if (url.isNotBlank() && browser.currentUrl.isBlank()) {
-            browser.load(url)
+        if (url.isBlank() || browser.currentUrl.isNotBlank()) return@LaunchedEffect
+        if (localSource != null && isLocalFileBrowserUrl(url)) {
+            if (!browser.loadLocalFile(url, localSource)) {
+                failure = MyMessageBundle.message("panel.browser.failed")
+            }
+            return@LaunchedEffect
         }
+        browser.load(url)
     }
 
     fun submitAddress() {
+        if (isLocalFileBrowserUrl(address)) return
         val url = normalizeAddress(address)
         if (url == null) {
             addressError = MyMessageBundle.message("panel.browser.invalid.url")
@@ -200,6 +211,11 @@ private fun BrowserPage(
             } else {
                 ToolbarAction(AllIconsKeys.Actions.Refresh, "panel.browser.reload", true) { browser.reload() }
             }
+            if (localSource != null) {
+                ToolbarAction(AllIconsKeys.Actions.Edit, "panel.browser.view.source", true) {
+                    onOpenSource(localSource)
+                }
+            }
             Spacer(Modifier.width(6.dp))
             Box(
                 Modifier
@@ -218,6 +234,7 @@ private fun BrowserPage(
                         addressError = null
                     },
                     singleLine = true,
+                    readOnly = isLocalFileBrowserUrl(address),
                     textStyle = TextStyle(color = DevEcoTheme.foreground, fontSize = 11.sp),
                     cursorBrush = SolidColor(DevEcoTheme.accent),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -241,8 +258,9 @@ private fun BrowserPage(
                 )
             }
             Spacer(Modifier.width(6.dp))
-            ToolbarAction(AllIconsKeys.Ide.External_link_arrow, "panel.browser.open.external", address.isNotBlank()) {
-                normalizeAddress(address)?.let(BrowserUtil::browse)
+            val externalAddress = externalBrowserAddress(address)
+            ToolbarAction(AllIconsKeys.Ide.External_link_arrow, "panel.browser.open.external", externalAddress != null) {
+                externalAddress?.let(BrowserUtil::browse)
             }
         }
         PanelDivider()
@@ -270,10 +288,21 @@ private fun BrowserPage(
                 FailureBar(
                     modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
                     message = MyMessageBundle.message("panel.browser.failed"),
+                    hintKey = if (isLocalFileBrowserUrl(address)) {
+                        "panel.browser.failed.local.hint"
+                    } else {
+                        "panel.browser.failed.hint"
+                    },
                     onRetry = {
                         val retryUrl = address.ifBlank { tabState.url.orEmpty() }
                         failure = null
-                        browser.load(retryUrl)
+                        if (localSource != null && isLocalFileBrowserUrl(retryUrl)) {
+                            if (!browser.loadLocalFile(retryUrl, localSource)) {
+                                failure = MyMessageBundle.message("panel.browser.failed")
+                            }
+                        } else {
+                            browser.load(retryUrl)
+                        }
                     },
                 )
             }
@@ -283,6 +312,72 @@ private fun BrowserPage(
 
 internal fun pageTitle(title: String, url: String): String =
     title.trim().ifBlank { runCatching { java.net.URI(url).host }.getOrNull().orEmpty() }
+
+internal fun localFileBrowserUrl(path: String): String? = runCatching {
+    Paths.get(path).toAbsolutePath().normalize().toUri().toString()
+}.getOrNull()
+
+internal fun isLocalFileBrowserUrl(value: String): Boolean {
+    val uri = runCatching { java.net.URI(value) }.getOrNull() ?: return false
+    return uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()
+}
+
+internal fun externalBrowserAddress(value: String): String? =
+    normalizeAddress(value) ?: value.trim().takeIf(::isLocalFileBrowserUrl)
+
+internal fun isAllowedLocalBrowserFile(value: String, sourcePath: String): Boolean {
+    val uri = runCatching { java.net.URI(value) }.getOrNull() ?: return false
+    if (!uri.scheme.equals("file", ignoreCase = true)) return false
+    val fileUri = if (uri.query == null && uri.fragment == null) {
+        uri
+    } else {
+        runCatching { java.net.URI(uri.scheme, uri.authority, uri.path, null, null) }.getOrNull() ?: return false
+    }
+    val candidate = runCatching { Paths.get(fileUri).toAbsolutePath().normalize() }.getOrNull() ?: return false
+    val source = runCatching { Paths.get(sourcePath).toAbsolutePath().normalize() }.getOrNull() ?: return false
+    val root = source.parent ?: return candidate == source
+    val realRoot = runCatching { root.toRealPath() }.getOrDefault(root)
+    val realCandidate = runCatching { candidate.toRealPath() }.getOrDefault(candidate)
+    return realCandidate != realRoot && realCandidate.startsWith(realRoot)
+}
+
+internal fun isLocalReportDocument(value: String?, sourcePath: String): Boolean =
+    !value.isNullOrBlank() &&
+        !value.equals("about:blank", ignoreCase = true) &&
+        isAllowedLocalBrowserFile(value, sourcePath)
+
+/**
+ * CEF may report the previous document URL on the main frame while a history
+ * navigation commits, so the main frame uses the tracked navigation target.
+ * Blank child frames inherit the nearest URL-bearing ancestor; unknown sources
+ * stay untrusted.
+ */
+internal fun effectiveDocumentUrl(
+    isMainFrame: Boolean,
+    frameUrl: String?,
+    activeMainFrameUrl: String?,
+    parentDocumentUrl: String?,
+): String? = when {
+    isMainFrame -> activeMainFrameUrl ?: frameUrl
+    frameUrl.isNullOrBlank() || frameUrl.equals("about:blank", ignoreCase = true) -> parentDocumentUrl
+    else -> frameUrl
+}
+
+/**
+ * A local report grants `file:` access only to its own directory, and only
+ * while the requesting document is still confined to that directory. Once a
+ * frame shows a web page it gets no local-file access at all, even inside the
+ * report directory.
+ */
+internal fun shouldBlockLocalBrowserResource(
+    value: String,
+    sourcePath: String?,
+    pageUrl: String?,
+): Boolean {
+    if (sourcePath == null || !value.startsWith("file:", ignoreCase = true)) return false
+    if (!isAllowedLocalBrowserFile(value, sourcePath)) return true
+    return !isLocalReportDocument(pageUrl, sourcePath)
+}
 
 /**
  * Bare hosts get https://; anything without a real host is not navigable.
@@ -354,7 +449,7 @@ private fun MediaFallbackBar(modifier: Modifier, onOpenExternal: () -> Unit) {
 
 /** A thin bar over the live page; the browser itself keeps running underneath. */
 @Composable
-private fun FailureBar(modifier: Modifier, message: String, onRetry: () -> Unit) {
+private fun FailureBar(modifier: Modifier, message: String, hintKey: String, onRetry: () -> Unit) {
     Row(
         modifier.background(DevEcoTheme.toolOutputBg).padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -362,7 +457,7 @@ private fun FailureBar(modifier: Modifier, message: String, onRetry: () -> Unit)
         Text(message, color = DevEcoTheme.danger, fontSize = 11.sp)
         Spacer(Modifier.width(8.dp))
         Text(
-            MyMessageBundle.message("panel.browser.failed.hint"),
+            MyMessageBundle.message(hintKey),
             color = DevEcoTheme.muted,
             fontSize = 11.sp,
             modifier = Modifier.weight(1f),

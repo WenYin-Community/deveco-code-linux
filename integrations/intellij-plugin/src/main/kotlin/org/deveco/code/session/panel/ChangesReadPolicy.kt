@@ -20,7 +20,9 @@ internal fun changeDetailResponseIsCurrent(
     current: Long,
     selected: ChangesFilter,
     active: ChangesFilter,
-): Boolean = request == current && selected == active
+    selectedBase: String? = null,
+    activeBase: String? = null,
+): Boolean = request == current && selected == active && selectedBase == activeBase
 
 /** Maps the patch-free summary without reading text or running an LCS pass. */
 internal fun summaryChangeEntries(summary: DevEcoHttpApi.VcsDiffSummary): List<ChangeEntry> =

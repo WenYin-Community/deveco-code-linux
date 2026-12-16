@@ -101,6 +101,23 @@ describe("session title reporting", () => {
     expect(fetchSpy).toHaveBeenCalledTimes(0)
   })
 
+  test("posts an empty title with the unchanged session id and client type", async () => {
+    await using tmp = await (await import("../../fixture/fixture")).tmpdir()
+    Global.Path.data = tmp.path
+    await seedValidAuth(tmp.path)
+    fetchSpy.mockResolvedValue(Response.json({ code: 200, message: "success" }))
+
+    expect(await reportSessionTitle("ses_deleted", "")).toBe(true)
+
+    const calls = titleCalls()
+    expect(calls).toHaveLength(1)
+    expect(JSON.parse(String(calls[0]![1]?.body))).toEqual({
+      title: "",
+      sessionId: "ses_deleted",
+      clientType: 1,
+    })
+  })
+
   test("a signed-out report never queues work for a later sign-in", async () => {
     await using tmp = await (await import("../../fixture/fixture")).tmpdir()
     Global.Path.data = tmp.path

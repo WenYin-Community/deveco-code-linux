@@ -874,7 +874,7 @@ internal class SessionController(
                         expectedEditMessageId = null
                         editAdmission = null
                         editRequestFinishedFor = null
-                        DevEcoSessionActions.forProject(project).uiOnRefresh?.invoke()
+                        DevEcoSessionActions.forProject(project).refreshUi()
                     }
                 }
             }
@@ -965,7 +965,7 @@ internal class SessionController(
                     // boundary before clearing it again.
                     log.warn("Failed to abandon edit while keeping files for $sessionId", failure)
                     appendMessageActionError("session.action.error.edit.abandonFailed", errorMessage(failure))
-                    DevEcoSessionActions.forProject(project).uiOnRefresh?.invoke()
+                    DevEcoSessionActions.forProject(project).refreshUi()
                     return@runInEdt
                 }
                 editingPrompt = null
@@ -978,7 +978,7 @@ internal class SessionController(
                 conversationLoader.invalidateSnapshots()
                 conversationLoader.refreshSnapshot("edit-abandoned-files-kept")
                 appendMessageActionError("session.action.warning.edit.filesKeptAbandoned")
-                DevEcoSessionActions.forProject(project).uiOnRefresh?.invoke()
+                DevEcoSessionActions.forProject(project).refreshUi()
             }
         }
         return true
@@ -1227,7 +1227,7 @@ internal class SessionController(
                         revertPending = false
                         editUncertain = false
                         editSubmitting = false
-                        DevEcoSessionActions.forProject(project).uiOnRefresh?.invoke()
+                        DevEcoSessionActions.forProject(project).refreshUi()
                     }
                 } else {
                     project.runInEdt {
@@ -1249,7 +1249,7 @@ internal class SessionController(
                         appendMessageActionError("session.action.error.edit.uncertain")
                         observeLateEditAdmission(admission, messageId)
                         settleUncertainEditIfRequestFinished(messageId)
-                        DevEcoSessionActions.forProject(project).uiOnRefresh?.invoke()
+                        DevEcoSessionActions.forProject(project).refreshUi()
                     }
                 }
             } catch (failure: Throwable) {
@@ -1346,7 +1346,7 @@ internal class SessionController(
                             "session.action.error.edit.uncertain",
                             errorMessage(failure),
                         )
-                        DevEcoSessionActions.forProject(project).uiOnRefresh?.invoke()
+                        DevEcoSessionActions.forProject(project).refreshUi()
                     }
                 }
             }
@@ -1515,7 +1515,7 @@ internal class SessionController(
                     "sessionId=$sessionId, messageId=$messageId",
             )
             appendMessageActionError("session.action.error.edit.revertOwnerMissing")
-            DevEcoSessionActions.forProject(project).uiOnRefresh?.invoke()
+            DevEcoSessionActions.forProject(project).refreshUi()
             return
         }
         expectedEditMessageId = messageId
@@ -1532,7 +1532,7 @@ internal class SessionController(
                 "session.action.error.edit.reconcileUnknown"
             },
         )
-        DevEcoSessionActions.forProject(project).uiOnRefresh?.invoke()
+        DevEcoSessionActions.forProject(project).refreshUi()
     }
 
     /** The backend confirmed the revert is gone; local state may unlock. */
@@ -1546,7 +1546,7 @@ internal class SessionController(
         editRequestFinishedFor = null
         conversationLoader.invalidateSnapshots()
         conversationLoader.refreshSnapshot(refreshReason)
-        DevEcoSessionActions.forProject(project).uiOnRefresh?.invoke()
+        DevEcoSessionActions.forProject(project).refreshUi()
     }
 
     private fun completeUncertainEdit(messageId: String, refreshReason: String) {
@@ -1568,7 +1568,7 @@ internal class SessionController(
         revertPending = false
         conversationLoader.invalidateSnapshots()
         conversationLoader.refreshSnapshot(refreshReason)
-        DevEcoSessionActions.forProject(project).uiOnRefresh?.invoke()
+        DevEcoSessionActions.forProject(project).refreshUi()
     }
 
     private fun appendEditSubmitFailure(failure: Throwable) {
@@ -1966,7 +1966,7 @@ internal class SessionController(
                 editAdmission = null
                 editRequestFinishedFor = null
                 appendMessageActionError("session.action.error.edit.revertOwnerMissing")
-                DevEcoSessionActions.forProject(project).uiOnRefresh?.invoke()
+                DevEcoSessionActions.forProject(project).refreshUi()
                 return@runInEdt
             }
             conversationThread.restore(cards)
@@ -1985,7 +1985,7 @@ internal class SessionController(
                 retainedEditRevert = null
                 editRequestFinishedFor = null
             }
-            DevEcoSessionActions.forProject(project).uiOnRefresh?.invoke()
+            DevEcoSessionActions.forProject(project).refreshUi()
         }
     }
 
@@ -2154,7 +2154,7 @@ internal class SessionController(
                 SessionStorage.setCustomTitle(project, forked, title)
                 project.runInEdt {
                     DevEcoSessionActions.forProject(project).ops.openSession(forked, title)
-                    DevEcoSessionActions.forProject(project).uiOnRefresh?.invoke()
+                    DevEcoSessionActions.forProject(project).refreshUi()
                 }
             }.onFailure { failure ->
                 log.warn("Failed to fork session $sessionId", failure)

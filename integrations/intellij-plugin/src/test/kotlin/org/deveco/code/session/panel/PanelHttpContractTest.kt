@@ -34,6 +34,8 @@ internal class PanelHttpContractTest {
                 """{"id":"ses_forked","metadata":{"sideChat":{"inheritedMessages":2}}}"""
             } else if (exchange.requestURI.path.endsWith("/ses_forked")) {
                 """{"id":"ses_forked","metadata":{"sideChat":{"inheritedMessages":2}}}"""
+            } else if (exchange.requestURI.path.endsWith("/vcs/bases")) {
+                """[{"name":"develop","ref":"refs/heads/develop","kind":"local","isDefault":true}]"""
             } else if (query.contains("summary=true")) {
                 """{"base":{"state":"ok","name":"develop"},"files":[{"file":"a b.kt","additions":2,"deletions":1,"status":"modified"}]}"""
             } else if (query.contains("file=empty.txt")) {
@@ -115,9 +117,10 @@ internal class PanelHttpContractTest {
 
     @Test
     fun `vcs summary asks for counts only and parses the base`() {
-        val summary = api.vcsDiffSummary("/dir", "branch")
+        val summary = api.vcsDiffSummary("/dir", "branch", "refs/heads/develop")
 
         assertTrue(queries.last().contains("summary=true"))
+        assertTrue(queries.last().contains("base=refs%2Fheads%2Fdevelop"))
         assertEquals("ok", summary?.base?.state)
         assertEquals("develop", summary?.base?.name)
         assertEquals(2, summary?.files?.first()?.additions)
@@ -126,9 +129,10 @@ internal class PanelHttpContractTest {
 
     @Test
     fun `vcs file detail sends the selected path as a query parameter`() {
-        val detail = api.vcsFileDiff("/dir", "branch", "a b.kt")
+        val detail = api.vcsFileDiff("/dir", "branch", "a b.kt", "refs/heads/develop")
 
         assertTrue(queries.last().contains("file=a+b.kt"))
+        assertTrue(queries.last().contains("base=refs%2Fheads%2Fdevelop"))
         assertEquals(1, detail?.size)
         assertTrue(detail?.first()?.afterText?.contains("new") == true)
     }
@@ -138,5 +142,14 @@ internal class PanelHttpContractTest {
         val detail = api.vcsFileDiff("/dir", "git", "empty.txt")
 
         assertEquals(true, detail?.single()?.noTextDiff)
+    }
+
+    @Test
+    fun `vcs base options include local and remote refs`() {
+        val options = api.vcsBaseOptions("/dir")
+
+        assertEquals("GET /vcs/bases", requests.last())
+        assertEquals("refs/heads/develop", options?.single()?.ref)
+        assertEquals(true, options?.single()?.isDefault)
     }
 }

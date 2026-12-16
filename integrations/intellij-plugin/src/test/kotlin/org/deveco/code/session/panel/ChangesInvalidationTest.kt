@@ -19,17 +19,17 @@ internal class ChangesInvalidationTest {
     }
 
     @Test
-    fun `index refreshes uncommitted unstaged staged and branch`() {
+    fun `index refreshes uncommitted unstaged and staged`() {
         val invalidation = changesInvalidation("/p/.git/index")
         assertEquals(fileStatusFilters, invalidation?.filters)
         assertFalse(invalidation?.refreshVcsInfo == true)
     }
 
     @Test
-    fun `worktree edits refresh uncommitted unstaged and branch`() {
+    fun `worktree edits refresh uncommitted and unstaged`() {
         val invalidation = changesInvalidation("/p/src/main.kt")
         assertEquals(
-            setOf(ChangesFilter.UNCOMMITTED, ChangesFilter.UNSTAGED, ChangesFilter.BRANCH),
+            setOf(ChangesFilter.UNCOMMITTED, ChangesFilter.UNSTAGED),
             invalidation?.filters,
         )
         assertFalse(invalidation?.refreshVcsInfo == true)

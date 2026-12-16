@@ -47,6 +47,8 @@ internal data class PanelTabState(
     val listFilter: String = "",
     // Changes view: the card/tab opens on the turn the user just finished.
     val changesFilter: ChangesFilter = ChangesFilter.LAST_TURN,
+    // Changes view: null selects the backend's automatically resolved base.
+    val branchBaseRef: String? = null,
     // Only rebuildable identifiers live here (§7.8): the live browser, shell and
     // side-chat controller are owned by the tab, never by persisted state.
     val url: String? = null,
@@ -282,6 +284,15 @@ internal val ChangesFilter.emptyTitleKey: String
         ChangesFilter.STAGED -> "panel.changes.range.staged.empty"
         ChangesFilter.COMMITTED -> "panel.changes.range.committed.empty"
         ChangesFilter.BRANCH -> "panel.changes.range.branch.empty"
+    }
+
+internal val ChangesFilter.comparisonKey: String
+    get() = when (this) {
+        ChangesFilter.UNCOMMITTED -> "panel.changes.comparison.uncommitted"
+        ChangesFilter.UNSTAGED -> "panel.changes.comparison.unstaged"
+        ChangesFilter.STAGED -> "panel.changes.comparison.staged"
+        ChangesFilter.COMMITTED -> "panel.changes.comparison.committed"
+        else -> "panel.changes.comparison.uncommitted"
     }
 
 internal val ChangesFilter.emptyHintKey: String

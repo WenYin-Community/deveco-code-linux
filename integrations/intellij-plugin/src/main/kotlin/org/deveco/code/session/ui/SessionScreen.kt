@@ -501,7 +501,7 @@ private fun SessionContent(
     val currentGroups by rememberUpdatedState(groups)
     val currentRows by rememberUpdatedState(rows)
 
-    fun jumpToGroup(groupIndex: Int, itemId: String? = null) {
+    fun jumpToGroup(groupIndex: Int, itemId: String? = null, preciseReveal: Boolean = false) {
         val targetGroups = currentGroups
         // The stored group index can predate a rescan; the stable item id wins.
         val targetGroupIndex = itemId
@@ -524,6 +524,10 @@ private fun SessionContent(
             try {
                 withFrameNanos { }
                 withFrameNanos { }
+                // The target text owns the final find scroll. Revealing its whole
+                // group afterwards would move a hit at the bottom of a tall group
+                // back outside the viewport.
+                if (preciseReveal && groupBringIntoViewRequesters[targetId] != null) return@launch
                 autoScrolling.value += 1
                 try {
                     val requester = groupBringIntoViewRequesters[targetId]
@@ -555,7 +559,7 @@ private fun SessionContent(
         val next = (find.activeIndex + delta).mod(findMatches.size)
         val match = findMatches[next]
         find.setCurrent(findMatches, next)
-        jumpToGroup(match.groupIndex, match.itemId)
+        jumpToGroup(match.groupIndex, match.itemId, preciseReveal = true)
     }
     DisposableEffect(find) {
         find.stepHandler = { delta -> stepFind(delta) }
@@ -667,7 +671,9 @@ private fun SessionContent(
                     .onPreviewKeyEvent { event ->
                         if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                         when {
-                            event.key == Key.F && (event.isCtrlPressed || event.isMetaPressed) -> {
+                            event.key == Key.F &&
+                                (event.isCtrlPressed || event.isMetaPressed) &&
+                                controller.editingPrompt == null -> {
                                 find.open()
                                 true
                             }

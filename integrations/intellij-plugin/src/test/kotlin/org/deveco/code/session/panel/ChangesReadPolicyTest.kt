@@ -55,5 +55,15 @@ internal class ChangesReadPolicyTest {
         assertTrue(changeDetailResponseIsCurrent(3, 3, ChangesFilter.UNSTAGED, ChangesFilter.UNSTAGED))
         assertFalse(changeDetailResponseIsCurrent(2, 3, ChangesFilter.UNSTAGED, ChangesFilter.UNSTAGED))
         assertFalse(changeDetailResponseIsCurrent(3, 3, ChangesFilter.UNSTAGED, ChangesFilter.STAGED))
+        assertFalse(
+            changeDetailResponseIsCurrent(
+                3,
+                3,
+                ChangesFilter.BRANCH,
+                ChangesFilter.BRANCH,
+                "refs/heads/a",
+                "refs/heads/b",
+            ),
+        )
     }
 }

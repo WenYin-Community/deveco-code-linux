@@ -38,6 +38,7 @@ import org.deveco.code.session.model.SessionLinkTarget
 import org.deveco.code.session.model.SessionViewState
 import org.deveco.code.session.model.SessionViewportState
 import org.deveco.code.session.model.ToolFileLocation
+import org.deveco.code.session.model.isHtmlPage
 import org.deveco.code.session.model.parseSessionLink
 import org.deveco.code.session.model.prompt.PromptDraft
 import org.deveco.code.session.panel.ExtensionPanel
@@ -52,9 +53,11 @@ import org.deveco.code.session.panel.PanelStateMachine
 import org.deveco.code.session.panel.PanelTabHosts
 import org.deveco.code.session.panel.PanelTabType
 import org.deveco.code.session.panel.SideChatControllers
+import org.deveco.code.session.panel.localFileBrowserUrl
 import org.deveco.code.session.panel.openFilePanelTab
 import org.deveco.code.session.panel.openPanelLocation
 import org.deveco.code.session.panel.panelPath
+import org.deveco.code.session.panel.resolvePanelPreviewPath
 import org.deveco.code.session.panel.routePanelView
 import org.deveco.code.session.ui.LocalOpenChatSession
 import org.deveco.code.session.ui.SessionFindBar
@@ -69,7 +72,6 @@ import org.deveco.code.session.ui.composer.detachComposerFileDrop
 import org.deveco.code.session.ui.composer.installComposerFileDrop
 import org.deveco.code.session.ui.composer.panelMentionItems
 import org.deveco.code.session.ui.messages.LocalPreviewedFilePath
-import org.deveco.code.sessions.DevEcoSessions
 import org.deveco.code.util.fileNameFromPath
 import java.awt.BorderLayout
 import java.awt.Dimension
@@ -578,18 +580,10 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         add(splitter, java.awt.BorderLayout.CENTER)
     }
 
-    // Native editor-window mode keeps the same session list implementation on
-    // the left. The component is built eagerly but only enters the hierarchy
-    // when the platform really moved this editor out of the main frame.
-    private val detachedSessionsHost = JPanel(BorderLayout()).apply {
-        isOpaque = true
-        background = editorBg()
-        minimumSize = Dimension(JBUI.scale(240), 0)
-        add(devEcoComposePanel { DevEcoSessions(project, hostEditor = this@SessionFileEditor) }, BorderLayout.CENTER)
-    }
-    private val detachedSplitter = OnePixelSplitter(false, 0.26f).apply {
-        setHonorComponentsMinimumSize(true)
-        background = editorBg()
+    // Built eagerly so entering and leaving editor-window mode does not rebuild
+    // the session list, but only enters the hierarchy while the tab is detached.
+    private val detachedLayout = DetachedSessionWindow(project, this, chatComponent, editorBg()).also {
+        Disposer.register(this, it)
     }
     private var detachedWindow = false
     private var windowUpdateScheduled = false
@@ -640,13 +634,10 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         log.info("chat-window: mode=${if (isDetached) "detached" else "docked"} session=$boundSessionId")
         if (isDetached) {
             presentationComponent.remove(chatComponent)
-            detachedSplitter.firstComponent = detachedSessionsHost
-            detachedSplitter.secondComponent = chatComponent
-            presentationComponent.add(detachedSplitter, BorderLayout.CENTER)
+            detachedLayout.attachChat(chatComponent)
+            presentationComponent.add(detachedLayout.component, BorderLayout.CENTER)
         } else {
-            detachedSplitter.firstComponent = null
-            detachedSplitter.secondComponent = null
-            presentationComponent.remove(detachedSplitter)
+            presentationComponent.remove(detachedLayout.component)
             presentationComponent.add(chatComponent, BorderLayout.CENTER)
         }
         presentationComponent.revalidate()
@@ -661,8 +652,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         panelHost.background = bg
         panelContainer.background = bg
         splitter.background = bg
-        detachedSessionsHost.background = bg
-        detachedSplitter.background = bg
+        detachedLayout.updateBackground(bg)
         chatComponent.background = bg
         presentationComponent.background = bg
         chatComponent.repaint()
@@ -945,6 +935,21 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
             is SessionLinkTarget.Mail -> SessionLinkOpener.mail(target.url)
 
             is SessionLinkTarget.File -> {
+                if (target.isHtmlPage) {
+                    val path = resolvePanelPreviewPath(project.basePath, target.path)
+                    val url = localFileBrowserUrl(path)
+                    if (url != null) {
+                        updatePanel {
+                            PanelStateMachine.newLocalBrowserTab(
+                                it,
+                                path,
+                                url,
+                                ::newPanelId,
+                            )
+                        }
+                        return
+                    }
+                }
                 val limit = target.endLine?.let { end ->
                     target.line?.let { start -> (end - start + 1).coerceAtLeast(1) }
                 }

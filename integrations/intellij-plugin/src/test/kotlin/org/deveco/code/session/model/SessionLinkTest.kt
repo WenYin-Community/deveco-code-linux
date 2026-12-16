@@ -1,7 +1,9 @@
 package org.deveco.code.session.model
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 internal class SessionLinkTest {
@@ -43,6 +45,17 @@ internal class SessionLinkTest {
             SessionLinkTarget.File("C:\\project\\Main.ets", 7, 7),
             parseSessionLink("C:\\project\\Main.ets:7"),
         )
+    }
+
+    @Test
+    fun `html page links have no line while source references keep their line`() {
+        val page = parseSessionLink("docs/Report.HTML") as SessionLinkTarget.File
+        val source = parseSessionLink("docs/report.html#L10") as SessionLinkTarget.File
+        val markdown = parseSessionLink("docs/report.md") as SessionLinkTarget.File
+
+        assertTrue(page.isHtmlPage)
+        assertFalse(source.isHtmlPage)
+        assertFalse(markdown.isHtmlPage)
     }
 
     @Test

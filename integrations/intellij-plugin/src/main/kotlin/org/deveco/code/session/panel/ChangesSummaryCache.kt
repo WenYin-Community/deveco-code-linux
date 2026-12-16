@@ -12,11 +12,11 @@ import org.deveco.code.acp.DevEcoHttpApi
  */
 internal class ChangesSummaryCache {
     private val lock = Any()
-    private val summaries = HashMap<ChangesFilter, DevEcoHttpApi.VcsDiffSummary>()
+    private val summaries = HashMap<Pair<ChangesFilter, String?>, DevEcoHttpApi.VcsDiffSummary>()
     private val epochs = HashMap<ChangesFilter, Long>()
 
-    fun get(filter: ChangesFilter): DevEcoHttpApi.VcsDiffSummary? = synchronized(lock) {
-        summaries[filter]
+    fun get(filter: ChangesFilter, base: String? = null): DevEcoHttpApi.VcsDiffSummary? = synchronized(lock) {
+        summaries[filter to base]
     }
 
     fun epoch(filter: ChangesFilter): Long = synchronized(lock) {
@@ -24,16 +24,20 @@ internal class ChangesSummaryCache {
     }
 
     /** Publishes [summary] only when no invalidation happened since [epoch]. */
-    fun putIfCurrent(filter: ChangesFilter, epoch: Long, summary: DevEcoHttpApi.VcsDiffSummary): Boolean =
-        synchronized(lock) {
-            if ((epochs[filter] ?: 0L) != epoch) return@synchronized false
-            summaries[filter] = summary
-            true
-        }
+    fun putIfCurrent(
+        filter: ChangesFilter,
+        epoch: Long,
+        summary: DevEcoHttpApi.VcsDiffSummary,
+        base: String? = null,
+    ): Boolean = synchronized(lock) {
+        if ((epochs[filter] ?: 0L) != epoch) return@synchronized false
+        summaries[filter to base] = summary
+        true
+    }
 
     fun invalidate(vararg filters: ChangesFilter) = synchronized(lock) {
         filters.forEach { filter ->
-            summaries.remove(filter)
+            summaries.keys.removeIf { it.first == filter }
             epochs[filter] = (epochs[filter] ?: 0L) + 1L
         }
     }

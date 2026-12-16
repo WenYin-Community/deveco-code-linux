@@ -86,7 +86,7 @@ async function isMemoryFork(sessionID: string): Promise<boolean> {
   return isForkedSession(sessionID)
 }
 
-/** Both generated and manually updated titles use the original local session ID. */
+/** Generated and manually updated titles use the original local session ID; deletion clears it with an empty title. */
 export function reportSessionTitle(sessionID: string, title: string) {
   if (!hasDevecoOAuthEntry()) return signedOut()
   // Forked background agents are internal bookkeeping, never user sessions.

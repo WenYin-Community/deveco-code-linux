@@ -325,6 +325,9 @@ private fun PanelTabContent(
                 historyForward = PanelStateMachine.browserCanGoForward(state, tab.id),
                 onHistoryBack = { onState { PanelStateMachine.browserBack(it, tab.id) } },
                 onHistoryForward = { onState { PanelStateMachine.browserForward(it, tab.id) } },
+                onOpenSource = { path ->
+                    openPanelLocation(project, ToolFileLocation(path), onState, newId)
+                },
             )
         }
 

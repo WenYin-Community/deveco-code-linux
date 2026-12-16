@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -240,6 +241,7 @@ internal fun Modifier.findHitReveal(
     val activeOrdinal = state.activeOrdinal
     LaunchedEffect(isCurrentRun, activeOrdinal, state.query, layout?.value) {
         if (!isCurrentRun) return@LaunchedEffect
+        withFrameNanos { }
         val textLayout = layout?.value ?: return@LaunchedEffect requester.bringIntoView()
         val range = findHighlightRanges(textLayout.layoutInput.text.text, state.query)
             .getOrNull(activeOrdinal)

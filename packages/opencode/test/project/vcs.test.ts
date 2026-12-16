@@ -15,7 +15,7 @@ import {
 import { EventV2Bridge } from "../../src/event-v2-bridge"
 import { Watcher } from "@opencode-ai/core/filesystem/watcher"
 import { Git } from "../../src/git"
-import { Vcs } from "@/project/vcs"
+import { remainingPatchBudget, Vcs } from "@/project/vcs"
 import { testEffect } from "../lib/effect"
 
 // ---------------------------------------------------------------------------
@@ -130,6 +130,32 @@ const nextBranchUpdate = Effect.fn("VcsTest.nextBranchUpdate")(function* () {
   return updated
 })
 
+const nextVcsUpdate = Effect.fn("VcsTest.nextVcsUpdate")(function* () {
+  const events = yield* EventV2Bridge.Service
+  const updated = yield* Deferred.make<void>()
+
+  const off = yield* events.listen((event) => {
+    if (event.type === Vcs.Event.Updated.type) Deferred.doneUnsafe(updated, Effect.void)
+    return Effect.void
+  })
+  yield* Effect.addFinalizer(() => off)
+
+  return updated
+})
+
+const nextIndexUpdate = Effect.fn("VcsTest.nextIndexUpdate")(function* () {
+  const events = yield* EventV2Bridge.Service
+  const updated = yield* Deferred.make<void>()
+
+  const off = yield* events.listen((event) => {
+    if (event.type === Vcs.Event.IndexUpdated.type) Deferred.doneUnsafe(updated, Effect.void)
+    return Effect.void
+  })
+  yield* Effect.addFinalizer(() => off)
+
+  return updated
+})
+
 const publishHeadChangeUntil = Effect.fn("VcsTest.publishHeadChangeUntil")(function* (
   pending: Deferred.Deferred<string | undefined>,
   head: string,
@@ -150,6 +176,16 @@ describe("Vcs", () => {
   afterEach(async () => {
     await disposeAllInstances()
   })
+
+  it.effect("caps each remaining patch request to the total byte budget", () =>
+    Effect.sync(() => {
+      expect(remainingPatchBudget(0)).toBe(10_000_000)
+      expect(remainingPatchBudget(4_000_000)).toBe(6_000_000)
+      expect(remainingPatchBudget(9_500_000)).toBe(500_000)
+      expect(remainingPatchBudget(10_000_000)).toBe(0)
+      expect(remainingPatchBudget(12_000_000)).toBe(0)
+    }),
+  )
 
   it.instance(
     "branch() returns current branch name",
@@ -302,6 +338,52 @@ describe("Vcs diff", () => {
   )
 
   it.instance(
+    "publishes Updated for a same-branch ref change",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const vcs = yield* init()
+        yield* vcs.branch()
+        const pending = yield* nextVcsUpdate()
+        const events = yield* EventV2Bridge.Service
+
+        yield* events.publish(Watcher.Event.Updated, {
+          file: path.join(test.directory, ".git", "refs", "heads", "develop"),
+          event: "change",
+        })
+        yield* Deferred.await(pending).pipe(Effect.timeout("2 seconds"))
+      }),
+    { git: true },
+    20_000,
+  )
+
+  it.instance(
+    "publishes IndexUpdated for .git/index without a branch or full refresh",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const vcs = yield* init()
+        yield* vcs.branch()
+        const index = yield* nextIndexUpdate()
+        const updated = yield* nextVcsUpdate()
+        const branch = yield* nextBranchUpdate()
+        const events = yield* EventV2Bridge.Service
+
+        yield* events.publish(Watcher.Event.Updated, {
+          file: path.join(test.directory, ".git", "index"),
+          event: "change",
+        })
+        yield* Deferred.await(index).pipe(Effect.timeout("2 seconds"))
+        yield* Effect.sleep("100 millis")
+
+        expect(yield* Deferred.isDone(updated)).toBe(false)
+        expect(yield* Deferred.isDone(branch)).toBe(false)
+      }),
+    { git: true },
+    20_000,
+  )
+
+  it.instance(
     "diff('git') handles special filenames",
     () =>
       Effect.gen(function* () {
@@ -400,7 +482,7 @@ describe("Vcs diff", () => {
   )
 
   it.instance(
-    "branch range resolves a local develop base without a remote HEAD",
+    "branch range resolves a local develop base and compares commits only",
     () =>
       Effect.gen(function* () {
         const test = yield* TestInstance
@@ -424,17 +506,16 @@ describe("Vcs diff", () => {
         expect(summary.files).toEqual(
           expect.arrayContaining([
             expect.objectContaining({ file: "feature.txt", status: "added" }),
-            expect.objectContaining({ file: "base.txt", status: "modified" }),
-            expect.objectContaining({ file: "untracked.txt", status: "added" }),
           ]),
         )
+        expect(summary.files.map((item) => item.file)).toEqual(["feature.txt"])
       }),
     { git: true },
     20_000,
   )
 
   it.instance(
-    "branch range includes worktree changes while on the base branch",
+    "branch range excludes worktree changes while on the base branch",
     () =>
       Effect.gen(function* () {
         const test = yield* TestInstance
@@ -448,9 +529,38 @@ describe("Vcs diff", () => {
         const summary = yield* vcs.diffSummary("branch")
 
         expect(summary.base.state).toBe("ok")
-        expect(summary.files).toEqual(
-          expect.arrayContaining([expect.objectContaining({ file: "file.txt", status: "modified" })]),
-        )
+        expect(summary.files).toEqual([])
+      }),
+    { git: true },
+    20_000,
+  )
+
+  it.instance(
+    "branch range and detail compare committed state without later worktree edits",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        yield* git(test.directory, ["branch", "-M", "develop"])
+        yield* write(path.join(test.directory, "file.txt"), "original\n")
+        yield* git(test.directory, ["add", "."])
+        yield* git(test.directory, ["commit", "--no-gpg-sign", "-m", "base"])
+        yield* git(test.directory, ["checkout", "-b", "feature"])
+        yield* write(path.join(test.directory, "file.txt"), "committed\n")
+        yield* git(test.directory, ["add", "."])
+        yield* git(test.directory, ["commit", "--no-gpg-sign", "-m", "feature"])
+        yield* write(path.join(test.directory, "file.txt"), "worktree\n")
+        yield* write(path.join(test.directory, "untracked.txt"), "untracked\n")
+
+        const vcs = yield* init()
+        const summary = yield* vcs.diffSummary("branch")
+        const detail = yield* vcs.diffFile("branch", "file.txt")
+
+        expect(summary.base.state).toBe("ok")
+        expect(summary.files.map((item) => item.file)).toEqual(["file.txt"])
+        expect(detail).toHaveLength(1)
+        expect(detail[0]?.patch).toContain("-original")
+        expect(detail[0]?.patch).toContain("+committed")
+        expect(detail[0]?.patch).not.toContain("+worktree")
       }),
     { git: true },
     20_000,
@@ -854,6 +964,57 @@ describe("Vcs diff", () => {
       }),
     { git: true },
     20_000,
+  )
+
+  it.instance(
+    "branch range uses the selected base and lists available local and remote refs",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        yield* git(test.directory, ["branch", "-M", "develop"])
+        yield* write(path.join(test.directory, "base.txt"), "base\n")
+        yield* git(test.directory, ["add", "."])
+        yield* git(test.directory, ["commit", "--no-gpg-sign", "-m", "base"])
+        yield* git(test.directory, ["checkout", "-b", "release"])
+        yield* write(path.join(test.directory, "release.txt"), "release\n")
+        yield* git(test.directory, ["add", "."])
+        yield* git(test.directory, ["commit", "--no-gpg-sign", "-m", "release"])
+        yield* git(test.directory, ["checkout", "-b", "feature", "develop"])
+        yield* write(path.join(test.directory, "feature.txt"), "feature\n")
+        yield* git(test.directory, ["add", "."])
+        yield* git(test.directory, ["commit", "--no-gpg-sign", "-m", "feature"])
+        yield* git(test.directory, ["update-ref", "refs/remotes/origin/develop", "develop"])
+
+        const vcs = yield* init()
+        const release = yield* vcs.diffSummary("branch", "refs/heads/release")
+        expect(release.base).toMatchObject({ state: "ok", name: "release", ref: "refs/heads/release" })
+        expect(release.files.map((item) => item.file)).not.toContain("release.txt")
+
+        const develop = yield* vcs.diffFile("branch", "feature.txt", "refs/remotes/origin/develop")
+        expect(develop).toHaveLength(1)
+        expect(develop[0]?.patch).toContain("+feature")
+
+        const missing = yield* vcs.diffSummary("branch", "refs/heads/missing")
+        expect(missing).toMatchObject({ base: { state: "baseMissing", ref: "refs/heads/missing" }, files: [] })
+
+        const options = yield* vcs.baseOptions()
+        expect(options.find((item) => item.ref === "refs/remotes/origin/develop")).toEqual({
+          name: "origin/develop",
+          ref: "refs/remotes/origin/develop",
+          kind: "remote",
+          isDefault: false,
+        })
+        expect(options.find((item) => item.ref === "refs/heads/release")).toEqual({
+          name: "release",
+          ref: "refs/heads/release",
+          kind: "local",
+          isDefault: false,
+        })
+        expect(options.find((item) => item.ref === "refs/heads/feature")).toBeUndefined()
+        expect(options.find((item) => item.ref === "refs/heads/develop")?.isDefault).toBe(true)
+      }),
+    { git: true },
+    60_000,
   )
 
   it.instance(

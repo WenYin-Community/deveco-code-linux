@@ -205,19 +205,21 @@ describeWatcher("Watcher", () => {
     }).pipe(Effect.provide(Layer.mergeAll(FSUtil.defaultLayer, EventV2.defaultLayer))),
   )
 
-  it.live("ignores .git/index changes", () =>
+  it.live("publishes .git/index events", () =>
     withTmp(
       (directory) =>
         Effect.gen(function* () {
           const fs = yield* FSUtil.Service
           const index = path.join(directory, ".git", "index")
           yield* ready(directory)
-          yield* noUpdate(
+          expect(
+            yield* nextUpdate(
             (event) => event.file === index,
             fs
               .writeFileString(path.join(directory, "tracked.txt"), "a")
               .pipe(Effect.andThen(Effect.promise(() => $`git add .`.cwd(directory).quiet())), Effect.asVoid),
-          )
+            ),
+          ).toEqual({ file: index, event: "change" })
         }),
       { git: true },
     ),
@@ -259,7 +261,7 @@ describeWatcher("Watcher", () => {
     ),
   )
 
-  it.live("ignores git metadata outside the HEAD/refs/packed-refs whitelist", () =>
+  it.live("ignores git metadata outside the HEAD/refs/packed-refs/index whitelist", () =>
     withTmp(
       (directory) =>
         Effect.gen(function* () {

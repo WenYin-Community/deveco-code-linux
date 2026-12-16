@@ -130,11 +130,12 @@ export const layer = Layer.effect(
       const resolved = yield* git.dir(location.directory)
       const vcs = resolved ? yield* fs.realPath(resolved).pipe(Effect.catch(() => Effect.succeed(resolved))) : undefined
       if (vcs && !config.includes(".git") && !config.includes(vcs) && (!resolved || !config.includes(resolved))) {
-        // Watch HEAD plus refs/packed-refs so commits, amends, resets and a
-        // late-configured default branch reach the Vcs state. Everything else
-        // in the git directory (objects, logs, hooks, config, index, ...) would
-        // only create event storms, so the top-level ignore list is a whitelist.
-        const watched = new Set(["HEAD", "refs", "packed-refs"])
+        // Watch HEAD, refs, packed-refs and index so commits, amends, resets,
+        // staging from a terminal and a late-configured default branch reach
+        // the Vcs state. Everything else in the git directory (objects, logs,
+        // hooks, config, ...) would only create event storms, so the top-level
+        // ignore list is a whitelist.
+        const watched = new Set(["HEAD", "refs", "packed-refs", "index"])
         const ignore = (yield* fs.readDirectoryEntries(vcs).pipe(Effect.catch(() => Effect.succeed([]))))
           .map((entry) => entry.name)
           .filter((name) => !watched.has(name))

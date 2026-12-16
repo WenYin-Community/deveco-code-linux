@@ -49,4 +49,18 @@ internal class ChangesSummaryCacheTest {
         assertEquals(true, pending.take())
         assertNull(pending.take())
     }
+
+    @Test
+    fun `branch summaries stay isolated by selected base`() {
+        val cache = ChangesSummaryCache()
+        val filter = ChangesFilter.BRANCH
+        val epoch = cache.epoch(filter)
+
+        cache.putIfCurrent(filter, epoch, summary("automatic.txt"))
+        cache.putIfCurrent(filter, epoch, summary("release.txt"), "refs/heads/release")
+
+        assertEquals("automatic.txt", cache.get(filter)?.files?.single()?.path)
+        assertEquals("release.txt", cache.get(filter, "refs/heads/release")?.files?.single()?.path)
+        assertNull(cache.get(filter, "refs/heads/other"))
+    }
 }

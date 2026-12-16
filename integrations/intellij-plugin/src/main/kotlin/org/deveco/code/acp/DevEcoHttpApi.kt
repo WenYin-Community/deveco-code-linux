@@ -177,6 +177,13 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
 
     data class VcsDiffSummary(val base: VcsBase?, val files: List<FileEditDiff>)
 
+    data class VcsBaseOption(
+        val name: String,
+        val ref: String,
+        val kind: String,
+        val isDefault: Boolean,
+    )
+
     data class VcsInfo(
         val isGit: Boolean,
         val branch: String?,
@@ -430,8 +437,9 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
      * File list and counts only: no patch, so opening a range never builds both
      * full sides of every file. The single-file detail call follows selection.
      */
-    fun vcsDiffSummary(directory: String, mode: String): VcsDiffSummary? {
-        val path = "vcs/diff?directory=${encQuery(directory)}&mode=${encQuery(mode)}&summary=true"
+    fun vcsDiffSummary(directory: String, mode: String, base: String? = null): VcsDiffSummary? {
+        val path = "vcs/diff?directory=${encQuery(directory)}&mode=${encQuery(mode)}&summary=true" +
+            baseQuery(base)
         val response = runCatching { get(path) }
             .onFailure { log.debug("vcs diff summary read failed for mode $mode", it) }
             .getOrNull() ?: return null
@@ -445,9 +453,10 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
     }
 
     /** One file's full-context patch for the selected range. */
-    fun vcsFileDiff(directory: String, mode: String, path: String): List<FileEditDiff>? {
+    fun vcsFileDiff(directory: String, mode: String, path: String, base: String? = null): List<FileEditDiff>? {
         val url =
-            "vcs/diff?directory=${encQuery(directory)}&mode=${encQuery(mode)}&file=${encQuery(path)}"
+            "vcs/diff?directory=${encQuery(directory)}&mode=${encQuery(mode)}&file=${encQuery(path)}" +
+            baseQuery(base)
         val response = runCatching { get(url) }
             .onFailure { log.debug("vcs file diff read failed for mode $mode", it) }
             .getOrNull() ?: return null
@@ -473,6 +482,24 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             ?: (isGit && branch.isNullOrBlank())
         return VcsInfo(isGit, branch, defaultBranch, detached)
     }
+
+    fun vcsBaseOptions(directory: String): List<VcsBaseOption>? {
+        val response = runCatching { get("vcs/bases?directory=${encQuery(directory)}") }
+            .onFailure { log.debug("vcs base options read failed", it) }
+            .getOrNull() ?: return null
+        val parsed = runCatching { Json.parseToJsonElement(response) }.getOrNull() as? JsonArray ?: return null
+        return parsed.mapNotNull { item ->
+            val value = item as? JsonObject ?: return@mapNotNull null
+            VcsBaseOption(
+                value.str("name") ?: return@mapNotNull null,
+                value.str("ref") ?: return@mapNotNull null,
+                value.str("kind") ?: return@mapNotNull null,
+                value["isDefault"]?.jsonPrimitive?.booleanOrNull ?: false,
+            )
+        }
+    }
+
+    private fun baseQuery(base: String?): String = base?.let { "&base=${encQuery(it)}" }.orEmpty()
 
     private fun parseFileDiffs(response: String): List<FileEditDiff>? {
         val parsed = runCatching { Json.parseToJsonElement(response) }.getOrNull()
@@ -1906,8 +1933,11 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         onTitle: (directory: String, sessionId: String, title: String) -> Unit,
         onResync: () -> Unit,
         onConfigUpdated: (directory: String) -> Unit,
+        onVcsUpdated: (directory: String) -> Unit,
+        onVcsIndexUpdated: (directory: String) -> Unit,
     ): GlobalEventStream {
-        val stream = GlobalEventStream(onStatus, onTitle, onResync, onConfigUpdated)
+        val stream =
+            GlobalEventStream(onStatus, onTitle, onResync, onConfigUpdated, onVcsUpdated, onVcsIndexUpdated)
         stream.start()
         return stream
     }
@@ -2064,8 +2094,8 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
      * Reader for /global/event. One daemon thread owns the connection and its
      * reconnection; a watchdog closes a stream that stops heartbeating so a
      * half-dead socket cannot masquerade as live. Only session.status,
-     * session.updated, and config.updated events are forwarded — everything
-     * else is dropped
+     * session.updated, config.updated, vcs.updated, and vcs.index.updated
+     * events are forwarded — everything else is dropped
      * without logging.
      */
     internal inner class GlobalEventStream(
@@ -2073,6 +2103,8 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         private val onTitle: (directory: String, sessionId: String, title: String) -> Unit,
         private val onResync: () -> Unit,
         private val onConfigUpdated: (directory: String) -> Unit,
+        private val onVcsUpdated: (directory: String) -> Unit,
+        private val onVcsIndexUpdated: (directory: String) -> Unit,
     ) {
         private val closed = AtomicBoolean(false)
         private val lastAliveAt = AtomicLong(System.currentTimeMillis())
@@ -2164,6 +2196,16 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
                 // already refreshed its caches; this only lets attached
                 // projects refresh their UI state.
                 "config.updated" -> onConfigUpdated(directory)
+
+                // A ref or HEAD change may have come from another client or a
+                // terminal. The backend invalidated its caches; refresh any
+                // visible changes view for this directory.
+                "vcs.updated" -> onVcsUpdated(directory)
+
+                // A terminal-stage/reset changed .git/index only. Branch and
+                // committed history did not move, so only index-derived
+                // ranges need invalidation.
+                "vcs.index.updated" -> onVcsIndexUpdated(directory)
             }
         }
     }
