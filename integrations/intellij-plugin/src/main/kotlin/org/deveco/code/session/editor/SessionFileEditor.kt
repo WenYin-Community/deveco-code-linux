@@ -17,6 +17,7 @@ import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.FileEditorState
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.util.UserDataHolderBase
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.JBColor
@@ -72,6 +73,8 @@ import org.deveco.code.sessions.DevEcoSessions
 import org.deveco.code.util.fileNameFromPath
 import java.awt.BorderLayout
 import java.awt.Dimension
+import java.awt.Graphics
+import java.awt.Graphics2D
 import java.awt.event.HierarchyEvent
 import java.awt.event.HierarchyListener
 import java.beans.PropertyChangeListener
@@ -600,14 +603,11 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
             g.fillRect(0, 0, width, height)
         }
 
-        // Dragging the tab out asks the platform to paint this editor into a
-        // BufferedImage for the preview. Compose's Skia layer cannot create a
-        // surface for that offscreen graphics configuration and throws, which
-        // aborts the drag-out before a floating editor is created. Paint only
-        // the background for that pass so the window still opens.
-        override fun paint(g: java.awt.Graphics) {
-            val deviceConfiguration = (g as? java.awt.Graphics2D)?.deviceConfiguration
-            if (deviceConfiguration?.javaClass?.name == "sun.awt.image.BufferedImageGraphicsConfig") {
+        // Skia cannot paint the macOS drag preview into this offscreen buffer.
+        // Keep the workaround scoped to that platform; Windows uses buffered
+        // painting during regular session updates.
+        override fun paint(g: Graphics) {
+            if (shouldUseOffscreenPaintFallback(g)) {
                 g.color = background
                 g.fillRect(0, 0, width, height)
                 return
@@ -1119,4 +1119,10 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
             if (!disposed) persistViewState()
         }, VIEW_STATE_DEBOUNCE_MS)
     }
+}
+
+internal fun shouldUseOffscreenPaintFallback(g: Graphics, isMac: Boolean = SystemInfo.isMac): Boolean {
+    if (!isMac) return false
+    val deviceConfiguration = (g as? Graphics2D)?.deviceConfiguration
+    return deviceConfiguration?.javaClass?.name == "sun.awt.image.BufferedImageGraphicsConfig"
 }

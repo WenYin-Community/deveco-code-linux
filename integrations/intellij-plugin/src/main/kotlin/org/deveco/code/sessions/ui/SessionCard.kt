@@ -2,6 +2,7 @@ package org.deveco.code.sessions.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.MarqueeAnimationMode
+import androidx.compose.foundation.TooltipPlacement
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
@@ -15,15 +16,24 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerMoveFilter
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import org.jetbrains.jewel.foundation.LocalComponent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.PopupPositionProvider
 import com.agentclientprotocol.annotations.UnstableApi
 import com.agentclientprotocol.model.SessionInfo
 import org.deveco.code.DevEcoIcon
@@ -36,6 +46,7 @@ import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.Tooltip
 import org.jetbrains.jewel.ui.icon.PathIconKey
+import java.awt.MouseInfo
 import java.awt.Point
 import kotlin.math.roundToInt
 
@@ -117,6 +128,7 @@ internal fun SessionCard(
     var titleOverflowed by remember(title) { mutableStateOf(false) }
     var rowBounds by remember { mutableStateOf<Rect?>(null) }
     var moreAnchor by remember { mutableStateOf(Point(0, 0)) }
+    var lastPointerScreen by remember { mutableStateOf<Point?>(null) }
     val currentOnContextMenu by rememberUpdatedState(onContextMenu)
     val bg = when {
         state.hovered && state.selected -> DevEcoTheme.selectedHoveredSessionBg
@@ -125,10 +137,23 @@ internal fun SessionCard(
         else -> Color.Transparent
     }
     val density = LocalDensity.current.density
+    val currentDensity = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
+    val tooltipSize = remember(title, item.info.updatedAt) {
+        sessionTooltipPopupSize(textMeasurer, currentDensity, title, item.info.updatedAt)
+    }
+    val host = LocalComponent.current
+    val anchorX = rowBounds?.right?.div(density)?.toInt()
+    val rowTop = rowBounds?.top?.div(density)?.toInt()
+    val flipRowTipsAbove = remember(host, anchorX, rowTop, tooltipSize) {
+        anchorX != null && rowTop != null &&
+            sessionTipFlipsAbove(host, Point(anchorX, rowTop), tooltipSize)
+    }
     SessionHoverTooltip(
         visible = tooltipVisible,
-        anchorX = rowBounds?.right?.div(density)?.toInt(),
-        rowTop = rowBounds?.top?.div(density)?.toInt(),
+        anchorX = anchorX,
+        rowTop = rowTop,
+        size = tooltipSize,
         title = title,
         updatedAt = item.info.updatedAt,
     )
@@ -146,7 +171,24 @@ internal fun SessionCard(
                     actions.onOpen(item.info)
                 }
             }
-            .hoverable(onHoverChange)
+            .pointerMoveFilter(
+                onMove = {
+                    lastPointerScreen = pointerScreenLocation()
+                    false
+                },
+            )
+            .hoverable { v ->
+                if (v) {
+                    lastPointerScreen = pointerScreenLocation()
+                    onHoverChange(true)
+                } else if (pointerScreenLocation() == lastPointerScreen) {
+                    // A transient popup window (hover tooltip) over a stationary pointer makes
+                    // AWT dispatch an exit while the pointer never moved; ignoring it keeps the
+                    // row hovered so both tooltips do not enter a show/dismiss flicker loop.
+                } else {
+                    onHoverChange(false)
+                }
+            }
             .padding(start = 8.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -190,6 +232,7 @@ internal fun SessionCard(
                     running = isRunning,
                     pinned = item.pinned,
                     selected = state.selected,
+                    flipRowTipAbove = flipRowTipsAbove,
                     onStop = { actions.onStop(item.info) },
                     onTogglePinned = { actions.onTogglePinned(item.info) },
                     onMore = { currentOnContextMenu(moreAnchor) },
@@ -212,16 +255,17 @@ private fun CardActionArea(
     running: Boolean,
     pinned: Boolean,
     selected: Boolean,
+    flipRowTipAbove: Boolean,
     onStop: () -> Unit,
     onTogglePinned: () -> Unit,
     onMore: () -> Unit,
     onMorePositioned: (Point) -> Unit,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        if (running) StopButton(onStop) else PinButton(pinned, selected, onTogglePinned)
+        if (running) StopButton(onStop) else PinButton(pinned, selected, flipRowTipAbove, onTogglePinned)
         if (!isNew) {
             Spacer(Modifier.width(4.dp))
-            MoreButton(selected, onMore, onMorePositioned)
+            MoreButton(selected, flipRowTipAbove, onMore, onMorePositioned)
         }
     }
 }
@@ -239,18 +283,24 @@ private fun StopButton(onStop: () -> Unit) {
 }
 
 @Composable
-private fun PinButton(pinned: Boolean, selected: Boolean, onTogglePinned: () -> Unit) {
+private fun PinButton(pinned: Boolean, selected: Boolean, flipRowTipAbove: Boolean, onTogglePinned: () -> Unit) {
     HoverIconButton(
         name = "session-pin",
         tooltip = MyMessageBundle.message(if (pinned) "session.menu.unpin" else "session.menu.pin"),
         selected = selected,
         active = pinned,
+        flipRowTipAbove = flipRowTipAbove,
         onClick = onTogglePinned,
     )
 }
 
 @Composable
-private fun MoreButton(selected: Boolean, onMore: () -> Unit, onPositioned: (Point) -> Unit) {
+private fun MoreButton(
+    selected: Boolean,
+    flipRowTipAbove: Boolean,
+    onMore: () -> Unit,
+    onPositioned: (Point) -> Unit,
+) {
     val density = LocalDensity.current.density
     Box(
         Modifier.onGloballyPositioned { coordinates ->
@@ -267,23 +317,26 @@ private fun MoreButton(selected: Boolean, onMore: () -> Unit, onPositioned: (Poi
             name = "session-more",
             tooltip = MyMessageBundle.message("session.menu.more"),
             selected = selected,
+            flipRowTipAbove = flipRowTipAbove,
             onClick = onMore,
         )
     }
 }
 
 @Composable
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 private fun HoverIconButton(
     name: String,
     tooltip: String,
     selected: Boolean = false,
     active: Boolean = false,
+    flipRowTipAbove: Boolean = false,
     onClick: () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     var hovered by remember { mutableStateOf(false) }
-    Tooltip(tooltip = { Text(tooltip, fontSize = 12.sp) }) {
+    val tooltipContent: @Composable () -> Unit = { Text(tooltip, fontSize = 12.sp) }
+    val iconContent: @Composable () -> Unit = {
         Box(
             modifier = Modifier.size(16.dp)
                 .hoverable { hovered = it }
@@ -299,6 +352,36 @@ private fun HoverIconButton(
                     else -> DevEcoTheme.muted
                 },
             )
+        }
+    }
+    // Keep this tip on the same side as the session info tip: when that one flips above
+    // the row, place this one fully above the row as well.
+    if (flipRowTipAbove) {
+        Tooltip(tooltip = tooltipContent, tooltipPlacement = AboveIconTooltipPlacement) { iconContent() }
+    } else {
+        Tooltip(tooltip = tooltipContent) { iconContent() }
+    }
+}
+
+// Places the tip fully above the row: the icon is centered in the 36dp row, so 12dp
+// above the icon top clears the row edge by 2dp; the right edge stays at the cursor.
+@OptIn(ExperimentalFoundationApi::class)
+private val AboveIconTooltipPlacement: TooltipPlacement = object : TooltipPlacement {
+    @Composable
+    override fun positionProvider(cursorPosition: Offset): PopupPositionProvider {
+        val gapPx = with(LocalDensity.current) { 12.dp.roundToPx() }
+        return remember(gapPx) {
+            object : PopupPositionProvider {
+                override fun calculatePosition(
+                    anchorBounds: IntRect,
+                    windowSize: IntSize,
+                    layoutDirection: LayoutDirection,
+                    popupContentSize: IntSize,
+                ): IntOffset = IntOffset(
+                    anchorBounds.left + cursorPosition.x.roundToInt() - popupContentSize.width,
+                    anchorBounds.top - gapPx - popupContentSize.height,
+                )
+            }
         }
     }
 }
@@ -343,6 +426,8 @@ private fun TrailingStatus(status: SessionCardStatus, accent: Color, updatedLabe
         }
     }
 }
+
+private fun pointerScreenLocation(): Point? = MouseInfo.getPointerInfo()?.location
 
 private fun displayTitle(title: String?): String {
     if (title.isNullOrBlank() || isEmptyConversation(title)) return MyMessageBundle.message("session.new.title")
