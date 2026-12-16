@@ -599,6 +599,21 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
             g.color = editorBg()
             g.fillRect(0, 0, width, height)
         }
+
+        // Dragging the tab out asks the platform to paint this editor into a
+        // BufferedImage for the preview. Compose's Skia layer cannot create a
+        // surface for that offscreen graphics configuration and throws, which
+        // aborts the drag-out before a floating editor is created. Paint only
+        // the background for that pass so the window still opens.
+        override fun paint(g: java.awt.Graphics) {
+            val deviceConfiguration = (g as? java.awt.Graphics2D)?.deviceConfiguration
+            if (deviceConfiguration?.javaClass?.name == "sun.awt.image.BufferedImageGraphicsConfig") {
+                g.color = background
+                g.fillRect(0, 0, width, height)
+                return
+            }
+            super.paint(g)
+        }
     }.apply {
         isOpaque = true
         background = editorBg()
