@@ -246,6 +246,67 @@ const files = Effect.fnUntraced(function* (
   return next
 })
 
+const rangeStat = (stat: { additions: number; deletions: number; binary?: boolean } | undefined) => ({
+  additions: stat?.additions ?? 0,
+  deletions: stat?.deletions ?? 0,
+  binary: stat?.binary === true,
+})
+
+const rangeFile = Effect.fnUntraced(function* (
+  git: Git.Interface,
+  cwd: string,
+  ref: string | undefined,
+  query: Git.DiffQuery,
+  item: Git.Item,
+  stat: { additions: number; deletions: number; binary?: boolean } | undefined,
+  prefix: string,
+  context: number,
+  summary: boolean,
+  total: number,
+) {
+  const counts = rangeStat(stat)
+  if (summary || counts.binary) {
+    return {
+      diff: {
+        file: item.file,
+        additions: counts.additions,
+        deletions: counts.deletions,
+        status: item.status,
+        ...(counts.binary ? { binary: true } : {}),
+      } satisfies FileDiff,
+      bytes: 0,
+    }
+  }
+  const remaining = remainingPatchBudget(total)
+  if (remaining <= 0) {
+    return {
+      diff: {
+        file: item.file,
+        truncated: true,
+        additions: counts.additions,
+        deletions: counts.deletions,
+        status: item.status,
+      } satisfies FileDiff,
+      bytes: 0,
+    }
+  }
+  const result =
+    item.code === "??"
+      ? yield* git.patchUntracked(cwd, cwdRelative(prefix, item.file), { context, maxOutputBytes: remaining })
+      : yield* git.patch(cwd, ref, item.file, { context, maxOutputBytes: remaining, ...query, literal: true })
+  const patch = !result.truncated && result.text ? result.text : emptyPatch(item.file)
+  return {
+    diff: {
+      file: item.file,
+      ...(result.truncated ? { truncated: true } : { patch }),
+      additions: counts.additions,
+      deletions: counts.deletions,
+      status: item.status,
+    } satisfies FileDiff,
+    bytes: Buffer.byteLength(patch),
+  }
+})
+
 const diffAgainstRef = Effect.fnUntraced(function* (
   git: Git.Interface,
   cwd: string,
@@ -336,6 +397,7 @@ const rangeDiff = Effect.fnUntraced(function* (
 
   const map = nums(stats)
   const context = options?.context ?? PATCH_CONTEXT_LINES
+  const summary = options?.summary === true
   const rows = merge(
     list,
     status.filter((item) => item.code === "??"),
@@ -347,46 +409,9 @@ const rangeDiff = Effect.fnUntraced(function* (
     const stat =
       map.get(item.file) ??
       (item.status === "added" ? yield* git.statUntracked(cwd, cwdRelative(prefix, item.file)) : undefined)
-    const binary = stat?.binary === true
-    if (options?.summary || binary) {
-      out.push({
-        file: item.file,
-        additions: stat?.additions ?? 0,
-        deletions: stat?.deletions ?? 0,
-        status: item.status,
-        ...(binary ? { binary: true } : {}),
-      })
-      continue
-    }
-    let patch = emptyPatch(item.file)
-    let truncated = false
-    const remaining = remainingPatchBudget(total)
-    if (remaining > 0) {
-      const result =
-        item.code === "??"
-          ? yield* git.patchUntracked(cwd, cwdRelative(prefix, item.file), {
-              context,
-              maxOutputBytes: remaining,
-            })
-          : yield* git.patch(cwd, ref, item.file, {
-              context,
-              maxOutputBytes: remaining,
-              ...query,
-              literal: true,
-            })
-      if (!result.truncated && result.text) patch = result.text
-      truncated = result.truncated
-      total += Buffer.byteLength(patch)
-    } else {
-      truncated = true
-    }
-    out.push({
-      file: item.file,
-      ...(truncated ? { truncated: true } : { patch }),
-      additions: stat?.additions ?? 0,
-      deletions: stat?.deletions ?? 0,
-      status: item.status,
-    })
+    const result = yield* rangeFile(git, cwd, ref, query, item, stat, prefix, context, summary, total)
+    total += result.bytes
+    out.push(result.diff)
   }
   return out
 })
