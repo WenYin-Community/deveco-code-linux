@@ -40,7 +40,6 @@ import java.awt.LayoutManager
 import java.awt.Point
 import java.awt.RenderingHints
 import java.awt.event.ActionEvent
-import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
 import java.awt.geom.RoundRectangle2D
 import java.util.Collections
@@ -352,11 +351,8 @@ private fun installSearchFieldKeys(field: JBTextField, actions: GlobalSearchActi
     }
 
     bind(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "deveco.search.close") { actions.close() }
-    bind(KeyStroke.getKeyStroke(KeyEvent.VK_TAB, 0), "deveco.search.nextTab") { actions.switchTab(false) }
-    bind(
-        KeyStroke.getKeyStroke(KeyEvent.VK_TAB, InputEvent.SHIFT_DOWN_MASK),
-        "deveco.search.previousTab",
-    ) { actions.switchTab(true) }
+    bind(KeyStroke.getKeyStroke(KeyEvent.VK_LEFT, 0), "deveco.search.previousTab") { actions.switchTab(true) }
+    bind(KeyStroke.getKeyStroke(KeyEvent.VK_RIGHT, 0), "deveco.search.nextTab") { actions.switchTab(false) }
     bind(KeyStroke.getKeyStroke(KeyEvent.VK_DOWN, 0), "deveco.search.down") { actions.moveSelection(1) }
     bind(KeyStroke.getKeyStroke(KeyEvent.VK_UP, 0), "deveco.search.up") { actions.moveSelection(-1) }
     bind(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), "deveco.search.activate") { actions.activateSelected() }

@@ -38,7 +38,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -287,8 +286,8 @@ internal fun GlobalSearchScreen(
                         true
                     }
 
-                    event.key == Key.Tab -> {
-                        actions.switchTab(event.isShiftPressed)
+                    event.key == Key.DirectionLeft || event.key == Key.DirectionRight -> {
+                        actions.switchTab(event.key == Key.DirectionLeft)
                         true
                     }
 

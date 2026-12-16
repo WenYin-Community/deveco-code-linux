@@ -45,12 +45,12 @@ internal fun SearchShortcutFooter() {
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 SearchFooterHint(listOf("↑↓"), MyMessageBundle.message("search.global.footer.select"), hintColor)
-                SearchFooterHint(listOf("↵"), MyMessageBundle.message("search.global.footer.open"), hintColor)
                 SearchFooterHint(
-                    listOf("Tab", "Shift+Tab"),
+                    listOf("←→"),
                     MyMessageBundle.message("search.global.footer.switchCategory"),
                     hintColor,
                 )
+                SearchFooterHint(listOf("↵"), MyMessageBundle.message("search.global.footer.open"), hintColor)
             }
             Spacer(Modifier.width(10.dp))
             SearchFooterHint(listOf("Esc"), MyMessageBundle.message("search.global.footer.close"), hintColor)
