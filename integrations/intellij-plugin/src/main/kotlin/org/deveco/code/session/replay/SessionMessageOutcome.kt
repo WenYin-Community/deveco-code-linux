@@ -31,6 +31,15 @@ internal fun terminalAssistantMessage(
     return assistantMessagesForUser(messages, resolvedUserId).lastOrNull { it.isTerminalAssistant() }
 }
 
+internal fun latestTerminalAssistantAfter(
+    messages: List<DevEcoHttpApi.SessionMessageTime>,
+    userMessageId: String,
+    turnStartedAt: Long,
+): DevEcoHttpApi.SessionMessageTime? = messages
+    .filter { it.role == "assistant" && it.parentID == userMessageId }
+    .filter { it.createdAt >= turnStartedAt && it.isTerminalAssistant() }
+    .maxByOrNull { it.completedAt ?: it.createdAt }
+
 internal fun latestAssistantMessage(
     messages: List<DevEcoHttpApi.SessionMessageTime>,
     userMessageId: String?,

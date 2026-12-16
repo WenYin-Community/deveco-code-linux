@@ -150,6 +150,15 @@ class DevEcoHttpApiTest {
     }
 
     @Test
+    fun sessionMessagesSendsBoundedPageLimit() {
+        server.stub("/session", body = "[]")
+
+        api.sessionMessages("s-1", "/dir", limit = 20)
+
+        assertEquals("directory=%2Fdir&limit=20", server.recordedRequests.single().query)
+    }
+
+    @Test
     fun sessionDiffParsesPatchTexts() {
         server.stub(
             "/session",

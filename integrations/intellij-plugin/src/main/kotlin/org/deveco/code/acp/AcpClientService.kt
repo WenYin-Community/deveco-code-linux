@@ -20,10 +20,12 @@ import org.deveco.code.session.SessionStorage
 import org.deveco.code.session.SessionTitlePolicy
 import org.deveco.code.session.model.conversation.ActivityResult
 import org.deveco.code.session.model.prompt.Prompt
+import org.deveco.code.session.replay.latestTerminalAssistantAfter
 import org.deveco.code.settings.ImprovementConsentSync
 import org.deveco.code.sidebar.SessionStatusTracker
 import java.io.IOException
 import java.nio.file.Path
+import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
@@ -531,6 +533,21 @@ class AcpClientService(val project: Project) : Disposable {
         limit: Int = 0,
     ): List<DevEcoHttpApi.SessionMessageTime> =
         sessionMessagesOrNull(sessionId, limit).orEmpty()
+
+    // Bounded lookup assumes newest-first pages and a terminal assistant as the turn's final message.
+    internal fun exactTerminalAssistant(
+        sessionId: String,
+        userMessageId: String,
+        turnStartedAt: Long,
+    ): DevEcoHttpApi.SessionMessageTime? =
+        shared.httpApi()
+            ?.sessionMessages(
+                sessionId,
+                workingDirectory(),
+                limit = 20,
+                timeout = Duration.ofSeconds(2),
+            )
+            ?.let { latestTerminalAssistantAfter(it, userMessageId, turnStartedAt) }
 
     internal fun globalSearch(
         query: String,

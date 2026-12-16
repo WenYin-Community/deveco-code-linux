@@ -8,7 +8,6 @@ import org.deveco.code.session.SessionContext
 import org.deveco.code.session.model.conversation.ActivityResult
 import org.deveco.code.session.model.conversation.ActivityState
 import org.deveco.code.session.replay.canonicalActivityResult
-import org.deveco.code.session.replay.terminalAssistantMessage
 
 internal class CanonicalResultHandler(
     private val context: SessionContext,
@@ -36,18 +35,19 @@ internal class CanonicalResultHandler(
         if (event.refined) return
         if (!event.dispatched) return
         if (event.result == ActivityResult.Completed) return
-        if (chatSession.conversation.activity(event.activityId) == null) return
+        val userMessageId = event.userMessageId?.takeIf { it.isNotBlank() } ?: return
+        val activity = chatSession.conversation.activity(event.activityId) ?: return
         refresh(
             activityId = event.activityId,
-            userMessageId = event.userMessageId,
-            turnUserOrdinal = chatSession.conversation.visibleUserTurnOrdinal(event.activityId),
+            userMessageId = userMessageId,
+            turnStartedAt = event.turnStartedAt ?: activity.startedAt,
             fallback = event.result,
         )
     }
 
-    private fun refresh(activityId: String, userMessageId: String?, turnUserOrdinal: Int?, fallback: ActivityResult) {
+    private fun refresh(activityId: String, userMessageId: String, turnStartedAt: Long, fallback: ActivityResult) {
         ApplicationManager.getApplication().executeOnPooledThread {
-            val canonicalMessage = awaitCanonicalMessage(activityId, userMessageId, turnUserOrdinal)
+            val canonicalMessage = awaitCanonicalMessage(activityId, userMessageId, turnStartedAt)
                 ?: return@executeOnPooledThread
             sessionUpdateQueue.enqueue {
                 if (chatSession.conversation.activity(activityId) == null) return@enqueue
@@ -76,6 +76,7 @@ internal class CanonicalResultHandler(
                         dispatched = true,
                         submittedFromComposer = false,
                         refined = true,
+                        turnStartedAt = turnStartedAt,
                     ),
                 )
             }
@@ -84,16 +85,17 @@ internal class CanonicalResultHandler(
 
     private fun awaitCanonicalMessage(
         activityId: String,
-        userMessageId: String?,
-        turnUserOrdinal: Int?,
+        userMessageId: String,
+        turnStartedAt: Long,
     ): DevEcoHttpApi.SessionMessageTime? {
         var terminal: DevEcoHttpApi.SessionMessageTime? = null
         var attempt = 0
         while (terminal == null && attempt < RETRY_ATTEMPTS && !acp.isSessionClosed(chatSession.id)) {
-            val messages = runCatching { acp.sessionMessages(chatSession.id) }
+            terminal = runCatching {
+                acp.exactTerminalAssistant(chatSession.id, userMessageId, turnStartedAt)
+            }
                 .onFailure { log.debug("Canonical outcome fetch failed, sessionId=${chatSession.id}", it) }
-                .getOrDefault(emptyList())
-            terminal = terminalAssistantMessage(messages, userMessageId, turnUserOrdinal)
+                .getOrNull()
             if (terminal == null && attempt < RETRY_ATTEMPTS - 1) {
                 runCatching { retryDelay(RETRY_DELAY_MS) }
                     .onFailure {

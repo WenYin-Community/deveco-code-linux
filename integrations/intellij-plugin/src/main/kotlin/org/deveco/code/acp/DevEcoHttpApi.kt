@@ -458,9 +458,10 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         sessionId: String,
         directory: String,
         limit: Int = 0,
+        timeout: Duration = Duration.ofSeconds(10),
     ): List<SessionMessageTime> {
         val path = "session/${encode(sessionId)}/message?directory=${encQuery(directory)}&limit=$limit"
-        val response = get(path)
+        val response = get(path, timeout)
         val parsed = Json.parseToJsonElement(response)
         if (parsed !is JsonArray) return emptyList()
         return parsed.mapNotNull { item ->
