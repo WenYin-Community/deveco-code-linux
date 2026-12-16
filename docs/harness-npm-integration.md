@@ -79,7 +79,7 @@ Windows x64 实际构建产物另通过隔离目录安装和启动验证：Harne
 
 `switch_cwd`、`plan_write`、`plan_enter`、`plan_exit`、`spec_write`、`verify_ui`、`get_ui_verification_log`、`save_ui_screenshot` 均通过 Harness 的 `tool` 导出进入通用工具适配器。宿主不再注册同名原生实现；关闭 Harness 时也不提供这些工具的原生回退。
 
-ArkTS 规则与 codebase / HomeGraph 检索路由均由 Harness 的 `experimental.chat.system.transform` 注入，宿主不再维护 `agent/rules.ts`、`agent/prompt-parts` 或规则副本。DFX Agent 的定义、权限和提示词以及 `/analyze` 均由 Harness 配置提供；宿主不再保留原生 DFX 定义或提示词副本。通用命令注册表以及原生预算 Goal 命令保留。
+ArkTS 规则与 codebase / HomeGraph 检索路由均由 Harness 的 `experimental.chat.system.transform` 注入，宿主不再维护 `agent/rules.ts`、`agent/prompt-parts` 或规则副本。DFX Agent 的定义、权限和提示词以及 `/analyze` 均由 Harness 配置提供；宿主不再保留原生 DFX 定义或提示词副本。通用命令注册表保留；`/goal` 命令同样由 Harness 注册（`loop: true`，命中后启动 goal loop），宿主不再维护原生预算 Goal 命令，Studio 插件的斜杠命令弹窗直接展示服务端返回的该命令。
 
 普通模式的 `build.txt` 只标记提示词由 Harness 提供。Harness 在插件 hook 中按 HomeGraph 工具是否已注册（`homegraph_*` 插件工具 + vendor schemas）选择 codebase 路由文案，宿主不再额外注入检索路由。
 

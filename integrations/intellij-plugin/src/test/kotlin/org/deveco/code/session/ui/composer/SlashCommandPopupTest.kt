@@ -261,8 +261,8 @@ class SlashCommandPopupTest {
     }
 
     @Test
-    fun testHiddenCommandStaysHiddenUnderInfixMatching() {
-        assertTrue(computeSlashItems("/goa", noModels, skillCommands).isEmpty())
+    fun testGoalCommandMatchesInfixQuery() {
+        assertEquals(listOf("/goal"), computeSlashItems("/goa", noModels, skillCommands).map { it.displayText })
     }
 
     @Test
@@ -273,6 +273,7 @@ class SlashCommandPopupTest {
             listOf(
                 "/compact",
                 "/new",
+                "/goal",
                 "/hmos-arkui-develop-skill",
                 "/hmos-design-to-arkts",
                 "/hmos-dfx-analyzer",
