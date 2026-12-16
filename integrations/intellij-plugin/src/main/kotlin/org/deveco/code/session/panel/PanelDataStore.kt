@@ -60,6 +60,26 @@ internal class PanelDataStore(
     var changesLoading by mutableStateOf(false)
         private set
 
+    /** Branch range base reported by the backend; null for non-VCS ranges. */
+    var changesBase by mutableStateOf<DevEcoHttpApi.VcsBase?>(null)
+        private set
+
+    /** Path whose single-file detail is being read, if any. */
+    var changeDetailLoading by mutableStateOf<String?>(null)
+        private set
+
+    /** Path whose single-file detail read failed, if any. */
+    var changeDetailFailed by mutableStateOf<String?>(null)
+        private set
+
+    /**
+     * Bumped only when the list snapshot changes underneath a detail read.
+     * The view keys its read effect on this, so an invalidated request is
+     * retried even when the replacement summary is equal to the old list.
+     */
+    var changeDetailEpoch by mutableStateOf(0L)
+        private set
+
     /** False until a session-scope read succeeded, so the empty state stays honest. */
     var changesLoaded by mutableStateOf(false)
         private set
@@ -117,10 +137,16 @@ internal class PanelDataStore(
     private val diffInFlight = AtomicBoolean(false)
     private val vcsProbeInFlight = AtomicBoolean(false)
     private val diffGeneration = AtomicLong(0)
+    private val detailGeneration = AtomicLong(0)
+
+    // Latest summary per VCS range, guarded by a per-range invalidation epoch.
+    // Never persisted and never given a TTL.
+    private val summaryCache = ChangesSummaryCache()
 
     // A refresh asked for while one is in flight must not be dropped: the
-    // debounce fires again once the current read lands (§9.2).
-    private val diffPending = AtomicBoolean(false)
+    // debounce fires again once the current read lands (§9.2). The queued
+    // request also remembers whether it must bypass the cache.
+    private val diffPending = PendingChangesRefresh()
     private val vcsProbePending = AtomicBoolean(false)
     private val turnInFlight = AtomicBoolean(false)
     private val turnPending = AtomicBoolean(false)
@@ -229,20 +255,24 @@ internal class PanelDataStore(
         override fun branchWillChange(branchName: String) {}
 
         override fun branchHasChanged(branchName: String) {
+            invalidateSummaries(*ChangesFilter.entries.filter { it.isVcs }.toTypedArray())
             refreshVcsInfo()
             scheduleRefresh()
         }
     }
     private val changeListListener = object : ChangeListListener {
         override fun changeListUpdateDone() {
+            invalidateSummaries(*changeListUpdateFilters.toTypedArray())
             scheduleRefresh()
         }
 
         override fun changedFileStatusChanged() {
+            invalidateSummaries(*withSelected(fileStatusFilters, filter).toTypedArray())
             scheduleRefresh()
         }
 
         override fun unchangedFileStatusChanged() {
+            invalidateSummaries(*withSelected(fileStatusFilters, filter).toTypedArray())
             scheduleRefresh()
         }
     }
@@ -325,6 +355,10 @@ internal class PanelDataStore(
                         }
                     }
                 } else {
+                    val previousInfo = vcsInfo
+                    if (previousInfo?.branch != info.branch || previousInfo?.defaultBranch != info.defaultBranch) {
+                        invalidateSummaries(*ChangesFilter.entries.filter { it.isVcs }.toTypedArray())
+                    }
                     vcsInfo = info
                     vcsAvailable = info.isGit
                     vcsProbeFailed = false
@@ -342,6 +376,7 @@ internal class PanelDataStore(
     /** Retry after `/vcs` failed; does not reuse the previous failure. */
     fun retryVcsProbe() {
         if (disposed) return
+        invalidateSummaries(*ChangesFilter.entries.filter { it.isVcs }.toTypedArray())
         vcsAvailable = null
         vcsProbeFailed = false
         changesFailed = false
@@ -355,28 +390,18 @@ internal class PanelDataStore(
         val root = projectRoot ?: return
         if (path != root && !path.startsWith("$root/")) return
         recordWorkspaceChange(event, path, status)
-        if (path.contains("/.git/") &&
-            (path.endsWith("/HEAD") || path.contains("/refs/") || path.endsWith("/packed-refs"))
-        ) {
-            refreshVcsInfo()
-        }
-        if (!panelVisible) return
-        // LAST_TURN reads the session's own snapshots. COMMITTED/BRANCH describe
-        // history, not the worktree. STAGED only changes when the index changes.
-        if (filter == ChangesFilter.LAST_TURN ||
-            filter == ChangesFilter.COMMITTED ||
-            filter == ChangesFilter.BRANCH
-        ) {
-            return
-        }
-        val gitIndex = path.endsWith("/.git/index")
-        if (path.contains("/.git/") && !gitIndex) return
-        if (filter == ChangesFilter.STAGED && !gitIndex) return
-        if (!gitIndex) {
+        val invalidation = changesInvalidation(path) ?: return
+        if (!path.contains("/.git/")) {
             val fileIndex = ProjectFileIndex.getInstance(project)
             if (!fileIndex.isInContent(event.file) || fileIndex.isExcluded(event.file)) return
         }
-        scheduleRefresh()
+        if (invalidation.refreshVcsInfo) refreshVcsInfo()
+        invalidateSummaries(*invalidation.filters.toTypedArray())
+        if (panelVisible && filter in invalidation.filters) scheduleRefresh()
+    }
+
+    private fun invalidateSummaries(vararg filters: ChangesFilter) {
+        summaryCache.invalidate(*filters)
     }
 
     /**
@@ -422,6 +447,9 @@ internal class PanelDataStore(
         if (next == filter) return
         filter = next
         changes = emptyList()
+        changesBase = null
+        changeDetailLoading = null
+        changeDetailFailed = null
         changesLoaded = false
         changesFailed = false
         vcsProbeFailed = false
@@ -432,6 +460,8 @@ internal class PanelDataStore(
         // Invalidate an in-flight request immediately. Without this, a result for
         // the previous range could land after the new range label was painted.
         diffGeneration.incrementAndGet()
+        detailGeneration.incrementAndGet()
+        changeDetailEpoch++
         if (panelVisible) refreshChanges()
         probeVcs()
     }
@@ -549,6 +579,9 @@ internal class PanelDataStore(
         AcpToolInputParser.readPath(call.rawInput)
             ?: AcpToolInputParser.readOutputPath(call.rawOutput)
             ?: return
+        // Tool writes can land before the IDE decides whether to emit a VFS
+        // event. Invalidate here so [scheduleRefresh] cannot hit a stale entry.
+        invalidateSummaries(*withSelected(toolWriteFilters, filter).toTypedArray())
         scheduleRefresh()
     }
 
@@ -560,8 +593,13 @@ internal class PanelDataStore(
      */
     private fun turnInProgress(): Boolean = controller.isTurnActive || controller.serverTurn
 
-    /** Reads the selected range and derives the change list from it. */
-    fun refreshChanges() {
+    /**
+     * Reads the selected range and derives the change list from it.
+     *
+     * [force] bypasses the per-range summary cache; the refresh button uses it
+     * when an event was missed.
+     */
+    fun refreshChanges(force: Boolean = false) {
         if (disposed) return
         // 「上一轮」is the store's own per-turn snapshot: no read, no worktree scan,
         // and the same numbers the turn footer shows (they share this table).
@@ -581,11 +619,35 @@ internal class PanelDataStore(
             probeVcs()
             return
         }
+        // Without Git there is no index, HEAD or history. Those three ranges
+        // have no data source at all: show the existing non-Git empty state
+        // without issuing `/vcs/diff`.
+        if (!changeReadsRepository(filter, vcsAvailable)) {
+            changes = emptyList()
+            changesBase = null
+            changeDetailLoading = null
+            changeDetailFailed = null
+            changesLoaded = true
+            changesLoading = false
+            changesFailed = false
+            return
+        }
+        // A cached summary is a completed read of this exact range. Only an
+        // event or an explicit refresh clears it.
+        if (!force && filter.isVcs) {
+            val cached = summaryCache.get(filter)
+            if (cached != null) {
+                applyDiffSummary(cached)
+                changesLoading = false
+                changesFailed = false
+                return
+            }
+        }
         // 「已暂存 / 已提交 / 分支」need the index or the history, which a project
         // without git does not have: they simply list nothing. No entry is ever
         // disabled and there is no "initialise a repository" detour.
         if (!diffInFlight.compareAndSet(false, true)) {
-            diffPending.set(true)
+            diffPending.request(force)
             // The queued read will start as soon as the current one lands; keep
             // the cleared list in the loading state until then.
             changesLoading = true
@@ -600,17 +662,28 @@ internal class PanelDataStore(
         val cards = controller.conversationThread.items().toList()
         val turnSnapshots = turnChangesByPromptOrdinal
         val selected = filter
+        val summaryEpoch = summaryCache.epoch(selected)
         ApplicationManager.getApplication().executeOnPooledThread {
             // Without git there is no index, so "uncommitted" and "unstaged" both
             // describe everything the worktree holds since the session started;
             // they read the session window (with the edit-record fallback when the
             // worktree was never snapshotted). With git they read the repository.
-            val fromSession = selected.sessionFallback && vcsAvailable == false
-            val diffs = runCatching {
-                if (fromSession) service.sessionScopeDiff(sessionId) else service.vcsDiff(selected.vcsMode!!)
+            val fromSession = changeUsesSessionFallback(selected, vcsAvailable)
+            val summary = if (!fromSession) {
+                runCatching { service.vcsDiffSummary(selected.vcsMode!!) }
+                    .onFailure { log.debug("panel: ${selected.name} diff summary read failed", it) }
+                    .getOrNull()
+            } else {
+                null
             }
-                .onFailure { log.debug("panel: ${selected.name} diff read failed", it) }
-                .getOrNull()
+            val diffs = if (fromSession) {
+                runCatching { service.sessionScopeDiff(sessionId) }
+                    .onFailure { log.debug("panel: ${selected.name} session diff read failed", it) }
+                    .getOrNull()
+            } else {
+                emptyList()
+            }
+            val failed = if (fromSession) diffs == null else summary == null
             // Tool records only stand in for the session range: a worktree range
             // has no conversation to rebuild from.
             val fallback = if (fromSession && diffs != null && diffs.isEmpty()) {
@@ -624,30 +697,49 @@ internal class PanelDataStore(
                 // A result for a previous range must not touch the states owned
                 // by the current range. Check this before clearing `loading`, or
                 // the stale callback briefly turns the new request's loading off.
-                if (request != diffGeneration.get()) return@onEdt
-                if (diffs == null) {
-                    if (diffPending.get()) {
-                        // A newer read is queued; stay in the loading state
-                        // instead of surfacing this superseded failure.
+                if (request == diffGeneration.get()) {
+                    val invalidated = selected.isVcs && summaryCache.epoch(selected) != summaryEpoch
+                    if (invalidated) {
+                        diffPending.request(force = true)
                         changesLoading = true
                         changesFailed = false
+                    } else if (failed) {
+                        if (diffPending.isPending()) {
+                            // A newer read is queued; stay in the loading state
+                            // instead of surfacing this superseded failure.
+                            changesLoading = true
+                            changesFailed = false
+                        } else {
+                            changesLoading = false
+                            changesFailed = true
+                        }
                     } else {
                         changesLoading = false
-                        changesFailed = true
+                        changesFailed = false
+                        if (summary != null) {
+                            // A completed repository read proves the repository
+                            // exists (covers a detached HEAD, where /vcs reports
+                            // no branch).
+                            if (selected.isVcs && summary.files.isNotEmpty()) vcsAvailable = true
+                            // Publication stays atomic with a concurrent invalidation.
+                            if (summaryCache.putIfCurrent(selected, summaryEpoch, summary)) {
+                                applyDiffSummary(summary)
+                            } else {
+                                diffPending.request(force = true)
+                                changesLoading = true
+                                changesFailed = false
+                            }
+                        } else {
+                            applyDiff(diffs.orEmpty(), fallback)
+                        }
                     }
-                    return@onEdt
                 }
-                changesLoading = false
-                changesFailed = false
-                // A non-empty repository read proves the repository exists (covers
-                // a detached HEAD, where /vcs reports no branch).
-                if (selected.isVcs && !fromSession && diffs.isNotEmpty()) vcsAvailable = true
-                applyDiff(diffs, fallback)
+                diffInFlight.set(false)
+                // Re-enter on the EDT after the callback above: the stale
+                // callback must be processed before the queued read starts.
+                val pendingForce = diffPending.take()
+                if (pendingForce != null) refreshChanges(pendingForce)
             }
-            diffInFlight.set(false)
-            // Re-enter through the EDT after the callback above: the stale
-            // callback must be processed before the queued read starts.
-            if (diffPending.compareAndSet(true, false)) onEdt { refreshChanges() }
         }
     }
 
@@ -688,6 +780,73 @@ internal class PanelDataStore(
         // the backend had no snapshot rows for this worktree (non-git project).
         changes = changeEntries(diffs, fallback)
         changesLoaded = true
+    }
+
+    /**
+     * The summary carries counts but no text, so [effectiveDiffCounts] keeps the
+     * backend numbers and the list never runs an LCS pass over full files.
+     */
+    private fun applyDiffSummary(summary: DevEcoHttpApi.VcsDiffSummary) {
+        // The summary is a new snapshot of the range; any detail read started
+        // against the previous snapshot must not paste its text into this list.
+        detailGeneration.incrementAndGet()
+        changeDetailEpoch++
+        changesBase = summary.base
+        changeDetailLoading = null
+        changeDetailFailed = null
+        changes = summaryChangeEntries(summary)
+        changesLoaded = true
+    }
+
+    /**
+     * Reads one file's full-context patch after selection. Details are not
+     * cached: every selection is a single request, and a late response for an
+     * older path or range is dropped by [detailGeneration].
+     */
+    fun requestChangeDetail(path: String) {
+        if (disposed || !filter.isVcs || vcsAvailable == false) return
+        // A summary refresh invalidates the in-flight generation and bumps
+        // [changeDetailEpoch]; the view retries on that epoch. This guard only
+        // keeps a duplicate selection event from starting a second read while
+        // the first one is still in flight.
+        if (changeDetailLoading == path) return
+        val entry = changes.firstOrNull { it.path == path } ?: return
+        if (!entry.needsDetailRead()) return
+        val selected = filter
+        val request = detailGeneration.incrementAndGet()
+        changeDetailLoading = path
+        changeDetailFailed = null
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val diff = runCatching { service.vcsFileDiff(selected.vcsMode!!, path) }
+                .onFailure { log.debug("panel: ${selected.name} detail read failed for $path", it) }
+                .getOrNull()
+                ?.firstOrNull()
+            onEdt {
+                if (disposed || !changeDetailResponseIsCurrent(request, detailGeneration.get(), selected, filter)) {
+                    return@onEdt
+                }
+                changeDetailLoading = null
+                if (diff == null) {
+                    changeDetailFailed = path
+                    return@onEdt
+                }
+                changes = changes.map { current ->
+                    if (current.path != path) {
+                        current
+                    } else {
+                        // Counts stay the backend summary's numbers; only text
+                        // is filled in, so selecting a file never re-runs LCS.
+                        current.copy(
+                            beforeText = diff.beforeText,
+                            afterText = diff.afterText,
+                            binary = diff.binary,
+                            truncated = diff.truncated,
+                            noTextDiff = diff.noTextDiff,
+                        )
+                    }
+                }
+            }
+        }
     }
 
     /**

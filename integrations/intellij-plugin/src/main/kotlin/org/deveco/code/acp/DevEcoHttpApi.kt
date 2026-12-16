@@ -160,7 +160,22 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val status: String? = null,
         val patch: String? = null,
         val fullContext: Boolean = false,
+        /** The backend hit a size cap; [patch] is absent rather than a fake empty diff. */
+        val truncated: Boolean = false,
+        /** The file changed without a text hunk (empty file or mode-only change). */
+        val noTextDiff: Boolean = false,
+        /** No line counts are available for this file. */
+        val binary: Boolean = false,
     )
+
+    data class VcsBase(
+        val state: String,
+        val name: String?,
+        val ref: String?,
+        val mergeBase: String?,
+    )
+
+    data class VcsDiffSummary(val base: VcsBase?, val files: List<FileEditDiff>)
 
     data class VcsInfo(
         val isGit: Boolean,
@@ -412,6 +427,34 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
     }
 
     /**
+     * File list and counts only: no patch, so opening a range never builds both
+     * full sides of every file. The single-file detail call follows selection.
+     */
+    fun vcsDiffSummary(directory: String, mode: String): VcsDiffSummary? {
+        val path = "vcs/diff?directory=${encQuery(directory)}&mode=${encQuery(mode)}&summary=true"
+        val response = runCatching { get(path) }
+            .onFailure { log.debug("vcs diff summary read failed for mode $mode", it) }
+            .getOrNull() ?: return null
+        val parsed = runCatching { Json.parseToJsonElement(response) }.getOrNull() as? JsonObject ?: return null
+        val files = parsed["files"] as? JsonArray ?: return null
+        val base = parsed.obj("base")?.let { value ->
+            val state = value.str("state") ?: return@let null
+            VcsBase(state, value.str("name"), value.str("ref"), value.str("mergeBase"))
+        }
+        return VcsDiffSummary(base, parseFileDiffs(files.toString()) ?: return null)
+    }
+
+    /** One file's full-context patch for the selected range. */
+    fun vcsFileDiff(directory: String, mode: String, path: String): List<FileEditDiff>? {
+        val url =
+            "vcs/diff?directory=${encQuery(directory)}&mode=${encQuery(mode)}&file=${encQuery(path)}"
+        val response = runCatching { get(url) }
+            .onFailure { log.debug("vcs file diff read failed for mode $mode", it) }
+            .getOrNull() ?: return null
+        return parseFileDiffs(response)
+    }
+
+    /**
      * Repository identity for the changes range menu. The backend reports an
      * explicit `isGit`, so a detached HEAD is still a git worktree.
      */
@@ -450,6 +493,9 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
                 file.str("status"),
                 patch,
                 file["fullContext"]?.jsonPrimitive?.booleanOrNull == true,
+                file["truncated"]?.jsonPrimitive?.booleanOrNull == true,
+                file["noTextDiff"]?.jsonPrimitive?.booleanOrNull == true,
+                file["binary"]?.jsonPrimitive?.booleanOrNull == true,
             )
         }
     }

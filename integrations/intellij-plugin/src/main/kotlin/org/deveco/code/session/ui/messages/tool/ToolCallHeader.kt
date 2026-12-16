@@ -87,6 +87,7 @@ internal fun ToolCallStatusLabel(
     maxLines: Int = 1,
     style: TextStyle? = null,
     onOpenSubagentDetails: (() -> Unit)? = null,
+    detailFindRunKey: String? = null,
 ) {
     ToolCallHeaderRow(
         itemId = itemId,
@@ -99,6 +100,7 @@ internal fun ToolCallStatusLabel(
         maxLines = maxLines,
         style = style,
         onOpenSubagentDetails = onOpenSubagentDetails,
+        detailFindRunKey = detailFindRunKey,
     )
 }
 
@@ -114,6 +116,7 @@ private fun ToolCallHeaderRow(
     maxLines: Int = 1,
     style: TextStyle? = null,
     onOpenSubagentDetails: (() -> Unit)? = null,
+    detailFindRunKey: String? = null,
 ) {
     androidx.compose.foundation.layout.Row(
         modifier = modifier,
@@ -129,6 +132,7 @@ private fun ToolCallHeaderRow(
             maxLines = maxLines,
             style = style,
             modifier = Modifier.weight(1f),
+            detailFindRunKey = detailFindRunKey,
         )
         if (onOpenSubagentDetails != null) {
             var detailsHovered by remember { mutableStateOf(false) }
@@ -176,10 +180,12 @@ internal fun ToolCallStatusText(
     detail: String? = null,
     maxLines: Int = 1,
     style: TextStyle? = null,
+    detailFindRunKey: String? = null,
 ) {
     val dots = rememberRunningDots(itemId, state == ToolCallState.RUNNING)
     val findState = LocalSessionFindState.current
     val findItemId = LocalSessionFindItemId.current
+    val runKey = detailFindRunKey ?: SESSION_FIND_TOOL_DETAIL_RUN
     Text(
         buildAnnotatedString {
             when (state) {
@@ -197,13 +203,13 @@ internal fun ToolCallStatusText(
                 append(" ")
                 val base = length
                 append(text)
-                addFindHighlights(text, findState, findItemId, SESSION_FIND_TOOL_DETAIL_RUN, base)
+                addFindHighlights(text, findState, findItemId, runKey, base)
             }
         },
         style = style ?: toolCallStatusStyle(),
         maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
-        modifier = modifier.findHitReveal(SESSION_FIND_TOOL_DETAIL_RUN),
+        modifier = modifier.findHitReveal(runKey),
     )
 }
 

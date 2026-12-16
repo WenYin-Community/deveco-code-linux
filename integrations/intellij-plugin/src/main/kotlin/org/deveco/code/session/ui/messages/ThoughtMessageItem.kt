@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -28,6 +29,7 @@ import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.conversation.AssistantContentState
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.SESSION_FIND_THOUGHT_RUN
+import org.deveco.code.session.model.SESSION_FIND_THOUGHT_HEADER_RUN
 import org.deveco.code.session.ui.findHighlightedText
 import org.deveco.code.session.ui.findHitReveal
 import org.deveco.code.session.ui.rememberFindHitLayout
@@ -126,12 +128,27 @@ internal fun ThoughtItem(
                 }
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    item.displayHeaderText(expanded, displayText),
+                    if (expanded) {
+                        AnnotatedString(item.displayHeaderText(expanded, displayText))
+                    } else {
+                        findHighlightedText(
+                            item.displayHeaderText(expanded, displayText),
+                            SESSION_FIND_THOUGHT_HEADER_RUN,
+                        )
+                    },
                     color = DevEcoTheme.thoughtTextColor,
                     fontSize = DevEcoTheme.thoughtLabelSize.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(
+                            if (expanded) {
+                                Modifier
+                            } else {
+                                Modifier.findHitReveal(SESSION_FIND_THOUGHT_HEADER_RUN)
+                            },
+                        ),
                 )
             }
         }

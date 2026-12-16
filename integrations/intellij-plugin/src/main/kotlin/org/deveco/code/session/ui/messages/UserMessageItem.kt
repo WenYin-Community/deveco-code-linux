@@ -48,6 +48,10 @@ import org.deveco.code.session.ui.findHitReveal
 import org.deveco.code.session.ui.findHitTap
 import org.deveco.code.session.ui.rememberFindHitLayout
 import org.deveco.code.session.model.SESSION_FIND_USER_BODY_RUN
+import org.deveco.code.session.model.SESSION_FIND_USER_ATTACHMENT_RUN
+import org.deveco.code.session.model.SESSION_FIND_USER_COMMAND_RUN
+import org.deveco.code.session.model.SESSION_FIND_USER_FILE_RUN
+import org.deveco.code.session.model.sessionFindIndexedRun
 import org.deveco.code.session.ui.composer.ComposerSlashCommand
 import org.deveco.code.session.ui.composer.FileReferenceChipRow
 import org.deveco.code.session.ui.composer.ImageViewerPopup
@@ -154,13 +158,17 @@ internal fun UserMessage(
                             controller?.openFileAtLine(fileRef.path, line)
                         },
                         showRemove = false,
+                        findRunKeyPrefix = SESSION_FIND_USER_FILE_RUN,
                         modifier = Modifier.then(if (hasTextAfter) Modifier.padding(bottom = 6.dp) else Modifier),
                     )
                 }
                 // A leading slash command keeps the composer's chip so a sent skill or
                 // subagent prompt still reads as a command, not raw "/name" text.
                 if (command != null) {
-                    SlashCommandChip(ComposerSlashCommand(command.name, command.name, command.icon))
+                    SlashCommandChip(
+                        ComposerSlashCommand(command.name, command.name, command.icon),
+                        findRunKey = SESSION_FIND_USER_COMMAND_RUN,
+                    )
                     if (hasBodyText) Spacer(Modifier.height(6.dp))
                 }
                 // The task text stays plain: no markdown rendering, so typed line
@@ -551,7 +559,7 @@ private fun UserAttachmentChips(attachments: List<PromptPart>, controller: Sessi
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            files.forEach { att ->
+            files.forEachIndexed { index, att ->
                 val path = att.promptPath().orEmpty()
                 val contextKind = (att as? PromptPart.Resource.Text)
                     ?.takeIf { it.isMentionContext() }
@@ -591,8 +599,9 @@ private fun UserAttachmentChips(attachments: List<PromptPart>, controller: Sessi
                         FileIcon(filePath = path, modifier = Modifier.size(14.dp))
                     }
                     Spacer(Modifier.width(6.dp))
+                    val runKey = sessionFindIndexedRun(SESSION_FIND_USER_ATTACHMENT_RUN, index)
                     Text(
-                        text = att.promptName().orEmpty(),
+                        text = findHighlightedText(att.promptName().orEmpty(), runKey),
                         color = DevEcoTheme.mutedGray,
                         fontSize = 12.sp,
                         fontFamily = if (contextKind == null) {
@@ -602,7 +611,9 @@ private fun UserAttachmentChips(attachments: List<PromptPart>, controller: Sessi
                         },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 180.dp),
+                        modifier = Modifier
+                            .widthIn(max = 180.dp)
+                            .findHitReveal(runKey),
                     )
                 }
             }

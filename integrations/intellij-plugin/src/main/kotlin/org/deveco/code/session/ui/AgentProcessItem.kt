@@ -32,6 +32,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -45,6 +46,9 @@ import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.ConversationRow
 import org.deveco.code.session.model.conversation.IndexedMessageGroup
 import org.deveco.code.session.model.conversation.MessageGroup
+import org.deveco.code.session.model.SESSION_FIND_ACTIVITY_HEADER_RUN
+import org.deveco.code.session.ui.findHighlightedText
+import org.deveco.code.session.ui.findHitReveal
 import org.deveco.code.session.ui.messages.tool.ToolCallExpander
 import org.deveco.code.session.ui.messages.tool.ToolCallPresentation
 import org.deveco.code.session.ui.messages.tool.ToolCallPresentationLabel
@@ -218,6 +222,7 @@ internal fun ActivityBatchItem(
     muted: Color,
     onToggle: () -> Unit,
     debugItemCount: Int,
+    findItemId: String? = null,
     content: @Composable () -> Unit,
 ) {
     // ToolItem state and raw input mutate in place, so this derived presentation
@@ -225,10 +230,18 @@ internal fun ActivityBatchItem(
     val headerPresentation = activityBatchHeaderPresentation(groups)
     ActivityBatchItem(
         header = {
-            ActivityBatchHeader(
-                presentation = headerPresentation,
-                muted = muted,
-            )
+            val headerContent: @Composable () -> Unit = {
+                ActivityBatchHeader(
+                    presentation = headerPresentation,
+                    muted = muted,
+                    findRunKey = SESSION_FIND_ACTIVITY_HEADER_RUN,
+                )
+            }
+            if (findItemId != null) {
+                ProvideSessionFindItem(findItemId, headerContent)
+            } else {
+                headerContent()
+            }
         },
         expanded = expanded,
         muted = muted,
@@ -324,24 +337,28 @@ private fun AgentFoldItem(
 private fun RowScope.ActivityBatchHeader(
     presentation: ActivityHeaderPresentation,
     muted: Color,
+    findRunKey: String?,
 ) {
     when (presentation) {
         is ActivityHeaderPresentation.RunningTool -> ToolCallPresentationLabel(
             presentation = presentation.presentation,
             modifier = Modifier.weight(1f),
             style = toolCallStatusStyle().copy(color = muted),
+            detailFindRunKey = findRunKey,
         )
 
         is ActivityHeaderPresentation.RunningThought -> AgentFoldTextHeader(
             text = presentation.text,
             color = muted,
             style = toolCallStatusStyle().copy(color = muted),
+            findRunKey = findRunKey,
         )
 
         is ActivityHeaderPresentation.Summary -> AgentFoldTextHeader(
             text = presentation.text(),
             color = muted,
             style = toolCallStatusStyle().copy(color = muted),
+            findRunKey = findRunKey,
         )
     }
 }
@@ -351,14 +368,17 @@ private fun RowScope.AgentFoldTextHeader(
     text: String,
     color: Color,
     style: TextStyle,
+    findRunKey: String? = null,
 ) {
     Text(
-        text = text,
+        text = if (findRunKey != null) findHighlightedText(text, findRunKey) else AnnotatedString(text),
         color = color,
         style = style,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.weight(1f),
+        modifier = Modifier
+            .weight(1f)
+            .then(if (findRunKey != null) Modifier.findHitReveal(findRunKey) else Modifier),
     )
 }
 
@@ -412,6 +432,13 @@ internal fun ActivityHeaderPresentation.text(): String = when (this) {
 
 internal fun activityBatchHeaderText(groups: List<IndexedMessageGroup>): String {
     return activityBatchHeaderPresentation(groups).text()
+}
+
+/** The part of a batch header that carries [SESSION_FIND_ACTIVITY_HEADER_RUN]. */
+internal fun ActivityHeaderPresentation.findRunText(): String? = when (this) {
+    is ActivityHeaderPresentation.RunningTool -> presentation.detail?.takeIf { it.isNotBlank() }
+    is ActivityHeaderPresentation.RunningThought -> text.takeIf { it.isNotBlank() }
+    is ActivityHeaderPresentation.Summary -> text()
 }
 
 internal fun processHeaderText(items: List<ConversationItem>): String {

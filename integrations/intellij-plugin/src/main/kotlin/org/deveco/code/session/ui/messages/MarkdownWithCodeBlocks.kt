@@ -7,6 +7,7 @@ import com.intellij.openapi.project.Project
 import org.deveco.code.session.model.findMarkdownFenceEnd
 import org.deveco.code.session.model.parseMarkdownFenceOpening
 import org.deveco.code.session.ui.LocalMarkdownProject
+import org.deveco.code.session.ui.markdown.MarkdownBlockNode
 import org.deveco.code.session.ui.markdown.MarkdownDocumentParser
 import org.deveco.code.session.ui.markdown.MarkdownDocumentView
 import org.deveco.code.session.ui.markdown.MarkdownOptions
@@ -82,6 +83,13 @@ internal fun unwrapMarkdownDocumentFence(
     return if (trailing.isEmpty()) content else "$content\n\n$trailing"
 }
 
+/** Parses exactly the markdown the message view paints, so find keys share its blocks. */
+internal fun parseMarkdownDocumentBlocks(text: String, streaming: Boolean = false): List<MarkdownBlockNode> =
+    MarkdownDocumentParser.parse(
+        unwrapMarkdownDocumentFence(text, allowUnclosed = streaming),
+        MarkdownOptions(breaks = streaming),
+    )
+
 @Composable
 internal fun MarkdownWithCodeBlocks(
     text: String,
@@ -93,14 +101,8 @@ internal fun MarkdownWithCodeBlocks(
     onLinkClick: ((String) -> Boolean)? = null,
     onOpenExternal: ((String) -> Unit)? = null,
 ) {
-    val displayText = remember(text, streaming) {
-        unwrapMarkdownDocumentFence(text, allowUnclosed = streaming)
-    }
-    val blocks = remember(displayText, streaming) {
-        MarkdownDocumentParser.parse(
-            displayText,
-            MarkdownOptions(breaks = streaming),
-        )
+    val blocks = remember(text, streaming) {
+        parseMarkdownDocumentBlocks(text, streaming)
     }
     val effectiveProject = project ?: LocalMarkdownProject.current
     val effectiveOnUrlClick: (String) -> Unit = remember(

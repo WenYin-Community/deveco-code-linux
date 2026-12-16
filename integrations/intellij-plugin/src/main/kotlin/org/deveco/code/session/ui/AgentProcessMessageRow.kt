@@ -87,6 +87,7 @@ internal fun AgentActivityMessageRow(
                     preserveScroll { controller.expandedTools[row.id] = !expanded }
                 },
                 debugItemCount = row.groups.sumOf { it.group.children.size + 1 },
+                findItemId = row.id,
             ) {
                 Column(Modifier.fillMaxWidth()) {
                     slotPlacement.inline.forEachIndexed { index, indexed ->
@@ -158,6 +159,7 @@ internal fun AgentProcessMessageRow(
     promptByAnchor: Map<String, ConversationItem.User>,
     promptOrdinalById: Map<String, Int>,
     turnChangesByPromptOrdinal: Map<Int, TurnChangeSnapshot>,
+    turnChangesExpanded: MutableMap<String, Boolean>,
     completionBanners: Map<Int, List<ConversationItem>>,
     turnSummarySlots: Map<Int, List<ConversationItem>>,
     card: Color,
@@ -318,6 +320,7 @@ internal fun AgentProcessMessageRow(
                                         debugItemCount = section.groups.sumOf {
                                             it.group.children.size + 1
                                         },
+                                        findItemId = batchKey,
                                     ) {
                                         Column(Modifier.fillMaxWidth()) {
                                             batchSlotPlacement.inline.forEachIndexed { toolIndex, indexed ->
@@ -417,37 +420,45 @@ internal fun AgentProcessMessageRow(
                 val changeSnapshot = promptItem?.id
                     ?.let(promptOrdinalById::get)
                     ?.let(turnChangesByPromptOrdinal::get)
-                TurnFooter(
-                    item = footerAgent,
-                    controller = controller,
-                    status = anchors.terminalStatusByAnchorId[group.parent.id],
-                    muted = muted,
-                    modifier = Modifier.padding(top = 4.dp),
-                    turnChanges = changeSnapshot?.changes.orEmpty(),
-                    basePath = projectBasePath,
-                    onFork = promptItem?.let {
-                        { controller.forkFromPrompt(it) }
-                    },
-                    onUndoChanges = promptItem?.takeIf {
-                        !changeSnapshot?.changes.isNullOrEmpty()
-                    }?.let {
-                        {
-                            controller.undoTurnChanges(it, changeSnapshot?.changes.orEmpty())
-                        }
-                    },
-                    onRedoChanges = promptItem?.takeIf {
-                        changeSnapshot?.undone == true &&
-                            !changeSnapshot.changes.isNullOrEmpty()
-                    }?.let {
-                        { controller.redoTurnChanges(it) }
-                    },
-                    undoInProgress = promptItem?.id?.let(controller.undoingTurnPromptIds::contains) == true,
-                    redoInProgress = promptItem?.id?.let(controller.undoingTurnPromptIds::contains) == true,
-                    turnChangeUndone = changeSnapshot?.undone == true,
-                    turnChangeError = promptItem?.id?.let(controller.turnChangeErrors::get),
-                    onOpenChanges = { path -> onOpenPanelView(PanelTabType.CHANGES, path) },
-                    onOpenUrl = onOpenUrl,
-                )
+                ProvideSessionFindItem(group.parent.id) {
+                    TurnFooter(
+                        item = footerAgent,
+                        controller = controller,
+                        status = anchors.terminalStatusByAnchorId[group.parent.id],
+                        muted = muted,
+                        modifier = Modifier.padding(top = 4.dp),
+                        turnChanges = changeSnapshot?.changes.orEmpty(),
+                        basePath = projectBasePath,
+                        onFork = promptItem?.let {
+                            { controller.forkFromPrompt(it) }
+                        },
+                        onUndoChanges = promptItem?.takeIf {
+                            !changeSnapshot?.changes.isNullOrEmpty()
+                        }?.let {
+                            {
+                                controller.undoTurnChanges(it, changeSnapshot?.changes.orEmpty())
+                            }
+                        },
+                        onRedoChanges = promptItem?.takeIf {
+                            changeSnapshot?.undone == true &&
+                                !changeSnapshot.changes.isNullOrEmpty()
+                        }?.let {
+                            { controller.redoTurnChanges(it) }
+                        },
+                        undoInProgress = promptItem?.id?.let(controller.undoingTurnPromptIds::contains) == true,
+                        redoInProgress = promptItem?.id?.let(controller.undoingTurnPromptIds::contains) == true,
+                        turnChangeUndone = changeSnapshot?.undone == true,
+                        turnChangeError = promptItem?.id?.let(controller.turnChangeErrors::get),
+                        onOpenChanges = { path -> onOpenPanelView(PanelTabType.CHANGES, path) },
+                        onOpenUrl = onOpenUrl,
+                        turnChangesExpanded = promptItem?.id?.let(turnChangesExpanded::get) == true,
+                        onToggleTurnChangesExpanded = promptItem?.id?.let { id ->
+                            {
+                                turnChangesExpanded[id] = turnChangesExpanded[id] != true
+                            }
+                        },
+                    )
+                }
             }
         }
     }

@@ -59,6 +59,7 @@ private const val TABLE_COPIED_INDICATOR_MS = 1500L
 internal fun MarkdownTableView(
     table: MarkdownBlockNode.Table,
     onUrlClick: (String) -> Unit,
+    runOrdinals: MarkdownRunOrdinals,
     modifier: Modifier = Modifier,
 ) {
     val theme = LocalMarkdownTheme.current
@@ -112,6 +113,7 @@ internal fun MarkdownTableView(
                 background = theme.tableHeaderBg,
                 header = true,
                 drawBottomDivider = table.rows.isNotEmpty(),
+                runOrdinals = runOrdinals,
             )
             table.rows.forEachIndexed { index, row ->
                 MarkdownTableRow(
@@ -121,6 +123,7 @@ internal fun MarkdownTableView(
                     background = if (index % 2 == 0) theme.tableRowBg else theme.tableAltRowBg,
                     header = false,
                     drawBottomDivider = index < table.rows.lastIndex,
+                    runOrdinals = runOrdinals,
                 )
             }
         }
@@ -172,6 +175,7 @@ private fun MarkdownTableRow(
     background: androidx.compose.ui.graphics.Color,
     header: Boolean,
     drawBottomDivider: Boolean,
+    runOrdinals: MarkdownRunOrdinals,
 ) {
     Row(
         Modifier
@@ -187,6 +191,7 @@ private fun MarkdownTableRow(
                 header = header,
                 drawRightDivider = index < cells.lastIndex,
                 drawBottomDivider = drawBottomDivider,
+                runOrdinals = runOrdinals,
             )
         }
     }
@@ -200,6 +205,7 @@ private fun RowScope.MarkdownTableCell(
     header: Boolean,
     drawRightDivider: Boolean,
     drawBottomDivider: Boolean,
+    runOrdinals: MarkdownRunOrdinals,
 ) {
     val theme = LocalMarkdownTheme.current
     val textAlign = when (alignment) {
@@ -230,6 +236,7 @@ private fun RowScope.MarkdownTableCell(
             inlines = cell,
             onUrlClick = onUrlClick,
             chips = true,
+            findKey = runOrdinals.keyOf(cell),
             modifier = Modifier.fillMaxWidth(),
             style = theme.textStyle.copy(
                 textAlign = textAlign,

@@ -161,7 +161,7 @@ private fun ChangesRangeBar(
                 PanelAction(
                     icon = AllIconsKeys.Actions.Refresh,
                     tooltip = MyMessageBundle.message("panel.changes.refresh"),
-                ) { store.refreshChanges() }
+                ) { store.refreshChanges(force = true) }
             }
             if (expanded) {
                 Popup(
@@ -204,8 +204,14 @@ private fun ChangesRangeBar(
 private fun VcsRangeContext(store: PanelDataStore, filter: ChangesFilter) {
     if (!filter.isVcs) return
     val info = store.vcsInfo ?: return
+    val base = store.changesBase
     val text = when {
         !info.isGit -> MyMessageBundle.message("panel.changes.vcs.nonGit")
+        base?.state == "ok" && !base.name.isNullOrBlank() -> MyMessageBundle.message(
+            "panel.changes.vcs.context",
+            info.branch ?: MyMessageBundle.message("panel.changes.vcs.detached"),
+            base.name,
+        )
         info.branch.isNullOrBlank() -> MyMessageBundle.message("panel.changes.vcs.detached")
         else -> MyMessageBundle.message(
             "panel.changes.vcs.context",
@@ -297,6 +303,15 @@ private fun ChangesContent(
         )
         return
     }
+    val baseState = store.changesBase?.state
+    if (baseState != null && baseState != "ok" && changes.isEmpty()) {
+        ChangesUnavailable(
+            titleKey = baseState.titleKey,
+            hintKey = baseState.hintKey,
+            onRetry = { store.refreshChanges(force = true) },
+        )
+        return
+    }
     if (store.changesFailed && changes.isEmpty()) {
         ChangesUnavailable(
             titleKey = "panel.changes.failed",
@@ -331,24 +346,63 @@ private fun ChangesContent(
         val path = selected?.path ?: return@LaunchedEffect
         if (tabState.selectedPath != path) onTabState { it.copy(selectedPath = path) }
     }
-    if (selected == null) {
-        ChangesFilteredEmpty()
-        return
+    // The epoch bumps when a summary replaces the snapshot a read was started
+    // against. Keying on it retries a dropped read even when the new list is
+    // structurally equal, without retrying a failed read in a loop.
+    LaunchedEffect(selected?.path, store.changeDetailEpoch) {
+        selected?.let { store.requestChangeDetail(it.path) }
     }
     val minListPx = with(density) { PanelMetrics.CHANGES_LIST_MIN_WIDTH_DP.dp.toPx() }
     val diffMinPx = with(density) { PanelMetrics.DIFF_MIN_WIDTH_DP.dp.toPx() }
+    if (selected == null) {
+        // The filter is persisted with the tab, so a non-matching value can
+        // survive a restart. Keep the field visible here or the empty state
+        // would trap the user with no way to clear it.
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            ChangesFilteredEmptyPane(tabState, onTabState, constraints.maxWidth.toFloat(), minListPx, diffMinPx)
+        }
+        return
+    }
     Column(Modifier.fillMaxSize()) {
         StaleNote(store.changesFailed)
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val totalPx = constraints.maxWidth.toFloat()
-            ChangesSplitPane(project, visibleChanges, selected, tabState, onTabState, totalPx, minListPx, diffMinPx)
+            ChangesSplitPane(project, store, visibleChanges, selected, tabState, onTabState, totalPx, minListPx, diffMinPx)
         }
+    }
+}
+
+/**
+ * The list pane with its filter and empty hint; shown when the filter matches
+ * nothing so the field that caused it stays reachable.
+ */
+@Composable
+private fun ChangesFilteredEmptyPane(
+    tabState: PanelTabState,
+    onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
+    totalPx: Float,
+    minListPx: Float,
+    diffMinPx: Float,
+) {
+    val density = LocalDensity.current
+    val dividerPx = with(density) { 5.dp.toPx() }
+    val available = (totalPx - dividerPx).coerceAtLeast(1f)
+    val minList = minOf(minListPx, available * 0.5f)
+    val maxList = (available - minOf(diffMinPx, available * 0.5f)).coerceAtLeast(minList)
+    val listPx = (available * tabState.listFraction).coerceIn(minList, maxList)
+    Row(Modifier.fillMaxSize()) {
+        Column(Modifier.width(with(density) { listPx.toDp() }).fillMaxHeight()) {
+            ChangesFilterField(tabState.listFilter) { value -> onTabState { it.copy(listFilter = value) } }
+            Box(Modifier.weight(1f).fillMaxWidth()) { ChangesFilteredEmpty() }
+        }
+        Box(Modifier.weight(1f).fillMaxHeight())
     }
 }
 
 @Composable
 private fun ChangesSplitPane(
     project: Project,
+    store: PanelDataStore,
     visibleChanges: List<ChangeEntry>,
     selected: ChangeEntry,
     tabState: PanelTabState,
@@ -401,7 +455,7 @@ private fun ChangesSplitPane(
                     .background(DevEcoTheme.lightOverlay.copy(alpha = if (dividerHovered) 1f else 0.6f)),
             )
         }
-        DiffPane(project, selected, Modifier.weight(1f).fillMaxHeight())
+        DiffPane(project, store, selected, Modifier.weight(1f).fillMaxHeight())
     }
 }
 
@@ -616,16 +670,38 @@ private fun ChangeRow(entry: ChangeEntry, selected: Boolean, onClick: () -> Unit
             )
             Spacer(Modifier.height(2.dp))
             Row {
-                DiffCounts(
-                    entry.additions,
-                    entry.deletions,
-                    additionsColor = DevEcoTheme.green,
-                    deletionsColor = DevEcoTheme.red,
-                )
+                if (entry.binary) {
+                    Text(MyMessageBundle.message("panel.changes.binary"), color = DevEcoTheme.muted, fontSize = 10.sp)
+                } else {
+                    DiffCounts(
+                        entry.additions,
+                        entry.deletions,
+                        additionsColor = DevEcoTheme.green,
+                        deletionsColor = DevEcoTheme.red,
+                    )
+                }
             }
         }
     }
 }
+
+private val String.titleKey: String
+    get() = when (this) {
+        "unknownBase" -> "panel.changes.base.unknown"
+        "baseMissing" -> "panel.changes.base.missing"
+        "noMergeBase" -> "panel.changes.base.noMergeBase"
+        "noHead" -> "panel.changes.base.noHead"
+        else -> "panel.changes.failed"
+    }
+
+private val String.hintKey: String
+    get() = when (this) {
+        "unknownBase" -> "panel.changes.base.unknown.hint"
+        "baseMissing" -> "panel.changes.base.missing.hint"
+        "noMergeBase" -> "panel.changes.base.noMergeBase.hint"
+        "noHead" -> "panel.changes.base.noHead.hint"
+        else -> "panel.changes.failed.hint"
+    }
 
 /** Compact A/M/D marker; the platform tree's own status colors are not available here. */
 @Composable
@@ -655,7 +731,7 @@ private fun StatusBadge(status: ChangeStatus) {
  * is created from the applied effect rather than the composition body (§15.3).
  */
 @Composable
-private fun DiffPane(project: Project, entry: ChangeEntry, modifier: Modifier = Modifier) {
+private fun DiffPane(project: Project, store: PanelDataStore, entry: ChangeEntry, modifier: Modifier = Modifier) {
     // Only a plain container is built here; every platform object arrives through
     // the effect below, which Compose applies after the composition commits.
     val host = remember { JPanel(BorderLayout()).apply { isOpaque = true } }
@@ -666,25 +742,49 @@ private fun DiffPane(project: Project, entry: ChangeEntry, modifier: Modifier = 
         }
     }
     var failed by remember(entry.path) { mutableStateOf(false) }
-    DisposableEffect(entry.path, entry.beforeText, entry.afterText) {
-        val request = DiffRequest(project, entry)
-        ApplicationManager.getApplication().executeOnPooledThread {
-            request.prepare()
-            ApplicationManager.getApplication().invokeLater {
-                if (request.cancelled) return@invokeLater
-                failed = !request.mount(host)
+    val noText = entry.beforeText == null && entry.afterText == null
+    val message = when {
+        entry.binary -> MyMessageBundle.message("panel.changes.binary")
+        entry.truncated -> MyMessageBundle.message("panel.changes.truncated")
+        entry.noTextDiff -> MyMessageBundle.message("panel.changes.noTextDiff")
+        noText && store.changeDetailFailed == entry.path -> MyMessageBundle.message("panel.changes.detail.failed")
+        // A VCS list arrives without text; selection loads it. Until that lands
+        // (or before the request starts) this is still a loading state, not a
+        // failure.
+        noText && store.filter.isVcs -> MyMessageBundle.message("panel.changes.loading")
+        noText -> MyMessageBundle.message("panel.changes.detail.failed")
+        else -> null
+    }
+    if (message == null) {
+        DisposableEffect(entry.path, entry.beforeText, entry.afterText) {
+            val request = DiffRequest(project, entry)
+            ApplicationManager.getApplication().executeOnPooledThread {
+                request.prepare()
+                ApplicationManager.getApplication().invokeLater {
+                    if (request.cancelled) return@invokeLater
+                    failed = !request.mount(host)
+                }
             }
+            onDispose { request.dispose() }
         }
-        onDispose { request.dispose() }
     }
     // The container stays mounted either way: a failure only overlays a hint, so
     // a later successful mount for the same file still lands in a live host.
     Box(modifier) {
-        SwingPanel(
-            modifier = Modifier.fillMaxSize(),
-            background = DevEcoTheme.messageBackground,
-            factory = { swingContainer },
-        )
+        if (message != null) {
+            Text(
+                message,
+                color = DevEcoTheme.muted,
+                fontSize = 12.sp,
+                modifier = Modifier.align(Alignment.Center).padding(horizontal = 24.dp),
+            )
+        } else {
+            SwingPanel(
+                modifier = Modifier.fillMaxSize(),
+                background = DevEcoTheme.messageBackground,
+                factory = { swingContainer },
+            )
+        }
         if (failed) {
             Box(
                 Modifier.fillMaxSize().background(DevEcoTheme.messageBackground),

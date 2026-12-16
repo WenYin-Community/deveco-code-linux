@@ -1,5 +1,8 @@
 package org.deveco.code.session.ui.markdown
 
+import org.deveco.code.session.ui.localFileDisplayName
+import org.deveco.code.session.ui.localFileTarget
+
 internal enum class MarkdownAlertType {
     NOTE,
     TIP,
@@ -91,7 +94,14 @@ internal data class MarkdownDefinitionItem(
 
 internal data class MarkdownFootnoteItem(val label: String, val number: Int, val children: List<MarkdownBlockNode>)
 
-internal fun plainText(nodes: List<MarkdownInlineNode>): String = buildString {
+/**
+ * Plain text of [nodes]. With [display], links and images produce the text the
+ * renderer actually paints (a local file chip's name, an image's alt or source)
+ * and HTML produces none, so a find hit can always be highlighted on screen.
+ */
+internal fun plainText(nodes: List<MarkdownInlineNode>): String = plainText(nodes, display = false)
+
+internal fun plainText(nodes: List<MarkdownInlineNode>, display: Boolean): String = buildString {
     nodes.forEach { node ->
         when (node) {
             is MarkdownInlineNode.Text -> append(node.text)
@@ -100,36 +110,49 @@ internal fun plainText(nodes: List<MarkdownInlineNode>): String = buildString {
 
             is MarkdownInlineNode.Math -> append(node.content)
 
-            is MarkdownInlineNode.Emphasis -> append(plainText(node.children))
+            is MarkdownInlineNode.Emphasis -> append(plainText(node.children, display))
 
-            is MarkdownInlineNode.Strong -> append(plainText(node.children))
+            is MarkdownInlineNode.Strong -> append(plainText(node.children, display))
 
-            is MarkdownInlineNode.Strikethrough -> append(plainText(node.children))
+            is MarkdownInlineNode.Strikethrough -> append(plainText(node.children, display))
 
-            is MarkdownInlineNode.Highlight -> append(plainText(node.children))
+            is MarkdownInlineNode.Highlight -> append(plainText(node.children, display))
 
-            is MarkdownInlineNode.Subscript -> append(plainText(node.children))
+            is MarkdownInlineNode.Subscript -> append(plainText(node.children, display))
 
-            is MarkdownInlineNode.Superscript -> append(plainText(node.children))
+            is MarkdownInlineNode.Superscript -> append(plainText(node.children, display))
 
-            is MarkdownInlineNode.Inserted -> append(plainText(node.children))
+            is MarkdownInlineNode.Inserted -> append(plainText(node.children, display))
 
-            is MarkdownInlineNode.Abbreviation -> append(plainText(node.children))
+            is MarkdownInlineNode.Abbreviation -> append(plainText(node.children, display))
 
             is MarkdownInlineNode.FootnoteRef -> {
                 append(node.number)
                 if (node.subId > 0) append(":${node.subId}")
             }
 
-            is MarkdownInlineNode.Link -> append(plainText(node.children))
+            is MarkdownInlineNode.Link -> {
+                val target = if (display) localFileTarget(node.destination) else null
+                if (target != null) append(localFileDisplayName(target)) else append(plainText(node.children, display))
+            }
 
-            is MarkdownInlineNode.Image -> append(plainText(node.alt))
+            is MarkdownInlineNode.Image -> {
+                if (display) {
+                    append(
+                        plainText(node.alt, display).ifBlank {
+                            node.source
+                        },
+                    )
+                } else {
+                    append(plainText(node.alt))
+                }
+            }
 
             MarkdownInlineNode.SoftBreak -> append(' ')
 
             MarkdownInlineNode.HardBreak -> append('\n')
 
-            is MarkdownInlineNode.Html -> append(node.content)
+            is MarkdownInlineNode.Html -> if (!display) append(node.content)
         }
     }
 }

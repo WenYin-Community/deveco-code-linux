@@ -176,6 +176,12 @@ internal data class ChangeEntry(
     val afterExists: Boolean? = null,
     /** A rename is not representable as one text file; the card is disabled. */
     val isMove: Boolean = false,
+    /** The range summary reported no line counts (binary file). */
+    val binary: Boolean = false,
+    /** The detail patch hit the backend size cap. */
+    val truncated: Boolean = false,
+    /** The detail patch has no text hunk (empty file or mode-only change). */
+    val noTextDiff: Boolean = false,
 ) {
     val name: String get() = panelFileName(path)
     val directory: String get() = path.replace('\\', '/').substringBeforeLast('/', "")

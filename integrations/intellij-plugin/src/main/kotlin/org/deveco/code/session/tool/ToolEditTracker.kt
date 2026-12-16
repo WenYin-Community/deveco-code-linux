@@ -297,10 +297,11 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
     }
 
     private fun reverseReplacement(after: String, replacement: ExactReplacement): String? {
-        if (replacement.all) {
-            if (!after.contains(replacement.new)) return null
-            return after.replace(replacement.new, replacement.old)
-        }
+        // `replaceAll` cannot tell which occurrences of `new` were produced by
+        // this call and which were already present, so `after.replace(new, old)`
+        // can invent a before side that never existed. Without a captured
+        // snapshot the edit must stay hunk-only and never become reversible.
+        if (replacement.all) return null
         val index = after.indexOf(replacement.new)
         if (index < 0) return null
         if (after.indexOf(replacement.new, index + replacement.new.length) >= 0) return null

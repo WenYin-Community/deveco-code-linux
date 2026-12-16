@@ -19,6 +19,7 @@ internal fun Modifier.drawFindHighlights(
     paragraphLayout: State<TextLayoutResult?>,
     state: SessionFindState?,
     itemId: String?,
+    runKey: String,
 ): Modifier = this
 
 // Jewel 0.27 paints links with their label, with no file chip to shorten it.

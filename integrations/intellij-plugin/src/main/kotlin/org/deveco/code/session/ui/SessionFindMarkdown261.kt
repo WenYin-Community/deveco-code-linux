@@ -13,7 +13,6 @@ import androidx.compose.ui.unit.dp
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.session.model.SessionLinkTarget
 import org.deveco.code.session.model.parseSessionLink
-import org.deveco.code.session.model.sessionFindRunKeyForMarkdown
 
 /**
  * Paints the find hits of one laid-out markdown text run behind it.
@@ -31,13 +30,13 @@ internal fun Modifier.drawFindHighlights(
     paragraphLayout: State<TextLayoutResult?>,
     state: SessionFindState?,
     itemId: String?,
+    runKey: String,
 ): Modifier = drawBehind {
     val layout = paragraphLayout.value ?: return@drawBehind
     val find = state?.takeIf { it.visible && it.query.isNotBlank() } ?: return@drawBehind
     val text = layout.layoutInput.text
     val ranges = findHighlightRanges(text.text, find.query)
     if (ranges.isEmpty()) return@drawBehind
-    val runKey = sessionFindRunKeyForMarkdown(text.text)
     val weak = DevEcoTheme.searchHighlight
     val strong = DevEcoTheme.searchHighlightActive
     val corner = CornerRadius(2.dp.toPx(), 2.dp.toPx())

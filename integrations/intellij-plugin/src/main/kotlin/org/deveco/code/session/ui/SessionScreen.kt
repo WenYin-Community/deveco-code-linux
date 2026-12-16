@@ -104,6 +104,7 @@ import org.deveco.code.session.ui.messages.SubagentState
 import org.deveco.code.session.ui.messages.TurnFooter
 import org.deveco.code.session.ui.messages.allSubagentsSettled
 import org.deveco.code.session.ui.messages.completionBannerSlots
+import org.deveco.code.session.ui.markdown.LocalMarkdownDetailsExpansion
 import org.deveco.code.session.model.SessionViewState
 import org.deveco.code.session.model.SessionViewportState
 import org.deveco.code.session.model.subagentChildId
@@ -164,11 +165,14 @@ internal fun SessionScreen(
     // outlive a composition rebuild; a screen without a shared state (side
     // chat, preview) keeps its own and renders the bar in place.
     val find = findState ?: remember { SessionFindState(restoredState?.findQuery.orEmpty()) }
+    val markdownDetailsExpansion = remember { mutableStateMapOf<String, Boolean>() }
+    val turnChangesExpanded = remember { mutableStateMapOf<String, Boolean>() }
     var previewImageBytes by remember { mutableStateOf<ByteArray?>(null) }
     SessionMarkdownTheme(project) {
         CompositionLocalProvider(
             LocalImagePreview provides { bytes -> previewImageBytes = bytes },
             LocalSessionFindState provides find,
+            LocalMarkdownDetailsExpansion provides markdownDetailsExpansion,
         ) {
             SessionContent(
                 project,
@@ -190,6 +194,8 @@ internal fun SessionScreen(
                 welcomeHero,
                 centerComposerOnWelcome,
                 dragOverHighlight,
+                markdownDetailsExpansion,
+                turnChangesExpanded,
             )
             previewImageBytes?.let { bytes ->
                 ImageViewerPopup(imageBytes = bytes, onDismiss = { previewImageBytes = null })
@@ -219,6 +225,8 @@ private fun SessionContent(
     welcomeHero: (@Composable (Modifier) -> Unit)?,
     centerComposerOnWelcome: Boolean,
     dragOverHighlight: Boolean = false,
+    markdownDetailsExpansion: MutableMap<String, Boolean>,
+    turnChangesExpanded: MutableMap<String, Boolean>,
 ) {
     val messages = controller.conversationThread.items()
     val listState = rememberLazyListState()
@@ -368,6 +376,52 @@ private fun SessionContent(
             (row.activityRowId ?: row.id).takeIf { processStartsExpanded(status) }
         }
         .toSet()
+    val promptByAnchor = remember(anchorGroups) { promptAnchorsByGroupId(anchorGroups) }
+    val promptOrdinalById = remember(groups) {
+        var ordinal = 0
+        buildMap {
+            groups.forEach { group ->
+                val prompt = group.parent as? ConversationItem.User
+                if (prompt != null && !prompt.internalOnly) put(prompt.id, ordinal++)
+            }
+        }
+    }
+    // Completed subagents re-appear as clickable cards at the stream position
+    // where each child finished, i.e. slotted after the group that was current
+    // at its completion stamp.
+    val ownerThread = controller.conversationThread
+    val completionBanners = completionBannerSlots(
+        groups,
+        ownerThread.subagentListItems().mapNotNull { item ->
+            val completedAt = item.completedAt.takeIf { it > 0 } ?: item.createdAt
+            if (ownerThread.subagentDisplayState(item) == SubagentState.COMPLETED && completedAt > 0) {
+                item to completedAt
+            } else {
+                null
+            }
+        },
+    )
+    // Row decorations (activity headers, completion banners, turn footers and
+    // change cards) live outside MessageGroup, so their visible text is fed to
+    // the scanner explicitly.
+    val searching = find.visible && find.query.isNotBlank()
+    val findDecorations = if (!searching) {
+        emptyList()
+    } else {
+        sessionFindDecorations(
+            rows = rows,
+            anchors = anchors,
+            anchorItemsById = anchorItemsById,
+            promptByAnchor = promptByAnchor,
+            promptOrdinalById = promptOrdinalById,
+            turnChangesByPromptOrdinal = turnChangesByPromptOrdinal,
+            turnChangesExpanded = turnChangesExpanded,
+            completionBanners = completionBanners,
+            expandedTools = controller.expandedTools,
+            defaultExpandedProcesses = defaultExpandedProcesses,
+            turnChangeErrorForPrompt = { id -> id?.let(controller.turnChangeErrors::get) },
+        )
+    }
     // Only what the list paints can match, so expanding or collapsing a reasoning
     // block or a tool body changes the hit list without any extra wiring.
     // A plain snapshot of everything a scan reads. Reading the live expansion maps
@@ -380,6 +434,8 @@ private fun SessionContent(
         commands = controller.commands,
         defaultExpandedProcesses = defaultExpandedProcesses,
         inheritedActivityExpansion = activeActivityFallbacks,
+        expandedMarkdownDetails = if (searching) markdownDetailsExpansion.toMap() else emptyMap(),
+        decorations = findDecorations,
     )
     var scannedContent by remember(find) { mutableStateOf(findContent) }
     val findMatches by remember(find) {
@@ -395,6 +451,8 @@ private fun SessionContent(
                     scannedContent.commands,
                     scannedContent.defaultExpandedProcesses,
                     scannedContent.inheritedActivityExpansion,
+                    scannedContent.expandedMarkdownDetails,
+                    scannedContent.decorations,
                 )
             }
         }
@@ -520,16 +578,6 @@ private fun SessionContent(
             promptBookmarks + promptId
         }
         onPromptBookmarksChanged(promptBookmarks)
-    }
-    val promptByAnchor = remember(anchorGroups) { promptAnchorsByGroupId(anchorGroups) }
-    val promptOrdinalById = remember(groups) {
-        var ordinal = 0
-        buildMap {
-            groups.forEach { group ->
-                val prompt = group.parent as? ConversationItem.User
-                if (prompt != null && !prompt.internalOnly) put(prompt.id, ordinal++)
-            }
-        }
     }
     LaunchedEffect(groups.map { it.parent.id }, viewedTurnIds) {
         val changed = promptByAnchor.entries.mapNotNull { (anchor, prompt) ->
@@ -735,6 +783,8 @@ private fun SessionContent(
                                 promptByAnchor = promptByAnchor,
                                 promptOrdinalById = promptOrdinalById,
                                 turnChangesByPromptOrdinal = turnChangesByPromptOrdinal,
+                                turnChangesExpanded = turnChangesExpanded,
+                                completionBanners = completionBanners,
                                 onOpenPanelView = onOpenPanelView,
                                 onOpenUrl = onOpenUrl,
                                 promptBookmarks = promptBookmarks,
@@ -849,6 +899,7 @@ private fun SessionContent(
                         initialDraft = currentDraft,
                         onDraftChanged = onDraftChanged,
                         onOpenUrl = onOpenUrl,
+                        onOpenFind = { find.open() },
                         focusRequestTick = composerFocusTick,
                         dragOverHighlight = dragOverHighlight,
                     )
@@ -1086,6 +1137,8 @@ private fun MessageList(
     promptByAnchor: Map<String, ConversationItem.User>,
     promptOrdinalById: Map<String, Int>,
     turnChangesByPromptOrdinal: Map<Int, TurnChangeSnapshot>,
+    turnChangesExpanded: MutableMap<String, Boolean>,
+    completionBanners: Map<Int, List<ConversationItem>>,
     onOpenPanelView: (PanelTabType, String?) -> Unit,
     onOpenUrl: (String) -> Unit,
     promptBookmarks: Set<String>,
@@ -1096,21 +1149,6 @@ private fun MessageList(
     // that item above its neighbors so the overlay isn't covered by the next message.
     val liftedOverlayIds = remember { mutableStateMapOf<String, Boolean>() }
     val ownerThread = controller.conversationThread
-
-    // Completed subagents re-appear as clickable cards at the stream position
-    // where each child finished, i.e. slotted after the group that was current
-    // at its completion stamp.
-    val completionBanners = completionBannerSlots(
-        groups,
-        ownerThread.subagentListItems().mapNotNull { item ->
-            val completedAt = item.completedAt.takeIf { it > 0 } ?: item.createdAt
-            if (ownerThread.subagentDisplayState(item) == SubagentState.COMPLETED && completedAt > 0) {
-                item to completedAt
-            } else {
-                null
-            }
-        },
-    )
 
     // End-of-turn coordination summary: the subagents dispatched since the last
     // user message, shown above the turn footer once all of them have settled.
@@ -1204,6 +1242,7 @@ private fun MessageList(
                     promptByAnchor = promptByAnchor,
                     promptOrdinalById = promptOrdinalById,
                     turnChangesByPromptOrdinal = turnChangesByPromptOrdinal,
+                    turnChangesExpanded = turnChangesExpanded,
                     completionBanners = completionBanners,
                     turnSummarySlots = turnSummarySlots,
                     card = card,
@@ -1427,6 +1466,13 @@ private fun MessageList(
                                 turnChangeError = promptItem?.id?.let(controller.turnChangeErrors::get),
                                 onOpenChanges = { path -> onOpenPanelView(PanelTabType.CHANGES, path) },
                                 onOpenUrl = onOpenUrl,
+                                turnChangesExpanded = promptItem?.id?.let(turnChangesExpanded::get) == true,
+                                onToggleTurnChangesExpanded = promptItem?.id?.let { id ->
+                                    {
+                                        turnChangesExpanded[id] =
+                                            turnChangesExpanded[id] != true
+                                    }
+                                },
                             )
                         }
                     }

@@ -39,7 +39,9 @@ import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.ui.findHighlightedText
 import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.ui.ProvideSessionFindItem
 import org.deveco.code.session.model.SESSION_FIND_SUBAGENT_RUN
+import org.deveco.code.session.model.SESSION_FIND_SUBAGENT_COMPLETION_RUN
 import org.deveco.code.session.model.sessionFindIndexedRun
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.MessageGroup
@@ -331,8 +333,9 @@ internal fun SubagentCompletionCard(
     modifier: Modifier = Modifier,
 ) {
     var hovered by remember { mutableStateOf(false) }
-    Row(
-        modifier
+    ProvideSessionFindItem(item.id) {
+        Row(
+            modifier
             .fillMaxWidth()
             // Design: 40dp tall (8+24+8), 4dp corners, 12dp side insets, 8dp gaps,
             // 16dp chevron centered at the right edge.
@@ -345,39 +348,40 @@ internal fun SubagentCompletionCard(
             .hoverable { hovered = it }
             .clickable { onClick(item) }
             .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        SubagentAvatar(ordinal)
-        Spacer(Modifier.width(8.dp))
-        // Inner weighted row keeps the status 6dp after the title (design) while
-        // the outer weight absorbs all free width, pinning the chevron to the
-        // right edge; the title's own fill=false weight caps and ellipsizes a
-        // long title before it can squeeze the status out.
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                // The completion banner duplicates a title the expanded block
-                // already counts, so it must not paint a hit of its own.
-                subagentCardTitle(item),
-                color = DevEcoTheme.foreground,
-                fontSize = DevEcoTheme.toolLabelSize.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            Spacer(Modifier.width(6.dp))
-            SubagentStateTexts(
-                SubagentState.COMPLETED,
-                elapsed = null,
-                fontSize = DevEcoTheme.toolLabelSize,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SubagentAvatar(ordinal)
+            Spacer(Modifier.width(8.dp))
+            // Inner weighted row keeps the status 6dp after the title (design) while
+            // the outer weight absorbs all free width, pinning the chevron to the
+            // right edge; the title's own fill=false weight caps and ellipsizes a
+            // long title before it can squeeze the status out.
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    findHighlightedText(subagentCardTitle(item), SESSION_FIND_SUBAGENT_COMPLETION_RUN),
+                    color = DevEcoTheme.foreground,
+                    fontSize = DevEcoTheme.toolLabelSize.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .findHitReveal(SESSION_FIND_SUBAGENT_COMPLETION_RUN),
+                )
+                Spacer(Modifier.width(6.dp))
+                SubagentStateTexts(
+                    SubagentState.COMPLETED,
+                    elapsed = null,
+                    fontSize = DevEcoTheme.toolLabelSize,
+                )
+            }
+            Icon(
+                key = AllIconsKeys.General.ChevronRight,
+                contentDescription = MyMessageBundle.message("session.subagent.details.open"),
+                modifier = Modifier.size(16.dp),
+                tint = DevEcoTheme.muted,
             )
         }
-        Icon(
-            key = AllIconsKeys.General.ChevronRight,
-            contentDescription = MyMessageBundle.message("session.subagent.details.open"),
-            modifier = Modifier.size(16.dp),
-            tint = DevEcoTheme.muted,
-        )
     }
 }
 

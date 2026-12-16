@@ -57,31 +57,10 @@ internal enum class PermissionCardState {
     SYSTEM,
 }
 
-private fun creditExhaustionText(cloudMessage: String?): String = cloudMessage
+internal fun creditExhaustionText(cloudMessage: String?): String = cloudMessage
     ?.replace("\\n", "\n")
     ?.takeIf { it.isNotBlank() }
     ?: MyMessageBundle.message("session.error.creditExhausted.description")
-
-@Composable
-internal fun CreditExhaustedDivider(cloudMessage: String?, muted: Color) {
-    val message = creditExhaustionText(cloudMessage)
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        val line = Modifier.weight(1f).height(1.dp).background(muted.copy(alpha = 0.35f))
-        Box(line)
-        Text(
-            message,
-            color = muted,
-            fontSize = 12.sp,
-            lineHeight = 16.sp,
-            softWrap = true,
-        )
-        Box(line)
-    }
-}
 
 @Composable
 internal fun CreditExhaustedBanner(

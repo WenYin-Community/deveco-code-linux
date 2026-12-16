@@ -128,6 +128,7 @@ internal fun ComposerContent(
     onPreviewImage: (ByteArray) -> Unit,
     onDraftChanged: (String) -> Unit = {},
     onOpenUrl: (String) -> Unit,
+    onOpenFind: (() -> Unit)? = null,
     focusRequester: FocusRequester = remember { FocusRequester() },
     showFooter: Boolean = true,
     compact: Boolean = false,
@@ -623,6 +624,13 @@ internal fun ComposerContent(
                 }
                 .onPreviewKeyEvent { event ->
                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    // The composer owns focus after the find bar closes, but it
+                    // lives outside the conversation's key handler; reopen the
+                    // find bar here so Ctrl+F keeps working.
+                    if (event.key == Key.F && (event.isCtrlPressed || event.isMetaPressed) && onOpenFind != null) {
+                        onOpenFind.invoke()
+                        return@onPreviewKeyEvent true
+                    }
                     // Our own synthetic bare Enter (dispatched below to turn Shift+Enter
                     // into a newline): bypass every branch — including the mention/slash
                     // popup Enter handlers — so it reaches the text field and the desktop
@@ -1517,7 +1525,9 @@ private fun showComposerPopup(
         .setCancelOnClickOutside(true)
         .setCancelOnOtherWindowOpen(true)
         .setCancelOnWindowDeactivation(true)
-        .setNormalWindowLevel(true)
+        // Keep the platform popup window type. A NORMAL-level AWT window is
+        // decorated by Windows 11 with a rounded system border, which showed
+        // through the transparent area under the slash detail card.
         .setCancelKeyEnabled(false)
         .setFocusOwners(arrayOf(host))
         .setCancelCallback {
@@ -1528,6 +1538,7 @@ private fun showComposerPopup(
     popup.setSize(size)
     popup.content.makeTransparent()
     popup.show(RelativePoint(host, mentionPopupPoint(anchor, size, host.height, density)))
+    WindowsPopupBorder.removeSystemBorder(popupContent)
     return popup
 }
 

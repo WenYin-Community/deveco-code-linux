@@ -32,6 +32,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -51,6 +52,10 @@ import org.deveco.code.session.model.conversation.AssistantContentState
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.TurnTerminalStatus
 import org.deveco.code.session.model.isCreditExhaustedError
+import org.deveco.code.session.model.SESSION_FIND_TURN_CHANGE_ERROR_RUN
+import org.deveco.code.session.model.SESSION_FIND_TURN_CHANGE_RUN
+import org.deveco.code.session.model.SESSION_FIND_TURN_ERROR_RUN
+import org.deveco.code.session.model.sessionFindIndexedRun
 import org.deveco.code.session.panel.ChangeEntry
 import org.deveco.code.session.panel.DiffCounts
 import org.deveco.code.session.panel.PanelDivider
@@ -58,7 +63,13 @@ import org.deveco.code.session.panel.PanelTextButton
 import org.deveco.code.session.panel.panelBackground
 import org.deveco.code.session.panel.panelPath
 import org.deveco.code.session.panel.turnChangeRevertBlockedKey
+import org.deveco.code.session.ui.LocalSessionFindItemId
+import org.deveco.code.session.ui.LocalSessionFindState
 import org.deveco.code.session.ui.OrbitingLoadingIndicator
+import org.deveco.code.session.ui.addFindHighlights
+import org.deveco.code.session.ui.findHighlightedText
+import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.ui.rememberFindHitLayout
 import org.deveco.code.util.AnchorPopupPositionProvider
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
@@ -107,15 +118,20 @@ internal fun TurnFooter(
     basePath: String? = null,
     onOpenUrl: (String) -> Unit = {},
     changeCardModifier: Modifier = Modifier,
+    turnChangesExpanded: Boolean? = null,
+    onToggleTurnChangesExpanded: (() -> Unit)? = null,
 ) {
     val creditExhausted = status?.errorText != null &&
         isCreditExhaustedError(status.errorText, status.creditExhausted)
     Column(modifier.fillMaxWidth()) {
         if (status?.errorText != null && !creditExhausted) {
+            val errorLayout = rememberFindHitLayout()
             Text(
-                status.errorText,
+                findHighlightedText(status.errorText, SESSION_FIND_TURN_ERROR_RUN),
                 color = muted,
                 fontSize = 11.sp,
+                onTextLayout = { errorLayout.value = it },
+                modifier = Modifier.findHitReveal(SESSION_FIND_TURN_ERROR_RUN, errorLayout),
             )
             Spacer(Modifier.height(2.dp))
         }
@@ -134,6 +150,8 @@ internal fun TurnFooter(
                 onOpen = onOpenChanges,
                 basePath = basePath,
                 modifier = changeCardModifier,
+                expandedOverride = turnChangesExpanded,
+                onToggleExpanded = onToggleTurnChangesExpanded,
             )
             AiMessageActions(
                 item = item,
@@ -142,10 +160,6 @@ internal fun TurnFooter(
                 muted = muted,
                 onFork = onFork,
             )
-        }
-        if (creditExhausted) {
-            Spacer(Modifier.height(4.dp))
-            CreditExhaustedDivider(status.creditMessage, muted)
         }
     }
 }
@@ -321,9 +335,19 @@ private fun TurnChangeCard(
     onOpen: ((String?) -> Unit)?,
     basePath: String?,
     modifier: Modifier = Modifier,
+    expandedOverride: Boolean? = null,
+    onToggleExpanded: (() -> Unit)? = null,
 ) {
     if (changes.isEmpty()) return
-    var expanded by remember(changes) { mutableStateOf(false) }
+    var internalExpanded by remember(changes) { mutableStateOf(false) }
+    val expanded = expandedOverride ?: internalExpanded
+    val toggleExpanded = {
+        if (onToggleExpanded != null) {
+            onToggleExpanded()
+        } else {
+            internalExpanded = !internalExpanded
+        }
+    }
     // An unknown count is not a zero count: summing it as 0 would report a
     // changed file as unchanged. Such a card shows no numbers at all.
     val countsKnown = changes.all { it.additions >= 0 && it.deletions >= 0 }
@@ -333,7 +357,7 @@ private fun TurnChangeCard(
     // reversible state disables the whole action and names the reason.
     val blockedReason = turnChangeRevertBlockedKey(changes)?.let(MyMessageBundle::message)
     val shape = RoundedCornerShape(12.dp)
-    val visibleChanges = if (expanded) changes else changes.take(3)
+    val visibleChanges = visibleTurnChanges(changes, expanded)
 
     Column(
         modifier.fillMaxWidth()
@@ -414,12 +438,17 @@ private fun TurnChangeCard(
             }
         }
         if (!errorText.isNullOrBlank()) {
+            val errorLayout = rememberFindHitLayout()
             Text(
-                errorText,
+                findHighlightedText(errorText, SESSION_FIND_TURN_CHANGE_ERROR_RUN),
                 color = DevEcoTheme.danger,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                onTextLayout = { errorLayout.value = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .findHitReveal(SESSION_FIND_TURN_CHANGE_ERROR_RUN, errorLayout),
             )
         } else if (blockedReason != null && !undone) {
             Text(
@@ -432,7 +461,8 @@ private fun TurnChangeCard(
         }
         PanelDivider()
         Column(Modifier.animateContentSize(animationSpec = tween(180))) {
-            visibleChanges.forEach { change ->
+            visibleChanges.forEachIndexed { changeIndex, change ->
+                val pathRunKey = sessionFindIndexedRun(SESSION_FIND_TURN_CHANGE_RUN, changeIndex)
                 val rowInteraction = remember(change.path) { MutableInteractionSource() }
                 val rowHovered by rowInteraction.collectIsHoveredAsState()
                 Row(
@@ -450,6 +480,7 @@ private fun TurnChangeCard(
                 ) {
                     MiddleEllipsisPath(
                         path = panelPath(basePath, change.path),
+                        findRunKey = pathRunKey,
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.width(12.dp))
@@ -466,7 +497,7 @@ private fun TurnChangeCard(
             Row(
                 Modifier.fillMaxWidth()
                     .height(40.dp)
-                    .clickable { expanded = !expanded }
+                    .clickable(onClick = toggleExpanded)
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -491,46 +522,75 @@ private fun TurnChangeCard(
     }
 }
 
+/** The rows a collapsed change card shows; the find scanner reuses this limit. */
+internal fun visibleTurnChanges(changes: List<ChangeEntry>, expanded: Boolean): List<ChangeEntry> =
+    if (expanded) changes else changes.take(3)
+
 @Composable
-private fun MiddleEllipsisPath(path: String, modifier: Modifier = Modifier) {
+private fun MiddleEllipsisPath(
+    path: String,
+    findRunKey: String,
+    modifier: Modifier = Modifier,
+) {
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
     BoxWithConstraints(modifier) {
         val maxWidthPx = with(density) { maxWidth.toPx() }.toInt()
         val displayPath = remember(path, maxWidthPx) {
-            if (textMeasurer.measure(path, style, constraints = Constraints(maxWidth = Constraints.Infinity)).size.width <= maxWidthPx) {
-                path
-            } else {
-                var removeCount = 1
-                var best = path.substringAfterLast('/')
-                while (removeCount < path.length) {
-                    var prefixEnd = (path.length - removeCount) / 2
-                    var suffixStart = prefixEnd + removeCount
-                    val fileStart = path.lastIndexOf('/') + 1
-                    if (suffixStart < fileStart) {
-                        prefixEnd = (fileStart - removeCount).coerceAtLeast(0)
-                        suffixStart = prefixEnd + removeCount
-                    }
-                    val candidate = path.take(prefixEnd) + "…" + path.substring(suffixStart)
-                    if (textMeasurer.measure(candidate, style, constraints = Constraints(maxWidth = Constraints.Infinity)).size.width <= maxWidthPx) {
-                        best = candidate
-                        break
-                    }
-                    removeCount++
-                }
-                best
+            middleEllipsisPath(path) { candidate ->
+                textMeasurer.measure(
+                    candidate,
+                    style,
+                    constraints = Constraints(maxWidth = Constraints.Infinity),
+                ).size.width <= maxWidthPx
             }
         }
+        val name = path.substringAfterLast('/')
+        val findState = LocalSessionFindState.current
+        val findItemId = LocalSessionFindItemId.current
         Text(
-            displayPath,
+            buildAnnotatedString {
+                append(displayPath)
+                addFindHighlights(
+                    name,
+                    findState,
+                    findItemId,
+                    findRunKey,
+                    (displayPath.length - name.length).coerceAtLeast(0),
+                )
+            },
             color = DevEcoTheme.foreground.copy(alpha = 0.86f),
             style = style,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Clip,
+            modifier = Modifier.findHitReveal(findRunKey),
         )
     }
+}
+
+/**
+ * Middle-ellipsizes [path] without ever shortening its file name. The find
+ * scanner searches `change.name`, so keeping the complete name in the painted
+ * text is what makes the hit count, highlight and reveal agree. If even the name
+ * cannot fit, the name is returned unchanged and the Text clips it.
+ */
+internal fun middleEllipsisPath(path: String, fits: (String) -> Boolean): String {
+    if (fits(path)) return path
+    val name = path.substringAfterLast('/')
+    if (name.isEmpty() || !fits(name)) return name
+    val fileStart = path.length - name.length
+    if (fileStart == 0) return name
+    val compact = "…$name"
+    for (removeCount in 1 until path.length) {
+        val prefixEnd = (path.length - removeCount) / 2
+        if (prefixEnd >= fileStart) break
+        val suffixStart = minOf(prefixEnd + removeCount, fileStart)
+        val candidate = path.take(prefixEnd) + "…" + path.substring(suffixStart)
+        if (fits(candidate)) return candidate
+    }
+    return if (fits(compact)) compact else name
 }
 
 @Composable

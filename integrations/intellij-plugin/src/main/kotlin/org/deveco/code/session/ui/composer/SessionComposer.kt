@@ -35,6 +35,7 @@ internal fun SessionComposer(
     initialDraft: String,
     onDraftChanged: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onOpenFind: (() -> Unit)? = null,
     focusRequestTick: Int = 0,
     dragOverHighlight: Boolean = false,
 ) {
@@ -177,6 +178,7 @@ internal fun SessionComposer(
         onPreviewImage = { viewerBytes = it },
         onDraftChanged = onDraftChanged,
         onOpenUrl = onOpenUrl,
+        onOpenFind = onOpenFind,
         dragOverHighlight = dragOverHighlight,
         focusRequester = focusRequester,
         selectedSlashCommand = slashCommand,

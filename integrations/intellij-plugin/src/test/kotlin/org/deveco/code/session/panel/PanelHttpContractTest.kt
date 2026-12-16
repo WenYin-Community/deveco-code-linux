@@ -29,10 +29,17 @@ internal class PanelHttpContractTest {
             queries.add(exchange.requestURI.rawQuery.orEmpty())
             requests.add("${exchange.requestMethod} ${exchange.requestURI.rawPath}")
             bodies.add(exchange.requestBody.bufferedReader().readText())
+            val query = exchange.requestURI.rawQuery.orEmpty()
             val body = if (exchange.requestURI.path.endsWith("/fork")) {
                 """{"id":"ses_forked","metadata":{"sideChat":{"inheritedMessages":2}}}"""
             } else if (exchange.requestURI.path.endsWith("/ses_forked")) {
                 """{"id":"ses_forked","metadata":{"sideChat":{"inheritedMessages":2}}}"""
+            } else if (query.contains("summary=true")) {
+                """{"base":{"state":"ok","name":"develop"},"files":[{"file":"a b.kt","additions":2,"deletions":1,"status":"modified"}]}"""
+            } else if (query.contains("file=empty.txt")) {
+                """[{"file":"empty.txt","additions":0,"deletions":0,"status":"added","noTextDiff":true}]"""
+            } else if (query.contains("file=")) {
+                """[{"file":"a b.kt","additions":2,"deletions":1,"status":"modified","patch":"@@ -1 +1,2 @@\n-old\n+new\n"}]"""
             } else {
                 """[{"file":"a.kt","additions":2,"deletions":1,"status":"added","patch":"@@ -1 +1,2 @@\n-old\n+new\n+extra\n"}]"""
             }
@@ -104,5 +111,32 @@ internal class PanelHttpContractTest {
         assertTrue(body.contains("\"modelID\":\"model\""))
         assertTrue(body.contains("\"variant\":\"high\""))
         assertTrue(body.contains("\"text\":\"continue\""))
+    }
+
+    @Test
+    fun `vcs summary asks for counts only and parses the base`() {
+        val summary = api.vcsDiffSummary("/dir", "branch")
+
+        assertTrue(queries.last().contains("summary=true"))
+        assertEquals("ok", summary?.base?.state)
+        assertEquals("develop", summary?.base?.name)
+        assertEquals(2, summary?.files?.first()?.additions)
+        assertEquals(null, summary?.files?.first()?.beforeText)
+    }
+
+    @Test
+    fun `vcs file detail sends the selected path as a query parameter`() {
+        val detail = api.vcsFileDiff("/dir", "branch", "a b.kt")
+
+        assertTrue(queries.last().contains("file=a+b.kt"))
+        assertEquals(1, detail?.size)
+        assertTrue(detail?.first()?.afterText?.contains("new") == true)
+    }
+
+    @Test
+    fun `vcs file detail carries the no-text-diff terminal flag`() {
+        val detail = api.vcsFileDiff("/dir", "git", "empty.txt")
+
+        assertEquals(true, detail?.single()?.noTextDiff)
     }
 }

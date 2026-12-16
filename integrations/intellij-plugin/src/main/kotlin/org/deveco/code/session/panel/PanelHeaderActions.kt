@@ -85,7 +85,11 @@ internal fun PanelHeaderActions(
                     // A tap inside the find bar belongs to its input and
                     // buttons: never clear focus there, or typing would stop
                     // the moment the caret is placed.
-                    if (findCoordinates.value?.boundsInWindow()?.contains(windowPosition) == true) {
+                    // The find bar can disappear while its last coordinates stay
+                    // remembered; querying a detached node would throw from the
+                    // Compose layout-coordinate API.
+                    val attachedFindCoordinates = findCoordinates.value?.takeIf { it.isAttached }
+                    if (attachedFindCoordinates?.boundsInWindow()?.contains(windowPosition) == true) {
                         return@detectTapGestures
                     }
                     focusManager.clearFocus()

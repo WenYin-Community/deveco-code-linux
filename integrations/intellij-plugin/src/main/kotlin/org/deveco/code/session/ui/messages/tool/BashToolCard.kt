@@ -24,6 +24,7 @@ import org.deveco.code.session.ui.findHighlightedText
 import org.deveco.code.session.ui.findHitReveal
 import org.deveco.code.session.ui.rememberFindHitLayout
 import org.deveco.code.session.model.SESSION_FIND_TOOL_BODY_RUN
+import org.deveco.code.session.model.SESSION_FIND_TOOL_DETAIL_RUN
 import org.jetbrains.jewel.bridge.theme.retrieveEditorTextStyle
 import org.jetbrains.jewel.ui.component.Text
 
@@ -97,12 +98,15 @@ private fun BashToolContent(command: String?, output: String, exitCode: Int?) {
         borderColor = DevEcoTheme.toolExecBorder,
     ) {
         command?.let {
+            val commandLayout = rememberFindHitLayout()
             Text(
-                text = "$ $it",
+                text = findHighlightedText("$ $it", SESSION_FIND_TOOL_DETAIL_RUN),
                 color = DevEcoTheme.toolExecFg,
                 fontFamily = editorStyle.fontFamily,
                 fontSize = editorStyle.fontSize,
                 lineHeight = editorStyle.lineHeight,
+                onTextLayout = { commandLayout.value = it },
+                modifier = Modifier.findHitReveal(SESSION_FIND_TOOL_DETAIL_RUN, commandLayout),
             )
             Spacer(Modifier.height(8.dp))
             Box(

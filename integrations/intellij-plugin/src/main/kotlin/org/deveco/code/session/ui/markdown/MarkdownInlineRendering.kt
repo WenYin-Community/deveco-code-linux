@@ -72,6 +72,7 @@ internal fun MarkdownInlineContent(
     inlines: List<MarkdownInlineNode>,
     onUrlClick: ((String) -> Unit)?,
     chips: Boolean,
+    findKey: String? = null,
     modifier: Modifier = Modifier,
     style: TextStyle = LocalMarkdownTheme.current.textStyle,
     softWrap: Boolean = true,
@@ -89,9 +90,10 @@ internal fun MarkdownInlineContent(
     ).isNotEmpty()
     val fontSize = style.fontSize
     val layoutState = remember { mutableStateOf<TextLayoutResult?>(null) }
-    val runKey = remember(inline.text) { sessionFindRunKeyForMarkdown(inline.text.text) }
+    val fallbackKey = remember(inline.text) { sessionFindRunKeyForMarkdown(inline.text.text, 0) }
+    val runKey = findKey ?: fallbackKey
     val findModifier = Modifier
-        .drawFindHighlights(layoutState, LocalSessionFindState.current, LocalSessionFindItemId.current)
+        .drawFindHighlights(layoutState, LocalSessionFindState.current, LocalSessionFindItemId.current, runKey)
         .findHitTap(runKey, layoutState)
         .findHitReveal(runKey, layoutState)
     val chipStyle = if (hasChips) {

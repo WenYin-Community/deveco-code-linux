@@ -18,6 +18,7 @@ import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.tool.ToolEditTracker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -164,6 +165,29 @@ class ToolEditTrackerTest {
         assertTrue(resolved.hasFullText)
         assertEquals(2, resolved.additions)
         assertEquals(0, resolved.deletions)
+    }
+
+    @Test
+    fun `replaceAll without a captured snapshot never invents a before side`() {
+        val file = tmp.newFile("a.txt").toPath()
+        Files.writeString(file, "foo bar")
+        val tool = tool(
+            rawInput = mapOf(
+                "filePath" to file.toString(),
+                "oldString" to "foo",
+                "newString" to "bar",
+                "replaceAll" to true,
+            ),
+            status = ToolCallStatus.COMPLETED,
+        )
+        val tracker = tracker()
+        val parsed = tracker.parseEdits(tool)
+
+        Files.writeString(file, "bar bar")
+
+        val resolved = tracker.resolve(tool, parsed).single()
+        assertNull(resolved.beforeText)
+        assertFalse(resolved.hasFullText)
     }
 
     @Test

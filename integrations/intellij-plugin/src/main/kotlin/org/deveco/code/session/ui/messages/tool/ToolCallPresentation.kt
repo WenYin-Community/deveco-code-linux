@@ -211,6 +211,7 @@ internal fun ToolCallPresentationLabel(
     style: TextStyle? = null,
     includeDetail: Boolean = true,
     onOpenSubagentDetails: (() -> Unit)? = null,
+    detailFindRunKey: String? = null,
 ) {
     ToolCallStatusLabel(
         itemId = presentation.itemId,
@@ -223,5 +224,6 @@ internal fun ToolCallPresentationLabel(
         maxLines = maxLines,
         style = style,
         onOpenSubagentDetails = onOpenSubagentDetails,
+        detailFindRunKey = detailFindRunKey,
     )
 }

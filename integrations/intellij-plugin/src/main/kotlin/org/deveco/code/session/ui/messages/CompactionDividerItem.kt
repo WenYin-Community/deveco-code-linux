@@ -13,13 +13,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.deveco.code.session.model.SESSION_FIND_SYSTEM_TITLE_RUN
+import org.deveco.code.session.ui.findHighlightedText
+import org.deveco.code.session.ui.findHitReveal
 import org.jetbrains.jewel.ui.component.Text
+
+internal const val COMPACTION_DIVIDER_LABEL = "Compaction"
 
 // TUI parity: the terminal UI renders a compaction-only user message as a
 // horizontal rule with a centered "Compaction" title instead of a bubble
 // (packages/tui session route, border-top box with centered title).
 @Composable
-internal fun CompactionDividerItem(muted: Color) {
+internal fun CompactionDividerItem(muted: Color, findRunKey: String = SESSION_FIND_SYSTEM_TITLE_RUN) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -29,7 +34,12 @@ internal fun CompactionDividerItem(muted: Color) {
         Box(line)
         // The label mirrors the persisted mode token ("compaction"), which the TUI
         // also shows untranslated; keep it locale-independent.
-        Text("Compaction", color = muted, fontSize = 12.sp)
+        Text(
+            findHighlightedText(COMPACTION_DIVIDER_LABEL, findRunKey),
+            color = muted,
+            fontSize = 12.sp,
+            modifier = Modifier.findHitReveal(findRunKey),
+        )
         Box(line)
     }
 }

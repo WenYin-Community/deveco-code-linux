@@ -2,6 +2,7 @@ package org.deveco.code.session.model
 
 import org.deveco.code.acp.AcpToolInputParser
 import org.deveco.code.session.model.command.CommandChoice
+import org.deveco.code.session.model.conversation.AssistantContentState
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.ConversationRow
 import org.deveco.code.session.model.conversation.IndexedMessageGroup
@@ -10,13 +11,17 @@ import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.name
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.rawOutput
+import org.deveco.code.session.model.prompt.PromptPart
+import org.deveco.code.session.model.prompt.promptName
 import org.deveco.code.session.ui.AgentProcessSection
 import org.deveco.code.session.ui.activityBatchKey
 import org.deveco.code.session.ui.agentProcessSections
 import org.deveco.code.session.ui.findHighlightRanges
+import org.deveco.code.session.ui.markdown.MarkdownRunOrdinals
+import org.deveco.code.session.ui.messages.COMPACTION_DIVIDER_LABEL
 import org.deveco.code.session.ui.messages.FileTreeParser
-import org.deveco.code.session.ui.messages.MarkdownBlock
-import org.deveco.code.session.ui.messages.parseMarkdownBlocks
+import org.deveco.code.session.ui.messages.displayHeaderText
+import org.deveco.code.session.ui.messages.parseMarkdownDocumentBlocks
 import org.deveco.code.session.ui.messages.subagentCardTitle
 import org.deveco.code.session.ui.messages.tool.BashToolModel
 import org.deveco.code.session.ui.messages.tool.EditToolModel
@@ -28,9 +33,8 @@ import org.deveco.code.session.ui.messages.tool.SubagentToolModel
 import org.deveco.code.session.ui.messages.tool.SwitchCwdToolModel
 import org.deveco.code.session.ui.messages.tool.WebFetchToolModel
 import org.deveco.code.session.ui.messages.tool.isListChatSessionsTool
-import org.deveco.code.session.ui.messages.unwrapMarkdownDocumentFence
+import org.deveco.code.session.ui.messages.tool.toolCallPresentation
 import org.deveco.code.session.ui.messages.userCommandChip
-import org.deveco.code.session.ui.sessionFindMarkdownLinkText
 import kotlin.math.abs
 
 /** Hard cap on hits per scan, so a one-character query in a long transcript cannot stall the scan. */
@@ -59,18 +63,34 @@ internal data class SessionFindContent(
     val commands: List<CommandChoice>,
     val defaultExpandedProcesses: Set<String> = emptySet(),
     val inheritedActivityExpansion: Map<String, Boolean> = emptyMap(),
+    val expandedMarkdownDetails: Map<String, Boolean> = emptyMap(),
+    val decorations: List<SessionFindDecoration> = emptyList(),
 )
 
+/** A text run owned by a row decoration instead of a message group. */
+internal data class SessionFindDecoration(val groupIndex: Int, val itemId: String, val runs: List<SessionFindRun>)
+
 internal const val SESSION_FIND_USER_BODY_RUN = "user.body"
+internal const val SESSION_FIND_USER_COMMAND_RUN = "user.command"
+internal const val SESSION_FIND_USER_ATTACHMENT_RUN = "user.attachment"
+internal const val SESSION_FIND_USER_FILE_RUN = "user.file"
 internal const val SESSION_FIND_SYSTEM_TITLE_RUN = "system.title"
 internal const val SESSION_FIND_SYSTEM_TEXT_RUN = "system.text"
+internal const val SESSION_FIND_SYSTEM_CREDIT_RUN = "system.credit"
 internal const val SESSION_FIND_TOOL_DETAIL_RUN = "tool.detail"
 internal const val SESSION_FIND_TOOL_FAILURE_RUN = "tool.failure"
 internal const val SESSION_FIND_TOOL_BODY_RUN = "tool.body"
 internal const val SESSION_FIND_TOOL_FILE_RUN = "tool.file"
 internal const val SESSION_FIND_TOOL_ROW_RUN = "tool.row"
 internal const val SESSION_FIND_SUBAGENT_RUN = "subagent"
+internal const val SESSION_FIND_SUBAGENT_COMPLETION_RUN = "subagent.completion"
 internal const val SESSION_FIND_THOUGHT_RUN = "thought"
+internal const val SESSION_FIND_THOUGHT_HEADER_RUN = "thought.header"
+internal const val SESSION_FIND_ACTIVITY_HEADER_RUN = "activity.header"
+internal const val SESSION_FIND_TURN_CHANGE_RUN = "turn.change"
+internal const val SESSION_FIND_TURN_ERROR_RUN = "turn.error"
+internal const val SESSION_FIND_TURN_CREDIT_RUN = "turn.credit"
+internal const val SESSION_FIND_TURN_CHANGE_ERROR_RUN = "turn.change.error"
 internal const val SESSION_FIND_CHILD_TEXT_RUN = "child.text"
 internal const val SESSION_FIND_CHILD_PATH_RUN = "child.path"
 
@@ -79,9 +99,17 @@ internal const val SESSION_FIND_MARKDOWN_KEY_PREFIX = "md:"
 
 internal fun sessionFindIndexedRun(prefix: String, index: Int): String = "$prefix.$index"
 
-/** The run key of a markdown paragraph: whitespace paints no glyph, so it cannot tell two runs apart. */
+/**
+ * The run key of a markdown paragraph. Whitespace paints no glyph, and two
+ * identical paragraphs are otherwise indistinguishable, so the occurrence
+ * ordinal among runs with the same text is part of the key. The scanner and
+ * the painter both derive it from the same markdown block sequence.
+ */
 internal fun sessionFindRunKeyForMarkdown(text: String): String =
     SESSION_FIND_MARKDOWN_KEY_PREFIX + text.filterNot(Char::isWhitespace)
+
+internal fun sessionFindRunKeyForMarkdown(text: String, ordinal: Int): String =
+    sessionFindRunKeyForMarkdown(text) + "#" + ordinal
 
 /**
  * The occurrence a rescan should keep: the same one when it survived, else the
@@ -129,31 +157,78 @@ internal fun findSessionMatches(
     commands: List<CommandChoice> = emptyList(),
     defaultExpandedProcesses: Set<String> = emptySet(),
     inheritedActivityExpansion: Map<String, Boolean> = emptyMap(),
+    expandedMarkdownDetails: Map<String, Boolean> = emptyMap(),
+    decorations: List<SessionFindDecoration> = emptyList(),
 ): List<SessionFindMatch> {
     val needle = query.trim()
     if (needle.isEmpty()) return emptyList()
     val matches = mutableListOf<SessionFindMatch>()
+    val decorationsByGroup = decorations.groupBy { it.groupIndex }
     rows.forEach { row ->
-        visibleFindGroups(
+        val visibleGroups = visibleFindGroups(
             row,
             expandedTools,
             defaultExpandedProcesses,
             inheritedActivityExpansion,
-        ).forEach { indexed ->
-            // Two runs with the same text cannot be told apart by a painter, so the
-            // second one gets a key no painter can claim instead of sharing a key.
+        )
+        val visibleIndices = visibleGroups.mapTo(mutableSetOf()) { it.index }
+        visibleGroups.forEach { indexed ->
             val usedKeys = mutableSetOf<String>()
-            displayedRuns(indexed.group, expandedThoughts, expandedTools, commands).forEach { run ->
-                val key = if (run.key in usedKeys) run.key + "#" + usedKeys.size else run.key
-                usedKeys.add(key)
-                findHighlightRanges(run.text, needle).forEachIndexed { ordinal, _ ->
-                    if (matches.size >= MAX_SESSION_FIND_HITS) return matches
-                    matches.add(SessionFindMatch(indexed.index, indexed.group.parent.id, key, ordinal))
-                }
+            displayedRuns(
+                indexed.group,
+                expandedThoughts,
+                expandedTools,
+                commands,
+                expandedMarkdownDetails,
+            ).forEach runLoop@{ run ->
+                // Markdown runs carry their paint ordinal and are unique. A
+                // remaining duplicate key (two identical non-markdown runs)
+                // cannot be addressed by a painter, so counting it would leave
+                // n/N stuck on a hit that can never be highlighted or revealed.
+                if (!usedKeys.add(run.key)) return@runLoop
+                addRunMatches(matches, indexed.index, indexed.group.parent.id, run, needle)
+                if (matches.size >= MAX_SESSION_FIND_HITS) return matches
             }
+            addDecorationMatches(matches, decorationsByGroup[indexed.index].orEmpty(), needle)
+            if (matches.size >= MAX_SESSION_FIND_HITS) return matches
+        }
+        // A folded row still paints the decorations docked outside its fold:
+        // activity/batch headers, completion banners, footers and change cards.
+        row.groups.forEach hiddenGroup@{ indexed ->
+            if (indexed.index in visibleIndices) return@hiddenGroup
+            addDecorationMatches(matches, decorationsByGroup[indexed.index].orEmpty(), needle)
+            if (matches.size >= MAX_SESSION_FIND_HITS) return matches
         }
     }
     return matches
+}
+
+private fun addRunMatches(
+    matches: MutableList<SessionFindMatch>,
+    groupIndex: Int,
+    itemId: String,
+    run: SessionFindRun,
+    needle: String,
+) {
+    findHighlightRanges(run.text, needle).forEachIndexed { ordinal, _ ->
+        if (matches.size >= MAX_SESSION_FIND_HITS) return
+        matches.add(SessionFindMatch(groupIndex, itemId, run.key, ordinal))
+    }
+}
+
+private fun addDecorationMatches(
+    matches: MutableList<SessionFindMatch>,
+    decorations: List<SessionFindDecoration>,
+    needle: String,
+) {
+    decorations.forEach { decoration ->
+        val usedKeys = mutableSetOf<String>()
+        decoration.runs.forEach { run ->
+            if (!usedKeys.add(run.key)) return@forEach
+            addRunMatches(matches, decoration.groupIndex, decoration.itemId, run, needle)
+            if (matches.size >= MAX_SESSION_FIND_HITS) return
+        }
+    }
 }
 
 /**
@@ -200,26 +275,45 @@ private fun displayedRuns(
     expandedThoughts: Map<String, Boolean>,
     expandedTools: Map<String, Boolean>,
     commands: List<CommandChoice>,
+    expandedMarkdownDetails: Map<String, Boolean>,
 ): List<SessionFindRun> = when (val parent = group.parent) {
     is ConversationItem.User ->
         if (parent.internalOnly) {
             emptyList()
         } else {
-            listOf(SessionFindRun(SESSION_FIND_USER_BODY_RUN, userBodyText(parent, commands)))
+            userRuns(parent, commands)
         }
 
     // A blank reply never renders a row, so it can never match.
     is ConversationItem.Assistant.Text ->
-        if (parent.text.isBlank()) emptyList() else markdownRuns(parent.text)
+        if (parent.text.isBlank()) {
+            emptyList()
+        } else {
+            markdownRuns(
+                parent.text,
+                parent.state is AssistantContentState.Streaming,
+                parent.id,
+                expandedMarkdownDetails,
+            )
+        }
 
     // Consecutive reasoning items render as one body under the parent's header.
-    is ConversationItem.Assistant.Thought ->
-        if (expandedThoughts[parent.id] == true) {
-            val text = group.displayText ?: parent.text
-            if (text.isBlank()) emptyList() else listOf(SessionFindRun(SESSION_FIND_THOUGHT_RUN, text))
-        } else {
-            emptyList()
+    is ConversationItem.Assistant.Thought -> {
+        val text = group.displayText ?: parent.text
+        when {
+            text.isBlank() -> emptyList()
+
+            expandedThoughts[parent.id] == true ->
+                listOf(SessionFindRun(SESSION_FIND_THOUGHT_RUN, text))
+
+            else -> listOf(
+                SessionFindRun(
+                    SESSION_FIND_THOUGHT_HEADER_RUN,
+                    parent.displayHeaderText(expanded = false, text = text),
+                ),
+            )
         }
+    }
 
     is ConversationItem.Assistant.ToolItem ->
         if (parent is ConversationItem.Assistant.ToolItem.Subagent) {
@@ -231,11 +325,35 @@ private fun displayedRuns(
     is ConversationItem.System -> systemRuns(parent)
 }
 
-/** The bubble body: a leading slash command renders as a chip, not as text. */
-private fun userBodyText(item: ConversationItem.User, commands: List<CommandChoice>): String =
-    userCommandChip(item, commands)?.body ?: item.displayText
+/** The bubble paints attachments, file references, a command chip and then the body. */
+private fun userRuns(item: ConversationItem.User, commands: List<CommandChoice>): List<SessionFindRun> {
+    val command = userCommandChip(item, commands)
+    val runs = mutableListOf<SessionFindRun>()
+    item.attachments
+        .filterNot { it is PromptPart.Image }
+        .forEachIndexed { index, attachment ->
+            val name = attachment.promptName().orEmpty()
+            if (name.isNotBlank()) {
+                runs.add(SessionFindRun(sessionFindIndexedRun(SESSION_FIND_USER_ATTACHMENT_RUN, index), name))
+            }
+        }
+    item.fileReferences.forEachIndexed { index, reference ->
+        if (reference.fileName.isNotBlank()) {
+            runs.add(SessionFindRun(sessionFindIndexedRun(SESSION_FIND_USER_FILE_RUN, index), reference.fileName))
+        }
+    }
+    command?.let { runs.add(SessionFindRun(SESSION_FIND_USER_COMMAND_RUN, it.name)) }
+    val body = command?.body ?: item.displayText
+    if (body.isNotBlank()) runs.add(SessionFindRun(SESSION_FIND_USER_BODY_RUN, body))
+    return runs
+}
 
 private fun systemRuns(item: ConversationItem.System): List<SessionFindRun> {
+    if (item.compactionDivider) {
+        return listOf(SessionFindRun(SESSION_FIND_SYSTEM_TITLE_RUN, COMPACTION_DIVIDER_LABEL))
+    }
+    // The credit banner lives above the composer, outside the conversation find scope.
+    if (isCreditExhaustedItem(item)) return emptyList()
     if (item.internalOnly || (item.turnBoundary && !item.compactionDivider)) return emptyList()
     return listOfNotNull(
         item.title.takeIf { it.isNotBlank() }?.let { SessionFindRun(SESSION_FIND_SYSTEM_TITLE_RUN, it) },
@@ -264,38 +382,37 @@ private fun toolRuns(item: ToolItem, expanded: Boolean): List<SessionFindRun> {
     // The list row only shows a localized status word.
     if (isListChatSessionsTool(item)) return emptyList()
     val runs = mutableListOf<SessionFindRun>()
+    // The header paints this detail, so the scanner must search the same text.
+    val headerDetail = item.toolCallPresentation().detail
     when (item.name()?.lowercase()) {
         "read" -> ReadToolModel(item).let { model ->
-            runs.addSingleFileRuns(model.location?.path, model.failureSummary)
+            runs.addSingleFileRuns(headerDetail, model.failureSummary)
         }
 
         "edit", "write" -> EditToolModel(item).let { model ->
-            runs.addSingleFileRuns(model.location?.path, model.failureSummary)
+            runs.addSingleFileRuns(headerDetail, model.failureSummary)
+            if (expanded) runs.addChangeRows(model)
         }
 
         "apply_patch", "patch" -> EditToolModel(item).let { model ->
-            model.path.takeIf { model.rows.size <= 1 }?.takeIf { it.isNotBlank() }?.let {
-                runs.add(SessionFindRun(SESSION_FIND_TOOL_DETAIL_RUN, it))
-            }
-            if (expanded) {
-                model.rows.forEachIndexed { index, row ->
-                    runs.add(SessionFindRun(sessionFindIndexedRun(SESSION_FIND_TOOL_ROW_RUN, index), row.path))
-                }
-            }
+            runs.addDetail(headerDetail)
+            if (expanded) runs.addChangeRows(model)
         }
 
         "bash", "shell", "pwsh", "powershell", "cmd" -> BashToolModel(item).let { model ->
-            runs.addDetail(model.command)
+            // Expanded cards paint the command as "$ command"; collapsed headers
+            // paint the bare command. Keep the scan text identical to the paint.
+            runs.addDetail(if (expanded) headerDetail?.let { "$ $it" } else headerDetail)
             if (expanded) runs.addBody(model.output)
         }
 
         "grep" -> GrepToolModel(item).let { model ->
-            runs.addDetail(model.pattern)
-            if (expanded) runs.addAll(markdownRuns(model.hit))
+            runs.addDetail(headerDetail)
+            if (expanded) runs.addBody(model.hit)
         }
 
         "glob" -> GlobToolModel(item).let { model ->
-            runs.addDetail(model.pattern)
+            runs.addDetail(headerDetail)
             if (expanded) {
                 if (model.paths.isEmpty()) {
                     runs.addBody(model.text)
@@ -313,23 +430,23 @@ private fun toolRuns(item: ToolItem, expanded: Boolean): List<SessionFindRun> {
         }
 
         "task" -> SubagentToolModel(item).let { model ->
-            runs.addDetail(model.description)
-            if (expanded) model.body?.let { runs.addAll(markdownRuns(it)) }
+            runs.addDetail(headerDetail)
+            if (expanded) model.body?.let { runs.addBody(it) }
         }
 
         "webfetch" -> WebFetchToolModel(item).let { model ->
-            runs.addDetail(model.url)
+            runs.addDetail(headerDetail)
             if (expanded) runs.addBody(model.text)
         }
 
         "switch_cwd" -> SwitchCwdToolModel(item).let { model ->
-            runs.addDetail(model.target)
+            runs.addDetail(headerDetail)
             if (expanded) runs.addBody(model.text)
         }
 
         else -> GenericToolModel(item, item.name()).let { model ->
-            runs.addDetail(model.name)
-            if (expanded) runs.addAll(markdownRuns(model.output))
+            runs.addDetail(headerDetail)
+            if (expanded) runs.addBody(model.output)
         }
     }
     return runs
@@ -343,6 +460,13 @@ private fun MutableList<SessionFindRun>.addBody(body: String?) {
     body?.takeIf { it.isNotBlank() }?.let { add(SessionFindRun(SESSION_FIND_TOOL_BODY_RUN, it)) }
 }
 
+/** Every row the expanded edit card paints, in painter order. */
+private fun MutableList<SessionFindRun>.addChangeRows(model: EditToolModel) {
+    model.rows.forEachIndexed { index, row ->
+        add(SessionFindRun(sessionFindIndexedRun(SESSION_FIND_TOOL_ROW_RUN, index), row.path))
+    }
+}
+
 /** The single-file card paints the file name and the failure summary, nothing else. */
 private fun MutableList<SessionFindRun>.addSingleFileRuns(path: String?, failureSummary: String?) {
     path?.let(FileTreeParser::getFileName)?.takeIf { it.isNotBlank() }?.let {
@@ -354,88 +478,20 @@ private fun MutableList<SessionFindRun>.addSingleFileRuns(path: String?, failure
 }
 
 /**
- * Markdown a card renders through the block renderer, one run per block it paints.
- * Fenced code is dropped: it is painted by the code highlighter, which carries no
- * find highlight, so a hit there would be counted but never shown.
+ * Markdown a reply paints through the block renderer. It parses and walks the
+ * same blocks as the painter, so every hit key matches the run on screen.
  */
-private fun markdownRuns(text: String): List<SessionFindRun> {
+private fun markdownRuns(
+    text: String,
+    streaming: Boolean,
+    itemId: String,
+    expandedDetails: Map<String, Boolean>,
+): List<SessionFindRun> {
     if (text.isBlank()) return emptyList()
-    val blocks = if (text.contains("```")) {
-        parseMarkdownBlocks(unwrapMarkdownDocumentFence(text))
-            .filter { it.type == MarkdownBlock.Type.TEXT }
-            .map { it.content }
-    } else {
-        listOf(text)
-    }
-    return blocks.flatMap { block ->
-        sessionFindMarkdownChunks(block).map { chunk ->
-            SessionFindRun(sessionFindRunKeyForMarkdown(chunk), chunk)
-        }
-    }
+    return MarkdownRunOrdinals(
+        parseMarkdownDocumentBlocks(text, streaming),
+        itemId,
+    ) { key, default ->
+        expandedDetails[key] ?: default
+    }.runs
 }
-
-/** A line that starts a block of its own, so it never joins the chunk above it. */
-private val SESSION_FIND_BLOCK_START =
-    Regex("""^\s{0,3}(?:[-+*][ \t]|\d{1,9}[.)][ \t]|#{1,6}[ \t]|>[ \t]?|\||`{3,}|~{3,}|_{3,}|-{3,}|\*{3,})""")
-private val SESSION_FIND_BLOCK_MARKER =
-    Regex("""^\s{0,3}(?:[-+*][ \t]+|\d{1,9}[.)][ \t]+|#{1,6}[ \t]+|>[ \t]?)""")
-private val SESSION_FIND_TABLE_DELIMITER = Regex("""^\s*\|?[\s:|-]*-{3,}[\s:|-]*\|?\s*$""")
-private val SESSION_FIND_HTML_TAG = Regex("""</?[A-Za-z][^>]*>""")
-private val SESSION_FIND_IMAGE = Regex("""!\[([^\]]*)]\([^)]*\)""")
-private val SESSION_FIND_LINK = Regex("""\[([^\]]*)]\(([^)]*)\)""")
-private val SESSION_FIND_INLINE_CODE = Regex("""(`+)(.+?)\1""")
-private val SESSION_FIND_STRONG = Regex("""(\*\*|__)(.+?)\1""")
-private val SESSION_FIND_STRIKETHROUGH = Regex("""~~(.+?)~~""")
-private val SESSION_FIND_EMPHASIS = Regex("""(\*|_)(.+?)\1""")
-
-/**
- * The plain text of every block the renderer paints, in document order. The
- * painter derives its own run key from the same text, so a hit is counted and
- * emphasized on the glyphs that are actually on screen.
- */
-internal fun sessionFindMarkdownChunks(markdown: String): List<String> {
-    if (markdown.isBlank()) return emptyList()
-    val chunks = mutableListOf<String>()
-    val current = StringBuilder()
-    fun flush() {
-        if (current.isNotBlank()) chunks.add(sessionFindPlainText(current.toString()))
-        current.setLength(0)
-    }
-    markdown.split('\n').forEach { line ->
-        if (line.isBlank()) {
-            flush()
-            return@forEach
-        }
-        if (SESSION_FIND_TABLE_DELIMITER.matches(line)) {
-            flush()
-            return@forEach
-        }
-        // A table paints one paragraph per cell, so a row cannot be one chunk.
-        if (line.trimStart().startsWith("|")) {
-            flush()
-            line.split('|')
-                .map(String::trim)
-                .filter { it.isNotBlank() }
-                .forEach { cell ->
-                    val text = sessionFindPlainText(cell)
-                    if (text.isNotBlank()) chunks.add(text)
-                }
-            return@forEach
-        }
-        if (current.isNotEmpty() && SESSION_FIND_BLOCK_START.containsMatchIn(line)) flush()
-        if (current.isNotEmpty()) current.append('\n')
-        current.append(SESSION_FIND_BLOCK_MARKER.replace(line, ""))
-    }
-    flush()
-    return chunks.filter { it.isNotBlank() }
-}
-
-/** Inline markers are syntax, not painted text, so a hit inside them is not a hit on screen. */
-private fun sessionFindPlainText(text: String): String = text
-    .replace(SESSION_FIND_HTML_TAG, "")
-    .replace(SESSION_FIND_IMAGE) { it.groupValues[1] }
-    .replace(SESSION_FIND_LINK) { sessionFindMarkdownLinkText(it.groupValues[1], it.groupValues[2]) }
-    .replace(SESSION_FIND_INLINE_CODE) { it.groupValues[2] }
-    .replace(SESSION_FIND_STRONG) { it.groupValues[2] }
-    .replace(SESSION_FIND_STRIKETHROUGH) { it.groupValues[1] }
-    .replace(SESSION_FIND_EMPHASIS) { it.groupValues[2] }
