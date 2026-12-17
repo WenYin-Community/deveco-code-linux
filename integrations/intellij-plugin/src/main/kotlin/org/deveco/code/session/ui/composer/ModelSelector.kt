@@ -40,8 +40,11 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,10 +73,14 @@ import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.Tooltip
 import org.jetbrains.jewel.ui.icon.PathIconKey
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
+import kotlin.math.roundToInt
 
 private val MODEL_LIST_MAX_HEIGHT = 300.dp
 private val MODEL_ROW_HEIGHT = 48.dp
 private val ADD_MODEL_ROW_HEIGHT = 36.dp
+private val MODEL_LIST_WIDTH = 332.dp
+private val MODEL_DETAILS_WIDTH = 248.dp
+private val MODEL_DETAILS_GAP = 6.dp
 private const val POPUP_ANCHOR_GAP = 2 // px gap between the anchor and the popup
 internal val ModelIconKey = PathIconKey(
     if (JBColor.isBright()) "/icons/model-light.svg" else "/icons/model-dark.svg",
@@ -149,8 +156,20 @@ internal fun ModelSelector(
     val modelDescription = selectedModel
         ?.let { modelLabelParts(it).first }
         ?: MyMessageBundle.message("composer.model.auto")
+    val windowSize = LocalWindowInfo.current.containerSize
+    var selectorBounds by remember { mutableStateOf(IntRect(0, 0, 0, 0)) }
 
-    Box {
+    Box(
+        Modifier.onGloballyPositioned { coordinates ->
+            val bounds = coordinates.boundsInWindow()
+            selectorBounds = IntRect(
+                bounds.left.roundToInt(),
+                bounds.top.roundToInt(),
+                bounds.right.roundToInt(),
+                bounds.bottom.roundToInt(),
+            )
+        },
+    ) {
         Tooltip(
             tooltip = { Text(MyMessageBundle.message("session.model.selector"), fontSize = 12.sp) },
         ) {
@@ -314,6 +333,18 @@ internal fun ModelSelector(
             // Right-side details flyout follows the model under the pointer, so
             // hovering a row never covers the list the user is browsing.
             var hoveredModel by remember { mutableStateOf<ModelChoice?>(null) }
+            val visibleHoveredModel = hoveredModel
+                ?.takeIf { candidate -> filteredModels.any { it.id == candidate.id } }
+            val listWidthPx = with(density) { MODEL_LIST_WIDTH.roundToPx() }
+            val detailsWidthPx = with(density) { MODEL_DETAILS_WIDTH.roundToPx() }
+            val detailsGapPx = with(density) { MODEL_DETAILS_GAP.roundToPx() }
+            val detailsExtent = if (visibleHoveredModel == null) 0 else detailsWidthPx + detailsGapPx
+            val detailsOnLeft = modelDetailsOpenOnLeft(
+                selectorBounds.left,
+                windowSize.width,
+                listWidthPx,
+                detailsExtent,
+            )
 
             // Keep the highlighted model row inside the visible viewport. The
             // add-model row is pinned below the scroll area, so it needs no
@@ -383,7 +414,11 @@ internal fun ModelSelector(
             }
 
             Popup(
-                popupPositionProvider = DropdownPositionProvider(endAligned = false, flipOnOverflow = true),
+                popupPositionProvider = ModelSelectorPositionProvider(
+                    listWidth = listWidthPx,
+                    detailsExtent = detailsExtent,
+                    detailsOnLeft = detailsOnLeft,
+                ),
                 onDismissRequest = {
                     expanded = false
                     // Same refocus path as selecting a model: clicking outside or
@@ -394,8 +429,12 @@ internal fun ModelSelector(
                 properties = PopupProperties(focusable = true, dismissOnBackPress = true, dismissOnClickOutside = true),
             ) {
                 Row {
+                    if (visibleHoveredModel != null && detailsOnLeft) {
+                        ModelDetailsPane(visibleHoveredModel, muted)
+                        Spacer(Modifier.width(MODEL_DETAILS_GAP))
+                    }
                     Column(
-                        Modifier.width(332.dp)
+                        Modifier.width(MODEL_LIST_WIDTH)
                             .shadow(8.dp, RoundedCornerShape(12.dp))
                             .background(DevEcoTheme.popupBackground, RoundedCornerShape(12.dp))
                             .border(
@@ -541,12 +580,10 @@ internal fun ModelSelector(
                             )
                         }
                     }
-                    hoveredModel
-                        ?.takeIf { candidate -> filteredModels.any { it.id == candidate.id } }
-                        ?.let { model ->
-                            Spacer(Modifier.width(6.dp))
-                            ModelDetailsPane(model, muted)
-                        }
+                    if (visibleHoveredModel != null && !detailsOnLeft) {
+                        Spacer(Modifier.width(MODEL_DETAILS_GAP))
+                        ModelDetailsPane(visibleHoveredModel, muted)
+                    }
                 }
             }
         }
@@ -686,7 +723,7 @@ internal fun ModelDropdownItem(
 private fun ModelDetailsPane(model: ModelChoice, muted: Color) {
     val details = model.details
     Column(
-        Modifier.width(248.dp)
+        Modifier.width(MODEL_DETAILS_WIDTH)
             .shadow(8.dp, RoundedCornerShape(12.dp))
             .background(DevEcoTheme.popupBackground, RoundedCornerShape(12.dp))
             .border(1.dp, DevEcoTheme.popupBorder.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
@@ -856,6 +893,43 @@ internal class DropdownPositionProvider(
         val y = if (aboveY < 0) anchorBounds.bottom + POPUP_ANCHOR_GAP else aboveY
         return IntOffset(
             x.coerceIn(0, maxOf(0, windowSize.width - popupContentSize.width)),
+            y.coerceIn(0, maxOf(0, windowSize.height - popupContentSize.height)),
+        )
+    }
+}
+
+internal fun modelDetailsOpenOnLeft(
+    anchorLeft: Int,
+    windowWidth: Int,
+    listWidth: Int,
+    detailsExtent: Int,
+): Boolean {
+    val listLeft = anchorLeft.coerceIn(0, maxOf(0, windowWidth - listWidth))
+    return listLeft + listWidth + detailsExtent > windowWidth
+}
+
+internal class ModelSelectorPositionProvider(
+    private val listWidth: Int,
+    private val detailsExtent: Int = 0,
+    private val detailsOnLeft: Boolean = false,
+) : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize,
+    ): IntOffset {
+        val listLeft = anchorBounds.left.coerceIn(0, maxOf(0, windowSize.width - listWidth))
+        val x = if (detailsOnLeft) {
+            listLeft - detailsExtent
+        } else {
+            listLeft
+        }
+        val maxX = maxOf(0, windowSize.width - listWidth - detailsExtent)
+        val aboveY = anchorBounds.top - popupContentSize.height - POPUP_ANCHOR_GAP
+        val y = if (aboveY < 0) anchorBounds.bottom + POPUP_ANCHOR_GAP else aboveY
+        return IntOffset(
+            x.coerceIn(0, maxX),
             y.coerceIn(0, maxOf(0, windowSize.height - popupContentSize.height)),
         )
     }

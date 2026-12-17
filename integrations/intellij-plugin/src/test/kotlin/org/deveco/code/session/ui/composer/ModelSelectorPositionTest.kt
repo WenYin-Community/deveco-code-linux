@@ -15,6 +15,7 @@ class ModelSelectorPositionTest {
 
     private val window = IntSize(800, 600)
     private val content = IntSize(100, 40)
+    private val modelPopupContent = IntSize(586, 300)
     private val ltr = LayoutDirection.Ltr
 
     private fun position(
@@ -78,6 +79,55 @@ class ModelSelectorPositionTest {
                 endAligned = true,
                 flipOnOverflow = true,
                 windowSize = IntSize(120, 600),
+            ),
+        )
+    }
+
+    @Test
+    fun testModelDetailsStayOnTheRightWhenTheFullTooltipFits() {
+        assertEquals(false, modelDetailsOpenOnLeft(614, 1200, listWidth = 332, detailsExtent = 254))
+    }
+
+    @Test
+    fun testModelDetailsFlipLeftOnlyWhenRightSpaceIsInsufficient() {
+        assertEquals(true, modelDetailsOpenOnLeft(615, 1200, listWidth = 332, detailsExtent = 254))
+    }
+
+    @Test
+    fun testModelDetailsUseTheClampedListPositionNearTheRightEdge() {
+        assertEquals(true, modelDetailsOpenOnLeft(1300, 1200, listWidth = 332, detailsExtent = 254))
+    }
+
+    @Test
+    fun testModelTooltipKeepsTheListFixedWhenDetailsOpenOnTheLeft() {
+        assertEquals(
+            IntOffset(614, 198),
+            ModelSelectorPositionProvider(
+                listWidth = 332,
+                detailsExtent = 254,
+                detailsOnLeft = true,
+            ).calculatePosition(
+                IntRect(900, 500, 1232, 520),
+                IntSize(1200, 800),
+                ltr,
+                modelPopupContent,
+            ),
+        )
+    }
+
+    @Test
+    fun testModelTooltipKeepsTheListFixedWhenDetailsOpenOnTheRight() {
+        assertEquals(
+            IntOffset(500, 198),
+            ModelSelectorPositionProvider(
+                listWidth = 332,
+                detailsExtent = 254,
+                detailsOnLeft = false,
+            ).calculatePosition(
+                IntRect(500, 500, 600, 520),
+                IntSize(1200, 800),
+                ltr,
+                modelPopupContent,
             ),
         )
     }
