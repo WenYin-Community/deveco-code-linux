@@ -107,6 +107,10 @@ const allTargets: {
     arch: "x64",
   },
   {
+    os: "linux",
+    arch: "arm64",
+  },
+  {
     os: "win32",
     arch: "x64",
   },
@@ -159,6 +163,7 @@ const rgArchiveMap: Record<string, { archive: string; binary: string }> = {
   "darwin-arm64": { archive: `ripgrep-${RG_VERSION}-aarch64-apple-darwin.tar.gz`, binary: "rg" },
   "darwin-x64": { archive: `ripgrep-${RG_VERSION}-x86_64-apple-darwin.tar.gz`, binary: "rg" },
   "linux-x64": { archive: `ripgrep-${RG_VERSION}-x86_64-unknown-linux-gnu.tar.gz`, binary: "rg" },
+  "linux-arm64": { archive: `ripgrep-${RG_VERSION}-aarch64-unknown-linux-gnu.tar.gz`, binary: "rg" },
   "win32-x64": { archive: `ripgrep-${RG_VERSION}-x86_64-pc-windows-msvc.zip`, binary: "rg.exe" },
 }
 
