@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -103,28 +103,26 @@ internal fun AgentActivityMessageRow(
                                 parentId = indexed.group.parent.id,
                                 requesters = groupBringIntoViewRequesters,
                             ) {
-                                SelectionContainer {
-                                    ConversationGroupBody(
-                                        group = indexed.group,
-                                        ownerThread = ownerThread,
-                                        card = card,
-                                        muted = muted,
-                                        accent = accent,
-                                        conversationBackground = conversationBackground,
-                                        expandedThoughts = controller.expandedThoughts,
-                                        expandedTools = controller.expandedTools,
-                                        onOpenFile = onOpenFile,
-                                        preserveScroll = preserveScroll,
-                                        onOpenUrl = onOpenUrl,
-                                        controller = controller,
-                                        onOpenSubagentDetails = {
-                                            onOpenPanelView(
-                                                PanelTabType.SUBAGENTS,
-                                                ownerThread.subagentChildId(it),
-                                            )
-                                        },
-                                    )
-                                }
+                                ConversationGroupBody(
+                                    group = indexed.group,
+                                    ownerThread = ownerThread,
+                                    card = card,
+                                    muted = muted,
+                                    accent = accent,
+                                    conversationBackground = conversationBackground,
+                                    expandedThoughts = controller.expandedThoughts,
+                                    expandedTools = controller.expandedTools,
+                                    onOpenFile = onOpenFile,
+                                    preserveScroll = preserveScroll,
+                                    onOpenUrl = onOpenUrl,
+                                    controller = controller,
+                                    onOpenSubagentDetails = {
+                                        onOpenPanelView(
+                                            PanelTabType.SUBAGENTS,
+                                            ownerThread.subagentChildId(it),
+                                        )
+                                    },
+                                )
                             }
                             AgentGroupSlots(
                                 groups = listOf(indexed),
@@ -174,6 +172,7 @@ internal fun AgentProcessMessageRow(
     liftedOverlayIds: MutableMap<String, Boolean>,
     groupBringIntoViewRequesters: MutableMap<String, BringIntoViewRequester>,
     onContentLayoutChanged: () -> Unit,
+    allowMessageFork: Boolean = true,
 ) {
     val activityGroups = row.activityGroups
     val finalBodies = row.finalBodies
@@ -254,31 +253,29 @@ internal fun AgentProcessMessageRow(
                                 parentId = indexed.group.parent.id,
                                 requesters = groupBringIntoViewRequesters,
                             ) {
-                                SelectionContainer {
-                                    ConversationGroupBody(
-                                        group = indexed.group,
-                                        ownerThread = ownerThread,
-                                        card = card,
-                                        muted = muted,
-                                        accent = accent,
-                                        conversationBackground = conversationBackground,
-                                        expandedThoughts = controller.expandedThoughts,
-                                        expandedTools = controller.expandedTools,
-                                        onOpenFile = onOpenFile,
-                                        preserveScroll = preserveScroll,
-                                        onOpenUrl = onOpenUrl,
-                                        controller = controller,
-                                        onOverlayLift = { lifted ->
-                                            liftedOverlayIds[indexed.group.parent.id] = lifted
-                                        },
-                                        onOpenSubagentDetails = {
-                                            onOpenPanelView(
-                                                PanelTabType.SUBAGENTS,
-                                                ownerThread.subagentChildId(it),
-                                            )
-                                        },
-                                    )
-                                }
+                                ConversationGroupBody(
+                                    group = indexed.group,
+                                    ownerThread = ownerThread,
+                                    card = card,
+                                    muted = muted,
+                                    accent = accent,
+                                    conversationBackground = conversationBackground,
+                                    expandedThoughts = controller.expandedThoughts,
+                                    expandedTools = controller.expandedTools,
+                                    onOpenFile = onOpenFile,
+                                    preserveScroll = preserveScroll,
+                                    onOpenUrl = onOpenUrl,
+                                    controller = controller,
+                                    onOverlayLift = { lifted ->
+                                        liftedOverlayIds[indexed.group.parent.id] = lifted
+                                    },
+                                    onOpenSubagentDetails = {
+                                        onOpenPanelView(
+                                            PanelTabType.SUBAGENTS,
+                                            ownerThread.subagentChildId(it),
+                                        )
+                                    },
+                                )
                             }
                         }
                         sections.forEachIndexed { sectionIndex, section ->
@@ -378,31 +375,29 @@ internal fun AgentProcessMessageRow(
                     parentId = indexed.group.parent.id,
                     requesters = groupBringIntoViewRequesters,
                 ) {
-                    SelectionContainer {
-                        ConversationGroupBody(
-                            group = indexed.group,
-                            ownerThread = ownerThread,
-                            card = card,
-                            muted = muted,
-                            accent = accent,
-                            conversationBackground = conversationBackground,
-                            expandedThoughts = controller.expandedThoughts,
-                            expandedTools = controller.expandedTools,
-                            onOpenFile = onOpenFile,
-                            preserveScroll = preserveScroll,
-                            onOpenUrl = onOpenUrl,
-                            controller = controller,
-                            onOverlayLift = { lifted ->
-                                liftedOverlayIds[indexed.group.parent.id] = lifted
-                            },
-                            onOpenSubagentDetails = {
-                                onOpenPanelView(
-                                    PanelTabType.SUBAGENTS,
-                                    ownerThread.subagentChildId(it),
-                                )
-                            },
-                        )
-                    }
+                    ConversationGroupBody(
+                        group = indexed.group,
+                        ownerThread = ownerThread,
+                        card = card,
+                        muted = muted,
+                        accent = accent,
+                        conversationBackground = conversationBackground,
+                        expandedThoughts = controller.expandedThoughts,
+                        expandedTools = controller.expandedTools,
+                        onOpenFile = onOpenFile,
+                        preserveScroll = preserveScroll,
+                        onOpenUrl = onOpenUrl,
+                        controller = controller,
+                        onOverlayLift = { lifted ->
+                            liftedOverlayIds[indexed.group.parent.id] = lifted
+                        },
+                        onOpenSubagentDetails = {
+                            onOpenPanelView(
+                                PanelTabType.SUBAGENTS,
+                                ownerThread.subagentChildId(it),
+                            )
+                        },
+                    )
                 }
                 AgentGroupSlots(
                     groups = listOf(indexed),
@@ -429,8 +424,12 @@ internal fun AgentProcessMessageRow(
                         modifier = Modifier.padding(top = 4.dp),
                         turnChanges = changeSnapshot?.changes.orEmpty(),
                         basePath = projectBasePath,
-                        onFork = promptItem?.let {
-                            { controller.forkFromPrompt(it) }
+                        onFork = if (allowMessageFork) {
+                            promptItem?.let {
+                                { controller.forkFromPrompt(it) }
+                            }
+                        } else {
+                            null
                         },
                         onUndoChanges = promptItem?.takeIf {
                             !changeSnapshot?.changes.isNullOrEmpty()
@@ -490,33 +489,35 @@ private fun AgentGroupSlots(
     turnSummarySlots: Map<Int, List<ConversationItem>>,
     onOpenPanelView: (PanelTabType, String?) -> Unit,
 ) {
-    groups.forEach { indexed ->
-        completionBanners[indexed.index]?.let { banners ->
-            banners.forEachIndexed { bannerIndex, bannerItem ->
-                SubagentCompletionCard(
-                    item = bannerItem,
-                    ordinal = ownerThread.subagentOrdinal(bannerItem),
+    DisableSelection {
+        groups.forEach { indexed ->
+            completionBanners[indexed.index]?.let { banners ->
+                banners.forEachIndexed { bannerIndex, bannerItem ->
+                    SubagentCompletionCard(
+                        item = bannerItem,
+                        ordinal = ownerThread.subagentOrdinal(bannerItem),
+                        onClick = {
+                            onOpenPanelView(
+                                PanelTabType.SUBAGENTS,
+                                ownerThread.subagentChildId(bannerItem),
+                            )
+                        },
+                        modifier = Modifier.padding(
+                            top = if (bannerIndex == 0) 12.dp else 0.dp,
+                            bottom = if (bannerIndex == banners.lastIndex) 14.dp else 12.dp,
+                        ),
+                    )
+                }
+            }
+            turnSummarySlots[indexed.index]?.let { members ->
+                SubagentSummaryRow(
+                    ordinals = members.map(ownerThread::subagentOrdinal),
                     onClick = {
-                        onOpenPanelView(
-                            PanelTabType.SUBAGENTS,
-                            ownerThread.subagentChildId(bannerItem),
-                        )
+                        onOpenPanelView(PanelTabType.SUBAGENTS, null)
                     },
-                    modifier = Modifier.padding(
-                        top = if (bannerIndex == 0) 12.dp else 0.dp,
-                        bottom = if (bannerIndex == banners.lastIndex) 14.dp else 12.dp,
-                    ),
+                    modifier = Modifier.padding(top = 20.dp),
                 )
             }
-        }
-        turnSummarySlots[indexed.index]?.let { members ->
-            SubagentSummaryRow(
-                ordinals = members.map(ownerThread::subagentOrdinal),
-                onClick = {
-                    onOpenPanelView(PanelTabType.SUBAGENTS, null)
-                },
-                modifier = Modifier.padding(top = 20.dp),
-            )
         }
     }
 }

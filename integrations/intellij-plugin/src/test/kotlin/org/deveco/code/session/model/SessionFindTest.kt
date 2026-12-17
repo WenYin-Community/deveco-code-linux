@@ -183,11 +183,44 @@ internal class SessionFindTest {
     }
 
     @Test
-    fun `fenced code is not searched because its hits cannot be highlighted`() {
-        val rows = rowsOf(MessageGroup(ConversationItem.agent("a2", "intro\n```\nworld in code\n```")))
+    fun `fenced code body is searched with the painter key and occurrence ordinals`() {
+        val markdown = "intro\n```\nworld in code\nworld again\n```\n\nafter"
+        val rows = rowsOf(MessageGroup(ConversationItem.agent("a2", markdown)))
+        val blocks = MarkdownDocumentParser.parse(markdown)
+        val code = blocks.filterIsInstance<MarkdownBlockNode.CodeBlock>().single()
+        val painter = MarkdownRunOrdinals(blocks)
 
-        assertTrue(find(rows, "world").isEmpty())
-        assertEquals(1, find(rows, "intro").size)
+        val matches = find(rows, "world")
+
+        assertEquals(2, matches.size)
+        assertEquals(setOf(painter.codeKeyOf(code)), matches.map { it.runKey }.toSet())
+        assertEquals(listOf(0, 1), matches.map { it.ordinal })
+    }
+
+    @Test
+    fun `identical fenced code blocks keep distinct painter run keys`() {
+        val markdown = "```\nworld\n```\n\n```\nworld\n```"
+        val rows = rowsOf(MessageGroup(ConversationItem.agent("a2", markdown)))
+
+        val matches = find(rows, "world")
+
+        assertEquals(2, matches.size)
+        assertEquals(2, matches.map { it.runKey }.toSet().size)
+    }
+
+    @Test
+    fun `html block searches only the text the renderer paints`() {
+        val markdown = "<div>\nvisible world\n</div>"
+        val rows = rowsOf(MessageGroup(ConversationItem.agent("a2", markdown)))
+        val blocks = MarkdownDocumentParser.parse(markdown)
+        val html = blocks.filterIsInstance<MarkdownBlockNode.HtmlBlock>().single()
+        val painter = MarkdownRunOrdinals(blocks)
+
+        val matches = find(rows, "world")
+
+        assertEquals(1, matches.size)
+        assertEquals(painter.htmlKeyOf(html), matches.single().runKey)
+        assertTrue(find(rows, "div").isEmpty())
     }
 
     @Test
@@ -245,6 +278,54 @@ internal class SessionFindTest {
                 expandedMarkdownDetails = mapOf(detailsKey to true),
             ).size,
         )
+    }
+
+    @Test
+    fun `collapsed markdown details hide fenced code until expanded`() {
+        val markdown = """
+            <details>
+            <summary>Visible summary</summary>
+
+            ```text
+            hidden world
+            ```
+            </details>
+        """.trimIndent()
+        val rows = rowsOf(MessageGroup(ConversationItem.agent("a9", markdown)))
+        val blocks = MarkdownDocumentParser.parse(markdown)
+        val details = blocks.single() as MarkdownBlockNode.Details
+        val detailsKey = MarkdownRunOrdinals(blocks, "a9").detailsKeyOf(details)
+
+        assertTrue(find(rows, "world").isEmpty())
+        assertEquals(
+            1,
+            findSessionMatches(
+                rows,
+                "world",
+                emptyMap(),
+                emptyMap(),
+                expandedMarkdownDetails = mapOf(detailsKey to true),
+            ).size,
+        )
+    }
+
+    @Test
+    fun `inactive painter skips run keys while keeping details keys identical`() {
+        val markdown = """
+            <details>
+            <summary>Visible summary</summary>
+
+            hidden body text
+            </details>
+        """.trimIndent()
+        val blocks = MarkdownDocumentParser.parse(markdown)
+        val details = blocks.single() as MarkdownBlockNode.Details
+        val active = MarkdownRunOrdinals(blocks, "a9")
+        val inactive = MarkdownRunOrdinals(blocks, "a9", collectRuns = false)
+
+        assertTrue(inactive.runs.isEmpty())
+        assertEquals(active.detailsKeyOf(details), inactive.detailsKeyOf(details))
+        assertEquals("", inactive.keyOf(details.summary))
     }
 
     @Test

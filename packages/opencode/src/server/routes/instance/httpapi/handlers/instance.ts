@@ -70,16 +70,8 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
     })
 
     const getVcsDiff = Effect.fn("InstanceHttpApi.vcsDiff")(function* (ctx: {
-      query: { mode: Vcs.Mode; context?: number; summary?: boolean; file?: string; base?: string }
+      query: { mode: Vcs.Mode; context?: number; file?: string; base?: string }
     }) {
-      if (ctx.query.summary && ctx.query.file) {
-        return yield* Effect.fail(
-          new ApiVcsDiffQueryError({
-            name: "VcsDiffQueryError",
-            data: { message: "summary and file are mutually exclusive" },
-          }),
-        )
-      }
       if (ctx.query.file === "" || (ctx.query.file && !Vcs.isSafeDiffPath(ctx.query.file))) {
         return yield* Effect.fail(
           new ApiVcsDiffQueryError({
@@ -96,9 +88,22 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
           }),
         )
       }
-      if (ctx.query.summary) return yield* vcs.diffSummary(ctx.query.mode, ctx.query.base)
       if (ctx.query.file) return yield* vcs.diffFile(ctx.query.mode, ctx.query.file, ctx.query.base)
       return yield* vcs.diff(ctx.query.mode, { context: ctx.query.context, base: ctx.query.base })
+    })
+
+    const getVcsDiffSummary = Effect.fn("InstanceHttpApi.vcsDiffSummary")(function* (ctx: {
+      query: { mode: Vcs.Mode; base?: string }
+    }) {
+      if (ctx.query.base && !Vcs.isSafeBaseRef(ctx.query.base)) {
+        return yield* Effect.fail(
+          new ApiVcsDiffQueryError({
+            name: "VcsDiffQueryError",
+            data: { message: "base must be a local or remote-tracking branch ref" },
+          }),
+        )
+      }
+      return yield* vcs.diffSummary(ctx.query.mode, ctx.query.base)
     })
 
     const getVcsDiffRaw = Effect.fn("InstanceHttpApi.vcsDiffRaw")(function* () {
@@ -165,6 +170,7 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
       .handle("vcsStatus", getVcsStatus)
       .handle("vcsBases", getVcsBases)
       .handle("vcsDiff", getVcsDiff)
+      .handle("vcsDiffSummary", getVcsDiffSummary)
       .handle("vcsDiffRaw", getVcsDiffRaw)
       .handle("vcsApply", applyVcs)
       .handle("command", getCommand)

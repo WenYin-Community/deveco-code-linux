@@ -32,9 +32,14 @@ import androidx.compose.ui.unit.sp
 import com.intellij.openapi.project.Project
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.session.ui.LocalSessionFindItemId
+import org.deveco.code.session.ui.LocalSessionFindState
+import org.deveco.code.session.ui.drawFindHighlights
+import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.ui.findHitTap
 import org.deveco.code.session.ui.messages.CodeBlockWrapper
 import org.deveco.code.session.ui.messages.fenceFileHint
 import org.deveco.code.session.ui.messages.fenceLanguageToken
+import org.deveco.code.session.ui.rememberFindHitLayout
 import org.jetbrains.jewel.ui.component.Text
 
 @Composable
@@ -45,12 +50,18 @@ internal fun MarkdownDocumentView(
     project: Project? = null,
     selectableCode: Boolean = false,
 ) {
+    val findState = LocalSessionFindState.current
+    val searching = findState != null && findState.visible && findState.query.isNotBlank()
     val detailsScope = LocalSessionFindItemId.current
     val detailsExpansion = LocalMarkdownDetailsExpansion.current
-    val expansionSnapshot = detailsExpansion?.toMap()
-    val runOrdinals = remember(blocks, detailsScope, expansionSnapshot) {
-        MarkdownRunOrdinals(blocks, detailsScope) { key, default ->
-            expansionSnapshot?.get(key) ?: default
+    val expansionSnapshot = if (searching) detailsExpansion?.toMap() else null
+    val runOrdinals = remember(blocks, detailsScope, searching, expansionSnapshot) {
+        if (searching) {
+            MarkdownRunOrdinals(blocks, detailsScope) { key, default ->
+                expansionSnapshot?.get(key) ?: default
+            }
+        } else {
+            MarkdownRunOrdinals(blocks, detailsScope, collectRuns = false)
         }
     }
     MarkdownBlocks(
@@ -112,7 +123,7 @@ private fun MarkdownBlockView(
         }
 
         is MarkdownBlockNode.Heading -> MarkdownHeading(block, onUrlClick, runOrdinals)
-        is MarkdownBlockNode.CodeBlock -> MarkdownCodeBlockView(block, project, selectableCode)
+        is MarkdownBlockNode.CodeBlock -> MarkdownCodeBlockView(block, project, selectableCode, runOrdinals)
         is MarkdownBlockNode.MathBlock -> MarkdownMathBlock(block)
         is MarkdownBlockNode.BlockQuote ->
             MarkdownBlockQuote(block, onUrlClick, project, selectableCode, depth, runOrdinals)
@@ -167,7 +178,7 @@ private fun MarkdownBlockView(
             runOrdinals,
         )
 
-        is MarkdownBlockNode.HtmlBlock -> MarkdownHtmlBlock(block)
+        is MarkdownBlockNode.HtmlBlock -> MarkdownHtmlBlock(block, runOrdinals.htmlKeyOf(block))
         MarkdownBlockNode.ThematicBreak -> Box(
             Modifier
                 .fillMaxWidth()
@@ -368,9 +379,11 @@ private fun MarkdownCodeBlockView(
     block: MarkdownBlockNode.CodeBlock,
     project: Project?,
     selectableCode: Boolean,
+    runOrdinals: MarkdownRunOrdinals,
 ) {
     val language = remember(block.info) { fenceLanguageToken(block.info) }
     val fileNameHint = remember(block.info) { fenceFileHint(block.info) }
+    val findKey = runOrdinals.codeKeyOf(block)
 
     if (selectableCode) {
         Box(
@@ -388,6 +401,7 @@ private fun MarkdownCodeBlockView(
                 wrapped = true,
                 modifier = Modifier.fillMaxWidth(),
                 project = project,
+                findKey = findKey,
             )
         }
         return
@@ -415,6 +429,7 @@ private fun MarkdownCodeBlockView(
             wrapped = wrapped,
             modifier = Modifier.fillMaxWidth(),
             project = project,
+            findKey = findKey,
         )
     }
 }
@@ -535,14 +550,23 @@ private fun MarkdownListView(
 }
 
 @Composable
-private fun MarkdownHtmlBlock(block: MarkdownBlockNode.HtmlBlock) {
-    val text = remember(block.content) { block.content.replace(Regex("<[^>]*>"), "").trim() }
+private fun MarkdownHtmlBlock(
+    block: MarkdownBlockNode.HtmlBlock,
+    runKey: String,
+) {
+    val text = remember(block.content) { markdownHtmlBlockText(block.content) }
     if (text.isEmpty()) return
+    val layoutState = rememberFindHitLayout()
     Text(
         text = text,
         color = LocalMarkdownTheme.current.mutedColor,
         style = LocalMarkdownTheme.current.textStyle,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .drawFindHighlights(layoutState, LocalSessionFindState.current, LocalSessionFindItemId.current, runKey)
+            .findHitTap(runKey, layoutState)
+            .findHitReveal(runKey, layoutState),
+        onTextLayout = { layoutState.value = it },
     )
 }
 

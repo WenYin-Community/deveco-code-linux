@@ -70,6 +70,10 @@ internal class PanelDataStore(
         private set
     var vcsBaseOptionsFailed by mutableStateOf(false)
         private set
+    var vcsBaseOptionsLoading by mutableStateOf(false)
+        private set
+    var vcsBaseOptionsLoaded by mutableStateOf(false)
+        private set
 
     /** Path whose single-file detail is being read, if any. */
     var changeDetailLoading by mutableStateOf<String?>(null)
@@ -140,6 +144,15 @@ internal class PanelDataStore(
     var turnChangesByPromptOrdinal by mutableStateOf<Map<Int, TurnChangeSnapshot>>(emptyMap())
         private set
 
+    val artifacts = SessionArtifactsState(
+        project = project,
+        service = service,
+        sessionId = sessionId,
+        log = log,
+        cards = { controller.conversationThread.items().toList() },
+        turnSnapshots = { turnChangesByPromptOrdinal },
+    )
+
     private var disposed = false
     private val diffInFlight = AtomicBoolean(false)
     private val vcsProbeInFlight = AtomicBoolean(false)
@@ -163,15 +176,30 @@ internal class PanelDataStore(
     private var observingTurn = false
     private var lastCapturedOrdinal = -1
     private var panelVisible = false
+    private var vcsRefreshPending = false
+    private var vcsBaseOptionsReloadPending = false
 
     /** The attach-time card pass ran; [primeTurnTracking] is a no-op afterwards. */
     private var primedTurnCard = false
 
-    private val debounce = Timer(PanelMetrics.REFRESH_DEBOUNCE_MS.toInt()) { refreshChanges() }.apply {
+    private val debounce = Timer(PanelMetrics.REFRESH_DEBOUNCE_MS.toInt()) {
+        refreshChanges()
+        artifacts.refreshIfActive()
+    }.apply {
         isRepeats = false
     }
     private val turnDebounce = Timer(PanelMetrics.REFRESH_DEBOUNCE_MS.toInt()) {
         captureTurnChanges()
+    }.apply {
+        isRepeats = false
+    }
+    private val vcsDebounce = Timer(PanelMetrics.REFRESH_DEBOUNCE_MS.toInt()) {
+        if (disposed) return@Timer
+        if (!panelVisible) {
+            vcsRefreshPending = true
+            return@Timer
+        }
+        refreshVcsInfo()
     }.apply {
         isRepeats = false
     }
@@ -313,7 +341,14 @@ internal class PanelDataStore(
 
     /** First paint of a view; events keep it fresh afterwards. */
     fun start() {
-        if (panelVisible) refreshChanges()
+        if (panelVisible) {
+            if (vcsRefreshPending) {
+                vcsRefreshPending = false
+                refreshVcsInfo()
+            }
+            refreshChanges()
+            artifacts.refreshIfActive()
+        }
         probeVcs()
         // Second chance for the cards: the messages are loaded by now.
         backfillTurnCards()
@@ -370,21 +405,32 @@ internal class PanelDataStore(
                     }
                 } else {
                     val previousInfo = vcsInfo
-                    if (previousInfo?.branch != info.branch || previousInfo?.defaultBranch != info.defaultBranch) {
+                    val refsChanged =
+                        previousInfo?.branch != info.branch || previousInfo?.defaultBranch != info.defaultBranch
+                    if (refsChanged) {
                         invalidateSummaries(*ChangesFilter.entries.filter { it.isVcs }.toTypedArray())
                     }
                     vcsInfo = info
-                    vcsBaseOptions = emptyList()
-                    vcsBaseOptionsFailed = false
-                    baseOptionsGeneration.incrementAndGet()
+                    if (vcsIdentityChanged(previousInfo, info)) {
+                        vcsBaseOptions = emptyList()
+                        vcsBaseOptionsFailed = false
+                        vcsBaseOptionsLoading = false
+                        vcsBaseOptionsLoaded = false
+                        baseOptionsGeneration.incrementAndGet()
+                    }
                     vcsAvailable = info.isGit
                     vcsProbeFailed = false
-                    // A branch-name change is refreshed by the caller; only the
-                    // first answer or a repository-presence change reloads here.
-                    if (panelVisible && (previous == null || previous != info.isGit)) refreshChanges()
+                    if (panelVisible &&
+                        (previous == null || previous != info.isGit || (previousInfo != null && refsChanged))
+                    ) {
+                        refreshChanges()
+                    }
                 }
                 if (vcsProbePending.compareAndSet(true, false)) {
                     requestVcsInfo()
+                } else if (vcsBaseOptionsReloadPending && vcsInfo?.isGit == true) {
+                    vcsBaseOptionsReloadPending = false
+                    loadVcsBaseOptions()
                 }
             }
         }
@@ -412,7 +458,7 @@ internal class PanelDataStore(
             val fileIndex = ProjectFileIndex.getInstance(project)
             if (!fileIndex.isInContent(event.file) || fileIndex.isExcluded(event.file)) return
         }
-        if (invalidation.refreshVcsInfo) refreshVcsInfo()
+        if (invalidation.refreshVcsInfo) scheduleVcsRefresh()
         invalidateSummaries(*invalidation.filters.toTypedArray())
         if (panelVisible && filter in invalidation.filters) scheduleRefresh()
     }
@@ -423,8 +469,20 @@ internal class PanelDataStore(
 
     private fun refreshVcsViews() {
         invalidateSummaries(*ChangesFilter.entries.filter { it.isVcs }.toTypedArray())
-        refreshVcsInfo()
+        scheduleVcsRefresh()
         scheduleRefresh()
+    }
+
+    /** Coalesces ref bursts and defers the network probe while the panel is hidden. */
+    private fun scheduleVcsRefresh() {
+        if (disposed) return
+        if (!panelVisible) {
+            vcsRefreshPending = true
+            return
+        }
+        onEdt {
+            if (panelVisible) vcsDebounce.restart() else vcsRefreshPending = true
+        }
     }
 
     private fun refreshVcsIndexViews() {
@@ -512,14 +570,27 @@ internal class PanelDataStore(
     }
 
     fun loadVcsBaseOptions() {
-        if (disposed || vcsInfo?.isGit != true || vcsProbeInFlight.get()) return
+        if (disposed || vcsInfo?.isGit != true) return
+        if (vcsProbeInFlight.get()) {
+            vcsBaseOptionsReloadPending = true
+            return
+        }
         val request = baseOptionsGeneration.incrementAndGet()
+        vcsBaseOptionsLoading = true
         ApplicationManager.getApplication().executeOnPooledThread {
             val options = runCatching { service.vcsBaseOptions() }.getOrNull()
             onEdt {
                 if (disposed || request != baseOptionsGeneration.get()) return@onEdt
-                vcsBaseOptions = options.orEmpty()
-                vcsBaseOptionsFailed = options == null
+                vcsBaseOptionsLoading = false
+                if (options == null) {
+                    // Keep the last good list; a transient failure must not blank
+                    // an open menu and force the user to retry from scratch.
+                    vcsBaseOptionsFailed = true
+                } else {
+                    vcsBaseOptions = options
+                    vcsBaseOptionsFailed = false
+                    vcsBaseOptionsLoaded = true
+                }
             }
         }
     }
@@ -603,7 +674,15 @@ internal class PanelDataStore(
      */
     fun setPanelVisible(visible: Boolean) {
         panelVisible = visible
-        if (!visible) debounce.stop() else start()
+        if (!visible) {
+            if (vcsDebounce.isRunning) {
+                vcsRefreshPending = true
+                vcsDebounce.stop()
+            }
+            debounce.stop()
+        } else {
+            start()
+        }
     }
 
     fun scheduleRefresh() {
@@ -837,7 +916,7 @@ internal class PanelDataStore(
     private fun applyDiff(diffs: List<DevEcoHttpApi.FileEditDiff>, fallback: List<ChangeEntry>) {
         // The fallback list is the conversation's own edit records, used only when
         // the backend had no snapshot rows for this worktree (non-git project).
-        changes = changeEntries(diffs, fallback)
+        changes = sessionChangeEntries(diffs, fallback)
         changesLoaded = true
     }
 
@@ -846,14 +925,22 @@ internal class PanelDataStore(
      * backend numbers and the list never runs an LCS pass over full files.
      */
     private fun applyDiffSummary(summary: DevEcoHttpApi.VcsDiffSummary) {
-        // The summary is a new snapshot of the range; any detail read started
-        // against the previous snapshot must not paste its text into this list.
+        val applied = applySummaryToEntries(changes, changesBase, summary)
+        // A cache hit or an unchanged refresh must leave loaded diff text and
+        // any in-flight detail read untouched; otherwise the Swing diff pane is
+        // torn down and rebuilt on every background tick.
+        if (!applied.materialChange) {
+            changesLoaded = true
+            return
+        }
+        // The list snapshot moved; any detail read started against the previous
+        // snapshot must not paste its text into this list.
         detailGeneration.incrementAndGet()
         changeDetailEpoch++
         changesBase = summary.base
         changeDetailLoading = null
         changeDetailFailed = null
-        changes = summaryChangeEntries(summary)
+        changes = applied.entries
         changesLoaded = true
     }
 
@@ -1004,28 +1091,6 @@ internal class PanelDataStore(
         }
     }
 
-    private fun changeEntries(
-        diffs: List<DevEcoHttpApi.FileEditDiff>,
-        fallback: List<ChangeEntry>,
-    ): List<ChangeEntry> {
-        if (fallback.isNotEmpty()) return fallback.sortedBy { it.path }
-        return diffs.map { diff ->
-            val counts = effectiveDiffCounts(diff)
-            ChangeEntry(
-                path = diff.path,
-                status = when (diff.status) {
-                    "added" -> ChangeStatus.ADDED
-                    "deleted" -> ChangeStatus.DELETED
-                    else -> ChangeStatus.MODIFIED
-                },
-                additions = counts[0],
-                deletions = counts[1],
-                beforeText = diff.beforeText,
-                afterText = diff.afterText,
-            )
-        }.sortedBy { it.path }
-    }
-
     /**
      * An edit truncated or restored the persisted snapshots behind this store.
      * Reload before the next capture persists the whole map, or the removed
@@ -1052,8 +1117,10 @@ internal class PanelDataStore(
     override fun dispose() {
         if (disposed) return
         disposed = true
+        artifacts.dispose()
         debounce.stop()
         turnDebounce.stop()
+        vcsDebounce.stop()
         diffGeneration.incrementAndGet()
         service.removeSessionListener(sessionListener)
         service.removeOnRunningChanged(runningListener)

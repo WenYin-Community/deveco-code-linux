@@ -32,7 +32,7 @@ internal fun TooltipPopup(
 ) {
     Popup(
         popupPositionProvider = ActionTooltipPositionProvider,
-        properties = PopupProperties(focusable = false),
+        properties = PopupProperties(focusable = false, dismissOnClickOutside = false),
     ) {
         TooltipContent(text, maxWidth, fontFamily)
     }

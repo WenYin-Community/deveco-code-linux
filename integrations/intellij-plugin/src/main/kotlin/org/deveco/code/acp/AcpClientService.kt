@@ -534,10 +534,6 @@ class AcpClientService(val project: Project) : Disposable {
     internal fun sessionScopeDiff(sessionId: String): List<DevEcoHttpApi.FileEditDiff> =
         shared.httpApi()?.sessionDiff(sessionId, workingDirectory(), sessionScope = true).orEmpty()
 
-    /** Git worktree range; null when this project has no git worktree to read. */
-    internal fun vcsDiff(mode: String): List<DevEcoHttpApi.FileEditDiff>? =
-        shared.httpApi()?.vcsDiff(workingDirectory(), mode)
-
     /** Counts-only range list: no patch, so the panel never rebuilds every file. */
     internal fun vcsDiffSummary(mode: String, base: String? = null): DevEcoHttpApi.VcsDiffSummary? =
         shared.httpApi()?.vcsDiffSummary(workingDirectory(), mode, base)

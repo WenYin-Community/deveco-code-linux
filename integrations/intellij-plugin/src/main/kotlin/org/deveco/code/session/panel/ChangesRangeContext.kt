@@ -110,6 +110,11 @@ private fun BranchBaseMenu(
     var popup by remember { mutableStateOf<JBPopup?>(null) }
     val options = store.vcsBaseOptions
     val optionsFailed = store.vcsBaseOptionsFailed
+    val optionsLoading = store.vcsBaseOptionsLoading
+    val optionsLoaded = store.vcsBaseOptionsLoaded
+    val itemCount = options.size +
+        (if (optionsFailed) 1 else 0) +
+        (if (optionsLoading && options.isEmpty()) 1 else 0)
 
     fun closePopup() {
         val current = popup
@@ -120,7 +125,6 @@ private fun BranchBaseMenu(
     fun openPopup() {
         val hostComponent = host ?: return
         val anchorBounds = anchor ?: return
-        val itemCount = 1 + options.size + if (optionsFailed) 1 else 0
         val bounds = branchBasePopupBounds(
             anchor = anchorBounds,
             density = density.density,
@@ -149,8 +153,17 @@ private fun BranchBaseMenu(
         popup = created
     }
 
-    LaunchedEffect(options, optionsFailed) {
+    // Reopen only when the popup height changed; the hosted Compose content
+    // already recomposes on option changes.
+    LaunchedEffect(itemCount) {
         if (popup != null) openPopup()
+    }
+    // Options were cleared or never loaded while the menu is open: fetch them
+    // automatically instead of leaving an empty popup behind.
+    LaunchedEffect(optionsLoaded, optionsLoading, optionsFailed, popup != null) {
+        if (popup != null && !optionsLoaded && !optionsLoading && !optionsFailed) {
+            store.loadVcsBaseOptions()
+        }
     }
     DisposableEffect(Unit) {
         onDispose { popup?.cancel() }
@@ -188,12 +201,8 @@ private fun BranchBaseMenuContent(
         ).border(1.dp, DevEcoTheme.popupBorder, RoundedCornerShape(6.dp))
             .verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
     ) {
-        ChangesBaseItem(
-            label = MyMessageBundle.message("panel.changes.base.automatic"),
-            selected = tabState.branchBaseRef == null,
-        ) {
-            onDismiss()
-            onTabState { it.copy(branchBaseRef = null) }
+        if (store.vcsBaseOptionsLoading && store.vcsBaseOptions.isEmpty()) {
+            ChangesBaseItem(MyMessageBundle.message("panel.changes.loading"), false) {}
         }
         store.vcsBaseOptions.forEach { option ->
             ChangesBaseItem(
@@ -202,10 +211,11 @@ private fun BranchBaseMenuContent(
                 } else {
                     ""
                 },
-                selected = option.ref == tabState.branchBaseRef,
+                selected = option.ref == tabState.branchBaseRef ||
+                    (tabState.branchBaseRef == null && option.isDefault),
             ) {
                 onDismiss()
-                onTabState { it.copy(branchBaseRef = option.ref) }
+                onTabState { it.copy(branchBaseRef = if (option.isDefault) null else option.ref) }
             }
         }
         if (store.vcsBaseOptionsFailed) {

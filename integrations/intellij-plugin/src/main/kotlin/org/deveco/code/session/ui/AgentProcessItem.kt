@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
@@ -293,38 +294,40 @@ private fun AgentFoldItem(
         }
     }
     Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(4.dp))
-                .focusable()
-                .pointerHoverIcon(PointerIcon.Default)
-                .semantics {
-                    role = Role.Button
-                    contentDescription = description
-                }
-                .onPreviewKeyEvent { event ->
-                    if (event.type == KeyEventType.KeyDown &&
-                        (event.key == Key.Enter || event.key == Key.Spacebar)
-                    ) {
-                        toggle()
-                        true
-                    } else {
-                        false
+        DisableSelection {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(4.dp))
+                    .focusable()
+                    .pointerHoverIcon(PointerIcon.Default)
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = description
                     }
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown &&
+                            (event.key == Key.Enter || event.key == Key.Spacebar)
+                        ) {
+                            toggle()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    .clickable(onClick = toggle),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) {
+                    ToolCallExpander(
+                        expanded = expanded,
+                        contentDescription = description,
+                        modifier = Modifier.size(12.dp),
+                    )
                 }
-                .clickable(onClick = toggle),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) {
-                ToolCallExpander(
-                    expanded = expanded,
-                    contentDescription = description,
-                    modifier = Modifier.size(12.dp),
-                )
+                Spacer(Modifier.width(7.dp))
+                header()
             }
-            Spacer(Modifier.width(7.dp))
-            header()
         }
         if (expanded) {
             Spacer(Modifier.height(AgentProcessBottomPadding))

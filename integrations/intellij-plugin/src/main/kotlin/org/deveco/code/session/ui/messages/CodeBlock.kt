@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -120,30 +121,23 @@ internal fun CodeBlockWrapper(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (headerLabel != null) {
-                Text(
-                    text = headerLabel,
-                    color = DevEcoTheme.mutedGray,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .widthIn(max = 200.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(DevEcoTheme.popupBorder.copy(alpha = 0.08f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                )
-            }
-
-            Spacer(Modifier.weight(1f))
-
-            if (isCopied) {
-                Text(
-                    text = MyMessageBundle.message("codeblock.copied"),
-                    color = DevEcoTheme.mutedGray,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(end = 8.dp),
-                )
+                Box(Modifier.weight(1f)) {
+                    Text(
+                        text = headerLabel,
+                        color = DevEcoTheme.mutedGray,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .widthIn(max = 200.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(DevEcoTheme.popupBorder.copy(alpha = 0.08f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            } else {
+                Spacer(Modifier.weight(1f))
             }
 
             if (project != null) {
@@ -299,38 +293,41 @@ private fun IconButton(
         else -> Color.Transparent
     }
 
-    Box {
-        Box(
-            modifier = Modifier
-                .size(24.dp)
-                .clip(shape)
-                .background(bgColor)
-                .then(
-                    when {
-                        focused -> Modifier.border(1.dp, DevEcoTheme.accent.copy(alpha = 0.55f), shape)
-                        active -> Modifier.border(1.dp, DevEcoTheme.accent.copy(alpha = 0.3f), shape)
-                        else -> Modifier
-                    },
-                )
-                .hoverable(interactionSource)
-                .pointerHoverIcon(PointerIcon.Hand)
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = null,
-                    onClickLabel = tooltipText,
-                    role = Role.Button,
-                    onClick = {
-                        onClick()
-                        focusManager.clearFocus()
-                    },
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            content()
-        }
+    // Keep clicks and tooltip popups out of the message-wide SelectionContainer.
+    DisableSelection {
+        Box {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(shape)
+                    .background(bgColor)
+                    .then(
+                        when {
+                            focused -> Modifier.border(1.dp, DevEcoTheme.accent.copy(alpha = 0.55f), shape)
+                            active -> Modifier.border(1.dp, DevEcoTheme.accent.copy(alpha = 0.3f), shape)
+                            else -> Modifier
+                        },
+                    )
+                    .hoverable(interactionSource)
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClickLabel = tooltipText,
+                        role = Role.Button,
+                        onClick = {
+                            onClick()
+                            focusManager.clearFocus()
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                content()
+            }
 
-        if (hovered || focused) {
-            TooltipPopup(tooltipText)
+            if (hovered || focused) {
+                TooltipPopup(tooltipText)
+            }
         }
     }
 }

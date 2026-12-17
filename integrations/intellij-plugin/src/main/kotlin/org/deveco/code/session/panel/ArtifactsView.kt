@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -29,15 +30,19 @@ import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
 
 @Composable
-internal fun ArtifactsView(store: PanelDataStore, onOpenFile: (String) -> Unit) {
-    val artifacts = store.changes.filter { it.status == ChangeStatus.ADDED }
+internal fun ArtifactsView(state: SessionArtifactsState, onOpenFile: (String) -> Unit) {
+    DisposableEffect(state) {
+        state.setVisible(true)
+        onDispose { state.setVisible(false) }
+    }
+    val artifacts = state.entries
     // Four distinguishable states (UX guide §7.1 #2): a failed read must not
     // be presented as "no artifacts".
-    if (store.changesFailed && artifacts.isEmpty()) {
-        ArtifactsUnavailable { store.refreshChanges() }
+    if (state.failed && artifacts.isEmpty()) {
+        ArtifactsUnavailable { state.refresh() }
         return
     }
-    if (store.changesLoading && !store.changesLoaded && artifacts.isEmpty()) {
+    if (state.loading && !state.loaded && artifacts.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(MyMessageBundle.message("panel.artifacts.loading"), color = DevEcoTheme.muted, fontSize = 12.sp)
         }
@@ -48,7 +53,7 @@ internal fun ArtifactsView(store: PanelDataStore, onOpenFile: (String) -> Unit) 
         return
     }
     Column(Modifier.fillMaxSize()) {
-        if (store.changesFailed) {
+        if (state.failed) {
             Row(
                 Modifier.fillMaxWidth().background(DevEcoTheme.subtleOverlay).padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,

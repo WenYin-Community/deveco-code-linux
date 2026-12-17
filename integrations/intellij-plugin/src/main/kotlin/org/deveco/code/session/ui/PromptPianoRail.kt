@@ -96,6 +96,8 @@ private object PromptPianoMetrics {
     val popupGap = 8.dp
 }
 
+internal val PROMPT_RAIL_WIDTH = PromptPianoMetrics.activeWidth + RIGHT_CONTROL_INSET
+
 internal data class PromptRailItem(
     val messageId: String,
     val groupIndex: Int,
@@ -380,7 +382,7 @@ internal fun PromptPianoRail(
     Box(
         modifier
             .then(if (window.count > 0) Modifier.fillMaxHeight() else Modifier)
-            .width(PromptPianoMetrics.activeWidth + RIGHT_CONTROL_INSET)
+            .width(PROMPT_RAIL_WIDTH)
             .padding(end = RIGHT_CONTROL_INSET),
     ) {
         Box(

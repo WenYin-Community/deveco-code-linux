@@ -207,6 +207,7 @@ private fun SideChatSession(
             // Side chat keeps the composer at the bottom even on its welcome
             // page; only the main chat centers the composer with the hero.
             centerComposerOnWelcome = false,
+            allowMessageFork = false,
         )
     }
 }

@@ -210,7 +210,7 @@ describe("Vcs", () => {
   )
 
   it.instance(
-    "publishes BranchUpdated when .git/HEAD changes",
+    "publishes BranchUpdated and updates branch() when .git/HEAD changes",
     () =>
       Effect.gen(function* () {
         const test = yield* TestInstance
@@ -227,31 +227,63 @@ describe("Vcs", () => {
 
         const updated = yield* Deferred.await(pending).pipe(Effect.timeout("2 seconds"))
         expect(updated).toBe(branch)
+        const current = yield* vcs.branch()
+        expect(current).toBe(branch)
       }),
     { git: true },
   )
 
   it.instance(
-    "branch() reflects the new branch after HEAD change",
+    "ordinary source paths and git objects do not publish VCS updates",
     () =>
       Effect.gen(function* () {
         const test = yield* TestInstance
-        const branch = `test-${Math.random().toString(36).slice(2)}`
-        yield* git(test.directory, ["branch", branch])
-
         const vcs = yield* init()
         yield* vcs.branch()
-        const pending = yield* nextBranchUpdate()
+        const updated = yield* nextVcsUpdate()
+        const branch = yield* nextBranchUpdate()
+        const events = yield* EventV2Bridge.Service
+        for (const file of [
+          path.join(test.directory, "src", "refs", "heads", "main.ts"),
+          path.join(test.directory, "src", "HEAD"),
+          path.join(test.directory, "src", "packed-refs"),
+          path.join(test.directory, ".git", "objects", "ab", "cdef"),
+        ]) {
+          yield* events.publish(Watcher.Event.Updated, { file, event: "change" })
+        }
+        yield* Effect.sleep("200 millis")
 
-        const head = path.join(test.directory, ".git", "HEAD")
-        yield* write(head, `ref: refs/heads/${branch}\n`)
-        yield* publishHeadChangeUntil(pending, head)
-        yield* Deferred.await(pending).pipe(Effect.timeout("2 seconds"))
-
-        const current = yield* vcs.branch()
-        expect(current).toBe(branch)
+        expect(yield* Deferred.isDone(updated)).toBe(false)
+        expect(yield* Deferred.isDone(branch)).toBe(false)
       }),
     { git: true },
+  )
+
+  it.instance(
+    "git ref metadata publishes VCS updates including worktree and module git dirs",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const vcs = yield* init()
+        yield* vcs.branch()
+        const events = yield* EventV2Bridge.Service
+        for (const file of [
+          path.join(test.directory, ".git", "HEAD"),
+          path.join(test.directory, ".git", "packed-refs"),
+          path.join(test.directory, ".git", "refs", "heads", "topic"),
+          path.join(test.directory, ".git", "worktrees", "wt", "HEAD"),
+          path.join(test.directory, ".git", "modules", "sub", "refs", "heads", "main"),
+        ]) {
+          const updated = yield* nextVcsUpdate()
+          for (let index = 0; index < 50 && !(yield* Deferred.isDone(updated)); index++) {
+            yield* events.publish(Watcher.Event.Updated, { file, event: "change" })
+            yield* Effect.sleep("10 millis")
+          }
+          yield* Deferred.await(updated).pipe(Effect.timeout("2 seconds"))
+        }
+      }),
+    { git: true },
+    20_000,
   )
 })
 
@@ -504,9 +536,7 @@ describe("Vcs diff", () => {
         expect(summary.base.name).toBe("develop")
         expect(summary.base.mergeBase).toBeDefined()
         expect(summary.files).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({ file: "feature.txt", status: "added" }),
-          ]),
+          expect.arrayContaining([expect.objectContaining({ file: "feature.txt", status: "added" })]),
         )
         expect(summary.files.map((item) => item.file)).toEqual(["feature.txt"])
       }),
@@ -618,7 +648,7 @@ describe("Vcs diff", () => {
   )
 
   it.instance(
-    "branch range reports unknownBase instead of a fake empty diff",
+    "branch range reports unknownBase then recovers after a ref event creates a candidate",
     () =>
       Effect.gen(function* () {
         const test = yield* TestInstance
@@ -629,19 +659,6 @@ describe("Vcs diff", () => {
 
         expect(summary.base.state).toBe("unknownBase")
         expect(summary.files).toEqual([])
-      }),
-    { git: true },
-  )
-
-  it.instance(
-    "branch base recovers after a ref event creates a candidate",
-    () =>
-      Effect.gen(function* () {
-        const test = yield* TestInstance
-        yield* git(test.directory, ["branch", "-M", "feature/only"])
-
-        const vcs = yield* init()
-        expect((yield* vcs.diffSummary("branch")).base.state).toBe("unknownBase")
 
         yield* git(test.directory, ["branch", "develop"])
         const events = yield* EventV2Bridge.Service
@@ -651,10 +668,10 @@ describe("Vcs diff", () => {
         })
         yield* Effect.sleep("100 millis")
 
-        const summary = yield* vcs.diffSummary("branch")
-        expect(summary.base.state).toBe("ok")
-        expect(summary.base.name).toBe("develop")
-        expect(summary.base.mergeBase).toBeDefined()
+        const recovered = yield* vcs.diffSummary("branch")
+        expect(recovered.base.state).toBe("ok")
+        expect(recovered.base.name).toBe("develop")
+        expect(recovered.base.mergeBase).toBeDefined()
       }),
     { git: true },
     20_000,
@@ -752,7 +769,7 @@ describe("Vcs diff", () => {
   )
 
   it.instance(
-    "diff('unstaged') treats glob characters literally",
+    "diff and single-file detail treat glob characters literally",
     () =>
       Effect.gen(function* () {
         const test = yield* TestInstance
@@ -765,42 +782,23 @@ describe("Vcs diff", () => {
 
         const vcs = yield* init()
         const diff = yield* vcs.diff("unstaged")
+        const detail = yield* vcs.diffFile("git", "a[1].txt")
         const bracket = diff.find((item) => item.file === "a[1].txt")
         const plain = diff.find((item) => item.file === "a1.txt")
 
         expect(bracket?.patch).toContain("+bracket-new")
         expect(bracket?.patch).not.toContain("a1.txt")
         expect(plain?.patch).toContain("+plain-new")
+        expect(detail).toHaveLength(1)
+        expect(detail[0]?.file).toBe("a[1].txt")
+        expect(detail[0]?.patch).toContain("+bracket-new")
       }),
     { git: true },
     20_000,
   )
 
   it.instance(
-    "diff('unstaged') keeps repository-root paths for a subdirectory project",
-    () =>
-      Effect.gen(function* () {
-        const tmp = yield* tmpdirScoped({ git: true })
-        const dir = path.join(tmp, "sub")
-        yield* write(path.join(dir, "f.txt"), "old\n")
-        yield* git(tmp, ["add", "."])
-        yield* git(tmp, ["commit", "--no-gpg-sign", "-m", "sub file"])
-        yield* write(path.join(dir, "f.txt"), "new\n")
-
-        const diff = yield* Effect.gen(function* () {
-          const vcs = yield* init()
-          return yield* vcs.diff("unstaged")
-        }).pipe(provideInstance(dir))
-        const file = diff.find((item) => item.file === "sub/f.txt")
-
-        expect(file?.patch).toContain("+new")
-      }),
-    { git: true },
-    20_000,
-  )
-
-  it.instance(
-    "summary and detail keep repository-root paths for a subdirectory project",
+    "diff, summary and detail keep repository-root paths for a subdirectory project",
     () =>
       Effect.gen(function* () {
         const tmp = yield* tmpdirScoped({ git: true })
@@ -811,10 +809,11 @@ describe("Vcs diff", () => {
         yield* write(path.join(dir, "f.txt"), "new\n")
         yield* write(path.join(dir, "new.txt"), "untracked\n")
 
-        const [summary, detail, untracked, escaped] = yield* Effect.gen(function* () {
+        const [diff, summary, detail, untracked, escaped] = yield* Effect.gen(function* () {
           const vcs = yield* init()
           return yield* Effect.all(
             [
+              vcs.diff("unstaged"),
               vcs.diffSummary("git"),
               vcs.diffFile("git", "sub/f.txt"),
               vcs.diffFile("git", "sub/new.txt"),
@@ -824,6 +823,7 @@ describe("Vcs diff", () => {
           )
         }).pipe(provideInstance(dir))
 
+        expect(diff.find((item) => item.file === "sub/f.txt")?.patch).toContain("+new")
         expect(summary.files).toEqual(
           expect.arrayContaining([expect.objectContaining({ file: "sub/f.txt", status: "modified" })]),
         )
@@ -834,57 +834,6 @@ describe("Vcs diff", () => {
         expect(untracked[0]?.file).toBe("sub/new.txt")
         expect(untracked[0]?.patch).toContain("+untracked")
         expect(escaped).toEqual([])
-      }),
-    { git: true },
-    20_000,
-  )
-
-  it.instance(
-    "single-file detail treats glob characters literally",
-    () =>
-      Effect.gen(function* () {
-        const test = yield* TestInstance
-        yield* write(path.join(test.directory, "literal[1].txt"), "old\n")
-        yield* write(path.join(test.directory, "literal1.txt"), "old\n")
-        yield* git(test.directory, ["add", "."])
-        yield* git(test.directory, ["commit", "--no-gpg-sign", "-m", "glob files"])
-        yield* write(path.join(test.directory, "literal[1].txt"), "new\n")
-
-        const vcs = yield* init()
-        const detail = yield* vcs.diffFile("git", "literal[1].txt")
-
-        expect(detail).toHaveLength(1)
-        expect(detail[0]?.file).toBe("literal[1].txt")
-        expect(detail[0]?.patch).toContain("+new")
-      }),
-    { git: true },
-    20_000,
-  )
-
-  it.instance(
-    "branch range prefers a remote symbolic HEAD and keeps local commits ahead visible",
-    () =>
-      Effect.gen(function* () {
-        const test = yield* TestInstance
-        yield* git(test.directory, ["branch", "-M", "develop"])
-        yield* write(path.join(test.directory, "base.txt"), "base\n")
-        yield* git(test.directory, ["add", "."])
-        yield* git(test.directory, ["commit", "--no-gpg-sign", "-m", "base"])
-        yield* git(test.directory, ["remote", "add", "origin", "."])
-        yield* git(test.directory, ["update-ref", "refs/remotes/origin/develop", "HEAD"])
-        yield* git(test.directory, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop"])
-        yield* git(test.directory, ["checkout", "-b", "feature/ahead"])
-        yield* write(path.join(test.directory, "ahead.txt"), "ahead\n")
-        yield* git(test.directory, ["add", "."])
-        yield* git(test.directory, ["commit", "--no-gpg-sign", "-m", "local ahead"])
-
-        const vcs = yield* init()
-        const summary = yield* vcs.diffSummary("branch")
-
-        expect(summary.base).toMatchObject({ state: "ok", name: "develop", ref: "refs/remotes/origin/develop" })
-        expect(summary.files).toEqual(
-          expect.arrayContaining([expect.objectContaining({ file: "ahead.txt", status: "added" })]),
-        )
       }),
     { git: true },
     20_000,
@@ -910,7 +859,11 @@ describe("Vcs diff", () => {
         yield* git(test.directory, ["commit", "--no-gpg-sign", "-m", "priority"])
 
         const vcs = yield* init()
-        expect((yield* vcs.diffSummary("branch")).base.name).toBe("trunk")
+        const selected = yield* vcs.diffSummary("branch")
+        expect(selected.base).toMatchObject({ state: "ok", name: "trunk", ref: "refs/remotes/origin/trunk" })
+        expect(selected.files).toEqual(
+          expect.arrayContaining([expect.objectContaining({ file: "priority.txt", status: "added" })]),
+        )
 
         yield* git(test.directory, ["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"])
         const events = yield* EventV2Bridge.Service
@@ -1018,11 +971,13 @@ describe("Vcs diff", () => {
   )
 
   it.instance(
-    "empty file detail returns a terminal no-text-diff result",
+    "empty and mode-only changes return terminal no-text-diff results",
     () =>
       Effect.gen(function* () {
         const test = yield* TestInstance
         yield* write(path.join(test.directory, "empty.txt"), "")
+        yield* write(path.join(test.directory, "mode.txt"), "same\n")
+        yield* git(test.directory, ["add", "."])
 
         const vcs = yield* init()
         const summary = yield* vcs.diffSummary("git")
@@ -1035,32 +990,19 @@ describe("Vcs diff", () => {
         )
         expect(detail).toHaveLength(1)
         expect(detail[0]).toMatchObject({ file: "empty.txt", status: "added", noTextDiff: true })
-      }),
-    { git: true },
-    20_000,
-  )
-
-  it.instance(
-    "mode-only change detail returns a terminal no-text-diff result",
-    () =>
-      Effect.gen(function* () {
-        const test = yield* TestInstance
-        yield* write(path.join(test.directory, "mode.txt"), "same\n")
-        yield* git(test.directory, ["add", "."])
         yield* git(test.directory, ["commit", "--no-gpg-sign", "-m", "mode file"])
         yield* git(test.directory, ["update-index", "--chmod=+x", "mode.txt"])
 
-        const vcs = yield* init()
-        const summary = yield* vcs.diffSummary("staged")
-        const detail = yield* vcs.diffFile("staged", "mode.txt")
+        const modeSummary = yield* vcs.diffSummary("staged")
+        const modeDetail = yield* vcs.diffFile("staged", "mode.txt")
 
-        expect(summary.files).toEqual(
+        expect(modeSummary.files).toEqual(
           expect.arrayContaining([
             expect.objectContaining({ file: "mode.txt", status: "modified", additions: 0, deletions: 0 }),
           ]),
         )
-        expect(detail).toHaveLength(1)
-        expect(detail[0]).toMatchObject({ file: "mode.txt", status: "modified", noTextDiff: true })
+        expect(modeDetail).toHaveLength(1)
+        expect(modeDetail[0]).toMatchObject({ file: "mode.txt", status: "modified", noTextDiff: true })
       }),
     { git: true },
     20_000,
@@ -1089,26 +1031,6 @@ describe("Vcs diff", () => {
       }),
     { git: true },
     20_000,
-  )
-
-  it.instance(
-    "git object events do not publish a branch update",
-    () =>
-      Effect.gen(function* () {
-        const test = yield* TestInstance
-        const vcs = yield* init()
-        yield* vcs.branch()
-        const pending = yield* nextBranchUpdate()
-        const objects = path.join(test.directory, ".git", "objects", "ab", "cdef")
-        const events = yield* EventV2Bridge.Service
-        for (let index = 0; index < 5; index++) {
-          yield* events.publish(Watcher.Event.Updated, { file: objects, event: "change" })
-        }
-        yield* Effect.sleep("200 millis")
-
-        expect(yield* Deferred.isDone(pending)).toBe(false)
-      }),
-    { git: true },
   )
 
   fakeGitIt.live("summary never reads patches and detail scopes every command to the selected file", () =>

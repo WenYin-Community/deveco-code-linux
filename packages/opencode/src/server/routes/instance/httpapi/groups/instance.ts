@@ -14,7 +14,6 @@ import {
   WorkspaceRoutingQueryFields,
 } from "../middleware/workspace-routing"
 import { described } from "./metadata"
-import { QueryBoolean } from "./query"
 import { SkillNotFoundError } from "../errors"
 
 const PathInfo = Schema.Struct({
@@ -31,10 +30,15 @@ export const VcsDiffQuery = Schema.Struct({
   ...WorkspaceRoutingQueryFields,
   mode: Vcs.Mode,
   context: Schema.optional(Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0))),
-  /** Return `{ base, files }` with counts only; no patches. */
-  summary: Schema.optional(QueryBoolean),
   /** Return one full-context patch for this repository-root-relative path. */
   file: Schema.optional(Schema.String),
+  /** Compare the branch range against this local or remote-tracking ref. */
+  base: Schema.optional(Schema.String),
+})
+
+export const VcsDiffSummaryQuery = Schema.Struct({
+  ...WorkspaceRoutingQueryFields,
+  mode: Vcs.Mode,
   /** Compare the branch range against this local or remote-tracking ref. */
   base: Schema.optional(Schema.String),
 })
@@ -68,6 +72,7 @@ export const InstancePaths = {
   vcsStatus: "/vcs/status",
   vcsBases: "/vcs/bases",
   vcsDiff: "/vcs/diff",
+  vcsDiffSummary: "/vcs/diff/summary",
   vcsDiffRaw: "/vcs/diff/raw",
   vcsApply: "/vcs/apply",
   command: "/command",
@@ -147,13 +152,24 @@ export const InstanceApi = HttpApi.make("instance")
         ),
         HttpApiEndpoint.get("vcsDiff", InstancePaths.vcsDiff, {
           query: VcsDiffQuery,
-          success: described(Schema.Union([Vcs.DiffSummary, Schema.Array(Vcs.FileDiff)]), "VCS diff"),
+          success: described(Schema.Array(Vcs.FileDiff), "VCS diff"),
           error: ApiVcsDiffQueryError,
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "vcs.diff",
             summary: "Get VCS diff",
             description: "Retrieve the current git diff for the working tree or against the default branch.",
+          }),
+        ),
+        HttpApiEndpoint.get("vcsDiffSummary", InstancePaths.vcsDiffSummary, {
+          query: VcsDiffSummaryQuery,
+          success: described(Vcs.DiffSummary, "VCS diff summary"),
+          error: ApiVcsDiffQueryError,
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "vcs.diff.summary",
+            summary: "Get VCS diff summary",
+            description: "Retrieve changed files and line counts without patches.",
           }),
         ),
         HttpApiEndpoint.get("vcsDiffRaw", InstancePaths.vcsDiffRaw, {

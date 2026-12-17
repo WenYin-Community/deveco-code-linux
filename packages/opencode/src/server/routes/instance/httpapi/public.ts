@@ -67,7 +67,6 @@ const QueryParameterSchemas: Record<string, OpenApiSchema> = {
   "GET /session limit": { type: "number" },
   "GET /session/{sessionID}/message limit": { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
   "GET /vcs/diff context": { type: "integer", minimum: 0 },
-  "GET /vcs/diff summary": QueryBooleanOpenApi,
   "GET /api/session limit": { type: "number" },
   "GET /api/session start": { type: "number" },
   "GET /api/session roots": QueryBooleanOpenApi,
@@ -146,9 +145,10 @@ function matchLegacyOpenApi(input: Record<string, unknown>) {
       }
       if (path === "/auth/{providerID}/host/refresh" && method === "post") {
         const schema = operation.responses?.["200"]?.content?.["application/json"]?.schema
-        if (schema) operation.responses!["200"]!.content!["application/json"]!.schema = {
-          anyOf: [schema, { type: "null" }],
-        }
+        if (schema)
+          operation.responses!["200"]!.content!["application/json"]!.schema = {
+            anyOf: [schema, { type: "null" }],
+          }
       }
       if (!isV2Api) {
         // Auth is still runtime middleware outside the legacy public OpenAPI

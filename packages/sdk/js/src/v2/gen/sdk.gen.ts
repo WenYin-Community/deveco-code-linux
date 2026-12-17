@@ -416,6 +416,8 @@ import type {
   VcsDiffRawErrors,
   VcsDiffRawResponses,
   VcsDiffResponses,
+  VcsDiffSummaryErrors,
+  VcsDiffSummaryResponses,
   VcsGetErrors,
   VcsGetResponses,
   VcsStatusErrors,
@@ -2256,6 +2258,40 @@ export class Path extends HeyApiClient {
 
 export class Diff extends HeyApiClient {
   /**
+   * Get VCS diff summary
+   *
+   * Retrieve changed files and line counts without patches.
+   */
+  public summary<ThrowOnError extends boolean = false>(
+    parameters: {
+      directory?: string
+      workspace?: string
+      mode: "git" | "branch" | "unstaged" | "staged" | "committed"
+      base?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "mode" },
+            { in: "query", key: "base" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<VcsDiffSummaryResponses, VcsDiffSummaryErrors, ThrowOnError>({
+      url: "/vcs/diff/summary",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
    * Get raw VCS diff
    *
    * Retrieve a raw patch for current uncommitted changes.
@@ -2388,7 +2424,6 @@ export class Vcs extends HeyApiClient {
       workspace?: string
       mode: "git" | "branch" | "unstaged" | "staged" | "committed"
       context?: number
-      summary?: boolean | "true" | "false"
       file?: string
       base?: string
     },
@@ -2403,7 +2438,6 @@ export class Vcs extends HeyApiClient {
             { in: "query", key: "workspace" },
             { in: "query", key: "mode" },
             { in: "query", key: "context" },
-            { in: "query", key: "summary" },
             { in: "query", key: "file" },
             { in: "query", key: "base" },
           ],

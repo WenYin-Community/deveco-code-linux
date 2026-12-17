@@ -2627,13 +2627,6 @@ export type VcsBaseOption = {
   isDefault: boolean
 }
 
-export type VcsBaseInfo = {
-  state: "ok" | "unknownBase" | "baseMissing" | "noMergeBase" | "noHead"
-  name?: string
-  ref?: string
-  mergeBase?: string
-}
-
 export type VcsFileDiff = {
   file: string
   patch?: string
@@ -2645,16 +2638,23 @@ export type VcsFileDiff = {
   binary?: boolean
 }
 
-export type VcsDiffSummary = {
-  base: VcsBaseInfo
-  files: Array<VcsFileDiff>
-}
-
 export type VcsDiffQueryError = {
   name: "VcsDiffQueryError"
   data: {
     message: string
   }
+}
+
+export type VcsBaseInfo = {
+  state: "ok" | "unknownBase" | "baseMissing" | "noMergeBase" | "noHead"
+  name?: string
+  ref?: string
+  mergeBase?: string
+}
+
+export type VcsDiffSummary = {
+  base: VcsBaseInfo
+  files: Array<VcsFileDiff>
 }
 
 export type VcsApplyError = {
@@ -7514,7 +7514,6 @@ export type VcsDiffData = {
     workspace?: string
     mode: "git" | "branch" | "unstaged" | "staged" | "committed"
     context?: number
-    summary?: boolean | "true" | "false"
     file?: string
     base?: string
   }
@@ -7542,10 +7541,48 @@ export type VcsDiffResponses = {
   /**
    * VCS diff
    */
-  200: VcsDiffSummary | Array<VcsFileDiff>
+  200: Array<VcsFileDiff>
 }
 
 export type VcsDiffResponse = VcsDiffResponses[keyof VcsDiffResponses]
+
+export type VcsDiffSummaryData = {
+  body?: never
+  path?: never
+  query: {
+    directory?: string
+    workspace?: string
+    mode: "git" | "branch" | "unstaged" | "staged" | "committed"
+    base?: string
+  }
+  url: "/vcs/diff/summary"
+}
+
+export type VcsDiffSummaryErrors = {
+  /**
+   * VcsDiffQueryError | InvalidRequestError
+   */
+  400: VcsDiffQueryError | InvalidRequestError
+  /**
+   * DirectoryMissingError
+   */
+  409: DirectoryMissingError
+  /**
+   * DirectoryUnreadableError
+   */
+  500: DirectoryUnreadableError
+}
+
+export type VcsDiffSummaryError = VcsDiffSummaryErrors[keyof VcsDiffSummaryErrors]
+
+export type VcsDiffSummaryResponses = {
+  /**
+   * VCS diff summary
+   */
+  200: VcsDiffSummary
+}
+
+export type VcsDiffSummaryResponse = VcsDiffSummaryResponses[keyof VcsDiffSummaryResponses]
 
 export type VcsDiffRawData = {
   body?: never

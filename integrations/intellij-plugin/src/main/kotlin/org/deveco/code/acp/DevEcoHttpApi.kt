@@ -422,24 +422,11 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
     }
 
     /**
-     * Git worktree ranges (`git` | `unstaged` | `staged` | `committed` | `branch`).
-     * Null means the request failed; a project without git answers with an empty
-     * list, which the panel shows as "nothing here" rather than as an error.
-     */
-    fun vcsDiff(directory: String, mode: String): List<FileEditDiff>? {
-        val response = runCatching { get("vcs/diff?directory=${encQuery(directory)}&mode=${encQuery(mode)}") }
-            .onFailure { log.debug("vcs diff read failed for mode $mode", it) }
-            .getOrNull() ?: return null
-        return parseFileDiffs(response)
-    }
-
-    /**
      * File list and counts only: no patch, so opening a range never builds both
      * full sides of every file. The single-file detail call follows selection.
      */
     fun vcsDiffSummary(directory: String, mode: String, base: String? = null): VcsDiffSummary? {
-        val path = "vcs/diff?directory=${encQuery(directory)}&mode=${encQuery(mode)}&summary=true" +
-            baseQuery(base)
+        val path = "vcs/diff/summary?directory=${encQuery(directory)}&mode=${encQuery(mode)}" + baseQuery(base)
         val response = runCatching { get(path) }
             .onFailure { log.debug("vcs diff summary read failed for mode $mode", it) }
             .getOrNull() ?: return null

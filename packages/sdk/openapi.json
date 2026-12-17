@@ -3808,22 +3808,6 @@
             "required": false
           },
           {
-            "name": "summary",
-            "in": "query",
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "boolean"
-                },
-                {
-                  "type": "string",
-                  "enum": ["true", "false"]
-                }
-              ]
-            },
-            "required": false
-          },
-          {
             "name": "file",
             "in": "query",
             "schema": {
@@ -3846,17 +3830,10 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/VcsDiffSummary"
-                    },
-                    {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/VcsFileDiff"
-                      }
-                    }
-                  ],
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/VcsFileDiff"
+                  },
                   "description": "VCS diff"
                 }
               }
@@ -3906,6 +3883,104 @@
           {
             "lang": "js",
             "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.vcs.diff({\n  ...\n})"
+          }
+        ]
+      }
+    },
+    "/vcs/diff/summary": {
+      "get": {
+        "tags": ["instance"],
+        "operationId": "vcs.diff.summary",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["git", "branch", "unstaged", "staged", "committed"]
+            },
+            "required": true
+          },
+          {
+            "name": "base",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "VCS diff summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VcsDiffSummary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VcsDiffQueryError | InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/VcsDiffQueryError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "DirectoryMissingError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryMissingError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "DirectoryUnreadableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryUnreadableError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Retrieve changed files and line counts without patches.",
+        "summary": "Get VCS diff summary",
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.vcs.diff.summary({\n  ...\n})"
           }
         ]
       }
@@ -28590,26 +28665,6 @@
         "required": ["name", "ref", "kind", "isDefault"],
         "additionalProperties": false
       },
-      "VcsBaseInfo": {
-        "type": "object",
-        "properties": {
-          "state": {
-            "type": "string",
-            "enum": ["ok", "unknownBase", "baseMissing", "noMergeBase", "noHead"]
-          },
-          "name": {
-            "type": "string"
-          },
-          "ref": {
-            "type": "string"
-          },
-          "mergeBase": {
-            "type": "string"
-          }
-        },
-        "required": ["state"],
-        "additionalProperties": false
-      },
       "VcsFileDiff": {
         "type": "object",
         "properties": {
@@ -28642,22 +28697,6 @@
         "required": ["file", "additions", "deletions"],
         "additionalProperties": false
       },
-      "VcsDiffSummary": {
-        "type": "object",
-        "properties": {
-          "base": {
-            "$ref": "#/components/schemas/VcsBaseInfo"
-          },
-          "files": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/VcsFileDiff"
-            }
-          }
-        },
-        "required": ["base", "files"],
-        "additionalProperties": false
-      },
       "VcsDiffQueryError": {
         "type": "object",
         "properties": {
@@ -28677,6 +28716,42 @@
           }
         },
         "required": ["name", "data"],
+        "additionalProperties": false
+      },
+      "VcsBaseInfo": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": ["ok", "unknownBase", "baseMissing", "noMergeBase", "noHead"]
+          },
+          "name": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "mergeBase": {
+            "type": "string"
+          }
+        },
+        "required": ["state"],
+        "additionalProperties": false
+      },
+      "VcsDiffSummary": {
+        "type": "object",
+        "properties": {
+          "base": {
+            "$ref": "#/components/schemas/VcsBaseInfo"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VcsFileDiff"
+            }
+          }
+        },
+        "required": ["base", "files"],
         "additionalProperties": false
       },
       "VcsApplyError": {

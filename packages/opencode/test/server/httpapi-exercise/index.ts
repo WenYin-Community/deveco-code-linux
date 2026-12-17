@@ -158,6 +158,10 @@ const scenarios: Scenario[] = [
     .get("/vcs/diff", "vcs.diff")
     .at((ctx) => ({ path: "/vcs/diff?mode=git", headers: ctx.headers() }))
     .json(200, array),
+  http.protected
+    .get("/vcs/diff/summary", "vcs.diff.summary")
+    .at((ctx) => ({ path: "/vcs/diff/summary?mode=git", headers: ctx.headers() }))
+    .json(200, object),
   http.protected.get("/vcs/diff/raw", "vcs.diff.raw").status(
     200,
     (_ctx, result) =>

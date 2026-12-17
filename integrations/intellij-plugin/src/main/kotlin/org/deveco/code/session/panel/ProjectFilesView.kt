@@ -43,6 +43,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.intellij.ide.projectView.ViewSettings
+import com.intellij.ide.projectView.impl.GroupByTypeComparator
+import com.intellij.ide.projectView.impl.ProjectViewPane
 import com.intellij.ide.projectView.impl.ProjectViewTree
 import com.intellij.ide.projectView.impl.nodes.BasePsiNode
 import com.intellij.ide.projectView.impl.nodes.PsiDirectoryNode
@@ -406,12 +408,13 @@ private class ProjectFileTree(project: Project, private val onPreview: (String) 
         ?.let { LocalFileSystem.getInstance().findFileByPath(it.replace('\\', '/')) }
         ?.let { PsiManager.getInstance(project).findDirectory(it) }
     private val structure = root?.let { FilteredProjectStructure(it.virtualFile, it) }
+    private val comparator = GroupByTypeComparator(project, ProjectViewPane.ID)
     private var tree: ProjectViewTree? = null
     private var model: StructureTreeModel<FilteredProjectStructure>? = null
 
     fun attach() {
         val structure = structure ?: return
-        val treeModel = StructureTreeModel(structure, anchor)
+        val treeModel = StructureTreeModel(structure, comparator, anchor)
         val view = ProjectViewTree(AsyncTreeModel(treeModel, anchor))
         val background = EditorColorsManager.getInstance().globalScheme.defaultBackground
         host.background = background

@@ -121,6 +121,12 @@ internal fun MarkdownInlineContent(
         awaitPointerEventScope {
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
+                // A tooltip appearing while the button is held would recompose
+                // this selectable text and leave only the drag's anchor selected.
+                if (event.changes.any { it.pressed }) {
+                    hoveredTooltip = null
+                    continue
+                }
                 if (event.type == PointerEventType.Exit) {
                     hoveredTooltip = null
                     continue

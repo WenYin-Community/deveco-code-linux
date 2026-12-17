@@ -351,13 +351,8 @@ describe("instance HttpApi", () => {
         yield* run(["commit", "-m", "add a"])
         yield* fs.writeFileString(path.join(dir, "a.txt"), lines.replace("row 1", "ROW 1"))
 
-        const summary = yield* HttpClientRequest.get(InstancePaths.vcsDiff)
-          .pipe(
-            HttpClientRequest.setUrlParam("mode", "git"),
-            HttpClientRequest.setUrlParam("summary", "true"),
-            directoryHeader(dir),
-            HttpClient.execute,
-          )
+        const summary = yield* HttpClientRequest.get(InstancePaths.vcsDiffSummary)
+          .pipe(HttpClientRequest.setUrlParam("mode", "git"), directoryHeader(dir), HttpClient.execute)
           .pipe(Effect.flatMap((response) => response.json))
 
         expect(summary).toMatchObject({
@@ -383,31 +378,24 @@ describe("instance HttpApi", () => {
   )
 
   it.live(
-    "rejects a summary with a file and paths outside the repository",
+    "rejects diff and summary paths outside the repository",
     () =>
       Effect.gen(function* () {
         const dir = yield* tmpdirScoped({ git: true })
         const run = (command: string[]) => Effect.promise(() => $`git ${command}`.cwd(dir).quiet())
-        const both = yield* HttpClientRequest.get(InstancePaths.vcsDiff).pipe(
-          HttpClientRequest.setUrlParam("mode", "git"),
-          HttpClientRequest.setUrlParam("summary", "true"),
-          HttpClientRequest.setUrlParam("file", "a.txt"),
-          directoryHeader(dir),
-          HttpClient.execute,
-        )
         const escape = yield* HttpClientRequest.get(InstancePaths.vcsDiff).pipe(
           HttpClientRequest.setUrlParam("mode", "git"),
           HttpClientRequest.setUrlParam("file", "../outside.txt"),
           directoryHeader(dir),
           HttpClient.execute,
         )
-        const invalidBoolean = yield* HttpClientRequest.get(InstancePaths.vcsDiff).pipe(
-          HttpClientRequest.setUrlParam("mode", "git"),
-          HttpClientRequest.setUrlParam("summary", "abc"),
+        const invalidBase = yield* HttpClientRequest.get(InstancePaths.vcsDiff).pipe(
+          HttpClientRequest.setUrlParam("mode", "branch"),
+          HttpClientRequest.setUrlParam("base", "HEAD~1"),
           directoryHeader(dir),
           HttpClient.execute,
         )
-        const invalidBase = yield* HttpClientRequest.get(InstancePaths.vcsDiff).pipe(
+        const invalidSummaryBase = yield* HttpClientRequest.get(InstancePaths.vcsDiffSummary).pipe(
           HttpClientRequest.setUrlParam("mode", "branch"),
           HttpClientRequest.setUrlParam("base", "HEAD~1"),
           directoryHeader(dir),
@@ -420,20 +408,18 @@ describe("instance HttpApi", () => {
         const options = yield* HttpClientRequest.get(InstancePaths.vcsBases)
           .pipe(directoryHeader(dir), HttpClient.execute)
           .pipe(Effect.flatMap((response) => response.json))
-        const selected = yield* HttpClientRequest.get(InstancePaths.vcsDiff)
+        const selected = yield* HttpClientRequest.get(InstancePaths.vcsDiffSummary)
           .pipe(
             HttpClientRequest.setUrlParam("mode", "branch"),
-            HttpClientRequest.setUrlParam("summary", "true"),
             HttpClientRequest.setUrlParam("base", "refs/heads/main"),
             directoryHeader(dir),
             HttpClient.execute,
           )
           .pipe(Effect.flatMap((response) => response.json))
 
-        expect(both.status).toBe(400)
         expect(escape.status).toBe(400)
-        expect(invalidBoolean.status).toBe(400)
         expect(invalidBase.status).toBe(400)
+        expect(invalidSummaryBase.status).toBe(400)
         expect(options).toEqual([{ name: "main", ref: "refs/heads/main", kind: "local", isDefault: true }])
         expect(selected).toMatchObject({
           base: { state: "ok", ref: "refs/heads/main", mergeBase: base.stdout.toString().trim() },

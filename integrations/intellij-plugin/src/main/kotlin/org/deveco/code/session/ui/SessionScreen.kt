@@ -118,6 +118,9 @@ import org.jetbrains.jewel.ui.icons.AllIconsKeys
 
 private val WIDE_WIDTH_THRESHOLD = 784.dp
 
+// Keep enough room for the conversation when the side panel narrows the chat.
+private val PROMPT_RAIL_MIN_CONTENT_WIDTH = 480.dp
+
 // Nudges the welcome block above the exact center without changing its height.
 private val WELCOME_VERTICAL_OFFSET = 16.dp
 
@@ -154,6 +157,7 @@ internal fun SessionScreen(
     findState: SessionFindState? = null,
     welcomeHero: (@Composable (Modifier) -> Unit)? = null,
     centerComposerOnWelcome: Boolean = true,
+    allowMessageFork: Boolean = true,
     dragOverHighlight: Boolean = false,
 ) {
     // Tab switches dispose the Compose composition and rebuild it from scratch.
@@ -193,6 +197,7 @@ internal fun SessionScreen(
                 findState,
                 welcomeHero,
                 centerComposerOnWelcome,
+                allowMessageFork,
                 dragOverHighlight,
                 markdownDetailsExpansion,
                 turnChangesExpanded,
@@ -224,6 +229,7 @@ private fun SessionContent(
     findState: SessionFindState?,
     welcomeHero: (@Composable (Modifier) -> Unit)?,
     centerComposerOnWelcome: Boolean,
+    allowMessageFork: Boolean,
     dragOverHighlight: Boolean = false,
     markdownDetailsExpansion: MutableMap<String, Boolean>,
     turnChangesExpanded: MutableMap<String, Boolean>,
@@ -663,6 +669,7 @@ private fun SessionContent(
     }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(editorBackground)) {
+        val sessionWidth = maxWidth
         Row(Modifier.fillMaxSize()) {
             Column(
                 Modifier
@@ -688,13 +695,21 @@ private fun SessionContent(
                     },
             ) {
         Box(
-            Modifier.fillMaxSize().padding(top = 12.dp, bottom = 12.dp).clipToBounds(),
-            contentAlignment = Alignment.TopCenter,
+            Modifier
+                .fillMaxSize()
+                .padding(top = 12.dp, bottom = 12.dp)
+                .clipToBounds()
+                .consumeUnhandledWheel(),
         ) {
-            Box(
-                Modifier.widthIn(max = WIDE_WIDTH_THRESHOLD).fillMaxWidth()
-                    .fillMaxHeight().background(conversationBackground),
-            ) {
+            Row(Modifier.fillMaxSize()) {
+                Box(
+                    Modifier.weight(1f).fillMaxHeight(),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    Box(
+                        Modifier.widthIn(max = WIDE_WIDTH_THRESHOLD).fillMaxWidth()
+                            .fillMaxHeight().background(conversationBackground),
+                    ) {
                 // On a fresh session the hero and the composer form one vertically
                 // centered block; the first sent prompt animates the composer down
                 // to the bottom. welcomeAnim drives the equal top/bottom spacer
@@ -796,6 +811,7 @@ private fun SessionContent(
                                 promptBookmarks = promptBookmarks,
                                 onTogglePromptBookmark = ::togglePromptBookmark,
                                 groupBringIntoViewRequesters = groupBringIntoViewRequesters,
+                                allowMessageFork = allowMessageFork,
                             )
                             // Side chat keeps the composer anchored at the bottom and
                             // renders its identity hero as an overlay in the message
@@ -915,23 +931,37 @@ private fun SessionContent(
                         ),
                     )
                 }
-            }
-            if (!rightPanelVisible) {
-                PromptPianoRail(
-                    groups = groups,
-                    currentPromptId = currentPromptId,
-                    bookmarks = promptBookmarks,
-                    onJump = { item ->
-                        pinnedPromptId = item.messageId
-                        jumpToGroup(item.groupIndex)
-                    },
-                    onToggleBookmark = ::togglePromptBookmark,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(bottom = 12.dp),
-                )
+                    }
+                }
+                val showPromptRail = !rightPanelVisible ||
+                    sessionWidth - PROMPT_RAIL_WIDTH >= PROMPT_RAIL_MIN_CONTENT_WIDTH
+                if (showPromptRail) {
+                    PromptPianoRail(
+                        groups = groups,
+                        currentPromptId = currentPromptId,
+                        bookmarks = promptBookmarks,
+                        onJump = { item ->
+                            pinnedPromptId = item.messageId
+                            jumpToGroup(item.groupIndex)
+                        },
+                        onToggleBookmark = ::togglePromptBookmark,
+                        modifier = Modifier.padding(bottom = 12.dp),
+                    )
+                }
             }
         }
+            }
+        }
+    }
+}
+
+private fun Modifier.consumeUnhandledWheel(): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Final)
+            if (event.type != PointerEventType.Scroll) continue
+            event.changes.forEach { change ->
+                if (!change.isConsumed) change.consume()
             }
         }
     }
@@ -1150,6 +1180,7 @@ private fun MessageList(
     promptBookmarks: Set<String>,
     onTogglePromptBookmark: (String) -> Unit,
     groupBringIntoViewRequesters: MutableMap<String, BringIntoViewRequester>,
+    allowMessageFork: Boolean,
 ) {
     // User-message hover overlays hang below their item's bounds; a lifted id draws
     // that item above its neighbors so the overlay isn't covered by the next message.
@@ -1216,54 +1247,59 @@ private fun MessageList(
     ) {
         itemsIndexed(rows, key = { _, row -> row.id }) { rowIndex, row ->
             if (row is ConversationRow.Activity) {
-                AgentActivityMessageRow(
-                    row = row,
-                    isFirstRow = rowIndex == 0,
-                    ownerThread = ownerThread,
-                    card = card,
-                    muted = muted,
-                    accent = accent,
-                    conversationBackground = conversationBackground,
-                    controller = controller,
-                    onOpenFile = onOpenFile,
-                    preserveScroll = preserveScroll,
-                    onOpenUrl = onOpenUrl,
-                    onOpenPanelView = onOpenPanelView,
-                    completionBanners = completionBanners,
-                    turnSummarySlots = turnSummarySlots,
-                    groupBringIntoViewRequesters = groupBringIntoViewRequesters,
-                    onContentLayoutChanged = onContentLayoutChanged,
-                    inheritedExpanded = activeActivityFallbacks[row.id],
-                )
+                SelectionContainer {
+                    AgentActivityMessageRow(
+                        row = row,
+                        isFirstRow = rowIndex == 0,
+                        ownerThread = ownerThread,
+                        card = card,
+                        muted = muted,
+                        accent = accent,
+                        conversationBackground = conversationBackground,
+                        controller = controller,
+                        onOpenFile = onOpenFile,
+                        preserveScroll = preserveScroll,
+                        onOpenUrl = onOpenUrl,
+                        onOpenPanelView = onOpenPanelView,
+                        completionBanners = completionBanners,
+                        turnSummarySlots = turnSummarySlots,
+                        groupBringIntoViewRequesters = groupBringIntoViewRequesters,
+                        onContentLayoutChanged = onContentLayoutChanged,
+                        inheritedExpanded = activeActivityFallbacks[row.id],
+                    )
+                }
                 return@itemsIndexed
             }
             if (row is ConversationRow.Process) {
-                AgentProcessMessageRow(
-                    row = row,
-                    isFirstRow = rowIndex == 0,
-                    projectBasePath = projectBasePath,
-                    anchors = anchors,
-                    anchorItemsById = anchorItemsById,
-                    ownerThread = ownerThread,
-                    promptByAnchor = promptByAnchor,
-                    promptOrdinalById = promptOrdinalById,
-                    turnChangesByPromptOrdinal = turnChangesByPromptOrdinal,
-                    turnChangesExpanded = turnChangesExpanded,
-                    completionBanners = completionBanners,
-                    turnSummarySlots = turnSummarySlots,
-                    card = card,
-                    muted = muted,
-                    accent = accent,
-                    conversationBackground = conversationBackground,
-                    controller = controller,
-                    onOpenFile = onOpenFile,
-                    preserveScroll = preserveScroll,
-                    onOpenUrl = onOpenUrl,
-                    onOpenPanelView = onOpenPanelView,
-                    liftedOverlayIds = liftedOverlayIds,
-                    groupBringIntoViewRequesters = groupBringIntoViewRequesters,
-                    onContentLayoutChanged = onContentLayoutChanged,
-                )
+                SelectionContainer {
+                    AgentProcessMessageRow(
+                        row = row,
+                        isFirstRow = rowIndex == 0,
+                        projectBasePath = projectBasePath,
+                        anchors = anchors,
+                        anchorItemsById = anchorItemsById,
+                        ownerThread = ownerThread,
+                        promptByAnchor = promptByAnchor,
+                        promptOrdinalById = promptOrdinalById,
+                        turnChangesByPromptOrdinal = turnChangesByPromptOrdinal,
+                        turnChangesExpanded = turnChangesExpanded,
+                        completionBanners = completionBanners,
+                        turnSummarySlots = turnSummarySlots,
+                        card = card,
+                        muted = muted,
+                        accent = accent,
+                        conversationBackground = conversationBackground,
+                        controller = controller,
+                        onOpenFile = onOpenFile,
+                        preserveScroll = preserveScroll,
+                        onOpenUrl = onOpenUrl,
+                        onOpenPanelView = onOpenPanelView,
+                        liftedOverlayIds = liftedOverlayIds,
+                        groupBringIntoViewRequesters = groupBringIntoViewRequesters,
+                        onContentLayoutChanged = onContentLayoutChanged,
+                        allowMessageFork = allowMessageFork,
+                    )
+                }
                 return@itemsIndexed
             }
             val indexedGroup = row.groups.single()
@@ -1450,8 +1486,12 @@ private fun MessageList(
                                 },
                                 turnChanges = changeSnapshot?.changes.orEmpty(),
                                 basePath = projectBasePath,
-                                onFork = promptItem?.let {
-                                    { controller.forkFromPrompt(it) }
+                                onFork = if (allowMessageFork) {
+                                    promptItem?.let {
+                                        { controller.forkFromPrompt(it) }
+                                    }
+                                } else {
+                                    null
                                 },
                                 onUndoChanges = promptItem?.takeIf {
                                     !changeSnapshot?.changes.isNullOrEmpty()

@@ -23,9 +23,15 @@ import com.intellij.openapi.fileTypes.SyntaxHighlighterFactory
 import com.intellij.openapi.project.Project
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.deveco.code.session.ui.LocalSessionFindItemId
+import org.deveco.code.session.ui.LocalSessionFindState
+import org.deveco.code.session.ui.drawFindHighlights
+import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.ui.findHitTap
 import org.deveco.code.session.ui.messages.fenceFileExtension
 import org.deveco.code.session.ui.messages.fenceLanguageId
 import org.deveco.code.session.ui.messages.normalizeFenceLanguage
+import org.deveco.code.session.ui.rememberFindHitLayout
 import org.jetbrains.jewel.ui.component.Text
 import java.awt.Font
 
@@ -36,6 +42,7 @@ internal fun MarkdownCodeText(
     wrapped: Boolean,
     modifier: Modifier = Modifier,
     project: Project? = null,
+    findKey: String? = null,
 ) {
     val style = LocalMarkdownTheme.current.codeTextStyle
     val highlighted by produceState(AnnotatedString(code), code, language, project, style) {
@@ -43,13 +50,23 @@ internal fun MarkdownCodeText(
             highlightMarkdownCode(code, language, project)
         }
     }
+    val layoutState = rememberFindHitLayout()
+    val findModifier = if (findKey != null) {
+        Modifier
+            .drawFindHighlights(layoutState, LocalSessionFindState.current, LocalSessionFindItemId.current, findKey)
+            .findHitTap(findKey, layoutState)
+            .findHitReveal(findKey, layoutState)
+    } else {
+        Modifier
+    }
 
     if (wrapped) {
         Text(
             text = highlighted,
-            modifier = modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = modifier.padding(horizontal = 16.dp, vertical = 12.dp).then(findModifier),
             style = style,
             softWrap = true,
+            onTextLayout = { layoutState.value = it },
         )
         return
     }
@@ -57,9 +74,10 @@ internal fun MarkdownCodeText(
     Box(modifier.horizontalScroll(rememberScrollState())) {
         Text(
             text = highlighted,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp).then(findModifier),
             style = style,
             softWrap = false,
+            onTextLayout = { layoutState.value = it },
         )
     }
 }

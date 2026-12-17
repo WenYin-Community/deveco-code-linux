@@ -394,11 +394,7 @@ private fun PanelTabContent(
                     },
                 )
             } else {
-                DisposableEffect(store) {
-                    store.start()
-                    onDispose { }
-                }
-                ArtifactsView(store) { path ->
+                ArtifactsView(store.artifacts) { path ->
                     onState { PanelStateMachine.previewFile(it, tab.id, resolvePanelPreviewPath(project.basePath, path)) }
                 }
             }

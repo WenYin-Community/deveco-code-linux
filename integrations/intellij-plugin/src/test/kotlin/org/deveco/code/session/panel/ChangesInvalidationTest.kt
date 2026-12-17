@@ -36,6 +36,28 @@ internal class ChangesInvalidationTest {
     }
 
     @Test
+    fun `ordinary source paths under refs are worktree edits not git metadata`() {
+        for (path in listOf("/p/src/refs/heads/main.kt", "/p/src/HEAD", "/p/src/packed-refs")) {
+            val invalidation = changesInvalidation(path)
+            assertEquals(path, toolWriteFilters, invalidation?.filters)
+            assertFalse(path, invalidation?.refreshVcsInfo == true)
+        }
+    }
+
+    @Test
+    fun `nested worktree and module git dirs refresh like repository metadata`() {
+        for (path in listOf("/p/.git/worktrees/wt/HEAD", "/p/.git/modules/sub/packed-refs")) {
+            val invalidation = changesInvalidation(path)
+            assertEquals(path, vcsRanges, invalidation?.filters)
+            assertTrue(path, invalidation?.refreshVcsInfo == true)
+        }
+        val index = changesInvalidation("/p/.git/modules/sub/index")
+        assertEquals(fileStatusFilters, index?.filters)
+        assertFalse(index?.refreshVcsInfo == true)
+        assertNull(changesInvalidation("/p/.git/worktrees/wt/objects/ab/cdef"))
+    }
+
+    @Test
     fun `object logs and hooks do not move any range`() {
         for (path in listOf("/p/.git/objects/ab/cdef", "/p/.git/logs/HEAD", "/p/.git/hooks/pre-commit")) {
             assertNull(path, changesInvalidation(path))

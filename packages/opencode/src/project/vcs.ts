@@ -365,14 +365,16 @@ const rangeTarget = Effect.fnUntraced(function* (
     if (!branchBase) return
     return { ref: branchBase, query: { to: "HEAD" } satisfies Git.DiffQuery }
   }
-  const hasHead = yield* git.hasHead(cwd)
   if (mode === "committed") {
-    if (!hasHead) return
+    if (!(yield* git.hasHead(cwd))) return
     const parent = yield* git.run(["rev-parse", "--verify", "--quiet", "HEAD~1"], { cwd })
     return { ref: parent.exitCode === 0 ? "HEAD~1" : EMPTY_TREE, query: { to: "HEAD" } satisfies Git.DiffQuery }
   }
   if (mode === "staged") {
-    return { ref: hasHead ? "HEAD" : undefined, query: { cached: true } satisfies Git.DiffQuery }
+    return {
+      ref: (yield* git.hasHead(cwd)) ? "HEAD" : undefined,
+      query: { cached: true } satisfies Git.DiffQuery,
+    }
   }
   return { ref: undefined, query: {} satisfies Git.DiffQuery }
 })
@@ -426,9 +428,7 @@ export const isSafeBaseRef = (ref: string) =>
   !/[\\~^:?*\[\]\u0000-\u001f\u007f]/.test(ref)
 
 const baseName = (ref: string) =>
-  ref.startsWith("refs/remotes/")
-    ? ref.slice("refs/remotes/".length)
-    : ref.slice("refs/heads/".length)
+  ref.startsWith("refs/remotes/") ? ref.slice("refs/remotes/".length) : ref.slice("refs/heads/".length)
 
 /**
  * Branch-range base, resolved independently from [Git.defaultBranch] so
@@ -486,10 +486,31 @@ const resolveBase = Effect.fnUntraced(function* (git: Git.Interface, cwd: string
   }
 })
 
-/** Ref updates can change both the current branch and the resolved base. */
+/**
+ * Ref updates can change both the current branch and the resolved base.
+ *
+ * The path must live inside a `.git` metadata directory: a normal source file
+ * under `src/refs/` or named `HEAD` is not repository metadata. Nested
+ * worktree/submodule git dirs (`.git/worktrees/<name>/…`,
+ * `.git/modules/<name>/…`) are unwrapped before checking the metadata file.
+ */
 const isVcsMetadata = (file: string) => {
   const path = file.replace(/\\/g, "/")
-  return path.endsWith("/HEAD") || path.endsWith("/packed-refs") || path.includes("/refs/")
+  const lower = path.toLowerCase()
+  if (lower.startsWith(".git/")) return isGitMetadataRelative(path.slice(".git/".length))
+  const marker = lower.indexOf("/.git/")
+  if (marker < 0) return false
+  return isGitMetadataRelative(path.slice(marker + "/.git/".length))
+}
+
+const isGitMetadataRelative = (relative: string) => {
+  let path = relative
+  let nested = /^(?:worktrees|modules)\/[^/]+\/(.+)$/.exec(path)
+  while (nested) {
+    path = nested[1]
+    nested = /^(?:worktrees|modules)\/[^/]+\/(.+)$/.exec(path)
+  }
+  return path === "HEAD" || path === "packed-refs" || path.startsWith("refs/")
 }
 
 /** Index updates only move the worktree/index-derived ranges, never refs. */
@@ -529,12 +550,7 @@ const baseInfo = Effect.fnUntraced(function* (git: Git.Interface, cwd: string, s
   } satisfies BaseInfo
 })
 
-const requestBaseInfo = Effect.fnUntraced(function* (
-  git: Git.Interface,
-  cwd: string,
-  state: State,
-  ref?: string,
-) {
+const requestBaseInfo = Effect.fnUntraced(function* (git: Git.Interface, cwd: string, state: State, ref?: string) {
   if (!ref) return yield* baseInfo(git, cwd, state)
   if (!(yield* git.hasHead(cwd))) return { state: "noHead" } satisfies BaseInfo
   const name = baseName(ref)
@@ -547,27 +563,21 @@ const requestBaseInfo = Effect.fnUntraced(function* (
 
 const baseOptions = Effect.fnUntraced(function* (git: Git.Interface, cwd: string, state: State) {
   const current = yield* git.branch(cwd)
-  const listed = yield* git.run(
-    ["for-each-ref", "--format=%(refname)", "refs/remotes", "refs/heads"],
-    { cwd },
-  )
+  const listed = yield* git.run(["for-each-ref", "--format=%(refname)", "refs/remotes", "refs/heads"], { cwd })
   const refs = listed
     .text()
     .split(/\r?\n/)
     .map((item) => item.trim())
-    .filter(
-      (item) =>
-        isSafeBaseRef(item) &&
-        !item.endsWith("/HEAD") &&
-        (!current || item !== `refs/heads/${current}`),
-    )
+    .filter((item) => isSafeBaseRef(item) && !item.endsWith("/HEAD") && (!current || item !== `refs/heads/${current}`))
   const resolved = yield* baseInfo(git, cwd, state)
-  return refs.toSorted((left, right) => left.localeCompare(right)).map((ref) => ({
-    name: baseName(ref),
-    ref,
-    kind: ref.startsWith("refs/remotes/") ? ("remote" as const) : ("local" as const),
-    isDefault: resolved.state === "ok" && resolved.ref === ref,
-  }))
+  return refs
+    .toSorted((left, right) => left.localeCompare(right))
+    .map((ref) => ({
+      name: baseName(ref),
+      ref,
+      kind: ref.startsWith("refs/remotes/") ? ("remote" as const) : ("local" as const),
+      isDefault: resolved.state === "ok" && resolved.ref === ref,
+    }))
 })
 
 /**
@@ -642,7 +652,7 @@ const detailPatch = Effect.fnUntraced(function* (
   )
   const item = statusOnly
     ? status.find((entry) => entry.file === file)
-    : list.find((entry) => entry.file === file) ?? status.find((entry) => entry.file === file && entry.code === "??")
+    : (list.find((entry) => entry.file === file) ?? status.find((entry) => entry.file === file && entry.code === "??"))
   if (!item) return []
 
   // A repository without HEAD has no baseline tree: the `git` range lists every
@@ -652,18 +662,17 @@ const detailPatch = Effect.fnUntraced(function* (
   const fullFilePatch = item.code === "??" || (statusOnly && !ref)
   const prefix = fullFilePatch ? yield* git.prefix(cwd) : ""
   const relative = prefix && file.startsWith(prefix) ? file.slice(prefix.length) : file
-  const patch =
-    fullFilePatch
-      ? yield* git.patchUntracked(cwd, relative, {
-          context: PATCH_CONTEXT_LINES,
-          maxOutputBytes: MAX_PATCH_BYTES,
-        })
-      : yield* git.patch(cwd, ref, file, {
-          context: PATCH_CONTEXT_LINES,
-          maxOutputBytes: MAX_PATCH_BYTES,
-          ...query,
-          literal: true,
-        })
+  const patch = fullFilePatch
+    ? yield* git.patchUntracked(cwd, relative, {
+        context: PATCH_CONTEXT_LINES,
+        maxOutputBytes: MAX_PATCH_BYTES,
+      })
+    : yield* git.patch(cwd, ref, file, {
+        context: PATCH_CONTEXT_LINES,
+        maxOutputBytes: MAX_PATCH_BYTES,
+        ...query,
+        literal: true,
+      })
   const stat = nums(stats).get(file) ?? (item.status === "added" ? yield* git.statUntracked(cwd, relative) : undefined)
   return [canonicalPatch(item, stat, patch)]
 })
@@ -951,19 +960,13 @@ export const layer: Layer.Layer<Service, never, Git.Service | EventV2Bridge.Serv
         if (mode === "branch") {
           const base = yield* requestBaseInfo(git, ctx.directory, value, selectedBase)
           if (base.state !== "ok" || !base.mergeBase) return []
-          return yield* read(base.mergeBase, { to: "HEAD" }, false)
+          const target = yield* rangeTarget(git, ctx.directory, "branch", base.mergeBase)
+          if (!target) return []
+          return yield* read(target.ref, target.query, false)
         }
-        const hasHead = yield* git.hasHead(ctx.directory)
-        if (mode === "committed") {
-          if (!hasHead) return []
-          const parent = yield* git.run(["rev-parse", "--verify", "--quiet", "HEAD~1"], { cwd: ctx.directory })
-          const ref = parent.exitCode === 0 ? "HEAD~1" : EMPTY_TREE
-          return yield* read(ref, { to: "HEAD" }, false)
-        }
-        if (mode === "staged") {
-          return yield* read(hasHead ? "HEAD" : undefined, { cached: true }, false)
-        }
-        return yield* read(undefined, {}, true)
+        const target = yield* rangeTarget(git, ctx.directory, mode)
+        if (!target) return []
+        return yield* read(target.ref, target.query, mode === "unstaged")
       }),
       baseOptions: Effect.fn("Vcs.baseOptions")(function* () {
         const value = yield* InstanceState.get(state)

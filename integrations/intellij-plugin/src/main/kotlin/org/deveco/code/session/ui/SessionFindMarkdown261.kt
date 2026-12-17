@@ -11,8 +11,6 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import org.deveco.code.DevEcoTheme
-import org.deveco.code.session.model.SessionLinkTarget
-import org.deveco.code.session.model.parseSessionLink
 
 /**
  * Paints the find hits of one laid-out markdown text run behind it.
@@ -44,16 +42,6 @@ internal fun Modifier.drawFindHighlights(
         val color: Color = if (find.isCurrentHit(itemId, runKey, ordinal)) strong else weak
         paintHit(layout, text.length, range, color, corner)
     }
-}
-
-/**
- * The glyphs a file chip paints: a leading icon slot plus the file name, while
- * the source label keeps the whole path. A non-file link paints its label.
- */
-internal fun sessionFindMarkdownLinkText(label: String, destination: String): String {
-    val path = (parseSessionLink(destination) as? SessionLinkTarget.File)?.path ?: return label
-    if (!path.contains('/') && !path.contains('\\')) return label
-    return path.substringAfterLast('/').substringAfterLast('\\').ifBlank { label }
 }
 
 private fun DrawScope.paintHit(

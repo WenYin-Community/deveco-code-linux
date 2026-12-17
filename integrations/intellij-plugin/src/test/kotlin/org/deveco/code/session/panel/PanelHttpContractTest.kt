@@ -36,7 +36,7 @@ internal class PanelHttpContractTest {
                 """{"id":"ses_forked","metadata":{"sideChat":{"inheritedMessages":2}}}"""
             } else if (exchange.requestURI.path.endsWith("/vcs/bases")) {
                 """[{"name":"develop","ref":"refs/heads/develop","kind":"local","isDefault":true}]"""
-            } else if (query.contains("summary=true")) {
+            } else if (exchange.requestURI.path.endsWith("/vcs/diff/summary")) {
                 """{"base":{"state":"ok","name":"develop"},"files":[{"file":"a b.kt","additions":2,"deletions":1,"status":"modified"}]}"""
             } else if (query.contains("file=empty.txt")) {
                 """[{"file":"empty.txt","additions":0,"deletions":0,"status":"added","noTextDiff":true}]"""
@@ -119,7 +119,7 @@ internal class PanelHttpContractTest {
     fun `vcs summary asks for counts only and parses the base`() {
         val summary = api.vcsDiffSummary("/dir", "branch", "refs/heads/develop")
 
-        assertTrue(queries.last().contains("summary=true"))
+        assertEquals("GET /vcs/diff/summary", requests.last())
         assertTrue(queries.last().contains("base=refs%2Fheads%2Fdevelop"))
         assertEquals("ok", summary?.base?.state)
         assertEquals("develop", summary?.base?.name)
