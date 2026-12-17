@@ -138,6 +138,36 @@ describe("SEC2-008: Fixed processing order (§1)", () => {
     })
   }
 
+  // 验证: 顶层 hdc bm uninstall -n <系统 bundle> (真 hdc 将未知顶层子命令透传
+  // 设备 shell, 与 hdc shell bm uninstall 是同一设备命令) 提升为 uninstall kind
+  // 后同样硬拒绝, 不再落入 unclassified ask (report.md: 顶层命令表无 bm)
+  it("top-level bm uninstall of system bundle is hard deny, not unclassified ask", async () => {
+    const decision = await runGuard(makeRequest(["bm", "uninstall", "-n", "ohos.settings"]), trustedCtx)
+    expect(decision.kind).toBe("deny")
+    if (decision.kind === "deny") {
+      expect(decision.reasonCode).toBe("hard_denied")
+      expect(decision.isPolicyDeny).toBe(true)
+    }
+  })
+
+  // 验证: 顶层 bm uninstall 非工程 bundle 提升后走 uninstall 对象校验,
+  // bundle_not_allowed 拒绝 — 与 hdc uninstall / hdc shell bm uninstall 一致
+  it("top-level bm uninstall of non-project bundle is bundle_not_allowed", async () => {
+    const decision = await runGuard(makeRequest(["bm", "uninstall", "-n", "com.other.app"]), trustedCtx)
+    expect(decision.kind).toBe("deny")
+    if (decision.kind === "deny") {
+      expect(decision.reasonCode).toBe("bundle_not_allowed")
+    }
+  })
+
+  // 验证: 顶层 bm uninstall 工程 bundle 与官方路径行为一致 — app_lifecycle
+  // (1.2.0 起 allow/allow), saved permission 直接放行
+  it("top-level bm uninstall of project bundle is allowed (app_lifecycle)", async () => {
+    const savedLayer = makeFakeLayer({ effect: "allow", policySource: "saved_permission", approvalResult: "not_required", needsApproval: false })
+    const decision = await runGuard(makeRequest(["bm", "uninstall", "-n", "com.example.app"]), trustedCtx, savedLayer)
+    expect(decision.kind).toBe("allow")
+  })
+
   // 验证: 对象校验先于已知策略 — install 路径越界时返回 local_path_denied, 不进入 Permission
   it("object validation before known policy — install outside workspace rejected", async () => {
     const decision = await runGuard(makeRequest(["install", "/tmp/app.hap"]), trustedCtx)

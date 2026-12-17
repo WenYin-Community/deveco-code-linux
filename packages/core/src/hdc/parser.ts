@@ -156,6 +156,8 @@ function parseSubcommand(command: string, commandArgs: readonly string[]): Parse
       return parseInstall(commandArgs)
     case "uninstall":
       return parseUninstall(commandArgs)
+    case "bm":
+      return parseBm(commandArgs)
     case "bugreport":
       return parseBugreport(commandArgs)
     case "tconn":
@@ -298,12 +300,10 @@ function parseShell(argv: readonly string[]): ParseResult {
     }
   }
 
-  // Check for bm uninstall → uninstall
-  if (deviceArgv[0] === "bm" && deviceArgv.length >= 2 && deviceArgv[1] === "uninstall") {
-    const bundleName = extractOption(deviceArgv, "-n") ?? extractOption(deviceArgv, "--bundle-name")
-    if (bundleName) {
-      return { _tag: "success", operation: { kind: "uninstall", bundleName } }
-    }
+  // Check for bm uninstall → uninstall (shared with top-level hdc bm uninstall)
+  const bmUninstall = bmUninstallBundleName(deviceArgv)
+  if (bmUninstall) {
+    return { _tag: "success", operation: { kind: "uninstall", bundleName: bmUninstall } }
   }
 
   // Otherwise, shell with device command — preserve full deviceArgv
@@ -381,6 +381,20 @@ function parseUninstall(argv: readonly string[]): ParseResult {
   }
 }
 
+// hdc bm <sub>: "bm" is absent from the real hdc top-level command table
+// (hdc -help) — unknown top-level subcommands are forwarded to the device
+// shell, so `hdc bm uninstall -n <bundle>` runs the same device command as
+// `hdc shell bm uninstall -n <bundle>` (`hdc uninstall -h` even prints
+// "list available options of 'bm uninstall'"). Lift only the uninstall
+// form into the uninstall kind so it gets the same system-prefix hard deny
+// and projectBundles check as the official paths; other bm subcommands
+// stay in the unclassified fallback.
+function parseBm(argv: readonly string[]): ParseResult | undefined {
+  const bundleName = bmUninstallBundleName(argv)
+  if (bundleName) return { _tag: "success", operation: { kind: "uninstall", bundleName } }
+  return undefined
+}
+
 function parseBugreport(argv: readonly string[]): ParseResult {
   // hdc bugreport [output_path]
   const pathArg = argv.find((arg, i) => i > 0 && !arg.startsWith("-"))
@@ -419,8 +433,16 @@ function parseModeOrDaemon(argv: readonly string[]): ParseResult {
 }
 
 // ─── Helper: extract option value from argv ────────────────
-function extractOption(argv: string[], flag: string): string | undefined {
+function extractOption(argv: readonly string[], flag: string): string | undefined {
   const idx = argv.indexOf(flag)
   if (idx === -1 || idx + 1 >= argv.length) return undefined
   return argv[idx + 1]
+}
+
+// bm uninstall -n <bundle> bundle extraction, shared by the top-level
+// `hdc bm uninstall` and the `hdc shell bm uninstall` forms — the argv
+// shapes are identical once the shell wrapper is stripped.
+function bmUninstallBundleName(argv: readonly string[]): string | undefined {
+  if (argv[0] !== "bm" || argv[1] !== "uninstall") return undefined
+  return extractOption(argv, "-n") ?? extractOption(argv, "--bundle-name")
 }

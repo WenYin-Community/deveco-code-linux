@@ -211,6 +211,10 @@ export function categoryOf(op: HdcOperation): OperationCategory {
 // checks mirrors the fixed processing order (§1) and must stay as is.
 function categoryOfShell(deviceArgv: readonly string[]): OperationCategory {
   if (isShellReadonly(deviceArgv)) return "device_readonly"
+  // Non-lightweight hidumper (full dump, `-c` CPU sampling, unknown flags):
+  // diagnostic (ask default, allow ceiling — Always-allow eligible) rather
+  // than unclassified (ask/ask), so a repeated diagnostic can be saved.
+  if (deviceArgv[0] === "hidumper") return "diagnostic"
   if (isShellParamSet(deviceArgv)) return "param_change"
   if (isShellFileChange(deviceArgv)) return "device_file_change"
   if (isShellAppControl(deviceArgv)) return categoryOfShellAppControl(deviceArgv)
@@ -249,6 +253,10 @@ function isShellReadonly(argv: readonly string[]): boolean {
   // rejected up front by the parser, so it cannot write a device file.
   if (cmd === "echo") return true
   if (cmd === "hilog") return !hasDestructiveHilogFlag(argv.slice(1))
+  // hidumper lightweight queries (`-ls` list, `-s <service>` single dump) are
+  // bounded reads; other forms fall to the diagnostic category (see
+  // categoryOfShell) instead of silently auto-allowing as reads.
+  if (cmd === "hidumper") return isLightweightHidumperQuery(argv.slice(1))
   return false
 }
 
@@ -257,6 +265,14 @@ function isShellReadonly(argv: readonly string[]): boolean {
 // anywhere in the args disqualifies device_readonly (silent auto-allow).
 function hasDestructiveHilogFlag(args: readonly string[]): boolean {
   return args.includes("-r") || args.includes("-w")
+}
+
+// Lightweight hidumper queries: `-ls` (list services) and `-s <service>`
+// (dump one named service). Full dump (no args), `-c` CPU sampling, and
+// unknown flags are heavier diagnostics — they must ask, never auto-allow.
+function isLightweightHidumperQuery(args: readonly string[]): boolean {
+  if (args[0] === "-ls") return true
+  return args[0] === "-s" && args[1] !== undefined && !args[1].startsWith("-")
 }
 
 function isShellParamSet(argv: readonly string[]): boolean {
