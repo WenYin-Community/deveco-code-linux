@@ -400,6 +400,39 @@ test("merge: replayed and status observations add no models; init owns primaryMo
   expect(storage.d2aRuns?.[UUID].primaryModel).toEqual({ providerId: "deveco", modelId: "glm-4" })
 })
 
+test("primaryModel: a later model never becomes primary without a valid init observation", () => {
+  const storage = mergeStorage()
+  mergeSnapshots(
+    storage,
+    [
+      observation({
+        snapshot: snapshotOf({ revision: 1 }),
+        operation: "stage-start",
+        model: { providerId: "deveco", modelId: "glm-later" },
+      }),
+    ],
+    { sourceVersion: "1.2.3" },
+  )
+  expect(storage.d2aRuns?.[UUID].primaryModel).toBeUndefined()
+  expect(storage.d2aRuns?.[UUID].modelsUsed).toEqual([{ providerId: "deveco", modelId: "glm-later" }])
+
+  // A replayed init is not a valid init either: the model stays out of primaryModel.
+  const replayed = mergeStorage()
+  mergeSnapshots(
+    replayed,
+    [
+      observation({
+        snapshot: snapshotOf({ revision: 1 }),
+        operation: "init",
+        replayed: true,
+        model: { providerId: "deveco", modelId: "glm-replay" },
+      }),
+    ],
+    { sourceVersion: "1.2.3" },
+  )
+  expect(replayed.d2aRuns?.[UUID].primaryModel).toBeUndefined()
+})
+
 test("delivery: one event per completed run, frozen at the first completed snapshot", () => {
   const storage = mergeStorage()
   const completed = (revision: number, score: unknown = { status: "recorded", source: "delivery_check", score: 81 }) =>
@@ -1080,7 +1113,7 @@ test("build outcome: records survive the encrypted storage round-trip", async ()
 
 // ─── encrypted-storage round-trip (missing-fields fix) ──────────────────────
 
-const D2A_CONTEXT = { sourceVersion: "1.2.3", bundleName: "com.example.myapp" }
+const D2A_CONTEXT = { sourceVersion: "1.2.3" }
 
 function runTool(callID: string, toolName: string, bucket?: "skillTools" | "mcpTools") {
   return {
@@ -1104,7 +1137,12 @@ async function writeInitAndBuilds() {
   await recordD2aObservations(
     {
       snapshots: [
-        observation({ snapshot: snapshotOf({ revision: 1 }), operation: "init", buildTrackingStartedAtInit: true, binding }),
+        observation({
+          snapshot: snapshotOf({ revision: 1 }),
+          operation: "init",
+          buildTrackingStartedAtInit: true,
+          binding: { ...binding, bundleName: "com.example.myapp" },
+        }),
       ],
     },
     D2A_CONTEXT,
@@ -1257,10 +1295,17 @@ function deliveredEvent(storage: ReturnType<typeof mergeStorage>, index = 0): D2
 test("delivery: new action carries bundle, time and identity fields only from evidence", () => {
   const storage = mergeStorage()
   const binding = bindingOf()
-  const context = { sourceVersion: "1.2.3", bundleName: "com.example.myapp" }
+  const context = { sourceVersion: "1.2.3" }
   mergeSnapshots(
     storage,
-    [observation({ snapshot: snapshotOf({ revision: 1 }), operation: "init", buildTrackingStartedAtInit: true, binding })],
+    [
+      observation({
+        snapshot: snapshotOf({ revision: 1 }),
+        operation: "init",
+        buildTrackingStartedAtInit: true,
+        binding: { ...binding, bundleName: "com.example.myapp" },
+      }),
+    ],
     context,
   )
   // 最后一次阶段完成时间（Controller 写入的 completedAtMs）减 init 时间。
@@ -1320,6 +1365,143 @@ test("delivery: a run without trusted identity still delivers with the new field
   // 没有阶段完成时间就没有交付总耗时。
   expect(event).not.toHaveProperty("totalElapsed")
   expect(isD2aWorkflowAnalyticsEvent(event)).toBe(true)
+})
+
+test("bundleName: kept from evidence, later missing values do not overwrite, identity keys unchanged", () => {
+  const storage = mergeStorage()
+  const binding = bindingOf()
+  mergeSnapshots(
+    storage,
+    [
+      observation({
+        snapshot: snapshotOf({ revision: 1 }),
+        operation: "init",
+        buildTrackingStartedAtInit: true,
+        binding: { ...binding, bundleName: "com.example.myapp" },
+      }),
+    ],
+    { sourceVersion: "1.2.3" },
+  )
+  expect(storage.d2aRuns?.[UUID].bundleName).toBe("com.example.myapp")
+  expect(storage.d2aRuns?.[UUID].binding).toEqual({
+    sessionID: "ses_a",
+    messageID: "msg_user",
+    assistantMessageID: "msg_assistant",
+    callID: "call-init",
+  })
+  // Later observations without a bundleName keep the recorded value.
+  mergeSnapshots(
+    storage,
+    [observation({ snapshot: snapshotOf({ revision: 2 }), replayed: true, binding })],
+    { sourceVersion: "1.2.3" },
+  )
+  expect(storage.d2aRuns?.[UUID].bundleName).toBe("com.example.myapp")
+  expect(Object.keys(storage.d2aRuns?.[UUID].binding ?? {}).sort()).toEqual([
+    "assistantMessageID",
+    "callID",
+    "messageID",
+    "sessionID",
+  ])
+  mergeD2aInto(
+    storage,
+    {
+      snapshots: [
+        observation({
+          snapshot: snapshotOf({ revision: 3, status: "completed", finalScore: { status: "unavailable" } }),
+          replayed: true,
+          binding,
+        }),
+      ],
+      settle: { force: true },
+    },
+    { sourceVersion: "1.2.3" },
+  )
+  const event = deliveredEvent(storage)
+  expect(event.bundleName).toBe("com.example.myapp")
+  expect(isD2aWorkflowAnalyticsEvent(event)).toBe(true)
+})
+
+test("bundleName: identity without a bundle still delivers; runs keep separate bundle names", () => {
+  const noBundle = mergeStorage()
+  const binding = bindingOf()
+  mergeD2aInto(
+    noBundle,
+    {
+      snapshots: [
+        observation({ snapshot: snapshotOf({ revision: 1 }), operation: "init", buildTrackingStartedAtInit: true, binding }),
+        observation({
+          snapshot: snapshotOf({ revision: 2, status: "completed", finalScore: { status: "unavailable" } }),
+          replayed: true,
+          binding,
+        }),
+      ],
+      settle: { force: true },
+    },
+    { sourceVersion: "1.2.3" },
+  )
+  const event = deliveredEvent(noBundle)
+  expect(event.sessionid).toBe("ses_a")
+  expect(event).not.toHaveProperty("bundleName")
+  expect(isD2aWorkflowAnalyticsEvent(event)).toBe(true)
+
+  const storage = mergeStorage()
+  for (const [runId, bundleName] of [
+    [UUID, "com.example.one"],
+    [UUID_B, "com.example.two"],
+  ] as const) {
+    mergeSnapshots(
+      storage,
+      [
+        observation({
+          snapshot: snapshotOf({ runId, revision: 1 }),
+          operation: "init",
+          buildTrackingStartedAtInit: true,
+          binding: { ...bindingOf(), bundleName },
+        }),
+      ],
+      { sourceVersion: "1.2.3" },
+    )
+  }
+  expect(
+    mergeD2aInto(
+      storage,
+      {
+        snapshots: [
+          observation({
+            snapshot: snapshotOf({ runId: UUID, revision: 2, status: "completed", finalScore: { status: "unavailable" } }),
+            replayed: true,
+            binding: bindingOf(),
+          }),
+          observation({
+            snapshot: snapshotOf({ runId: UUID_B, revision: 2, status: "completed", finalScore: { status: "unavailable" } }),
+            replayed: true,
+            binding: bindingOf(),
+          }),
+        ],
+        settle: { force: true },
+      },
+      { sourceVersion: "1.2.3" },
+    ),
+  ).toBe(2)
+  const events = storage.pendingEvents.map((pending) => pending.event as D2aWorkflowAnalyticsEvent)
+  expect(events.map((item) => [item.runId, item.bundleName])).toEqual([
+    [UUID, "com.example.one"],
+    [UUID_B, "com.example.two"],
+  ])
+  // Duplicate settlement never queues a second event for the same run.
+  expect(
+    mergeSnapshots(
+      storage,
+      [
+        observation({
+          snapshot: snapshotOf({ runId: UUID, revision: 3, status: "completed", finalScore: { status: "unavailable" } }),
+          replayed: true,
+          binding: bindingOf(),
+        }),
+      ],
+      { sourceVersion: "1.2.3" },
+    ),
+  ).toBe(0)
 })
 
 test("attribution: only the same request's tools join, deduped by callID", () => {
@@ -1618,4 +1800,28 @@ test("queue: the new action and the legacy one are both readable and keep their 
   // 升级不改写旧队列项：eventId 与 runId 原样保留，避免接收端重复计数。
   expect(pending[0]?.event).toMatchObject({ eventId: UUID })
   expect(pending[1]?.event).toMatchObject({ eventId: UUID_B })
+})
+
+test("queue: d2a events with and without bundleName pass validation; unknown keys still fail", async () => {
+  await isolate()
+  const withBundle = buildD2aEvent({
+    sourceVersion: "1.2.3",
+    snapshot: snapshotOf(),
+    modelsUsed: [],
+    bundleName: "com.example.myapp",
+  })
+  const withoutBundle = buildD2aEvent({
+    sourceVersion: "1.2.3",
+    snapshot: snapshotOf({ runId: UUID_B }),
+    modelsUsed: [],
+  })
+  expect(isD2aWorkflowAnalyticsEvent(withBundle)).toBe(true)
+  expect(isD2aWorkflowAnalyticsEvent(withoutBundle)).toBe(true)
+  expect(isD2aWorkflowAnalyticsEvent({ ...withBundle, unknownKey: "x" })).toBe(false)
+  await enqueuePendingEvent({ action: D2A_ACTION, event: withBundle })
+  await enqueuePendingEvent({ action: D2A_ACTION, event: withoutBundle })
+  const pending = await preparePendingBatch(10)
+  expect(pending).toHaveLength(2)
+  expect((pending[0]?.event as D2aWorkflowAnalyticsEvent).bundleName).toBe("com.example.myapp")
+  expect(pending[1]?.event).not.toHaveProperty("bundleName")
 })

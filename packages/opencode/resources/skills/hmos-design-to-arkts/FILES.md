@@ -18,6 +18,8 @@ scripts/pixso-arkts/pixso-arkts.js
 scripts/pixso-arkts/call-pixso-arkts.mjs
 # @note scripts/visual_probe.mjs 是截图路径（others-visual）的确定性像素取样器：阶段 1 单次调用（budget.passes=1），Node 原生解码 PNG 与 baseline JPEG（零外部依赖），progressive JPEG 才降级到已依赖的 Playwright/Chromium
 scripts/visual_probe.mjs
+# @note scripts/figma-asset-check.mjs 是 Figma Full 阶段的本地图片绑定辅助检查器：只读本 run 的 Figma 节点缓存、JSX 图片引用、本地素材与参考截图，输出可疑槽位的简短 JSON 建议；不联网、不写工程、不改变评分
+scripts/figma-asset-check.mjs
 # @note scripts/visual_region_diff.mjs 是截图路径的可选结构诊断器：输入设计稿与候选截图的两份 visual_probe 报告，按归一化坐标逐区比对（分区边界缺失/位移超容差为失败，块尺寸/圆角/背景/色板/文字行为告警），产出 region-diff.json；阶段 5 判据归主流评分，本脚本只在定位争议时作"哪一区差多少"的归因线索
 scripts/visual_region_diff.mjs
 # @note scripts/layout-audit.mjs 是 响应式基线静态审计器（提醒+建议）：由阶段指令调用（质量阶段初跑 + 校准收尾纯静态复跑），A–E 判据与豁免见 references/responsive-baseline.md；报告无时间戳、相对路径、稳定排序（同输入逐字节一致）；--suggest-fixes 为每条 finding 附最小修复建议（不自动改码）；审计失败不改变阶段通过条件

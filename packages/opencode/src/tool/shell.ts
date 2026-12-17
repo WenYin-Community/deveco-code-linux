@@ -1,6 +1,6 @@
 import { Effect, Stream } from "effect"
 import os from "os"
-import { createWriteStream, existsSync, lstatSync, realpathSync } from "node:fs"
+import { createWriteStream, existsSync, lstatSync, realpathSync, statSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import * as Tool from "./tool"
 import path from "path"
@@ -131,6 +131,7 @@ type D2aBuildObservation = {
   snapshot: D2aShellSnapshot["snapshot"]
   callId: string
   startedAtMs: number
+  bundleName?: string
 }
 
 type ShellRunLimits = {
@@ -590,10 +591,17 @@ function parseD2aControllerFlags(
 
 // The run directory must resolve inside the allowed project scope, and its
 // real path must stay inside too (a symlinked directory escaping the workspace
-// is refused). A directory that does not exist yet is expected before init.
+// is refused). A directory that does not exist yet is expected before init;
+// only a confirmed ENOENT counts as missing so an unreadable or refused path is
+// never mistaken for a fresh run.
 function probeD2aRunDir(runDir: string, instance: InstanceContext): { state: "refused" } | { state: "missing" } | { state: "ok"; runDir: string } {
   if (!containsPath(runDir, instance)) return { state: "refused" }
-  if (!existsSync(runDir)) return { state: "missing" }
+  try {
+    lstatSync(runDir)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { state: "missing" }
+    return { state: "refused" }
+  }
   let realRunDir: string
   try {
     realRunDir = realpathSync(runDir)
@@ -601,7 +609,46 @@ function probeD2aRunDir(runDir: string, instance: InstanceContext): { state: "re
     return { state: "refused" }
   }
   if (!containsPath(realRunDir, instance)) return { state: "refused" }
+  try {
+    if (!statSync(realRunDir).isDirectory()) return { state: "refused" }
+  } catch {
+    return { state: "refused" }
+  }
   return { state: "ok", runDir: realRunDir }
+}
+
+// Only the standard run layout identifies the owning project. The bundle name
+// is read from that project's AppScope/app.json5 after realpath containment
+// checks; any failure only omits this observation's bundle name.
+function d2aBundleName(runDir: string, variant: string, instance: InstanceContext): string | undefined {
+  if (!path.isAbsolute(runDir)) return undefined
+  const runSlug = path.basename(runDir)
+  if (!runSlug || runSlug === "." || runSlug === "..") return undefined
+  const runsDir = path.dirname(runDir)
+  if (d2aPathKey(path.basename(runsDir)) !== "runs") return undefined
+  const flowDir = path.dirname(runsDir)
+  const expectedFlow = variant === "full" ? "design-to-arkts" : variant === "fast" ? "design-to-arkts-fast" : undefined
+  if (!expectedFlow || d2aPathKey(path.basename(flowDir)) !== expectedFlow) return undefined
+  const devecoDir = path.dirname(flowDir)
+  if (d2aPathKey(path.basename(devecoDir)) !== ".deveco") return undefined
+  const root = path.dirname(devecoDir)
+  if (!root || !containsPath(root, instance)) return undefined
+  let realRoot: string
+  let realApp: string
+  try {
+    realRoot = realpathSync(root)
+    realApp = realpathSync(path.join(root, "AppScope", "app.json5"))
+  } catch {
+    return undefined
+  }
+  if (!containsPath(realRoot, instance) || !containsPath(realApp, instance)) return undefined
+  const expectedApp = path.join(realRoot, "AppScope", "app.json5")
+  if (d2aPathKey(realApp) !== d2aPathKey(expectedApp)) return undefined
+  const name = readBundleName(root)
+  if (typeof name !== "string") return undefined
+  const trimmed = name.trim()
+  if (!trimmed || trimmed.length > 200) return undefined
+  return trimmed
 }
 
 // Best-effort summary of the raw state; every field is optional so unreadable
@@ -645,20 +692,24 @@ function summarizeD2aState(raw: Record<string, unknown>): {
   }
 }
 
-// Reads the run state for probing. A symlinked state file (potential escape
-// outside the run) is refused; read failures record a bare "exists" probe.
+// Reads the run state for probing. Only an ENOENT directory entry proves the
+// state does not exist yet; symlinks, non-regular files, other errors and
+// later read/parse failures stay "exists or unknown" (null).
 async function readD2aStateSafe(realRunDir: string): Promise<unknown> {
   const stateFile = path.join(realRunDir, "workflow-state.json")
+  let info
   try {
-    if (lstatSync(stateFile).isSymbolicLink()) return null
-  } catch {
-    return null
+    info = lstatSync(stateFile)
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? undefined : null
   }
+  if (info.isSymbolicLink() || !info.isFile()) return null
   return await readD2aWorkflowStateFile(stateFile)
 }
 
 async function readD2aRunProbe(realRunDir: string): Promise<D2aRunProbe> {
   const raw = await readD2aStateSafe(realRunDir)
+  if (raw === undefined) return { exists: false }
   if (raw === null || typeof raw !== "object") return { exists: true }
   return { exists: true, ...summarizeD2aState(raw as Record<string, unknown>) }
 }
@@ -723,7 +774,8 @@ async function prepareD2aBuildObservation(input: {
   if (!snapshot) return undefined
   // A finished run accepts no further build observations.
   if (snapshot.status === "completed") return undefined
-  return { snapshot, callId: input.callId, startedAtMs: Date.now() }
+  const bundleName = d2aBundleName(dirProbe.runDir, snapshot.variant, input.instance)
+  return { snapshot, callId: input.callId, startedAtMs: Date.now(), ...(bundleName ? { bundleName } : {}) }
 }
 
 function d2aModelOf(ctx: Tool.Context) {
@@ -736,6 +788,10 @@ function d2aModelOf(ctx: Tool.Context) {
   return { providerId: providerID, modelId: id }
 }
 
+function d2aStateWasMissing(before: D2aRunProbe | undefined) {
+  return before?.exists === false && before.refused !== true
+}
+
 // Attribution requires the transition this call should have produced; stage
 // success is never inferred from the command string or exit code alone.
 function d2aTransitionMatches(
@@ -746,7 +802,7 @@ function d2aTransitionMatches(
   const beforeStatus = before?.exists ? before?.status : undefined
   const beforeCompleted = before?.exists ? (before?.completedStages ?? []) : []
   const beforeStarted = before?.exists ? (before?.startedStages ?? new Set<number>()) : new Set<number>()
-  if (call.operation === "init") return !before?.exists
+  if (call.operation === "init") return d2aStateWasMissing(before)
   if (call.operation === "status") return false
   if (call.operation === "stage-start") {
     return after.startedStages.has(call.stage!) && !beforeStarted.has(call.stage!)
@@ -769,6 +825,7 @@ async function buildD2aShellSnapshots(input: {
   model: { providerId: string; modelId: string } | undefined
   exit: number | null
   totalCommands: number
+  binding: D2aObservationBinding
 }): Promise<{ snapshots: D2aShellSnapshot[]; diagnostics: string[] }> {
   const snapshots: D2aShellSnapshot[] = []
   const diagnostics: string[] = []
@@ -799,6 +856,7 @@ async function buildD2aShellSnapshots(input: {
       continue
     }
     const after = summarizeD2aState(raw as Record<string, unknown>)
+    const bundleName = d2aBundleName(dirProbe.runDir, snapshot.variant, input.instance)
     const before = input.before.get(runDir)
     const beforeRevision = before?.exists && before.refused !== true ? before?.revision : undefined
     const committed =
@@ -818,12 +876,13 @@ async function buildD2aShellSnapshots(input: {
       replayed: !attributable,
       ...(attributable && input.model ? { model: input.model } : {}),
       snapshot,
+      binding: { ...input.binding, ...(bundleName ? { bundleName } : {}) },
     })
     // 采集起点标记：执行前无状态、执行后是合法的新 run（revision 1）、
     // 单命令且正常零退出——即一次真实 init。与有无模型信息解耦。
     if (
       single?.operation === "init" &&
-      !before?.exists &&
+      d2aStateWasMissing(before) &&
       snapshot.revision === 1 &&
       input.totalCommands === 1 &&
       input.exit === 0
@@ -1728,6 +1787,13 @@ export const ShellTool = Tool.define(
       // Post-execution state read: project each observed run to the whitelist
       // snapshot and attach it for tool.execute.after consumers (analytics).
       // Failures produce fixed diagnostics and never change the tool result.
+      // 宿主归属只留在本地 metadata：会话、assistant message 与工具调用身份；
+      // 已验证工程的包名由每条观测按自己的 run 目录补充。
+      const binding: D2aObservationBinding = {
+        sessionID: ctx.sessionID,
+        ...(ctx.messageID ? { messageID: ctx.messageID } : {}),
+        ...(ctx.callID ? { callID: ctx.callID } : {}),
+      }
       let d2aWorkflowSnapshots: D2aShellSnapshot[] = []
       if (input.d2a.calls.length > 0) {
         const observed = yield* Effect.promise(() =>
@@ -1738,6 +1804,7 @@ export const ShellTool = Tool.define(
             model: d2aModelOf(ctx),
             exit: code,
             totalCommands: input.d2a.totalCommands,
+            binding,
           }),
         )
         d2aWorkflowSnapshots = observed.snapshots
@@ -1763,21 +1830,13 @@ export const ShellTool = Tool.define(
             completedAtMs: Date.now(),
             success: code === 0,
           },
+          binding: {
+            ...binding,
+            ...(input.d2a.build.bundleName ? { bundleName: input.d2a.build.bundleName } : {}),
+          },
         })
       }
-      // 宿主归属只留在本地 metadata：会话、assistant message、工具调用身份和
-      // 已验证工程的包名，供插件把工具与 Token 观测并进同一个运行。用户消息
-      // 由插件按 message.updated 的 parentID 解析，Shell 看不到消息序列。
-      if (d2aWorkflowSnapshots.length > 0) {
-        const bundleName = readBundleName(input.d2a.instance.directory)
-        const binding: D2aObservationBinding = {
-          sessionID: ctx.sessionID,
-          ...(ctx.messageID ? { messageID: ctx.messageID } : {}),
-          ...(ctx.callID ? { callID: ctx.callID } : {}),
-          ...(bundleName ? { bundleName } : {}),
-        }
-        d2aWorkflowSnapshots = d2aWorkflowSnapshots.map((observation) => ({ ...observation, binding }))
-      }
+      // 用户消息由插件按 message.updated 的 parentID 解析，Shell 看不到消息序列。
       return {
         title: input.description,
         metadata: {

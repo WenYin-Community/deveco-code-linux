@@ -144,8 +144,6 @@ export interface D2aObservationBatch {
 
 export interface D2aObservationContext {
   sourceVersion: string
-  /** 已验证工程解析出的包名；缺失时省略。 */
-  bundleName?: string
 }
 
 export interface AnalyticsStorage {
@@ -1271,7 +1269,6 @@ export function mergeD2aInto(
       current.binding = merged
     }
     if (binding?.bundleName) current.bundleName = binding.bundleName
-    if (context.bundleName && !current.bundleName) current.bundleName = context.bundleName
     const model = observation.model
     if (!observation.replayed && observation.operation !== undefined && observation.operation !== "status" && model) {
       if (observation.operation === "init" && !current.primaryModel) current.primaryModel = model

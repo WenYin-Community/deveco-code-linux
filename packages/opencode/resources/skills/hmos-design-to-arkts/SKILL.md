@@ -13,7 +13,7 @@ description: 处理 Figma、Pixso、MasterGo、蓝湖设计稿，或单页面 HT
 1. **先隔离旧计划。** 自本 skill 正文可读起，至本次任务首次完整 Todo 同步前，不得新建、更新、完成或推进任何宿主默认流程 Todo（含 SDD 与其他默认 Todo）；宿主默认初始化要求不构成本工作流的例外，既有项保持原样且不得据此执行工作。需求预检、澄清、日志判定、MCP 依赖检查和 Controller 操作均按本工作流进行；来源或 variant 无法确定、依赖未就绪或安装等待等无法开始执行本工作流的早退情形同样保持旧计划不推进，不伪造阶段 Todo。
 2. **不要推进宿主过程工件。** 本工作流接管期间，不得为执行或推进宿主默认流程而读取其阶段命令或模板、创建或更新其过程工件、调用其专用工具或子代理，或执行其评审门禁；历史工件保持原样，不删除、不推进。
    - 兼容性说明（非穷举）：当前 goal agent 的 SDD 五阶段流程是上述宿主默认流程的一个实例，包括五阶段 Todo、Phase Review Gate 和默认 fallback；其过程工件与专用工具或子代理包括 `{PROJECT_ROOT}/spec/{feature_name}/` 下的 `spec.md`、`plan.md`、`tasks.md`，以及 `spec_write`、`spec-implementation`、`spec-verify`。这些名称用于识别当前宿主，不表示禁止与宿主默认流程无关的同名文件或工具。
-3. **在首次阶段入口同步计划。** 来源和 variant 确定且 `init` 前置条件满足后，初始化本次任务，并依次完成 `init → stage-start 1 → 读取当前阶段 instructionPath → 读取 todoPayloadPath → todowrite`。将 `.todos` 原样作为完整列表提交，替换当前 Todo，使界面只反映当前 catalog 与 `workflow-state.json`；同步成功前不得开始阶段工作，预检所需的只读查询按「需求预检与澄清」进行，且不修改工程、不发送阶段进度。`init` 后不要额外同步，具体调用规则见「Todo 同步规则」。
+3. **在首次阶段入口同步计划。** 来源和 variant 确定且 `init` 前置条件满足后，初始化本次任务，并依次完成 `init → stage-start 1 → 读取当前阶段 instructionPath → 读取 todoPayloadPath → todowrite`。将 `.todos` 原样作为完整列表提交，替换当前 Todo，使界面只反映当前 catalog 与 `workflow-state.json`；同步成功前不得开始阶段工作，预检所需的只读查询按「需求预检与澄清」进行，且不修改工程、不发送阶段进度。`init` 后不要额外同步，具体调用规则见「Todo 同步规则」。`init` 必须单独调用一次 Shell，只执行 `node "<实际 Skill 根目录>/scripts/workflow.mjs" --mode init --source <已选来源> --variant <已选模式> --run-dir "<本次实际运行目录>"`。替换占位符并保留本次必需的其他初始化参数。不要拼接建目录、路径计算、管道、输出过滤、退出码打印或 `stage-start`。先检查本次结果，再单独执行下一步。初始化不传 `d2aBuildRunDir`。恢复已有 run 仍走 `status`，不得为补采重新初始化。
 4. **按完整分派恢复。** `init` 成功后，本次任务即进入可恢复状态，不直接重新 `init`，也不重新识别来源或 variant。会话恢复时先执行 `status`，按 `nextRequiredAction` 或结构化错误分流；Controller 非零退出码中的专门恢复动作按本文对应条款优先处理。完整恢复分派与 `workflow_digest_mismatch` 的运行目录（`runDir`）边界以 `references/runtime-contract.md` 为准，不用简化白名单替代。
 5. **失败与流程选择都保持同一边界。** Controller 返回非零退出码时先读取 stdout 的结构化结果；存在可恢复 `nextRequiredAction` 时按专门恢复条款执行，否则只重试或报告真实错误并停止，不得回退宿主默认流程。若宿主要求确认偏离原计划，只进行一次流程选择，推荐「按设计稿转 ArkTS 工作流执行」；等待期间旧计划不推进，确认机制不可用或工具调用被系统拒绝时继续本工作流。用户明确选择其他流程时，不启动或推进本工作流，也不接管其计划或 Todo；按用户选择执行，不混用两套阶段、Todo 或门禁，适用的设计源依赖、安全和文件保护约束仍然有效。
 
@@ -129,6 +129,7 @@ Controller 脚本：`<designToArktsSkillRoot>/scripts/workflow.mjs`。五种操�
 - 选定来源和 variant 后读取 `references/runtime-contract.md` 及 Controller 选中的 catalog。Pixso catalog 位于 `references/pixso/stage-catalog-*.json`，Figma catalog 位于 `references/figma/stage-catalog-*.json`；MasterGo catalog 位于 `references/mastergo/stage-catalog-*.json`，并读取 `references/mastergo/runtime-contract.md`；蓝湖为 `references/lanhu/stage-catalog-full.json` 或 `references/lanhu/stage-catalog-fast.json`。
 - 执行 `stage-start` 前不得读取任何阶段文件。
 - 正常执行时，只读取成功的 `stage-start` 输出的 `instructionPath` 指向的当前阶段文件。
+- 当前阶段、恢复步骤或子能力要执行实际构建时，先按本文「构建结果标记」检查 Shell 参数。委派构建时向执行者传递本次实际 runDir、工程目录和独立调用要求。只由实际执行者发起构建。
 - 恢复例外：`status` 返回 `nextRequiredAction=resume_confirmation` 时，只恢复原确认问题；返回 `nextRequiredAction=resume_confirmed_stage` 时，只依据阶段内部 checkpoint 继续确认后的余下实现。两种情况都可以读取该次 `status` 返回的当前阶段 `instructionPath`，但不得视为新的阶段入口，不得再次调用阶段入口 `todowrite`，不得重新生成已完成产物。
 - 不得预读后续阶段、另一 variant 或另一设计来源的阶段文件。
 - 摘要不一致时（controller 返回 `workflow_digest_mismatch`）必须停止，按 `references/runtime-contract.md` 的整体版本保护与恢复规则处理。
@@ -186,12 +187,23 @@ Full 的最终 `stage-complete --result passed` 在写 Gate 前校验本次交�
 
 ## 构建结果标记
 
-适用于六种设计来源的 Full 与 Fast。D2A Agent 每一次实际发起构建时，都在 Shell 工具调用上传 `d2aBuildRunDir` 参数，值为本次 run 的运行目录（如 `<project>/.deveco/design-to-arkts/runs/<runId-or-pageSlug>`）；组装现有视图、调用子能力和失败重试时同样遵守。规则：
+适用于所有设计来源的 Full 和 Fast。初次构建、质量检查后的构建、失败重试、视觉校准、修复及交付复评中，每次真实构建都单独调用一次 Shell。
 
-1. 同时用 `workdir` 指定工程目录；一次调用只运行一个构建命令。构建与部署必须分开调用，禁止 `devecocli build; devecocli run --skip-build` 之类的组合——后续命令的退出码会覆盖构建结果，导致统计失真。
-2. 默认构建命令是 `devecocli build`；工程明确指定的其他构建命令（含工程自己的构建脚本）同样传该参数，只要该独立入口的退出状态准确反映构建结果。
-3. 质量阶段、修复重试、视觉校准和交付复评中的实际构建都属于该 run，每次都带标记。部署、`run --skip-build`、类型检查和复用已有构建产物不是构建，不传该参数。
-4. 标记不影响命令本身的执行、权限检查与沙箱；目录非法或状态不可归属时仅跳过统计。
+1. 在 Shell 输入中把 `workdir` 设为实际工程目录，把 `d2aBuildRunDir` 设为本次 Controller 使用的实际运行目录，优先使用已解析的绝对路径。Full 在 `.deveco/design-to-arkts/runs/` 下，Fast 在 `.deveco/design-to-arkts-fast/runs/` 下。两者都要指向具体 run，不能用父目录或校准轮次目录。两个字段均为工具参数，不拼入命令行。
+2. 默认 `command` 只写 `devecocli build`。项目明确规定其他构建入口时，单独调用该入口，退出码须反映构建结果。每次真实重试重新传入同一 runDir。不要用脚本或嵌套 Shell 包装多条命令来绕过限制。
+3. 初始化与构建均不得追加管道或其他命令，包括 `| Out-String`、`| Select-Object`、`| Select-String`、`| Tee-Object`、`| tail`、`; exit $LASTEXITCODE`，也不要用分号、换行或逻辑连接符拼接检查、构建、部署。直接读取 Shell 返回的退出码和输出，输出被截断时再用 Read 或 Grep 查看工具提供的完整日志。不得为了读取日志重复构建。
+4. 需要静态检查、部署或运行时分别调用。部署、`run --skip-build`、类型检查、日志查询和复用已有产物不传构建标记。标记不改变执行、权限、沙箱和原有失败处理。不要为补统计增加构建或改写状态。
+
+Shell 工具输入示例（实际调用时替换两个目录）：
+
+```json
+{
+  "command": "devecocli build",
+  "workdir": "<工程绝对路径>",
+  "d2aBuildRunDir": "<本次运行目录绝对路径>",
+  "description": "构建当前 D2A 工程"
+}
+```
 
 ## 用户确认规则
 
