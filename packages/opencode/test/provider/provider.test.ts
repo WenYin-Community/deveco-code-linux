@@ -1937,6 +1937,39 @@ it.instance(
 )
 
 it.instance(
+  "third-party DeepSeek V4 models infer effort tiers only when variants are omitted",
+  () =>
+    Effect.gen(function* () {
+      const provider = yield* Provider.use.getProvider(ProviderV2.ID.make("custom"))
+      expect(Object.keys(provider.models["deepseek-v4-pro"].variants ?? {})).toEqual(["high", "max"])
+      const defaults = ["low", "medium", "high", "max"]
+      expect(Object.keys(provider.models["deepseek-v4-flash"].variants ?? {})).toEqual(defaults)
+      expect(provider.models["deepseek-v4-empty"].variants).toEqual({})
+      expect(Object.keys(provider.models["vendor/deepseek-v4-pro"].variants ?? {})).toEqual(defaults)
+    }),
+  {
+    config: {
+      provider: {
+        custom: {
+          npm: "@ai-sdk/openai-compatible",
+          api: "https://example.com/v1",
+          options: { apiKey: "test-key" },
+          models: {
+            "deepseek-v4-pro": {
+              reasoning: true,
+              variants: { high: { reasoningEffort: "high" }, max: { reasoningEffort: "max" } },
+            },
+            "deepseek-v4-flash": { reasoning: true },
+            "deepseek-v4-empty": { reasoning: true, variants: {} },
+            "vendor/deepseek-v4-pro": { reasoning: true, variants: { high: { reasoningEffort: "high" } } },
+          },
+        },
+      },
+    },
+  },
+)
+
+it.instance(
   "ignores the whole user provider.deveco entry and keeps cloud catalog models",
   () =>
     Effect.gen(function* () {
@@ -1969,6 +2002,22 @@ it.instance(
                         reasoning_effort: '{"level":["max"],"default":"max"}',
                       },
                       { id: 2, model_id: "untouched-deveco-model", context_window: 16384, output: 4096 },
+                      {
+                        id: 3,
+                        model_id: "deepseek-v4-pro",
+                        context_window: 32768,
+                        output: 8192,
+                        thinking_mode: "on",
+                        reasoning_effort: '{"level":["max","high"],"default":"high"}',
+                      },
+                      {
+                        id: 4,
+                        model_id: "DeepSeek-V4-Flash",
+                        context_window: 32768,
+                        output: 8192,
+                        thinking_mode: "on",
+                        reasoning_effort: '{"level":[]}',
+                      },
                     ],
                   },
                 ],
@@ -2006,7 +2055,15 @@ it.instance(
       )
       expect(builtIn.limit).toEqual({ context: 32_768, input: undefined, output: 8_192 })
       expect(ProviderTransform.maxOutputTokens(builtIn)).toBe(8_192)
-      expect(Object.keys(builtIn.variants ?? {})).toContain("max")
+      expect(Object.keys(builtIn.variants ?? {})).toEqual(["low", "medium", "high", "max"])
+
+      const pro = yield* Provider.use.getModel(ProviderV2.ID.make("deveco"), ModelV2.ID.make("deepseek-v4-pro"))
+      expect(Object.keys(pro.variants ?? {})).toEqual(["max", "high"])
+      expect(pro.variants?.max).toEqual({ reasoningEffort: "max" })
+      expect(pro.options.reasoningEffort).toBe("high")
+
+      const flash = yield* Provider.use.getModel(ProviderV2.ID.make("deveco"), ModelV2.ID.make("DeepSeek-V4-Flash"))
+      expect(flash.variants).toEqual({})
 
       const untouched = yield* Provider.use.getModel(
         ProviderV2.ID.make("deveco"),
