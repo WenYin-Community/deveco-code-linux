@@ -33,8 +33,6 @@
   <!-- Extensions defined by the plugin.
        Read more: https://plugins.jetbrains.com/docs/intellij/plugin-extension-point.html -->
   <extensions defaultExtensionNs="com.intellij">
-    <toolWindow id="DevEco Code" factoryClass="org.deveco.code.toolwindow.DevEcoToolWindowFactory"
-      anchor="left" icon="AllIcons.Toolwindows.ToolWindowPalette" />
     <!-- Services are declared as heavy services instead of @Service light
          services: on dynamic plugin disable/re-enable the container reliably
          unregisters descriptor-registered services, while stale light-service
