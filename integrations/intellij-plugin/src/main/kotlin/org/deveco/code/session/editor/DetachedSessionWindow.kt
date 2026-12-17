@@ -1,8 +1,10 @@
 package org.deveco.code.session.editor
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -17,6 +19,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.wm.ToolWindowAnchor
+import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.ui.OnePixelSplitter
 import com.intellij.util.ui.JBUI
 import org.deveco.code.DevEcoIcons
@@ -33,37 +37,33 @@ import java.awt.Color
 import java.awt.Component
 import java.awt.Container
 import java.awt.Dimension
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
+import java.awt.event.HierarchyEvent
+import java.awt.event.HierarchyListener
 import javax.swing.JComponent
 import javax.swing.JPanel
+import javax.swing.SwingUtilities
 
 internal class DetachedSessionWindow(
     private val project: Project,
     hostEditor: SessionFileEditor,
     chatComponent: JComponent,
-    background: Color,
+    backgroundColor: Color,
 ) : Disposable {
     private val root = JPanel(BorderLayout()).apply {
         isOpaque = true
-        this.background = background
+        background = backgroundColor
     }
     private val sessionsPanel = devEcoComposePanel { DevEcoSessions(project, hostEditor = hostEditor) }
-    private val sessionsHost = JPanel(BorderLayout()).apply {
-        isOpaque = true
-        this.background = background
-        minimumSize = Dimension(JBUI.scale(240), 0)
-        add(sessionsPanel, BorderLayout.CENTER)
-    }
     private val sessionsVisible = mutableStateOf(true)
-    private var expandedProportion = 0.26f
-    private val splitter = OnePixelSplitter(false, expandedProportion).apply {
-        setHonorComponentsMinimumSize(true)
-        this.background = background
-        firstComponent = sessionsHost
-        secondComponent = chatComponent
-    }
+    private val sessionsOnLeft = mutableStateOf(false)
+    private var sessionsProportion = 0.26f
+    private var pendingSessionsWidth: Int? = null
     private val header = devEcoComposePanel {
         DetachedSessionHeader(
             sessionsVisible = sessionsVisible.value,
+            sessionsOnLeft = sessionsOnLeft.value,
             onSearch = { GlobalSearchDialog.open(project, root) },
             onToggleSessions = ::toggleSessions,
         )
@@ -73,12 +73,46 @@ internal class DetachedSessionWindow(
         // off-screen when BorderLayout.NORTH asks for the preferred height.
         preferredSize = Dimension(JBUI.scale(200), JBUI.scale(HEADER_HEIGHT_DP))
     }
+    private val sessionsHost = JPanel(BorderLayout()).apply {
+        isOpaque = true
+        background = backgroundColor
+        minimumSize = Dimension(JBUI.scale(240), 0)
+        add(header, BorderLayout.NORTH)
+        add(sessionsPanel, BorderLayout.CENTER)
+    }
+    private val collapsedRail = devEcoComposePanel {
+        DetachedSessionsRail(
+            sessionsOnLeft = sessionsOnLeft.value,
+            onToggleSessions = ::toggleSessions,
+        )
+    }.apply {
+        isOpaque = true
+        background = backgroundColor
+        preferredSize = Dimension(JBUI.scale(RAIL_WIDTH_DP), JBUI.scale(200))
+        isVisible = false
+    }
+    private val splitter = OnePixelSplitter(false, 1f - sessionsProportion).apply {
+        setHonorComponentsMinimumSize(true)
+        background = backgroundColor
+    }
+    private val layoutListener = object : ComponentAdapter() {
+        override fun componentResized(e: ComponentEvent) {
+            applyPendingSessionsWidth()
+        }
+    }
+    private val showListener = HierarchyListener { event ->
+        if (event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L && root.isShowing) {
+            SwingUtilities.invokeLater(::applyPendingSessionsWidth)
+        }
+    }
 
     val component: JComponent = root
 
     init {
-        root.add(header, BorderLayout.NORTH)
         root.add(splitter, BorderLayout.CENTER)
+        root.add(collapsedRail, BorderLayout.EAST)
+        root.addComponentListener(layoutListener)
+        root.addHierarchyListener(showListener)
     }
 
     /**
@@ -87,22 +121,39 @@ internal class DetachedSessionWindow(
      * reparents it away from this splitter; toggling to detached mode must put
      * it back or the chat area stays blank.
      */
-    fun attachChat(component: JComponent) {
+    fun attachChat(component: JComponent, layout: DetachedSessionLayout) {
+        val onLeft = layout.anchor == ToolWindowAnchor.LEFT
+        sessionsOnLeft.value = onLeft
+        pendingSessionsWidth = layout.sessionsWidth.takeIf { it > 0 }
+        splitter.firstComponent = null
         splitter.secondComponent = null
-        splitter.secondComponent = component
+        splitter.firstComponent = if (onLeft) sessionsHost else component
+        splitter.secondComponent = if (onLeft) component else sessionsHost
+        sessionsHost.isVisible = sessionsVisible.value
+        collapsedRail.isVisible = !sessionsVisible.value
+        root.remove(collapsedRail)
+        root.add(collapsedRail, if (onLeft) BorderLayout.WEST else BorderLayout.EAST)
+        if (sessionsVisible.value) applySessionsProportion()
+        applyPendingSessionsWidth()
         splitter.revalidate()
         splitter.repaint()
+        root.revalidate()
+        root.repaint()
     }
 
     fun updateBackground(color: Color) {
         root.background = color
         sessionsHost.background = color
         splitter.background = color
+        collapsedRail.background = color
     }
 
     override fun dispose() {
+        root.removeComponentListener(layoutListener)
+        root.removeHierarchyListener(showListener)
         disposeComposePanel(sessionsPanel)
         disposeComposePanel(header)
+        disposeComposePanel(collapsedRail)
     }
 
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
@@ -113,10 +164,29 @@ internal class DetachedSessionWindow(
 
     private fun toggleSessions() {
         val show = !sessionsVisible.value
-        if (!show) expandedProportion = splitter.proportion
+        if (!show) {
+            sessionsProportion = if (sessionsOnLeft.value) splitter.proportion else 1f - splitter.proportion
+        }
         sessionsHost.isVisible = show
-        if (show) splitter.proportion = expandedProportion
+        collapsedRail.isVisible = !show
+        if (show) applySessionsProportion()
         sessionsVisible.value = show
+        root.revalidate()
+        root.repaint()
+        splitter.revalidate()
+        splitter.repaint()
+    }
+
+    private fun applySessionsProportion() {
+        splitter.proportion = if (sessionsOnLeft.value) sessionsProportion else 1f - sessionsProportion
+    }
+
+    private fun applyPendingSessionsWidth() {
+        val width = pendingSessionsWidth ?: return
+        if (!root.isShowing || root.width <= 0) return
+        pendingSessionsWidth = null
+        sessionsProportion = (width.toFloat() / root.width).coerceIn(0.08f, 0.7f)
+        if (sessionsVisible.value) applySessionsProportion()
         splitter.revalidate()
         splitter.repaint()
     }
@@ -125,6 +195,7 @@ internal class DetachedSessionWindow(
 @Composable
 private fun DetachedSessionHeader(
     sessionsVisible: Boolean,
+    sessionsOnLeft: Boolean,
     onSearch: () -> Unit,
     onToggleSessions: () -> Unit,
 ) {
@@ -171,7 +242,7 @@ private fun DetachedSessionHeader(
             tooltipText = toggleLabel,
         ) { color ->
             Icon(
-                key = DevEcoIcons.iconKey("panel-toggle-left"),
+                key = DevEcoIcons.iconKey(toggleIcon(sessionsOnLeft)),
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
                 tint = color,
@@ -180,4 +251,51 @@ private fun DetachedSessionHeader(
     }
 }
 
+@Composable
+private fun DetachedSessionsRail(
+    sessionsOnLeft: Boolean,
+    onToggleSessions: () -> Unit,
+) {
+    val toggleLabel = MyMessageBundle.message("toolwindow.deveco.sessions.show")
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(DevEcoTheme.panel)
+            .padding(top = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        ActionButton(
+            onClick = onToggleSessions,
+            tint = DevEcoTheme.controlIcon,
+            hoverTint = DevEcoTheme.linkAccent,
+            tooltipText = toggleLabel,
+        ) { color ->
+            Icon(
+                key = DevEcoIcons.iconKey(toggleIcon(sessionsOnLeft)),
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = color,
+            )
+        }
+    }
+}
+
+internal data class DetachedSessionLayout(
+    val anchor: ToolWindowAnchor,
+    val sessionsWidth: Int,
+)
+
+internal fun detachedSessionLayout(project: Project): DetachedSessionLayout {
+    val toolWindow = ToolWindowManager.getInstance(project)
+        .getToolWindow(SessionEditorRegistry.TOOL_WINDOW_ID)
+    return DetachedSessionLayout(
+        anchor = toolWindow?.anchor ?: ToolWindowAnchor.LEFT,
+        sessionsWidth = toolWindow?.component?.width?.takeIf { it > 0 } ?: 0,
+    )
+}
+
+private fun toggleIcon(sessionsOnLeft: Boolean): String =
+    if (sessionsOnLeft) "panel-toggle-left" else "panel-toggle"
+
 private const val HEADER_HEIGHT_DP = 36
+private const val RAIL_WIDTH_DP = 36

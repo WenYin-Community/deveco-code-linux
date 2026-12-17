@@ -634,7 +634,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         log.info("chat-window: mode=${if (isDetached) "detached" else "docked"} session=$boundSessionId")
         if (isDetached) {
             presentationComponent.remove(chatComponent)
-            detachedLayout.attachChat(chatComponent)
+            detachedLayout.attachChat(chatComponent, detachedSessionLayout(project))
             presentationComponent.add(detachedLayout.component, BorderLayout.CENTER)
         } else {
             presentationComponent.remove(detachedLayout.component)

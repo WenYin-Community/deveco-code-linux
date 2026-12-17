@@ -78,9 +78,10 @@ class SessionEditorRegistry(private val project: Project) {
     }
 
     /**
-     * A dragged-out editor already owns the complete session list on its left,
-     * so the main tool window is unavailable until the tab docks again. Covers
-     * the whole native out-of-main-frame editor window rather than the tab.
+     * A dragged-out editor already owns the complete session list on the same
+     * side as the tool window anchor, so the main tool window is unavailable
+     * until the tab docks again. Covers the whole native out-of-main-frame
+     * editor window rather than the tab.
      */
     private fun syncMainWindowAvailability() {
         ApplicationManager.getApplication().invokeLater {
