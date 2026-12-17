@@ -148,13 +148,16 @@ internal fun PanelFilePreview(
             // Per-file panel tabs keep the tab strip's close as their only
             // exit (showBack=false); in-tab previews keep the back affordance.
             if (showBack) {
-                ActionButton(
-                    onClick = onBack,
-                    tint = DevEcoTheme.muted,
-                    hoverTint = DevEcoTheme.linkAccent,
-                    tooltipText = MyMessageBundle.message("panel.back"),
-                ) { color ->
-                    Icon(AllIconsKeys.General.ArrowLeft, MyMessageBundle.message("panel.back"), Modifier.size(16.dp), tint = color)
+                PanelSwingTooltip(MyMessageBundle.message("panel.back")) {
+                    ActionButton(
+                        onClick = onBack,
+                        tint = DevEcoTheme.muted,
+                        hoverTint = DevEcoTheme.linkAccent,
+                        tooltipText = null,
+                        contentDescription = MyMessageBundle.message("panel.back"),
+                    ) { color ->
+                        Icon(AllIconsKeys.General.ArrowLeft, MyMessageBundle.message("panel.back"), Modifier.size(16.dp), tint = color)
+                    }
                 }
                 PanelDividerVertical()
             }
@@ -180,23 +183,25 @@ internal fun PanelFilePreview(
                 val modeLabel = MyMessageBundle.message(
                     if (readMode) "panel.file.markdown.edit" else "panel.file.markdown.read",
                 )
-                ActionButton(
-                    onClick = {
-                        val next = !readMode
-                        readMode = next
-                        previewRef.value?.setMarkdownReadMode(next)
-                    },
-                    tint = DevEcoTheme.muted,
-                    hoverTint = DevEcoTheme.linkAccent,
-                    tooltipText = modeLabel,
-                    contentDescription = modeLabel,
-                ) { color ->
-                    Icon(
-                        if (readMode) AllIconsKeys.Actions.Edit else AllIconsKeys.General.ReaderMode,
-                        modeLabel,
-                        Modifier.size(16.dp),
-                        tint = color,
-                    )
+                PanelSwingTooltip(modeLabel) {
+                    ActionButton(
+                        onClick = {
+                            val next = !readMode
+                            readMode = next
+                            previewRef.value?.setMarkdownReadMode(next)
+                        },
+                        tint = DevEcoTheme.muted,
+                        hoverTint = DevEcoTheme.linkAccent,
+                        tooltipText = null,
+                        contentDescription = modeLabel,
+                    ) { color ->
+                        Icon(
+                            if (readMode) AllIconsKeys.Actions.Edit else AllIconsKeys.General.ReaderMode,
+                            modeLabel,
+                            Modifier.size(16.dp),
+                            tint = color,
+                        )
+                    }
                 }
                 Spacer(Modifier.width(2.dp))
             }
@@ -218,13 +223,16 @@ internal fun PanelFilePreview(
 
 @Composable
 private fun PanelFilePickerAction(onClick: () -> Unit) {
-    ActionButton(
-        onClick = onClick,
-        tint = DevEcoTheme.muted,
-        hoverTint = DevEcoTheme.linkAccent,
-        tooltipText = MyMessageBundle.message("panel.file.choose.another"),
-    ) { color ->
-        Icon(DropdownIconKey, MyMessageBundle.message("panel.file.choose.another"), Modifier.size(12.dp), tint = color)
+    PanelSwingTooltip(MyMessageBundle.message("panel.file.choose.another")) {
+        ActionButton(
+            onClick = onClick,
+            tint = DevEcoTheme.muted,
+            hoverTint = DevEcoTheme.linkAccent,
+            tooltipText = null,
+            contentDescription = MyMessageBundle.message("panel.file.choose.another"),
+        ) { color ->
+            Icon(DropdownIconKey, MyMessageBundle.message("panel.file.choose.another"), Modifier.size(12.dp), tint = color)
+        }
     }
 }
 

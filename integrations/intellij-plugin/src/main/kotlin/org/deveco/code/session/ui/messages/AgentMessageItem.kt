@@ -769,9 +769,10 @@ internal fun ActionButton(
             content(contentColor)
         }
     }
-    // Platform-native tooltip: Jewel's IntUi bridge feeds it the IDE's own show
-    // delays, ToolTip.* colors and corner radius, so timing, placement and look
-    // match the Swing tooltips elsewhere in the IDE.
+    // Jewel's IntUi bridge feeds this tooltip the IDE's own delays, ToolTip.*
+    // colors and corner radius. Panels that sit above SwingPanel interop cannot
+    // use it (the tooltip would paint under the tab content), so they pass
+    // tooltipText = null and wrap the button in PanelSwingTooltip instead.
     val effectiveTooltip = if (enabled) tooltipText else disabledTooltipText
     if (effectiveTooltip != null) {
         Tooltip(tooltip = { Text(effectiveTooltip, fontSize = 12.sp) }) { button() }

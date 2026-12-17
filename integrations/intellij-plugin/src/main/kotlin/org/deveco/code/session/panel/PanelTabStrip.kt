@@ -95,7 +95,6 @@ import org.deveco.code.session.ui.messages.ActionButton
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
-import org.jetbrains.jewel.ui.component.Tooltip
 import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.icon.PathIconKey
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
@@ -609,16 +608,14 @@ private fun PanelTabChip(
     if (dragActive) {
         chip()
     } else {
-        Tooltip(
-            tooltip = {
-                // Path tooltips read like the chat's file-link ones: monospace
-                // and a size down from the title tooltips.
-                if (tab.type == PanelTabType.FILE) {
-                    Text(tooltip, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                } else {
-                    Text(tooltip, fontSize = 12.sp)
-                }
-            },
+        // File-path tooltips use monospace; a native popup is required because
+        // the tab strip sits above SwingPanel interop that paints over Compose
+        // popups.
+        val isFile = tab.type == PanelTabType.FILE
+        PanelSwingTooltip(
+            text = tooltip,
+            fontSize = if (isFile) 11.sp else 12.sp,
+            fontFamily = if (isFile) FontFamily.Monospace else null,
         ) { chip() }
     }
 }
@@ -631,22 +628,24 @@ internal fun PanelAction(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    // Reuses the conversation's ActionButton so hover metrics and the native
-    // Jewel tooltip (IDE delays/colors/radius) match the rest of the plugin —
-    // a contentDescription alone never shows a tooltip (§6 P1).
-    ActionButton(
-        onClick = onClick,
-        tint = if (active) DevEcoTheme.accent else DevEcoTheme.muted.copy(alpha = DevEcoTheme.mutedActionAlpha),
-        hoverTint = DevEcoTheme.linkAccent,
-        enabled = enabled,
-        tooltipText = tooltip,
-    ) { color ->
-        Icon(
-            key = icon,
+    // Reuses the conversation's ActionButton for hover metrics; the tooltip is
+    // a native popup so tab content that uses SwingPanel interop cannot cover it.
+    PanelSwingTooltip(tooltip) {
+        ActionButton(
+            onClick = onClick,
+            tint = if (active) DevEcoTheme.accent else DevEcoTheme.muted.copy(alpha = DevEcoTheme.mutedActionAlpha),
+            hoverTint = DevEcoTheme.linkAccent,
+            enabled = enabled,
+            tooltipText = null,
             contentDescription = tooltip,
-            modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
-            tint = color,
-        )
+        ) { color ->
+            Icon(
+                key = icon,
+                contentDescription = tooltip,
+                modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
+                tint = color,
+            )
+        }
     }
 }
 
@@ -668,34 +667,37 @@ private fun PanelTabListAction(
         onDispose { popup?.cancel() }
     }
     Box(Modifier.onGloballyPositioned { anchor = it.boundsInWindow() }) {
-        ActionButton(
-            onClick = {
-                val bounds = anchor
-                if (host != null && bounds != null) {
-                    popup?.cancel()
-                    popup = showTabListPopup(
-                        host = host,
-                        anchor = tabListPopupAnchor(bounds, density.density),
-                        tabs = tabs,
-                        activeTabId = activeTabId,
-                        width = TAB_MENU_WIDTH.value.roundToInt(),
-                        height = (
-                            TAB_MENU_SEARCH_HEIGHT +
-                                TAB_MENU_SEARCH_DIVIDER +
-                                (TAB_MENU_ROW_HEIGHT * tabs.size + TAB_MENU_VERTICAL_PADDING)
-                                    .coerceIn(TAB_MENU_MIN_HEIGHT, TAB_MENU_MAX_LIST_HEIGHT)
-                            ).value.roundToInt(),
-                        anchorGap = TAB_MENU_ANCHOR_GAP.value.roundToInt(),
-                        onActivate = onActivate,
-                    )
-                }
-            },
-            tint = DevEcoTheme.foreground,
-            hoverTint = DevEcoTheme.linkAccent,
-            tooltipText = MyMessageBundle.message("panel.tabs.list"),
-            buttonSize = PANEL_ACTION_BUTTON_SIZE,
-        ) { color ->
-            ChevronDownGlyph(Modifier.size(PANEL_ACTION_ICON_SIZE), color)
+        PanelSwingTooltip(MyMessageBundle.message("panel.tabs.list")) {
+            ActionButton(
+                onClick = {
+                    val bounds = anchor
+                    if (host != null && bounds != null) {
+                        popup?.cancel()
+                        popup = showTabListPopup(
+                            host = host,
+                            anchor = tabListPopupAnchor(bounds, density.density),
+                            tabs = tabs,
+                            activeTabId = activeTabId,
+                            width = TAB_MENU_WIDTH.value.roundToInt(),
+                            height = (
+                                TAB_MENU_SEARCH_HEIGHT +
+                                    TAB_MENU_SEARCH_DIVIDER +
+                                    (TAB_MENU_ROW_HEIGHT * tabs.size + TAB_MENU_VERTICAL_PADDING)
+                                        .coerceIn(TAB_MENU_MIN_HEIGHT, TAB_MENU_MAX_LIST_HEIGHT)
+                                ).value.roundToInt(),
+                            anchorGap = TAB_MENU_ANCHOR_GAP.value.roundToInt(),
+                            onActivate = onActivate,
+                        )
+                    }
+                },
+                tint = DevEcoTheme.foreground,
+                hoverTint = DevEcoTheme.linkAccent,
+                tooltipText = null,
+                contentDescription = MyMessageBundle.message("panel.tabs.list"),
+                buttonSize = PANEL_ACTION_BUTTON_SIZE,
+            ) { color ->
+                ChevronDownGlyph(Modifier.size(PANEL_ACTION_ICON_SIZE), color)
+            }
         }
     }
 }
@@ -975,32 +977,38 @@ private fun ChevronDownGlyph(modifier: Modifier, tint: Color) {
  */
 @Composable
 private fun PanelPlusAction(tooltip: String, onClick: () -> Unit) {
-    ActionButton(
-        onClick = onClick,
-        tint = DevEcoTheme.foreground,
-        hoverTint = DevEcoTheme.linkAccent,
-        enabled = true,
-        tooltipText = tooltip,
-        buttonSize = PANEL_ACTION_BUTTON_SIZE,
-    ) { color ->
-        PlusGlyph(Modifier.size(PANEL_ACTION_ICON_SIZE), color)
+    PanelSwingTooltip(tooltip) {
+        ActionButton(
+            onClick = onClick,
+            tint = DevEcoTheme.foreground,
+            hoverTint = DevEcoTheme.linkAccent,
+            enabled = true,
+            tooltipText = null,
+            contentDescription = tooltip,
+            buttonSize = PANEL_ACTION_BUTTON_SIZE,
+        ) { color ->
+            PlusGlyph(Modifier.size(PANEL_ACTION_ICON_SIZE), color)
+        }
     }
 }
 
 @Composable
 private fun PanelExpandAction(tooltip: String, onClick: () -> Unit) {
-    ActionButton(
-        onClick = onClick,
-        tint = DevEcoTheme.foreground,
-        hoverTint = DevEcoTheme.linkAccent,
-        tooltipText = tooltip,
-        buttonSize = PANEL_ACTION_BUTTON_SIZE,
-    ) { color ->
-        ExpandPanelGlyph(
-            fullscreen = false,
-            modifier = Modifier.size(PANEL_ACTION_ICON_SIZE),
-            tint = color,
-        )
+    PanelSwingTooltip(tooltip) {
+        ActionButton(
+            onClick = onClick,
+            tint = DevEcoTheme.foreground,
+            hoverTint = DevEcoTheme.linkAccent,
+            tooltipText = null,
+            contentDescription = tooltip,
+            buttonSize = PANEL_ACTION_BUTTON_SIZE,
+        ) { color ->
+            ExpandPanelGlyph(
+                fullscreen = false,
+                modifier = Modifier.size(PANEL_ACTION_ICON_SIZE),
+                tint = color,
+            )
+        }
     }
 }
 
@@ -1035,9 +1043,7 @@ private fun PanelToggleAction(onClick: () -> Unit) {
             )
         }
     }
-    Tooltip(
-        tooltip = { Text(MyMessageBundle.message("panel.entry.toggle.tooltip"), fontSize = 12.sp) },
-    ) { button() }
+    PanelSwingTooltip(MyMessageBundle.message("panel.entry.toggle.tooltip")) { button() }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1081,7 +1087,7 @@ private fun PanelExitFullscreenAction(label: String, onClick: () -> Unit) {
             )
         }
     }
-    Tooltip(tooltip = { Text(label, fontSize = 12.sp) }) { button() }
+    PanelSwingTooltip(label) { button() }
 }
 
 /** Two diagonal corner brackets, matching the compact editor-toolbar expand affordance. */

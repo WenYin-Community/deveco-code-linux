@@ -318,14 +318,17 @@ private fun AddressErrorBar(message: String) {
 
 @Composable
 private fun ToolbarAction(icon: IconKey, tooltipKey: String, enabled: Boolean, onClick: () -> Unit) {
-    ActionButton(
-        onClick = onClick,
-        tint = DevEcoTheme.foreground,
-        hoverTint = DevEcoTheme.linkAccent,
-        enabled = enabled,
-        tooltipText = MyMessageBundle.message(tooltipKey),
-    ) { color ->
-        Icon(icon, MyMessageBundle.message(tooltipKey), Modifier.size(DevEcoTheme.actionIconSize.dp), tint = color)
+    PanelSwingTooltip(MyMessageBundle.message(tooltipKey)) {
+        ActionButton(
+            onClick = onClick,
+            tint = DevEcoTheme.foreground,
+            hoverTint = DevEcoTheme.linkAccent,
+            enabled = enabled,
+            tooltipText = null,
+            contentDescription = MyMessageBundle.message(tooltipKey),
+        ) { color ->
+            Icon(icon, MyMessageBundle.message(tooltipKey), Modifier.size(DevEcoTheme.actionIconSize.dp), tint = color)
+        }
     }
 }
 

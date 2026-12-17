@@ -34,18 +34,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.intellij.ide.projectView.ViewSettings
@@ -58,8 +52,6 @@ import com.intellij.ide.util.treeView.NodeDescriptor
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.ui.popup.JBPopup
-import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtilCore
@@ -68,7 +60,6 @@ import com.intellij.openapi.vfs.isFile
 import com.intellij.psi.PsiDirectory
 import com.intellij.psi.PsiManager
 import com.intellij.ui.ScrollPaneFactory
-import com.intellij.ui.awt.RelativePoint
 import com.intellij.ui.tree.TreeVisitor
 import com.intellij.util.ui.tree.TreeUtil
 import com.intellij.ui.tree.AsyncTreeModel
@@ -80,20 +71,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
-import org.deveco.code.platform.devEcoComposePanel
 import org.deveco.code.session.model.ToolFileLocation
-import org.deveco.code.session.ui.TooltipContent
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
-import org.jetbrains.jewel.ui.component.Tooltip
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
 import java.awt.BorderLayout
 import java.awt.Cursor
-import java.awt.Dimension
-import java.awt.Point
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
-import kotlin.math.roundToInt
 
 private val FILTER_EXCLUDED_DIRS = setOf("node_modules", "build", "dist", "out", ".git", ".gradle", "oh_modules")
 
@@ -358,7 +343,7 @@ private fun FilterField(value: String, onValue: (String) -> Unit, onRefresh: () 
             // The refresh action stays at the same right edge, but outside the
             // rounded search frame. The shared 24dp PanelAction would stretch
             // the row, so this local 18dp button keeps the search-box metrics.
-            Tooltip(tooltip = { Text(MyMessageBundle.message("panel.files.refresh"), fontSize = 12.sp) }) {
+            PanelSwingTooltip(MyMessageBundle.message("panel.files.refresh")) {
                 Box(
                     Modifier
                         .size(18.dp)
@@ -410,71 +395,7 @@ private fun ProjectTreeToggle(treeVisible: Boolean, onToggle: () -> Unit) {
             )
         }
     }
-    if (treeVisible) {
-        Tooltip(tooltip = { Text(tooltip, fontSize = 12.sp) }) { button() }
-    } else {
-        val host = LocalPanelSwingHost.current
-        val density = LocalDensity.current
-        val textMeasurer = rememberTextMeasurer()
-        var anchor by remember { mutableStateOf<Rect?>(null) }
-        var popup by remember { mutableStateOf<JBPopup?>(null) }
-        Box(Modifier.onGloballyPositioned { anchor = it.boundsInWindow() }) {
-            button()
-        }
-        DisposableEffect(hovered, host, tooltip, anchor) {
-            popup?.cancel()
-            popup = null
-            val bounds = anchor
-            if (hovered && host != null && bounds != null) {
-                val textLayout = textMeasurer.measure(
-                    text = tooltip,
-                    style = TextStyle(fontSize = 11.sp, fontFamily = FontFamily.SansSerif),
-                    constraints = Constraints(maxWidth = Constraints.Infinity),
-                )
-                val scale = density.density
-                val size = Dimension(
-                    ((textLayout.size.width + with(density) { 18.dp.toPx() }) / scale).roundToInt(),
-                    ((textLayout.size.height + with(density) { 10.dp.toPx() }) / scale).roundToInt(),
-                )
-                val content = devEcoComposePanel { TooltipContent(tooltip) }.apply { isOpaque = false }
-                val container = JPanel(BorderLayout()).apply {
-                    isOpaque = false
-                    preferredSize = size
-                    minimumSize = size
-                    maximumSize = size
-                    add(content, BorderLayout.CENTER)
-                }
-                popup = JBPopupFactory.getInstance()
-                    .createComponentPopupBuilder(container, content)
-                    .setRequestFocus(false)
-                    .setFocusable(false)
-                    .setResizable(false)
-                    .setMovable(false)
-                    .setShowBorder(false)
-                    .setShowShadow(false)
-                    .setCancelOnClickOutside(true)
-                    .setCancelOnOtherWindowOpen(true)
-                    .setCancelOnWindowDeactivation(true)
-                    .setNormalWindowLevel(true)
-                    .setCancelKeyEnabled(false)
-                    .setFocusOwners(arrayOf(host))
-                    .createPopup()
-                    .also { nativePopup ->
-                        nativePopup.setSize(size)
-                        nativePopup.show(
-                            RelativePoint(
-                                host,
-                                Point(
-                                    (bounds.left / scale).roundToInt(),
-                                    (bounds.bottom / scale).roundToInt() + 6,
-                                ),
-                            ),
-                        )
-                    }
-            }
-            onDispose { popup?.cancel() }
-        }
-    }
+    PanelSwingTooltip(tooltip) { button() }
 }
 
 /** Owns the Swing tree and the filtered structure; one instance per composition. */

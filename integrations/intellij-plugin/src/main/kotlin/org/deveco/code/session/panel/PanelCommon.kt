@@ -40,8 +40,8 @@ import javax.swing.JComponent
 /**
  * The Swing component hosting the panel's Compose scene. Compose popups render
  * into the same Skia canvas and are painted over by SwingPanel interop (the
- * terminal, the browser), so menus that must float above those tabs are shown
- * as native JBPopups anchored to this host instead.
+ * terminal, the browser), so menus and tooltips that must float above those
+ * tabs are shown as native JBPopups anchored to this host instead.
  */
 internal val LocalPanelSwingHost = staticCompositionLocalOf<JComponent?> { null }
 
