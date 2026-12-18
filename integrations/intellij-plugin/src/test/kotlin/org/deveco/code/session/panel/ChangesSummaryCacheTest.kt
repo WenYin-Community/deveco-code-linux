@@ -38,6 +38,23 @@ internal class ChangesSummaryCacheTest {
     }
 
     @Test
+    fun `cache lookup returns the entry with its matching epoch`() {
+        val cache = ChangesSummaryCache()
+        val filter = ChangesFilter.UNSTAGED
+        val epoch = cache.epoch(filter)
+        cache.putIfCurrent(filter, epoch, summary("new.txt"))
+
+        val current = cache.getWithEpoch(filter)
+        assertEquals("new.txt", current?.first?.summary?.files?.single()?.path)
+        assertEquals(epoch, current?.second)
+
+        cache.markStale(filter)
+        val stale = cache.getWithEpoch(filter)
+        assertTrue(stale?.first?.stale == true)
+        assertEquals(epoch + 1, stale?.second)
+    }
+
+    @Test
     fun `branch summaries stay isolated by selected base`() {
         val cache = ChangesSummaryCache()
         val filter = ChangesFilter.BRANCH

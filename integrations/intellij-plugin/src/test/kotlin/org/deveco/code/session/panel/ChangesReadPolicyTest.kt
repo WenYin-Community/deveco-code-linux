@@ -44,6 +44,42 @@ internal class ChangesReadPolicyTest {
     }
 
     @Test
+    fun `cached range details restore text with the cached summary`() {
+        val summary = DevEcoHttpApi.VcsDiffSummary(
+            base = null,
+            files = listOf(
+                DevEcoHttpApi.FileEditDiff("a.txt", -1, -1, null, null, status = "modified"),
+            ),
+        )
+        val detail = DevEcoHttpApi.FileEditDiff("a.txt", 3, 1, "old", "new", status = "modified")
+
+        val entry = summaryChangeEntries(summary, mapOf("a.txt" to detail)).single()
+
+        assertEquals(3, entry.additions)
+        assertEquals(1, entry.deletions)
+        assertEquals("old", entry.beforeText)
+        assertEquals("new", entry.afterText)
+    }
+
+    @Test
+    fun `cached detail keeps counts already known from the summary`() {
+        val summary = DevEcoHttpApi.VcsDiffSummary(
+            base = null,
+            files = listOf(
+                DevEcoHttpApi.FileEditDiff("a.txt", 5, 2, null, null, status = "modified"),
+            ),
+        )
+        val detail = DevEcoHttpApi.FileEditDiff("a.txt", 0, 0, "old", "new", status = "modified")
+
+        val entry = summaryChangeEntries(summary, mapOf("a.txt" to detail)).single()
+
+        assertEquals(5, entry.additions)
+        assertEquals(2, entry.deletions)
+        assertEquals("old", entry.beforeText)
+        assertEquals("new", entry.afterText)
+    }
+
+    @Test
     fun `unchanged summary keeps loaded detail and reports no material change`() {
         val base = DevEcoHttpApi.VcsBase("ok", "develop", "refs/heads/develop", null)
         val summary = DevEcoHttpApi.VcsDiffSummary(

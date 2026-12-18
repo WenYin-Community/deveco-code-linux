@@ -30,6 +30,11 @@ internal class ChangesSummaryCache {
         summaries[filter to base]
     }
 
+    fun getWithEpoch(filter: ChangesFilter, base: String? = null): Pair<Entry, Long>? = synchronized(lock) {
+        val entry = summaries[filter to base] ?: return@synchronized null
+        entry to (epochs[filter] ?: 0L)
+    }
+
     fun epoch(filter: ChangesFilter): Long = synchronized(lock) {
         epochs[filter] ?: 0L
     }

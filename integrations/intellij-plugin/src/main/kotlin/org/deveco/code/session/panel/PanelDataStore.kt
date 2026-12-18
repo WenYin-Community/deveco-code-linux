@@ -562,6 +562,7 @@ internal class PanelDataStore(
     fun selectFilter(next: ChangesFilter) {
         if (next == filter) return
         filter = next
+        val cached = summaryCache.getWithEpoch(next, branchBaseRef)
         changes = emptyList()
         changesBase = null
         changeDetailLoading = null
@@ -574,13 +575,25 @@ internal class PanelDataStore(
         changesLoading = true
         diffGeneration.incrementAndGet()
         detailGeneration.incrementAndGet()
-        changeDetailEpoch++
-        val cached = summaryCache.get(next, branchBaseRef)
         if (cached != null) {
-            applyDiffSummary(cached.summary)
-            changesStale = cached.stale
+            val (entry, epoch) = cached
+            val details = if (entry.stale) emptyMap() else detailCache.snapshot(next, branchBaseRef, epoch)
+            changes = summaryChangeEntries(entry.summary, details)
+            changesBase = entry.summary.base
+            changesLoaded = true
+            changesFailed = false
+            changesStale = entry.stale
+            changesLoading = entry.stale
+            changeCountsLoading = !entry.stale && entry.countsPending && panelVisible
+            if (!entry.stale) {
+                if (entry.countsPending && panelVisible) {
+                    requestChangeCounts(next, branchBaseRef, epoch, diffGeneration.get())
+                }
+                probeVcs()
+                return
+            }
         }
-        if (panelVisible) refreshChanges(force = cached?.stale == true)
+        if (panelVisible) refreshChanges(force = cached?.first?.stale == true)
         probeVcs()
     }
 
@@ -806,15 +819,16 @@ internal class PanelDataStore(
         // A cached summary is a completed read of this exact range. Only an
         // event or an explicit refresh clears it.
         if (!force && filter.isVcs) {
-            val cached = summaryCache.get(filter, branchBaseRef)
+            val cached = summaryCache.getWithEpoch(filter, branchBaseRef)
             if (cached != null) {
-                applyDiffSummary(cached.summary)
-                if (!cached.stale) {
+                val (entry, epoch) = cached
+                applyDiffSummary(entry.summary)
+                if (!entry.stale) {
                     changesLoading = false
                     changesFailed = false
-                    if (cached.countsPending) {
+                    if (entry.countsPending) {
                         changeCountsLoading = true
-                        requestChangeCounts(filter, branchBaseRef, summaryCache.epoch(filter), diffGeneration.get())
+                        requestChangeCounts(filter, branchBaseRef, epoch, diffGeneration.get())
                     }
                     return
                 }
@@ -879,6 +893,7 @@ internal class PanelDataStore(
                         changesStale = changes.isNotEmpty()
                         changeCountsLoading = false
                         changeDetailLoading = null
+                        if (changesStale) changeDetailEpoch++
                     } else {
                         changesLoading = false
                         changesFailed = false
@@ -1067,19 +1082,7 @@ internal class PanelDataStore(
     private fun applyChangeDetail(path: String, diff: DevEcoHttpApi.FileEditDiff) {
         changes =
             changes.map { current ->
-                if (current.path != path) {
-                    current
-                } else {
-                    current.copy(
-                        beforeText = diff.beforeText,
-                        afterText = diff.afterText,
-                        additions = if (diff.additions >= 0) diff.additions else current.additions,
-                        deletions = if (diff.deletions >= 0) diff.deletions else current.deletions,
-                        binary = diff.binary,
-                        truncated = diff.truncated,
-                        noTextDiff = diff.noTextDiff,
-                    )
-                }
+                if (current.path == path) current.withDetail(diff) else current
             }
     }
 

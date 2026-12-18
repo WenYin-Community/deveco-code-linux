@@ -35,24 +35,49 @@ internal fun vcsIdentityChanged(previous: DevEcoHttpApi.VcsInfo?, next: DevEcoHt
         previous.defaultBranch != next.defaultBranch
 
 /** Maps the patch-free summary without reading text or running an LCS pass. */
-internal fun summaryChangeEntries(summary: DevEcoHttpApi.VcsDiffSummary): List<ChangeEntry> =
-    summary.files.map { diff ->
-        ChangeEntry(
-            path = diff.path,
-            status = when (diff.status) {
-                "added" -> ChangeStatus.ADDED
-                "deleted" -> ChangeStatus.DELETED
-                else -> ChangeStatus.MODIFIED
-            },
-            additions = diff.additions,
-            deletions = diff.deletions,
-            beforeText = null,
-            afterText = null,
-            binary = diff.binary,
-            truncated = diff.truncated,
-            noTextDiff = diff.noTextDiff,
-        )
-    }.sortedBy { it.path }
+internal fun summaryChangeEntries(
+    summary: DevEcoHttpApi.VcsDiffSummary,
+    details: Map<String, DevEcoHttpApi.FileEditDiff> = emptyMap(),
+): List<ChangeEntry> = summary.files.map { diff ->
+    val entry = ChangeEntry(
+        path = diff.path,
+        status = when (diff.status) {
+            "added" -> ChangeStatus.ADDED
+            "deleted" -> ChangeStatus.DELETED
+            else -> ChangeStatus.MODIFIED
+        },
+        additions = diff.additions,
+        deletions = diff.deletions,
+        beforeText = null,
+        afterText = null,
+        binary = diff.binary,
+        truncated = diff.truncated,
+        noTextDiff = diff.noTextDiff,
+    )
+    details[diff.path]?.let(entry::withDetail) ?: entry
+}.sortedBy { it.path }
+
+internal fun ChangeEntry.withDetail(diff: DevEcoHttpApi.FileEditDiff): ChangeEntry = copy(
+    beforeText = diff.beforeText,
+    afterText = diff.afterText,
+    additions = if (additions >= 0) {
+        additions
+    } else if (diff.additions >= 0) {
+        diff.additions
+    } else {
+        additions
+    },
+    deletions = if (deletions >= 0) {
+        deletions
+    } else if (diff.deletions >= 0) {
+        diff.deletions
+    } else {
+        deletions
+    },
+    binary = diff.binary,
+    truncated = diff.truncated,
+    noTextDiff = diff.noTextDiff,
+)
 
 internal data class SummaryApplication(val entries: List<ChangeEntry>, val materialChange: Boolean)
 

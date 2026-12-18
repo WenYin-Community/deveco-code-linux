@@ -337,7 +337,7 @@ private fun ChangesContent(
     // The epoch bumps when a summary replaces the snapshot a read was started
     // against. Keying on it retries a dropped read even when the new list is
     // structurally equal, without retrying a failed read in a loop.
-    LaunchedEffect(selected?.path, store.changeDetailEpoch) {
+    LaunchedEffect(selected?.path, store.filter, store.changeDetailEpoch) {
         selected?.let { store.requestChangeDetail(it.path) }
     }
     val minListPx = with(density) { PanelMetrics.CHANGES_LIST_MIN_WIDTH_DP.dp.toPx() }

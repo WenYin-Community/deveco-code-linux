@@ -19,6 +19,13 @@ internal class ChangesDetailCache {
             entries[Key(filter, base, path, version)]?.value
         }
 
+    fun snapshot(filter: ChangesFilter, base: String?, version: Long): Map<String, DevEcoHttpApi.FileEditDiff> =
+        synchronized(lock) {
+            entries.entries
+                .filter { (key, _) -> key.filter == filter && key.base == base && key.version == version }
+                .associate { (key, entry) -> key.path to entry.value }
+        }
+
     fun put(filter: ChangesFilter, base: String?, path: String, version: Long, value: DevEcoHttpApi.FileEditDiff) =
         synchronized(lock) {
             if (value.binary || value.truncated || value.noTextDiff) return@synchronized

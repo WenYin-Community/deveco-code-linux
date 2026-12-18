@@ -992,19 +992,24 @@ export const layer: Layer.Layer<Service, never, Git.Service | EventV2Bridge.Serv
             ...(countMode ? { counts: countMode === "only" ? ("complete" as const) : ("deferred" as const) } : {}),
           } satisfies DiffSummary
         }
+        const noHeadGit = mode === "git" ? !(yield* git.hasHead(ctx.directory)) : false
         if (countMode === "only") {
-          const files = countFiles(yield* summaryCounts(git, ctx.directory, mode, branch.mergeBase))
+          const files = countFiles(
+            noHeadGit
+              ? yield* track(git, ctx.directory, undefined, { summary: true })
+              : yield* summaryCounts(git, ctx.directory, mode, branch.mergeBase),
+          )
           return { base: branch, files, counts: "complete" } satisfies DiffSummary
         }
         const options =
-          countMode === "deferred"
+          countMode === "deferred" && !noHeadGit
             ? ({ metadata: true } satisfies DiffOptions)
             : ({ summary: true } satisfies DiffOptions)
         const files =
           mode === "branch"
             ? yield* rangeDiff(git, ctx.directory, "branch", options, branch.mergeBase)
             : mode === "git"
-              ? yield* track(git, ctx.directory, (yield* git.hasHead(ctx.directory)) ? "HEAD" : undefined, options)
+              ? yield* track(git, ctx.directory, noHeadGit ? undefined : "HEAD", options)
               : yield* rangeDiff(git, ctx.directory, mode, options)
         yield* Effect.logDebug("vcs.diff.summary", {
           mode,
@@ -1014,7 +1019,9 @@ export const layer: Layer.Layer<Service, never, Git.Service | EventV2Bridge.Serv
         return {
           base: branch,
           files,
-          ...(countMode === "deferred" ? { counts: "deferred" as const } : {}),
+          ...(countMode === "deferred"
+            ? { counts: noHeadGit ? ("complete" as const) : ("deferred" as const) }
+            : {}),
         } satisfies DiffSummary
       }),
       diffFile: Effect.fn("Vcs.diffFile")(function* (mode: Mode, file: string, selectedBase?: string) {

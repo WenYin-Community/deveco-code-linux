@@ -728,6 +728,9 @@ describe("Vcs diff", () => {
 
         const vcs = yield* init()
         const staged = yield* vcs.diffSummary("staged")
+        const uncommitted = yield* vcs.diffSummary("git")
+        const uncommittedDeferred = yield* vcs.diffSummary("git", undefined, "deferred")
+        const uncommittedCounts = yield* vcs.diffSummary("git", undefined, "only")
         const committed = yield* vcs.diffSummary("committed")
         const committedDeferred = yield* vcs.diffSummary("committed", undefined, "deferred")
         const committedCounts = yield* vcs.diffSummary("committed", undefined, "only")
@@ -739,6 +742,19 @@ describe("Vcs diff", () => {
         expect(staged.files).toEqual(
           expect.arrayContaining([expect.objectContaining({ file: "first.txt", status: "added" })]),
         )
+        const firstFile = expect.objectContaining({
+          file: "first.txt",
+          additions: 1,
+          deletions: 0,
+          status: "added",
+        })
+        expect(uncommitted.files).toContainEqual(firstFile)
+        expect(uncommittedDeferred.files).toContainEqual(firstFile)
+        expect(uncommittedDeferred.counts).toBe("complete")
+        expect(uncommittedCounts.files).toContainEqual(
+          expect.objectContaining({ file: "first.txt", additions: 1, deletions: 0 }),
+        )
+        expect(uncommittedCounts.counts).toBe("complete")
         expect(committed.base.state).toBe("noHead")
         expect(committed.files).toEqual([])
         expect(committedDeferred.base.state).toBe("noHead")
