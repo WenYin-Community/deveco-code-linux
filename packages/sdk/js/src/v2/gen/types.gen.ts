@@ -2655,6 +2655,7 @@ export type VcsBaseInfo = {
 export type VcsDiffSummary = {
   base: VcsBaseInfo
   files: Array<VcsFileDiff>
+  counts?: "deferred" | "complete"
 }
 
 export type VcsApplyError = {
@@ -7554,6 +7555,7 @@ export type VcsDiffSummaryData = {
     workspace?: string
     mode: "git" | "branch" | "unstaged" | "staged" | "committed"
     base?: string
+    counts?: "deferred" | "only"
   }
   url: "/vcs/diff/summary"
 }

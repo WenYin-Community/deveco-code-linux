@@ -122,6 +122,7 @@ private fun ChangesRangeBar(
     val changes = store.changes
     val additions = remember(changes) { changes.sumOf { it.additions.coerceAtLeast(0) } }
     val deletions = remember(changes) { changes.sumOf { it.deletions.coerceAtLeast(0) } }
+    val countsComplete = remember(changes) { changeCountsComplete(changes) }
     Column(Modifier.fillMaxWidth()) {
         Box {
             Row(
@@ -156,8 +157,22 @@ private fun ChangesRangeBar(
                             color = DevEcoTheme.muted,
                             fontSize = 11.sp,
                         )
+                    } else if (changes.isNotEmpty() && store.changeCountsLoading) {
+                        Text(
+                            MyMessageBundle.message("panel.changes.counting"),
+                            color = DevEcoTheme.muted,
+                            fontSize = 11.sp,
+                        )
                     } else if (changes.isNotEmpty()) {
                         DiffCounts(additions, deletions)
+                        if (!countsComplete) {
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                MyMessageBundle.message("panel.changes.partialCounts"),
+                                color = DevEcoTheme.muted,
+                                fontSize = 11.sp,
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.width(4.dp))
@@ -337,7 +352,10 @@ private fun ChangesContent(
         return
     }
     Column(Modifier.fillMaxSize()) {
-        StaleNote(store.changesFailed)
+        StaleNote(
+            stale = store.changesFailed || store.changesStale,
+            refreshing = store.changesLoading || (store.changesStale && !store.changesFailed),
+        )
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val totalPx = constraints.maxWidth.toFloat()
             ChangesSplitPane(project, store, visibleChanges, selected, tabState, onTabState, totalPx, minListPx, diffMinPx)
@@ -591,7 +609,7 @@ private fun ChangesUnavailable(
 
 /** A failed refresh keeps the previous list on screen but marks it stale. */
 @Composable
-private fun StaleNote(stale: Boolean) {
+private fun StaleNote(stale: Boolean, refreshing: Boolean = false) {
     if (!stale) return
     Row(
         Modifier.fillMaxWidth().background(DevEcoTheme.subtleOverlay).padding(horizontal = 10.dp, vertical = 5.dp),
@@ -604,7 +622,13 @@ private fun StaleNote(stale: Boolean) {
             tint = DevEcoTheme.warning,
         )
         Spacer(Modifier.width(6.dp))
-        Text(MyMessageBundle.message("panel.changes.stale"), color = DevEcoTheme.muted, fontSize = 11.sp)
+        Text(
+            MyMessageBundle.message(
+                if (refreshing) "panel.changes.refreshing" else "panel.changes.stale",
+            ),
+            color = DevEcoTheme.muted,
+            fontSize = 11.sp,
+        )
     }
 }
 

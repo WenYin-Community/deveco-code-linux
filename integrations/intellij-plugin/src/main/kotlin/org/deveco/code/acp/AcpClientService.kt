@@ -535,8 +535,11 @@ class AcpClientService(val project: Project) : Disposable {
         shared.httpApi()?.sessionDiff(sessionId, workingDirectory(), sessionScope = true).orEmpty()
 
     /** Counts-only range list: no patch, so the panel never rebuilds every file. */
-    internal fun vcsDiffSummary(mode: String, base: String? = null): DevEcoHttpApi.VcsDiffSummary? =
-        shared.httpApi()?.vcsDiffSummary(workingDirectory(), mode, base)
+    internal fun vcsDiffSummary(
+        mode: String,
+        base: String? = null,
+        counts: String? = null,
+    ): DevEcoHttpApi.VcsDiffSummary? = shared.httpApi()?.vcsDiffSummary(workingDirectory(), mode, base, counts)
 
     /** Full-context patch for one selected file in the current range. */
     internal fun vcsFileDiff(mode: String, path: String, base: String? = null): List<DevEcoHttpApi.FileEditDiff>? =

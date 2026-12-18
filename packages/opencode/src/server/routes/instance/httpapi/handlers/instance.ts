@@ -93,7 +93,7 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
     })
 
     const getVcsDiffSummary = Effect.fn("InstanceHttpApi.vcsDiffSummary")(function* (ctx: {
-      query: { mode: Vcs.Mode; base?: string }
+      query: { mode: Vcs.Mode; base?: string; counts?: Vcs.SummaryCounts }
     }) {
       if (ctx.query.base && !Vcs.isSafeBaseRef(ctx.query.base)) {
         return yield* Effect.fail(
@@ -103,7 +103,7 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
           }),
         )
       }
-      return yield* vcs.diffSummary(ctx.query.mode, ctx.query.base)
+      return yield* vcs.diffSummary(ctx.query.mode, ctx.query.base, ctx.query.counts)
     })
 
     const getVcsDiffRaw = Effect.fn("InstanceHttpApi.vcsDiffRaw")(function* () {

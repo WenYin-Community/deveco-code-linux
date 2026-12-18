@@ -70,7 +70,12 @@ internal fun applySummaryToEntries(
 ): SummaryApplication {
     val baseChanged = currentBase != summary.base
     val next = if (baseChanged) summaryChangeEntries(summary) else mergeSummaryChangeEntries(current, summary)
-    return SummaryApplication(next, materialChange = baseChanged || next != current)
+    val currentByPath = current.associateBy { it.path }
+    val material =
+        baseChanged ||
+            current.size != next.size ||
+            next.any { replacement -> currentByPath[replacement.path]?.sameStructureAs(replacement) != true }
+    return SummaryApplication(next, materialChange = material)
 }
 
 private fun mergeSummaryChangeEntries(
@@ -80,17 +85,39 @@ private fun mergeSummaryChangeEntries(
     val previous = current.associateBy { it.path }
     return summaryChangeEntries(summary).map { next ->
         val old = previous[next.path] ?: return@map next
-        if (old.sameSummaryAs(next)) old else next
+        if (!old.sameStructureAs(next)) return@map next
+        old.copy(
+            additions = if (next.additions >= 0) next.additions else old.additions,
+            deletions = if (next.deletions >= 0) next.deletions else old.deletions,
+            binary = if (next.additions >= 0) next.binary else old.binary,
+        )
     }
 }
 
-private fun ChangeEntry.sameSummaryAs(other: ChangeEntry): Boolean = path == other.path &&
-    status == other.status &&
-    additions == other.additions &&
-    deletions == other.deletions &&
-    binary == other.binary &&
-    truncated == other.truncated &&
-    noTextDiff == other.noTextDiff
+private fun ChangeEntry.sameStructureAs(other: ChangeEntry): Boolean = path == other.path &&
+    status == other.status
+
+/** Late counts never replace diff text or trigger a detail reload. */
+internal fun applyCountChanges(
+    current: List<ChangeEntry>,
+    counts: List<DevEcoHttpApi.FileEditDiff>,
+): List<ChangeEntry> {
+    val byPath = counts.associateBy { it.path }
+    return current.map { entry ->
+        val next = byPath[entry.path] ?: return@map entry
+        if (!entry.binary && next.binary) {
+            return@map entry.copy(additions = 0, deletions = 0, binary = true)
+        }
+        entry.copy(
+            additions = if (next.additions >= 0) next.additions else entry.additions,
+            deletions = if (next.deletions >= 0) next.deletions else entry.deletions,
+        )
+    }
+}
+
+internal fun changeCountsComplete(changes: List<ChangeEntry>): Boolean = changes.all { entry ->
+    entry.binary || entry.noTextDiff || (entry.additions >= 0 && entry.deletions >= 0)
+}
 
 /** Session-scope backend diffs, with tool records as the non-snapshot fallback. */
 internal fun sessionChangeEntries(

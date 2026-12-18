@@ -66,6 +66,9 @@ internal fun ExtensionPanel(
     LaunchedEffect(state.fullscreen) {
         if (state.fullscreen) focus.requestFocus()
     }
+    LaunchedEffect(controller.sessionLoading, store.turnChangesByPromptOrdinal) {
+        store.artifacts.refreshIfActive()
+    }
     Column(
         Modifier.fillMaxSize().background(panelBackground).focusRequester(focus).focusGroup()
             .onPreviewKeyEvent { event ->

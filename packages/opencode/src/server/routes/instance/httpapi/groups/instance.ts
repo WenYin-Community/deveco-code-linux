@@ -41,6 +41,8 @@ export const VcsDiffSummaryQuery = Schema.Struct({
   mode: Vcs.Mode,
   /** Compare the branch range against this local or remote-tracking ref. */
   base: Schema.optional(Schema.String),
+  /** Split file metadata from line counts; omitted keeps the complete response. */
+  counts: Schema.optional(Vcs.SummaryCounts),
 })
 
 export class ApiVcsDiffQueryError extends Schema.ErrorClass<ApiVcsDiffQueryError>("VcsDiffQueryError")(

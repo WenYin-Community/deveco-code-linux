@@ -30,6 +30,15 @@ internal class PanelHttpContractTest {
             requests.add("${exchange.requestMethod} ${exchange.requestURI.rawPath}")
             bodies.add(exchange.requestBody.bufferedReader().readText())
             val query = exchange.requestURI.rawQuery.orEmpty()
+            if (exchange.requestURI.path.endsWith("/vcs/diff/summary") &&
+                query.contains("mode=legacy") &&
+                query.contains("counts=")
+            ) {
+                val bytes = """{"name":"VcsDiffQueryError"}""".toByteArray()
+                exchange.sendResponseHeaders(400, bytes.size.toLong())
+                exchange.responseBody.use { it.write(bytes) }
+                return@createContext
+            }
             val body = if (exchange.requestURI.path.endsWith("/fork")) {
                 """{"id":"ses_forked","metadata":{"sideChat":{"inheritedMessages":2}}}"""
             } else if (exchange.requestURI.path.endsWith("/ses_forked")) {
@@ -37,7 +46,16 @@ internal class PanelHttpContractTest {
             } else if (exchange.requestURI.path.endsWith("/vcs/bases")) {
                 """[{"name":"develop","ref":"refs/heads/develop","kind":"local","isDefault":true}]"""
             } else if (exchange.requestURI.path.endsWith("/vcs/diff/summary")) {
-                """{"base":{"state":"ok","name":"develop"},"files":[{"file":"a b.kt","additions":2,"deletions":1,"status":"modified"}]}"""
+                when {
+                    query.contains("counts=deferred") ->
+                        """{"base":{"state":"ok","name":"develop"},"counts":"deferred","files":[{"file":"a b.kt","additions":-1,"deletions":-1,"status":"modified"}]}"""
+
+                    query.contains("counts=only") ->
+                        """{"base":{"state":"ok","name":"develop"},"counts":"complete","files":[{"file":"a b.kt","additions":2,"deletions":1}]}"""
+
+                    else ->
+                        """{"base":{"state":"ok","name":"develop"},"files":[{"file":"a b.kt","additions":2,"deletions":1,"status":"modified"}]}"""
+                }
             } else if (query.contains("file=empty.txt")) {
                 """[{"file":"empty.txt","additions":0,"deletions":0,"status":"added","noTextDiff":true}]"""
             } else if (query.contains("file=")) {
@@ -125,6 +143,23 @@ internal class PanelHttpContractTest {
         assertEquals("develop", summary?.base?.name)
         assertEquals(2, summary?.files?.first()?.additions)
         assertEquals(null, summary?.files?.first()?.beforeText)
+        assertEquals(null, summary?.counts)
+    }
+
+    @Test
+    fun `vcs summary exposes explicit split markers and falls back only for unsupported requests`() {
+        val metadata = api.vcsDiffSummary("/dir", "branch", counts = "deferred")
+        assertEquals("deferred", metadata?.counts)
+        assertEquals(-1, metadata?.files?.single()?.additions)
+
+        val counts = api.vcsDiffSummary("/dir", "branch", counts = "only")
+        assertEquals("complete", counts?.counts)
+        assertEquals(2, counts?.files?.single()?.additions)
+
+        val legacy = api.vcsDiffSummary("/dir", "legacy", counts = "deferred")
+        assertEquals(null, legacy?.counts)
+        assertEquals(2, legacy?.files?.single()?.additions)
+        assertFalse(queries.last().contains("counts="))
     }
 
     @Test

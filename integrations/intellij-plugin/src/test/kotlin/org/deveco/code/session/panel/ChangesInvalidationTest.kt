@@ -15,6 +15,7 @@ internal class ChangesInvalidationTest {
             val invalidation = changesInvalidation(path)
             assertEquals(path, vcsRanges, invalidation?.filters)
             assertTrue(path, invalidation?.refreshVcsInfo == true)
+            assertFalse(path, invalidation?.keepStale == true)
         }
     }
 
@@ -23,6 +24,7 @@ internal class ChangesInvalidationTest {
         val invalidation = changesInvalidation("/p/.git/index")
         assertEquals(fileStatusFilters, invalidation?.filters)
         assertFalse(invalidation?.refreshVcsInfo == true)
+        assertTrue(invalidation?.keepStale == true)
     }
 
     @Test
@@ -33,6 +35,7 @@ internal class ChangesInvalidationTest {
             invalidation?.filters,
         )
         assertFalse(invalidation?.refreshVcsInfo == true)
+        assertTrue(invalidation?.keepStale == true)
     }
 
     @Test
@@ -76,18 +79,5 @@ internal class ChangesInvalidationTest {
             ),
             changeListUpdateFilters,
         )
-    }
-
-    @Test
-    fun `file status and live tool updates retain the selected range`() {
-        assertEquals(
-            fileStatusFilters + ChangesFilter.COMMITTED,
-            withSelected(fileStatusFilters, ChangesFilter.COMMITTED),
-        )
-        assertEquals(
-            toolWriteFilters + ChangesFilter.STAGED,
-            withSelected(toolWriteFilters, ChangesFilter.STAGED),
-        )
-        assertEquals(changeListUpdateFilters, withSelected(changeListUpdateFilters, ChangesFilter.LAST_TURN))
     }
 }

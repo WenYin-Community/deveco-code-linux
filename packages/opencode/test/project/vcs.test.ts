@@ -729,7 +729,10 @@ describe("Vcs diff", () => {
         const vcs = yield* init()
         const staged = yield* vcs.diffSummary("staged")
         const committed = yield* vcs.diffSummary("committed")
+        const committedDeferred = yield* vcs.diffSummary("committed", undefined, "deferred")
+        const committedCounts = yield* vcs.diffSummary("committed", undefined, "only")
         const branch = yield* vcs.diffSummary("branch")
+        const branchCounts = yield* vcs.diffSummary("branch", undefined, "only")
         const detail = yield* vcs.diffFile("git", "first.txt")
 
         expect(staged.base.state).toBe("ok")
@@ -738,8 +741,17 @@ describe("Vcs diff", () => {
         )
         expect(committed.base.state).toBe("noHead")
         expect(committed.files).toEqual([])
+        expect(committedDeferred.base.state).toBe("noHead")
+        expect(committedDeferred.files).toEqual([])
+        expect(committedDeferred.counts).toBe("deferred")
+        expect(committedCounts.base.state).toBe("noHead")
+        expect(committedCounts.files).toEqual([])
+        expect(committedCounts.counts).toBe("complete")
         expect(branch.base.state).toBe("noHead")
         expect(branch.files).toEqual([])
+        expect(branchCounts.base.state).toBe("noHead")
+        expect(branchCounts.files).toEqual([])
+        expect(branchCounts.counts).toBe("complete")
         expect(detail).toHaveLength(1)
         expect(detail[0]?.patch).toContain("+hello")
       }),
@@ -914,9 +926,83 @@ describe("Vcs diff", () => {
         expect(files(committed)).toEqual(["file.txt", "second.txt"])
         expect(files(unstaged)).toEqual(["file.txt", "untracked.txt"])
         expect(files(uncommitted)).toEqual(["file.txt", "staged.txt", "untracked.txt"])
+
+        const metadata = yield* vcs.diffSummary("unstaged", undefined, "deferred")
+        expect(metadata.counts).toBe("deferred")
+        expect(metadata.files).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ file: "file.txt", additions: -1, deletions: -1 }),
+            expect.objectContaining({ file: "untracked.txt", additions: -1, deletions: -1 }),
+          ]),
+        )
+
+        const counts = yield* vcs.diffSummary("unstaged", undefined, "only")
+        expect(counts.counts).toBe("complete")
+        expect(counts.files).toEqual(
+          expect.arrayContaining([expect.objectContaining({ file: "file.txt", additions: 1, deletions: 1 })]),
+        )
+        expect(counts.files.map((item) => item.file)).not.toContain("untracked.txt")
+
+        const complete = yield* vcs.diffSummary("unstaged")
+        expect(complete.counts).toBeUndefined()
+        expect(complete.files.find((item) => item.file === "untracked.txt")?.additions).toBe(1)
       }),
     { git: true },
     20_000,
+  )
+
+  it.instance(
+    "staged worktree reversions keep uncommitted and unstaged ranges distinct",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        yield* write(path.join(test.directory, "file.txt"), "one\n")
+        yield* git(test.directory, ["add", "."])
+        yield* git(test.directory, ["commit", "--no-gpg-sign", "-m", "base"])
+        yield* write(path.join(test.directory, "file.txt"), "two\n")
+        yield* git(test.directory, ["add", "file.txt"])
+        yield* write(path.join(test.directory, "file.txt"), "one\n")
+
+        const vcs = yield* init()
+        const [uncommitted, unstaged] = yield* Effect.all(
+          [vcs.diffSummary("git", undefined, "deferred"), vcs.diffSummary("unstaged", undefined, "deferred")],
+          { concurrency: 1 },
+        )
+
+        expect(uncommitted.files.map((item) => item.file)).not.toContain("file.txt")
+        expect(unstaged.files).toEqual(
+          expect.arrayContaining([expect.objectContaining({ file: "file.txt", status: "modified" })]),
+        )
+      }),
+    { git: true },
+    20_000,
+  )
+
+  it.instance(
+    "large untracked worktrees stay in metadata and count reads without per-file count entries",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        yield* write(path.join(test.directory, "tracked.txt"), "base\n")
+        yield* git(test.directory, ["add", "."])
+        yield* git(test.directory, ["commit", "--no-gpg-sign", "-m", "base"])
+        yield* Effect.forEach(
+          Array.from({ length: 250 }, (_, index) => index),
+          (index) => write(path.join(test.directory, "many", `file-${index}.txt`), `${index}\n`),
+        )
+
+        const vcs = yield* init()
+        const metadata = yield* vcs.diffSummary("unstaged", undefined, "deferred")
+        expect(metadata.files).toHaveLength(250)
+        expect(metadata.files.every((item) => item.additions === -1 && item.deletions === -1)).toBe(true)
+
+        const counts = yield* vcs.diffSummary("unstaged", undefined, "only")
+        expect(counts.files.some((item) => item.file.startsWith("many/"))).toBe(false)
+        const detail = yield* vcs.diffFile("unstaged", "many/file-17.txt")
+        expect(detail[0]?.additions).toBe(1)
+      }),
+    { git: true },
+    30_000,
   )
 
   it.instance(
@@ -1066,6 +1152,42 @@ describe("Vcs diff", () => {
           expect(
             detailCalls.every((call) => call.path === "a.txt" || call.file === "a.txt" || call.name === "patch"),
           ).toBe(true)
+        }),
+      )
+    }),
+  )
+
+  fakeGitIt.live("split summary reads never mix metadata, counts, or untracked per-file stats", () =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped({ git: true })
+      const calls: GitCall[] = []
+      yield* withRecordingGit(
+        directory,
+        calls,
+        Effect.gen(function* () {
+          const vcs = yield* Vcs.Service
+          const metadata = yield* vcs.diffSummary("git", undefined, "deferred")
+          expect(metadata.counts).toBe("deferred")
+          expect(metadata.files[0]?.additions).toBe(-1)
+          expect(calls.some((call) => call.name === "stats" || call.name === "statUntracked")).toBe(false)
+          expect(calls.some((call) => call.name === "patch" || call.name === "patchAll")).toBe(false)
+
+          calls.length = 0
+          const counts = yield* vcs.diffSummary("git", undefined, "only")
+          expect(counts.counts).toBe("complete")
+          expect(calls).toEqual([{ name: "stats", path: undefined }])
+          expect(calls.some((call) => call.name === "diff" || call.name === "patch")).toBe(false)
+
+          calls.length = 0
+          const unstaged = yield* vcs.diffSummary("unstaged", undefined, "deferred")
+          expect(unstaged.counts).toBe("deferred")
+          expect(calls.map((call) => call.name).sort()).toEqual(["diff", "status"])
+          expect(calls.some((call) => call.name === "statUntracked" || call.name === "patchAll")).toBe(false)
+
+          calls.length = 0
+          const unstagedCounts = yield* vcs.diffSummary("unstaged", undefined, "only")
+          expect(unstagedCounts.counts).toBe("complete")
+          expect(calls).toEqual([{ name: "stats", path: undefined }])
         }),
       )
     }),
