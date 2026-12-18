@@ -76,6 +76,27 @@ internal class SessionMessageOutcomeTest {
     }
 
     @Test
+    fun `persisted status code reaches the canonical failure`() {
+        assertEquals(
+            ActivityResult.Failed(
+                ActivityError(
+                    name = "APIError",
+                    message = "gateway rejected",
+                    statusCode = 502,
+                ),
+            ),
+            canonicalActivityResult(
+                assistant(
+                    id = "agent",
+                    errorName = "APIError",
+                    errorMessage = "gateway rejected",
+                    errorStatusCode = 502,
+                ),
+            ),
+        )
+    }
+
+    @Test
     fun `stop with completed time maps to completed`() {
         assertEquals(
             ActivityResult.Completed,
@@ -146,23 +167,58 @@ internal class SessionMessageOutcomeTest {
         assertEquals("current-agent", terminalAssistantMessage(messages, null, userTurnOrdinal = 1)?.id)
     }
 
+    @Test
+    fun `exact turn identity ignores reused parent from an earlier generation`() {
+        val messages = listOf(
+            assistant(
+                id = "old-agent",
+                createdAt = 10,
+                completedAt = 1_000,
+                parentID = "reused-user",
+            ),
+            assistant(
+                id = "current-agent",
+                createdAt = 100,
+                completedAt = 110,
+                parentID = "reused-user",
+            ),
+        )
+
+        assertEquals(
+            "current-agent",
+            latestTerminalAssistantAfter(messages, "reused-user", turnStartedAt = 100)?.id,
+        )
+    }
+
+    @Test
+    fun `exact turn identity does not fall back to another parent`() {
+        val messages = listOf(
+            assistant(id = "other-agent", createdAt = 100, parentID = "other-user"),
+        )
+
+        assertNull(latestTerminalAssistantAfter(messages, "current-user", turnStartedAt = 100))
+    }
+
     private fun assistant(
         id: String,
+        createdAt: Long = 10,
         finish: String? = "stop",
         completedAt: Long? = 20,
         errorName: String? = null,
         errorMessage: String? = null,
         errorType: String? = null,
+        errorStatusCode: Int? = null,
         parentID: String = "user",
     ) = DevEcoHttpApi.SessionMessageTime(
         id = id,
         role = "assistant",
-        createdAt = 10,
+        createdAt = createdAt,
         completedAt = completedAt,
         finish = finish,
         errorName = errorName,
         errorMessage = errorMessage,
         errorType = errorType,
+        errorStatusCode = errorStatusCode,
         parentID = parentID,
     )
 

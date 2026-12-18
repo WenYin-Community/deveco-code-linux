@@ -130,7 +130,7 @@ function supportsAvx2() {
   return false
 }
 
-const names = (() => {
+function packageNames() {
   const avx2 = supportsAvx2()
   const baseline = arch === "x64" && !avx2
 
@@ -173,9 +173,17 @@ const names = (() => {
     return [base, `${base}-baseline`]
   }
   return [base]
-})()
+}
 
 function findBinary(startDir) {
+  if (platform === "windows") {
+    // Postinstall already selected and verified the Windows binary for this CPU.
+    const installed = path.join(startDir, binary)
+    const stat = fs.statSync(installed, { throwIfNoEntry: false })
+    if (stat?.isFile() && stat.size > 0) return installed
+  }
+
+  const names = packageNames()
   let current = startDir
   for (;;) {
     const modules = path.join(current, "node_modules")
@@ -186,15 +194,10 @@ function findBinary(startDir) {
       }
     }
     const parent = path.dirname(current)
-    if (parent === current) {
-      return
-    }
+    if (parent === current) break
     current = parent
   }
-}
 
-const resolved = envPath || (fs.existsSync(cached) ? cached : findBinary(scriptDir))
-if (!resolved) {
   console.error(
     "It seems that your package manager failed to install the right version of the deveco CLI for your platform. You can try manually installing " +
       names.map((n) => `\"${n}\"`).join(" or ") +
@@ -203,4 +206,4 @@ if (!resolved) {
   process.exit(1)
 }
 
-run(resolved)
+run(envPath || (fs.existsSync(cached) ? cached : findBinary(scriptDir)))

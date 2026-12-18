@@ -1512,6 +1512,7 @@ export const layer = Layer.effect(
         }
 
         // extend database from config
+        const explicitVariantsOnly = new Set<string>()
         for (const [providerID, provider] of configProviders) {
           const existing = database[providerID]
           const parsed: Info = {
@@ -1600,7 +1601,12 @@ export const layer = Layer.effect(
             // measured to be a no-op across the catalog (every value it holds is
             // re-derived identically) while letting budgets computed from an older,
             // larger `limit.output` outrank the fresh ones.
-            const merged = mergeDeep(ProviderTransform.variants(parsedModel), model.variants ?? {})
+            // Keep the configured DeepSeek V4 tiers and their order, even when the list is empty.
+            const explicitOnly = apiID.toLowerCase().startsWith("deepseek-v4") && "variants" in model
+            if (explicitOnly) explicitVariantsOnly.add(`${providerID}/${modelID}`)
+            const merged = explicitOnly
+              ? (model.variants ?? {})
+              : mergeDeep(ProviderTransform.variants(parsedModel), model.variants ?? {})
             parsedModel.variants = mapValues(
               pickBy(merged, (v) => !v.disabled),
               (v) => omit(v, ["disabled"]),
@@ -1742,7 +1748,10 @@ export const layer = Layer.effect(
               delete provider.models[modelID]
             }
 
-            if (!model.variants || Object.keys(model.variants).length === 0) {
+            if (
+              (!model.variants || Object.keys(model.variants).length === 0) &&
+              !explicitVariantsOnly.has(`${providerID}/${modelID}`)
+            ) {
               model.variants = mapValues(ProviderTransform.variants(model), (v) => v)
             }
 
@@ -1782,6 +1791,7 @@ export const layer = Layer.effect(
           ignoredModel,
         }
       }),
+      { category: "config" },
     )
 
     const refresh = Effect.fn("Provider.refresh")(function* () {
@@ -1978,6 +1988,11 @@ export const layer = Layer.effect(
       if (s.models.has(key)) return s.models.get(key)!
 
       const provider = s.providers[model.providerID]
+      // A Model resolved before a refresh can outlive its registry entry;
+      // re-validate so callers see ModelNotFoundError, not ProviderInitError.
+      if (!provider || !provider.models[model.id]) {
+        return yield* new ModelNotFoundError({ providerID: model.providerID, modelID: model.id })
+      }
       return yield* EffectPromise.refineRejection(
         async () => {
           const sdk = await resolveSDK(model, s, envs)

@@ -739,10 +739,14 @@ function DiffViewer(props: { api: TuiPluginApi }) {
       <PanelGroup axis="y" width="100%" height="100%">
         <Panel border="none" flexShrink={0} padding={0} paddingLeft={1}>
           <text fg={theme().text}>Diff </text>
-          <text fg={theme().textMuted}>{mode() === "last-turn" ? t("dialog.diff_mode_last_turn") : t("dialog.diff_mode_working_tree")}</text>
+          <text fg={theme().textMuted}>
+            {mode() === "last-turn" ? t("dialog.diff_mode_last_turn") : t("dialog.diff_mode_working_tree")}
+          </text>
           <box flexGrow={1} />
           <text fg={theme().textMuted}>
-            {files().length === 1 ? t("dialog.diff_file_count", { count: files().length }) : t("dialog.diff_file_count_plural", { count: files().length })}
+            {files().length === 1
+              ? t("dialog.diff_file_count", { count: files().length })
+              : t("dialog.diff_file_count_plural", { count: files().length })}
           </text>
         </Panel>
 

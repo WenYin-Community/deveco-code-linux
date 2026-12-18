@@ -166,6 +166,7 @@ export const layer = Layer.effect(
           formatFile,
         }
       }),
+      { category: "config" },
     )
 
     const init = Effect.fn("Format.init")(function* () {

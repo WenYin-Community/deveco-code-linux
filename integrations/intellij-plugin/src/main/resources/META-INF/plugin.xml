@@ -28,16 +28,6 @@
   <depends>com.huawei.deveco.intelligent-assistant</depends>
   <!-- Optional: the extension panel's terminal tab mounts this plugin's shell widget. -->
   <depends optional="true" config-file="deveco-terminal.xml">org.jetbrains.plugins.terminal</depends>
-  <dependencies>
-    <module name="intellij.platform.jewel.markdown.core" />
-    <module name="intellij.platform.jewel.markdown.extensions.autolink" />
-    <module name="intellij.platform.jewel.markdown.extensions.gfmAlerts" />
-    <module name="intellij.platform.jewel.markdown.extensions.gfmStrikethrough" />
-    <module name="intellij.platform.jewel.markdown.extensions.gfmTables" />
-    <module name="intellij.platform.jewel.markdown.extensions.images" />
-    <module name="intellij.platform.jewel.markdown.ideLafBridgeStyling" />
-  </dependencies>
-
   <resource-bundle>messages.MyMessageBundle</resource-bundle>
 
   <!-- Extensions defined by the plugin.
@@ -73,6 +63,9 @@
     <fileEditorProvider implementation="org.deveco.code.session.editor.SessionFileEditorProvider" />
     <fileIconProvider implementation="org.deveco.code.session.editor.SessionFileIconProvider" />
     <notificationGroup id="DevEco Code Migration" displayType="BALLOON" />
+    <!-- Settles cross-IDE-version data inheritance at first project open,
+         before the chat panel needs the backend (backstop: connectLocked). -->
+    <postStartupActivity implementation="org.deveco.code.migration.VersionInheritanceStartup" />
     <postStartupActivity implementation="org.deveco.code.action.NewSessionToolbarRegistrar" />
     <!-- Backstop only; the preload itself normally starts at app creation. -->
     <postStartupActivity implementation="org.deveco.code.toolwindow.ToolWindowPreloadRegistrar" />
@@ -95,10 +88,6 @@
   </applicationListeners>
 
   <actions>
-    <action id="org.deveco.code.action.OpenGlobalSearchAction"
-      class="org.deveco.code.action.OpenGlobalSearchAction">
-      <keyboard-shortcut keymap="$default" first-keystroke="meta K" />
-    </action>
     <action id="org.deveco.code.action.NewSessionAction" class="org.deveco.code.action.NewSessionAction"
       text="New Session" description="Create a new DevEco Code session">
     </action>

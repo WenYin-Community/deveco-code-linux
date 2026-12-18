@@ -23,7 +23,8 @@ import { isRecord } from "@/util/record"
 import type { ConsoleState } from "@opencode-ai/core/v1/config/console-state"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { InstanceState } from "@/effect/instance-state"
-import { Context, Duration, Effect, Exit, Fiber, Layer, Option, Schema } from "effect"
+import { registerDisposer } from "@/effect/instance-registry"
+import { Context, Duration, Effect, Exit, Fiber, Layer, Option, Schema, Semaphore } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/unstable/http"
 import { EffectFlock } from "@opencode-ai/core/util/effect-flock"
 import { containsPath, type InstanceContext } from "../project/instance-context"
@@ -37,6 +38,7 @@ import { ConfigManaged } from "./managed"
 import { ConfigParse } from "./parse"
 import { ConfigPaths } from "./paths"
 import { ConfigPlugin } from "./plugin"
+import { ConfigTransforms } from "./transforms"
 import { ConfigVariable } from "./variable"
 import { Npm } from "@opencode-ai/core/npm"
 import { withTransientReadRetry } from "@/util/effect-http-client"
@@ -186,6 +188,7 @@ export const layer = Layer.effect(
     const env = yield* Env.Service
     const npmSvc = yield* Npm.Service
     const http = yield* HttpClient.HttpClient
+    const flock = yield* EffectFlock.Service
 
     const readConfigFile = (filepath: string) => fs.readFileStringSafe(filepath).pipe(Effect.orDie)
 
@@ -297,6 +300,14 @@ export const layer = Layer.effect(
       ),
       Duration.infinity,
     )
+
+    // Drop the global snapshot before the per-directory state so a
+    // concurrent rebuild cannot race onto stale global data.
+    const offGlobalSnapshot = registerDisposer(
+      () => Effect.runPromise(invalidateGlobal),
+      "config",
+    )
+    yield* Effect.addFinalizer(() => Effect.sync(offGlobalSnapshot))
 
     const getGlobal = Effect.fn("Config.getGlobal")(function* () {
       return yield* cachedGlobal
@@ -598,10 +609,17 @@ export const layer = Layer.effect(
 
         // Defaults here must match DEFAULT_* constants in session/snip.ts
        	yield* Effect.logInfo("snip config", {
-       	  auto: result.compaction?.snip?.auto ?? true,
-       	  tail_messages: result.compaction?.snip?.tail_messages ?? 15,
-       	  threshold_tokens: result.compaction?.snip?.threshold_tokens ?? 10_000,
-       	})
+          auto: result.compaction?.snip?.auto ?? true,
+          tail_messages: result.compaction?.snip?.tail_messages ?? 15,
+          threshold_tokens: result.compaction?.snip?.threshold_tokens ?? 10_000,
+        })
+
+        // Plugin config hooks ran once at plugin-load time and mutated that
+        // boot's Config object; re-apply what they changed so a rebuild
+        // after a light refresh keeps the plugin-injected agent/provider/
+        // command config (see config/transforms.ts). First build: nothing
+        // was captured yet, the plugin layer derives it once it loads.
+        ConfigTransforms.applyForDirectory(result, ctx.directory)
 
         return {
           config: result,
@@ -621,6 +639,7 @@ export const layer = Layer.effect(
       Effect.fn("Config.state")(function* (ctx) {
         return yield* loadInstanceState(ctx).pipe(Effect.orDie)
       }),
+      { category: "config" },
     )
 
     const get = Effect.fn("Config.get")(function* () {
@@ -766,14 +785,38 @@ export const layer = Layer.effect(
       },
     )
 
+    // Global config writes are read-merge-write; serialize them on one lock.
+    // The semaphore covers this process; the file lock covers cross-process.
+    const globalWriteLock = Semaphore.makeUnsafe(1)
+    // Degrade, not die: a lock failure re-runs the write without the file
+    // lock (both error variants originate from acquire; the body has not
+    // run yet).
+    const isLockError = (error: unknown): error is EffectFlock.LockError => {
+      const tag = (error as { _tag?: unknown })._tag
+      return tag === "LockTimeoutError" || tag === "LockCompromisedError"
+    }
+    const withGlobalFileLock = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(
+        flock.withLock(`config-global:${globalConfigFile()}`),
+        Effect.catchIf(
+          isLockError,
+          (lockError) =>
+            Effect.logWarning("Global config file lock unavailable; writing without it", {
+              lockError: lockError.toString(),
+            }).pipe(Effect.andThen(effect)),
+        ),
+      )
+
     return Service.of({
       get,
       getGlobal,
       getConsoleState,
       update,
-      updateGlobal,
-      deleteProviderModelGlobal,
-      deleteProviderGlobal,
+      updateGlobal: (config: Info) => globalWriteLock.withPermits(1)(withGlobalFileLock(updateGlobal(config))),
+      deleteProviderModelGlobal: (providerID: string, modelID: string) =>
+        globalWriteLock.withPermits(1)(withGlobalFileLock(deleteProviderModelGlobal(providerID, modelID))),
+      deleteProviderGlobal: (providerID: string) =>
+        globalWriteLock.withPermits(1)(withGlobalFileLock(deleteProviderGlobal(providerID))),
       invalidate,
       directories,
       waitForDependencies,
@@ -791,6 +834,6 @@ export const defaultLayer = layer.pipe(
   Layer.provide(FetchHttpClient.layer),
 )
 
-export const node = LayerNode.make(layer, [FSUtil.node, Auth.node, Account.node, Env.node, Npm.node, httpClient])
+export const node = LayerNode.make(layer, [FSUtil.node, Auth.node, Account.node, Env.node, Npm.node, httpClient, EffectFlock.node])
 
 export * as Config from "./config"

@@ -82,6 +82,9 @@ export async function getOrCreateProjectId(directory: string, dataDir = Global.P
   const directoryHash = crypto.createHash("sha256").update(normalized).digest("hex")
   const file = storageFile(dataDir)
 
+  const cached = (await readStorage(file)).projects[directoryHash]
+  if (isUuid(cached)) return cached
+
   return Flock.withLock(`analytics-project-ids:${file}`, async () => {
     const storage = await readStorage(file)
     const existing = storage.projects[directoryHash]

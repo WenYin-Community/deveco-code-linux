@@ -198,6 +198,16 @@ export function validateAll(merged: SandboxConfig): SandboxConfigError[] {
   return collectValidationErrors(merged).errors
 }
 
+/**
+ * Collect every W-* validation warning for the /sandbox UI (FR-UI-007:
+ * custom profile details must show warnings, not only errors).
+ * Only the synchronous warnings (W-1/W-2/W-3); the W-root existence check
+ * is async and only runs in the detailed resolve pipeline below.
+ */
+export function validateAllWarnings(merged: SandboxConfig): string[] {
+  return collectValidationErrors(merged).warnings
+}
+
 function collectValidationErrors(merged: SandboxConfig): { errors: SandboxConfigError[]; warnings: string[] } {
   const errors: SandboxConfigError[] = []
   const warnings: string[] = []
@@ -451,15 +461,22 @@ export function resolveSelection(layers: LayeredSandboxConfig): SelectionResult 
   return { profile_id: "full-access", is_implicit: true, source_layer: "global" }
 }
 
-// ─── 5. Resolve effective profile (merge + flatten + select) ─
+// ─── 5. Resolve effective profile (merge + flatten + select) ──
+
+export interface ProfileResolution {
+  profile: ResolvedProfile
+  warnings: string[]
+}
 
 /**
  * Full resolution pipeline: merge layers → validate → select → flatten → build ResolvedProfile.
- * Also resolves the effective network switch (S-NET-4).
+ * Also resolves the effective network switch (S-NET-4). Returns the resolved
+ * profile together with every collected warning (W-1/W-2/W-3 plus W-root) so
+ * callers can surface them (FR-UI-007, /sandbox UI and shell denial hints).
  */
-export function resolveProfile(
+export function resolveProfileDetailed(
   layers: LayeredSandboxConfig,
-): Effect.Effect<ResolvedProfile, SandboxConfigError> {
+): Effect.Effect<ProfileResolution, SandboxConfigError> {
   return Effect.gen(function* () {
     const merged = mergeLayers(layers)
 
@@ -474,18 +491,24 @@ export function resolveProfile(
       ? toMutable(BUILTIN_PROFILES[selection.profile_id])
       : yield* flattenProfile(selection.profile_id, profiles)
 
+    const rootWarnings = yield* collectRootWarnings(flatDef, selection.profile_id)
+    yield* logWarnings(rootWarnings)
+
     const network_enabled = resolveNetworkSwitch(layers, flatDef as unknown as ProfileDefinition)
     const workspace_roots = flatDef.workspace_roots ?? []
 
     return {
-      profile_id: selection.profile_id,
-      filesystem: (flatDef.filesystem ?? {}) as Record<string, AccessMode>,
-      network_enabled,
-      workspace_roots,
-      process: flatDef.process,
-      is_implicit: selection.is_implicit,
-      source_layer: selection.source_layer,
-    } satisfies ResolvedProfile
+      profile: {
+        profile_id: selection.profile_id,
+        filesystem: (flatDef.filesystem ?? {}) as Record<string, AccessMode>,
+        network_enabled,
+        workspace_roots,
+        process: flatDef.process,
+        is_implicit: selection.is_implicit,
+        source_layer: selection.source_layer,
+      } satisfies ResolvedProfile,
+      warnings: [...warnings, ...rootWarnings],
+    }
   })
 }
 
@@ -493,6 +516,38 @@ function logWarnings(warnings: string[]): Effect.Effect<void> {
   return Effect.gen(function* () {
     for (const w of warnings) yield* Effect.logWarning(`[sandbox] ${w}`)
   })
+}
+
+// W-root: a declared absolute workspace root that does not exist is
+// silently materialized today (validation only checks types) — warn so
+// users can locate a typo'd root. Relative/~/ roots defer to S-WR-1
+// resolution semantics and are not checked here.
+function collectRootWarnings(
+  flatDef: MutableProfileDefinition,
+  profileId: string,
+): Effect.Effect<string[]> {
+  return Effect.gen(function* () {
+    const warnings: string[] = []
+    for (const root of flatDef.workspace_roots ?? []) {
+      if (!root.startsWith("/")) continue
+      const exists = yield* Effect.promise(() => Bun.file(root).exists())
+      if (!exists) {
+        warnings.push(
+          `W-root: workspace root "${root}" in profile "${profileId}" does not exist — check sandbox.profiles.${profileId}.workspace_roots`,
+        )
+      }
+    }
+    return warnings
+  })
+}
+
+/**
+ * Full resolution pipeline returning only the resolved profile (legacy shape).
+ */
+export function resolveProfile(
+  layers: LayeredSandboxConfig,
+): Effect.Effect<ResolvedProfile, SandboxConfigError> {
+  return resolveProfileDetailed(layers).pipe(Effect.map((r) => r.profile))
 }
 
 export function validateWindowsProfile(

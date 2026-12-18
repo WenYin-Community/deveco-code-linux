@@ -25,6 +25,7 @@ internal sealed interface TurnEvent {
         val dispatched: Boolean,
         val submittedFromComposer: Boolean,
         val refined: Boolean = false,
+        val turnStartedAt: Long? = null,
     ) : TurnEvent
 }
 

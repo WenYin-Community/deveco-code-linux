@@ -3,11 +3,12 @@ import { Database } from "@opencode-ai/core/database/database"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { expect } from "bun:test"
-import { tool } from "ai"
+import { APICallError, tool } from "ai"
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Stream } from "effect"
 import path from "path"
 import z from "zod"
 import type { Agent } from "../../src/agent/agent"
+import { MEMORY_AGENT } from "../../src/agent/reserved"
 import { Provider } from "@/provider/provider"
 
 import { Session } from "@/session/session"
@@ -139,6 +140,7 @@ const assistant = Effect.fn("TestSession.assistant")(function* (
   sessionID: SessionID,
   parentID: MessageID,
   root: string,
+  agent = "build",
 ) {
   const session = yield* Session.Service
   const msg: SessionV1.Assistant = {
@@ -146,7 +148,7 @@ const assistant = Effect.fn("TestSession.assistant")(function* (
     role: "assistant",
     sessionID,
     mode: "build",
-    agent: "build",
+    agent,
     path: { cwd: root, root },
     cost: 0,
     tokens: {
@@ -208,6 +210,30 @@ const providerErrorEnv = LayerNode.buildLayer(root, {
   replacements: [...replacements, LayerNode.replace(LLM.node, providerErrorLLM)],
 })
 const itProviderError = testEffect(providerErrorEnv)
+
+// A provider-side 413 classifies as ContextOverflowError before any token
+// accounting runs, so it is the deterministic way to reach halt's overflow
+// branch with auto-compaction disabled.
+const contextOverflowLLM = Layer.succeed(
+  LLM.Service,
+  LLM.Service.of({
+    stream: () =>
+      Stream.fail(
+        new APICallError({
+          message: "Request too large",
+          url: "https://example.com",
+          requestBodyValues: {},
+          statusCode: 413,
+          isRetryable: false,
+        }),
+      ),
+  }),
+)
+const contextOverflowEnv = LayerNode.buildLayer(
+  LayerNode.group([root, LayerNode.make(TestLLMServer.layer, [])]),
+  { replacements: [...replacements, LayerNode.replace(LLM.node, contextOverflowLLM)] },
+)
+const itContextOverflow = testEffect(contextOverflowEnv)
 
 const fragmentFailureLLM = Layer.succeed(
   LLM.Service,
@@ -422,6 +448,190 @@ it.live("session.processor effect tests stop after token overflow requests compa
         expect(value).toBe("compact")
         expect(parts.some((part) => part.type === "text" && part.text === "after")).toBe(true)
         expect(parts.some((part) => part.type === "step-finish")).toBe(true)
+      }),
+    { config: (url) => providerCfg(url) },
+  ),
+)
+
+itContextOverflow.live("session.processor effect tests tag auto-compaction-disabled overflow errors", () =>
+  provideTmpdirServer(
+    ({ dir }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        const events = yield* EventV2Bridge.Service
+        const sts = yield* SessionStatus.Service
+
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "overflow disabled")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir), MEMORY_AGENT)
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+
+        const seen = defer<void>()
+        const published: (typeof Session.Event.Error.data.Type)[] = []
+        const off = yield* events.listen((evt) => {
+          if (evt.type !== Session.Event.Error.type) return Effect.void
+          const data = evt.data as typeof Session.Event.Error.data.Type
+          if (data.sessionID !== chat.id) return Effect.void
+          published.push(data)
+          seen.resolve()
+          return Effect.void
+        })
+
+        const handle = yield* processors.create({
+          assistantMessage: msg,
+          sessionID: chat.id,
+          model: mdl,
+        })
+
+        const result = yield* handle.process({
+          user: {
+            id: parent.id,
+            sessionID: chat.id,
+            role: "user",
+            time: parent.time,
+            agent: parent.agent,
+            model: { providerID: ref.providerID, modelID: ref.modelID },
+          } satisfies SessionV1.User,
+          sessionID: chat.id,
+          model: mdl,
+          agent: agent(),
+          system: [],
+          messages: [{ role: "user", content: "overflow disabled" }],
+          tools: {},
+        })
+
+        yield* Effect.promise(() => seen.promise)
+        yield* off
+
+        // auto-compaction is off, so the turn stops instead of scheduling a compaction.
+        expect(result).toBe("stop")
+        expect(published).toHaveLength(1)
+        expect(published[0].error?.name).toBe("ContextOverflowError")
+        // The origin must survive the overflow branch: memory turns are internal.
+        expect(published[0].agent).toBe(MEMORY_AGENT)
+        expect(published[0].internal).toBe(true)
+        // No auto-compaction: this turn is over, so the report stays terminal.
+        expect(published[0].terminal).toBeUndefined()
+        expect(yield* sts.get(chat.id)).toMatchObject({ type: "idle" })
+      }),
+    { config: (url) => ({ ...providerCfg(url), compaction: { auto: false } }) },
+  ),
+)
+
+itContextOverflow.live("session.processor effect tests mark resumable overflow errors as non-terminal", () =>
+  provideTmpdirServer(
+    ({ dir }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        const events = yield* EventV2Bridge.Service
+
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "overflow resumes")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+
+        const seen = defer<void>()
+        const published: (typeof Session.Event.Error.data.Type)[] = []
+        const off = yield* events.listen((evt) => {
+          if (evt.type !== Session.Event.Error.type) return Effect.void
+          const data = evt.data as typeof Session.Event.Error.data.Type
+          if (data.sessionID !== chat.id) return Effect.void
+          published.push(data)
+          seen.resolve()
+          return Effect.void
+        })
+
+        const handle = yield* processors.create({
+          assistantMessage: msg,
+          sessionID: chat.id,
+          model: mdl,
+        })
+
+        const result = yield* handle.process({
+          user: {
+            id: parent.id,
+            sessionID: chat.id,
+            role: "user",
+            time: parent.time,
+            agent: parent.agent,
+            model: { providerID: ref.providerID, modelID: ref.modelID },
+          } satisfies SessionV1.User,
+          sessionID: chat.id,
+          model: mdl,
+          agent: agent(),
+          system: [],
+          messages: [{ role: "user", content: "overflow resumes" }],
+          tools: {},
+        })
+
+        yield* Effect.promise(() => seen.promise)
+        yield* off
+
+        // Auto compaction is enabled, so the turn continues after the error: the
+        // report is non-terminal and the processor asks the caller to compact.
+        expect(result).toBe("compact")
+        expect(published).toHaveLength(1)
+        expect(published[0].terminal).toBe(false)
+        expect(published[0].error?.name).toBe("ContextOverflowError")
+      }),
+    { config: (url) => providerCfg(url) },
+  ),
+)
+
+itContextOverflow.live("session.processor effect tests keep memory-initiated compaction errors internal", () =>
+  provideTmpdirServer(
+    ({ dir }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        const events = yield* EventV2Bridge.Service
+
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "overflow internal")
+        // The summary message runs under `compaction`; the turn was started by `memory`.
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir), "compaction")
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+
+        const seen = defer<void>()
+        const published: (typeof Session.Event.Error.data.Type)[] = []
+        const off = yield* events.listen((evt) => {
+          if (evt.type !== Session.Event.Error.type) return Effect.void
+          const data = evt.data as typeof Session.Event.Error.data.Type
+          if (data.sessionID !== chat.id) return Effect.void
+          published.push(data)
+          seen.resolve()
+          return Effect.void
+        })
+
+        const handle = yield* processors.create({
+          assistantMessage: msg,
+          sessionID: chat.id,
+          model: mdl,
+        })
+
+        yield* handle.process({
+          user: {
+            id: parent.id,
+            sessionID: chat.id,
+            role: "user",
+            time: parent.time,
+            agent: MEMORY_AGENT,
+            model: { providerID: ref.providerID, modelID: ref.modelID },
+          } satisfies SessionV1.User,
+          sessionID: chat.id,
+          model: mdl,
+          agent: agent(),
+          system: [],
+          messages: [{ role: "user", content: "overflow internal" }],
+          tools: {},
+        })
+
+        yield* Effect.promise(() => seen.promise)
+        yield* off
+
+        // The message agent names the failing request, the initiator decides internal.
+        expect(published[0].agent).toBe("compaction")
+        expect(published[0].internal).toBe(true)
+        expect(published[0].terminal).toBe(false)
       }),
     { config: (url) => providerCfg(url) },
   ),
@@ -858,12 +1068,12 @@ it.live("session.processor effect tests record aborted errors and idle state", (
         const parent = yield* user(chat.id, "abort")
         const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
         const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
-        const errs: string[] = []
+        const errs: (typeof Session.Event.Error.data.Type)[] = []
         const off = yield* events.listen((evt) => {
           if (evt.type !== Session.Event.Error.type) return Effect.void
           const data = evt.data as typeof Session.Event.Error.data.Type
           if (data.sessionID !== chat.id || !data.error) return Effect.void
-          errs.push(data.error.name)
+          errs.push(data)
           seen.resolve()
           return Effect.void
         })
@@ -911,7 +1121,73 @@ it.live("session.processor effect tests record aborted errors and idle state", (
           expect(stored.info.error?.name).toBe("MessageAbortedError")
         }
         expect(state).toMatchObject({ type: "idle" })
-        expect(errs).toContain("MessageAbortedError")
+        expect(errs.map((data) => data.error?.name)).toContain("MessageAbortedError")
+        // A user-facing turn is never marked internal, and it carries its agent.
+        expect(errs[0]?.agent).toBe("build")
+        expect(errs[0]?.internal).toBe(false)
+      }),
+    { config: (url) => providerCfg(url) },
+  ),
+)
+
+it.live("session.processor effect tests mark product-internal agent failures as internal", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const seen = defer<void>()
+        const { processors, session, provider } = yield* boot()
+        const events = yield* EventV2Bridge.Service
+
+        yield* llm.hang
+
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "memory abort")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir), MEMORY_AGENT)
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        let published: typeof Session.Event.Error.data.Type | undefined
+        const off = yield* events.listen((evt) => {
+          if (evt.type !== Session.Event.Error.type) return Effect.void
+          const data = evt.data as typeof Session.Event.Error.data.Type
+          if (data.sessionID !== chat.id || !data.error) return Effect.void
+          published = data
+          seen.resolve()
+          return Effect.void
+        })
+        const handle = yield* processors.create({
+          assistantMessage: msg,
+          sessionID: chat.id,
+          model: mdl,
+        })
+
+        const run = yield* handle
+          .process({
+            user: {
+              id: parent.id,
+              sessionID: chat.id,
+              role: "user",
+              time: parent.time,
+              agent: parent.agent,
+              model: { providerID: ref.providerID, modelID: ref.modelID },
+            } satisfies SessionV1.User,
+            sessionID: chat.id,
+            model: mdl,
+            agent: agent(),
+            system: [],
+            messages: [{ role: "user", content: "memory abort" }],
+            tools: {},
+          })
+          .pipe(Effect.forkChild)
+
+        yield* llm.wait(1)
+        yield* Fiber.interrupt(run)
+        yield* Fiber.await(run)
+        yield* Effect.promise(() => seen.promise)
+        yield* off
+
+        // Background memory turns must be recognizable without parsing titles.
+        expect(published?.agent).toBe(MEMORY_AGENT)
+        expect(published?.internal).toBe(true)
+        expect(published?.error?.name).toBe("MessageAbortedError")
       }),
     { config: (url) => providerCfg(url) },
   ),

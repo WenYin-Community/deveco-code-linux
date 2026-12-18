@@ -52,9 +52,6 @@ class ToolWindowPreloaderTest {
         assertTrue(names.contains("androidx.compose.ui.text.AnnotatedString"))
         assertTrue(names.contains("org.jetbrains.jewel.ui.component.TextKt"))
         assertTrue(names.any { it.startsWith("org.jetbrains.jewel.bridge.") })
-        assertTrue(names.contains("org.jetbrains.jewel.markdown.MarkdownBlock"))
-        assertTrue(names.contains("org.jetbrains.jewel.markdown.extensions.github.tables.GfmTableColors"))
-        assertTrue(names.contains("org.jetbrains.jewel.intui.markdown.bridge.BridgeProvideMarkdownStylingKt"))
     }
 
     @Test

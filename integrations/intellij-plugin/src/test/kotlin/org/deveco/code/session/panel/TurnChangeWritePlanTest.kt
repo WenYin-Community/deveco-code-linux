@@ -3,6 +3,7 @@ package org.deveco.code.session.panel
 import org.deveco.code.util.MAX_TEXT_FILE_BYTES
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -96,6 +97,66 @@ internal class TurnChangeWritePlanTest {
 
         assertEquals(ChangeFileSide(false, null), readTurnChangeFile(missing))
         assertEquals(ChangeFileSide(true, ""), readTurnChangeFile(empty))
+    }
+
+    @Test
+    fun `utf8 bom does not make the content differ from a tool snapshot`() {
+        val path = tmp.newFile("bom.txt").toPath()
+        Files.write(path, byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + "xx".toByteArray())
+
+        assertEquals(ChangeFileSide(true, "\uFEFFxx"), readTurnChangeFile(path))
+    }
+
+    @Test
+    fun `bom difference alone still allows the planned write`() {
+        val path = tmp.newFile("bom-current.txt").toPath()
+        Files.write(path, byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + "after".toByteArray())
+        val target = TurnChangeTarget(
+            displayPath = "bom-current.txt",
+            path = path,
+            leave = ChangeFileSide(true, "after"),
+            target = ChangeFileSide(true, "before"),
+        )
+
+        assertTrue(planTurnChangeWrites(listOf(target)) { readTurnChangeFile(path) } is TurnChangeWritePlan.Apply)
+    }
+
+    @Test
+    fun `crlf file matches lf snapshot sides and keeps the real backup`() {
+        val path = tmp.newFile("crlf.txt").toPath()
+        Files.writeString(path, "after\r\nline\r\n")
+        assertEquals(ChangeFileSide(true, "after\r\nline\r\n"), readTurnChangeFile(path))
+        val target = TurnChangeTarget(
+            displayPath = "crlf.txt",
+            path = path,
+            leave = ChangeFileSide(true, "after\nline\n"),
+            target = ChangeFileSide(true, "before\n"),
+        )
+
+        val plan = planTurnChangeWrites(listOf(target)) { readTurnChangeFile(path) }
+
+        assertTrue(plan is TurnChangeWritePlan.Apply)
+        val write = (plan as TurnChangeWritePlan.Apply).writes.single()
+        assertEquals(ChangeFileSide(true, "after\r\nline\r\n"), write.backup)
+        assertEquals(ChangeFileSide(true, "before\n"), write.target)
+    }
+
+    @Test
+    fun `crlf current file already at the lf target side is a no-op`() {
+        val path = tmp.newFile("crlf-target.txt").toPath()
+        Files.writeString(path, "before\r\n")
+        assertEquals(ChangeFileSide(true, "before\r\n"), readTurnChangeFile(path))
+        val target = TurnChangeTarget(
+            displayPath = "crlf-target.txt",
+            path = path,
+            leave = ChangeFileSide(true, "after\n"),
+            target = ChangeFileSide(true, "before\n"),
+        )
+
+        assertEquals(
+            TurnChangeWritePlan.NoOp,
+            planTurnChangeWrites(listOf(target)) { readTurnChangeFile(path) },
+        )
     }
 
     @Test

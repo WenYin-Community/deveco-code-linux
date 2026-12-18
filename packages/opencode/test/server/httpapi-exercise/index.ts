@@ -98,6 +98,44 @@ const scenarios: Scenario[] = [
         }),
       "status",
     ),
+  // Provider-domain patches take the light refresh path instead of disposing
+  // every instance: the patched provider must be visible in the response, and
+  // subsequent /provider reads serve the refreshed caches.
+  http.protected
+    .patch("/global/config", "global.config.update.provider-domain")
+    .global()
+    .mutating()
+    .at(() => ({
+      path: "/global/config",
+      body: {
+        provider: {
+          "exercise-refresh": {
+            name: "Exercise Refresh",
+            npm: "@ai-sdk/openai-compatible",
+            models: { "refresh-model": { name: "Refresh Model" } },
+            options: { apiKey: "exercise-key", baseURL: "http://localhost:1/v1" },
+          },
+        },
+      },
+    }))
+    .jsonEffect(
+      200,
+      (body) =>
+        Effect.gen(function* () {
+          object(body)
+          const provider = (body.provider ?? {}) as Record<
+            string,
+            { models?: Record<string, { name?: string }> } | undefined
+          >
+          const refreshed = provider["exercise-refresh"]
+          check(!!refreshed, "provider-domain patch should return the patched provider")
+          check(
+            refreshed?.models?.["refresh-model"]?.name === "Refresh Model",
+            "patched provider should carry its models",
+          )
+        }),
+      "status",
+    ),
   http.protected
     .post("/global/dispose", "global.dispose")
     .global()
@@ -120,6 +158,10 @@ const scenarios: Scenario[] = [
     .get("/vcs/diff", "vcs.diff")
     .at((ctx) => ({ path: "/vcs/diff?mode=git", headers: ctx.headers() }))
     .json(200, array),
+  http.protected
+    .get("/vcs/diff/summary", "vcs.diff.summary")
+    .at((ctx) => ({ path: "/vcs/diff/summary?mode=git", headers: ctx.headers() }))
+    .json(200, object),
   http.protected.get("/vcs/diff/raw", "vcs.diff.raw").status(
     200,
     (_ctx, result) =>
@@ -674,6 +716,15 @@ const scenarios: Scenario[] = [
     .mutating()
     .json(200, (body) => {
       check(body === true, "instance dispose should return true")
+    }),
+  // The light alternative to dispose for config-only changes: refreshes the
+  // config-derived caches without tearing the instance (or its in-flight
+  // sessions) down.
+  http.protected
+    .post("/instance/refresh-config", "instance.refreshConfig")
+    .mutating()
+    .json(200, (body) => {
+      check(body === true, "instance config refresh should return true")
     }),
   http.protected
     .post("/log", "app.log")

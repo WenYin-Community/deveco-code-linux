@@ -57,6 +57,46 @@ internal fun isCreditExhaustionSurface(item: ConversationItem): Boolean = isCred
 internal fun isCreditExhaustedError(message: String?, cloudType: Boolean = false): Boolean =
     cloudType || localizedCreditExhaustedError(message) != null
 
+// The gateway's canonical English summaries, used when it sends no prose of its own.
+// Mirrors `CREDIT_FAILURES` in packages/opencode/src/provider/error.ts: they are not
+// user-facing copy, so the credit card renders the localized line instead of them.
+private val CREDIT_CANONICAL_MESSAGES = setOf(
+    "Credits exhausted",
+    "AI credits are unavailable",
+    "AI credit service is unavailable",
+)
+
+/**
+ * Card text for a durable credit failure.
+ *
+ * A localized line or real gateway prose is user-facing and wins; the canonical English
+ * summaries (and a blank message) fall back to the localized line so a Chinese IDE never
+ * renders "AI credits are unavailable".
+ */
+internal fun creditCardText(errorText: String?): String {
+    localizedCreditExhaustedError(errorText)?.let { return it }
+    if (errorText != null && errorText.isNotBlank() && errorText !in CREDIT_CANONICAL_MESSAGES) return errorText
+    return MyMessageBundle.message("session.error.creditExhausted")
+}
+
+/**
+ * Gateway error types that all mean the account cannot serve a model request for
+ * credit reasons. The gateway grew from a single [CREDIT_INSUFFICIENT_ERROR_TYPE]
+ * to several and still emits the raw `CreditExhausted` alias, so every surface
+ * that decides "this is a credit failure" reads this one list instead of
+ * comparing against a single type and drifting.
+ */
+private val CREDIT_FAILURE_ERROR_TYPES = setOf(
+    CREDIT_INSUFFICIENT_ERROR_TYPE,
+    "CreditExhausted",
+    "CreditAccountNotFound",
+    "CreditAccountUnavailable",
+    "CreditServiceUnavailable",
+)
+
+internal fun isCreditFailureType(errorType: String?): Boolean =
+    errorType != null && errorType in CREDIT_FAILURE_ERROR_TYPES
+
 /**
  * Projects the backend's durable message snapshot into the same [ConversationItem] model used by the
  * ACP live stream. The snapshot owns final text, tool status, errors and completion times;
@@ -131,7 +171,10 @@ internal fun renderSessionSnapshotWithOrigins(
                 // across the live→snapshot handover.
                 val marker = if (message.isTurnMarkerUser()) {
                     listOf<ConversationItem>(
-                        org.deveco.code.session.model.conversation.newTurnBoundary("TURN-${message.id}")
+                        org.deveco.code.session.model.conversation.newTurnBoundary(
+                            id = "TURN-${message.id}",
+                            createdAt = message.createdAt,
+                        )
                             .also { origins[it.id] = message.id },
                     )
                 } else {
@@ -192,21 +235,40 @@ private fun orderSnapshotMessages(
 ): List<DevEcoHttpApi.SessionMessageTime> {
     val byTime = compareBy<DevEcoHttpApi.SessionMessageTime>({ it.createdAt }, { it.id })
     val users = messages.filter { it.role == "user" }.sortedWith(byTime)
-    val children = messages.filter { it.role != "user" && it.parentID != null }.groupBy { it.parentID!! }
-    val emitted = mutableSetOf<String>()
+    val byId = messages.associateBy { it.id }
+    val userIds = users.mapTo(mutableSetOf()) { it.id }
 
-    val result = buildList {
-        for (user in users) {
+    fun ownerUserId(message: DevEcoHttpApi.SessionMessageTime): String? {
+        if (message.role == "user") return message.id
+        val visited = mutableSetOf<String>()
+        var parentId = message.parentID
+        while (parentId != null && visited.add(parentId)) {
+            if (parentId in userIds) return parentId
+            parentId = byId[parentId]?.parentID
+        }
+        return users.lastOrNull { it.createdAt <= message.createdAt }?.id
+    }
+
+    val owned = mutableMapOf<String, MutableList<DevEcoHttpApi.SessionMessageTime>>()
+    val unowned = mutableListOf<DevEcoHttpApi.SessionMessageTime>()
+    messages.filter { it.role != "user" }.forEach { message ->
+        val ownerId = ownerUserId(message)
+        if (ownerId == null) {
+            unowned += message
+        } else {
+            owned.getOrPut(ownerId, ::mutableListOf) += message
+        }
+    }
+
+    return buildList {
+        addAll(unowned.sortedWith(byTime))
+        users.forEach { user ->
             add(user)
-            emitted += user.id
-            children[user.id].orEmpty().sortedWith(byTime).forEach { child ->
+            owned[user.id].orEmpty().sortedWith(byTime).forEach { child ->
                 add(child)
-                emitted += child.id
             }
         }
-        addAll(messages.filter { it.id !in emitted }.sortedWith(byTime))
     }
-    return result
 }
 
 private fun renderUserSnapshot(
@@ -317,7 +379,7 @@ private fun renderAssistantSnapshot(
     origins: MutableMap<String, String>,
 ): List<ConversationItem> {
     val aborted = message.errorName == "MessageAbortedError"
-    val credit = message.errorType == CREDIT_INSUFFICIENT_ERROR_TYPE
+    val credit = isCreditFailureType(message.errorType)
     val errorText = when {
         aborted -> null
         message.errorMessage != null -> message.errorMessage
@@ -423,7 +485,7 @@ private fun renderAssistantSnapshot(
     if (lastAgentIndex >= 0 || (!aborted && errorText == null)) {
         return terminalItems
     }
-    val creditText = if (credit) errorText else localizedCreditExhaustedError(errorText)
+    val creditText = if (credit) creditCardText(errorText) else localizedCreditExhaustedError(errorText)
     if (creditText != null) {
         return terminalItems + ConversationItem.system(
             id = "$SNAPSHOT_SYSTEM_ID_PREFIX${message.id}",

@@ -157,8 +157,25 @@ internal class EditFailureGuardTest {
 
     @Test
     fun `finished edit keeps an unknown revert until cleanup is confirmed`() {
-        assertTrue(editRequestFinishedKeepsRevert(true))
-        assertTrue(editRequestFinishedKeepsRevert(null))
-        assertFalse(editRequestFinishedKeepsRevert(false))
+        assertEquals(
+            EditRequestFinishedSettlement.RELEASE,
+            editRequestFinishedSettlement(accepted = true, hasRevert = null),
+        )
+        assertEquals(
+            EditRequestFinishedSettlement.RELEASE,
+            editRequestFinishedSettlement(accepted = false, hasRevert = false),
+        )
+        assertEquals(
+            EditRequestFinishedSettlement.KEEP_REVERT,
+            editRequestFinishedSettlement(accepted = false, hasRevert = true),
+        )
+        assertEquals(
+            EditRequestFinishedSettlement.UNKNOWN,
+            editRequestFinishedSettlement(accepted = false, hasRevert = null),
+        )
+        assertEquals(
+            EditRequestFinishedSettlement.UNKNOWN,
+            editRequestFinishedSettlement(accepted = null, hasRevert = null),
+        )
     }
 }

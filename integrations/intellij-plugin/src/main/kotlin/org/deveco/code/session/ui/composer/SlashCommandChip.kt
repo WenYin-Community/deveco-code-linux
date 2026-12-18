@@ -13,12 +13,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.deveco.code.DevEcoIcon
 import org.deveco.code.DevEcoTheme
+import org.deveco.code.session.ui.findHighlightedText
+import org.deveco.code.session.ui.findHitReveal
 import org.jetbrains.jewel.ui.component.Text
 
 /**
@@ -26,7 +29,7 @@ import org.jetbrains.jewel.ui.component.Text
  * transcript, so a sent command reads the same as the one the user selected.
  */
 @Composable
-internal fun SlashCommandChip(command: ComposerSlashCommand) {
+internal fun SlashCommandChip(command: ComposerSlashCommand, findRunKey: String? = null) {
     Row(
         modifier = Modifier
             .height(20.dp)
@@ -42,14 +45,20 @@ internal fun SlashCommandChip(command: ComposerSlashCommand) {
         )
         Spacer(Modifier.width(6.dp))
         Text(
-            text = command.label,
+            text = if (findRunKey != null) {
+                findHighlightedText(command.label, findRunKey)
+            } else {
+                AnnotatedString(command.label)
+            },
             color = DevEcoTheme.accent,
             fontSize = 13.sp,
             lineHeight = 19.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 220.dp),
+            modifier = Modifier
+                .widthIn(max = 220.dp)
+                .then(if (findRunKey != null) Modifier.findHitReveal(findRunKey) else Modifier),
         )
     }
 }

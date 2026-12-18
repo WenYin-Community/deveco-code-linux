@@ -27,6 +27,7 @@ export const FileDiff = Schema.Struct({
   additions: Schema.Finite,
   deletions: Schema.Finite,
   status: Schema.optional(Schema.Literals(["added", "deleted", "modified"])),
+  fullContext: Schema.optional(Schema.Boolean),
 }).annotate({ identifier: "SnapshotFileDiff" })
 export type FileDiff = typeof FileDiff.Type
 
@@ -696,46 +697,121 @@ export const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Serv
                 ref: string
               }
 
-              const show = Effect.fnUntraced(function* (row: Row) {
-                if (row.binary) return ["", ""]
-                if (row.status === "added") {
+              type Loaded = {
+                before: string
+                after: string
+                fullContext: boolean
+              }
+
+              const empty: Loaded = { before: "", after: "", fullContext: true }
+
+              const collectRefs = (rows: Row[]) =>
+                rows.flatMap((row) => {
+                  if (row.binary) return []
+                  if (row.status === "added") {
+                    return [{ file: row.file, side: "after", ref: `${to}:${row.file}` } satisfies Ref]
+                  }
+                  if (row.status === "deleted") {
+                    return [{ file: row.file, side: "before", ref: `${from}:${row.file}` } satisfies Ref]
+                  }
                   return [
-                    "",
-                    yield* git([...cfg, ...args(["show", `${to}:${row.file}`])]).pipe(Effect.map((item) => item.text)),
+                    { file: row.file, side: "before", ref: `${from}:${row.file}` } satisfies Ref,
+                    { file: row.file, side: "after", ref: `${to}:${row.file}` } satisfies Ref,
                   ]
+                })
+
+              // Git classifies any NUL-free file as text, including Latin-1
+              // and other non-UTF-8 byte streams. A lossy decode would let
+              // the plugin write those replacement characters back on undo,
+              // so decode strictly and keep the BOM as a real character.
+              const strict = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+              const loose = new TextDecoder("utf-8", { ignoreBOM: true })
+              const decode = (bytes: Uint8Array) => {
+                try {
+                  return { text: strict.decode(bytes), valid: true }
+                } catch {
+                  return { text: loose.decode(bytes), valid: false }
                 }
-                if (row.status === "deleted") {
-                  return [
-                    yield* git([...cfg, ...args(["show", `${from}:${row.file}`])]).pipe(
+              }
+
+              const parseBatchEntry = (out: Uint8Array, start: number, header: TextDecoder) => {
+                let end = start
+                while (end < out.length && out[end] !== 10) end += 1
+                if (end >= out.length) return
+                const head = header.decode(out.slice(start, end))
+                const offset = end + 1
+                if (head.endsWith(" missing")) return { missing: true as const, next: offset }
+                const match = head.match(/^[0-9a-f]+ blob (\d+)$/)
+                if (!match) return
+                const size = Number(match[1])
+                if (!Number.isInteger(size) || size < 0 || offset + size >= out.length || out[offset + size] !== 10) {
+                  return
+                }
+                return { missing: false as const, bytes: out.slice(offset, offset + size), next: offset + size + 1 }
+              }
+
+              const parseBatch = (out: Uint8Array, refs: Ref[]) => {
+                const map = new Map<string, Loaded>()
+                const header = new TextDecoder()
+                let i = 0
+                for (const ref of refs) {
+                  const entry = parseBatchEntry(out, i, header)
+                  if (!entry) return
+                  i = entry.next
+                  const hit = map.get(ref.file) ?? { ...empty }
+                  if (entry.missing) {
+                    hit.fullContext = false
+                    map.set(ref.file, hit)
+                    continue
+                  }
+                  const decoded = decode(entry.bytes)
+                  if (!decoded.valid) hit.fullContext = false
+                  if (ref.side === "before") hit.before = decoded.text
+                  if (ref.side === "after") hit.after = decoded.text
+                  map.set(ref.file, hit)
+                }
+                if (i !== out.length) return
+                return map
+              }
+
+              const show = Effect.fnUntraced(function* (row: Row) {
+                // `git show` is decoded through the process layer's loose UTF-8
+                // conversion, so this fallback cannot prove that the bytes round
+                // trip. It may still repair the displayed patch, but it must never
+                // become a full snapshot used for undo.
+                if (row.binary) return { before: "", after: "", fullContext: false }
+                if (row.status === "added") {
+                  return {
+                    before: "",
+                    after: yield* git([...cfg, ...args(["show", `${to}:${row.file}`])]).pipe(
                       Effect.map((item) => item.text),
                     ),
-                    "",
-                  ]
+                    fullContext: false,
+                  }
                 }
-                return yield* Effect.all(
+                if (row.status === "deleted") {
+                  return {
+                    before: yield* git([...cfg, ...args(["show", `${from}:${row.file}`])]).pipe(
+                      Effect.map((item) => item.text),
+                    ),
+                    after: "",
+                    fullContext: false,
+                  }
+                }
+                const [before, after] = yield* Effect.all(
                   [
                     git([...cfg, ...args(["show", `${from}:${row.file}`])]).pipe(Effect.map((item) => item.text)),
                     git([...cfg, ...args(["show", `${to}:${row.file}`])]).pipe(Effect.map((item) => item.text)),
                   ],
                   { concurrency: 2 },
                 )
+                return { before, after, fullContext: false }
               })
 
               const load = Effect.fnUntraced(
                 function* (rows: Row[]) {
-                  const refs = rows.flatMap((row) => {
-                    if (row.binary) return []
-                    if (row.status === "added")
-                      return [{ file: row.file, side: "after", ref: `${to}:${row.file}` } satisfies Ref]
-                    if (row.status === "deleted") {
-                      return [{ file: row.file, side: "before", ref: `${from}:${row.file}` } satisfies Ref]
-                    }
-                    return [
-                      { file: row.file, side: "before", ref: `${from}:${row.file}` } satisfies Ref,
-                      { file: row.file, side: "after", ref: `${to}:${row.file}` } satisfies Ref,
-                    ]
-                  })
-                  if (!refs.length) return new Map<string, { before: string; after: string }>()
+                  const refs = collectRefs(rows)
+                  if (!refs.length) return new Map<string, Loaded>()
 
                   const batch = yield* appProcess.run(
                     ChildProcess.make("git", [...cfg, ...args(["cat-file", "--batch"])], {
@@ -754,67 +830,10 @@ export const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Serv
                     )
                     return
                   }
-                  const out = batch.stdout
-
-                  const fail = (msg: string, extra?: Record<string, string>) => {
-                    return undefined
-                  }
-
-                  const map = new Map<string, { before: string; after: string }>()
-                  const dec = new TextDecoder()
-                  let i = 0
-                  for (const ref of refs) {
-                    let end = i
-                    while (end < out.length && out[end] !== 10) end += 1
-                    if (end >= out.length) {
-                      return fail(
-                        "git cat-file --batch returned a truncated header during snapshot diff, falling back to per-file git show",
-                      )
-                    }
-
-                    const head = dec.decode(out.slice(i, end))
-                    i = end + 1
-                    const hit = map.get(ref.file) ?? { before: "", after: "" }
-                    if (head.endsWith(" missing")) {
-                      map.set(ref.file, hit)
-                      continue
-                    }
-
-                    const match = head.match(/^[0-9a-f]+ blob (\d+)$/)
-                    if (!match) {
-                      return fail(
-                        "git cat-file --batch returned an unexpected header during snapshot diff, falling back to per-file git show",
-                        { head },
-                      )
-                    }
-
-                    const size = Number(match[1])
-                    if (!Number.isInteger(size) || size < 0 || i + size >= out.length || out[i + size] !== 10) {
-                      return fail(
-                        "git cat-file --batch returned truncated content during snapshot diff, falling back to per-file git show",
-                        { head },
-                      )
-                    }
-
-                    const text = dec.decode(out.slice(i, i + size))
-                    if (ref.side === "before") hit.before = text
-                    if (ref.side === "after") hit.after = text
-                    map.set(ref.file, hit)
-                    i += size + 1
-                  }
-
-                  if (i !== out.length) {
-                    return fail(
-                      "git cat-file --batch returned trailing data during snapshot diff, falling back to per-file git show",
-                    )
-                  }
-
-                  return map
+                  return parseBatch(batch.stdout, refs)
                 },
                 Effect.scoped,
-                Effect.catch(() =>
-                  Effect.succeed<Map<string, { before: string; after: string }> | undefined>(undefined),
-                ),
+                Effect.catch(() => Effect.succeed<Map<string, Loaded> | undefined>(undefined)),
               )
 
               const result: FileDiff[] = []
@@ -877,14 +896,17 @@ export const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Serv
                 const text = yield* load(run)
 
                 for (const row of run) {
-                  const hit = text?.get(row.file) ?? { before: "", after: "" }
-                  const [before, after] = row.binary ? ["", ""] : text ? [hit.before, hit.after] : yield* show(row)
+                  const hit = row.binary ? undefined : text?.get(row.file)
+                  const shown = !row.binary && !hit ? yield* show(row) : undefined
+                  const before = hit?.before ?? shown?.before ?? ""
+                  const after = hit?.after ?? shown?.after ?? ""
                   result.push({
                     file: row.file,
                     patch: row.binary ? "" : patch(row.file, before, after),
                     additions: row.additions,
                     deletions: row.deletions,
                     status: row.status,
+                    fullContext: !row.binary && (hit?.fullContext ?? shown?.fullContext ?? false),
                   })
                 }
               }

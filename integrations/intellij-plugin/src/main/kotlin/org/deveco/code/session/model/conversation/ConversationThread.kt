@@ -34,6 +34,7 @@ import org.deveco.code.session.model.interaction.PermissionInteraction
 import org.deveco.code.session.model.interaction.QuestionInteraction
 import org.deveco.code.session.model.isCreditExhaustedItem
 import org.deveco.code.session.model.isCreditExhaustionSurface
+import org.deveco.code.session.model.isCreditFailureType
 import org.deveco.code.session.model.prompt.Prompt
 import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.model.prompt.toFileReferences
@@ -239,15 +240,21 @@ internal class ConversationThread(
         appendSystemNotice(advice)
     }
 
-    fun appendTurnBoundary(id: String = "TURN-${System.nanoTime()}"): ConversationItem.System =
-        append(newTurnBoundary(id)) as ConversationItem.System
+    fun appendTurnBoundary(
+        id: String = "TURN-${System.nanoTime()}",
+        createdAt: Long = System.currentTimeMillis(),
+    ): ConversationItem.System = append(newTurnBoundary(id, createdAt)) as ConversationItem.System
 
-    fun appendCompactionDivider(id: String = "TURN-COMPACT-${System.nanoTime()}"): ConversationItem.System = append(
+    fun appendCompactionDivider(
+        id: String = "TURN-COMPACT-${System.nanoTime()}",
+        createdAt: Long = System.currentTimeMillis(),
+    ): ConversationItem.System = append(
         ConversationItem.system(
             id = id,
             title = "",
             text = "",
             role = SystemRole.COMPACTION_DIVIDER,
+            createdAt = createdAt,
         ),
     ) as ConversationItem.System
 
@@ -575,28 +582,27 @@ internal class ConversationThread(
         true
     }
 
-    fun appendThoughtChunk(messageId: String?, chunk: String): Pair<ConversationItem.Assistant.Thought, Boolean> =
-        inTransaction {
-            val id = messageId?.let { "thought-$it" }
-                ?: items().lastOrNull {
-                    it is ConversationItem.Assistant.Thought &&
-                        it.state is AssistantContentState.Streaming
-                }?.id
-                ?: "thought-${System.nanoTime()}"
-            val existing = message(id)
-            if (existing is ConversationItem.Assistant.Thought) {
-                mutateMessage(id) {
-                    (it as ConversationItem.Assistant.Thought).apply {
-                        appendText(chunk)
-                        setState(AssistantContentState.Streaming)
-                    }
+    fun appendThoughtChunk(messageId: String?, chunk: String): ConversationItem.Assistant.Thought = inTransaction {
+        val id = messageId?.let { "thought-$it" }
+            ?: items().lastOrNull {
+                it is ConversationItem.Assistant.Thought &&
+                    it.state is AssistantContentState.Streaming
+            }?.id
+            ?: "thought-${System.nanoTime()}"
+        val existing = message(id)
+        if (existing is ConversationItem.Assistant.Thought) {
+            mutateMessage(id) {
+                (it as ConversationItem.Assistant.Thought).apply {
+                    appendText(chunk)
+                    setState(AssistantContentState.Streaming)
                 }
-                return@inTransaction existing to false
             }
-            val thought = ConversationItem.thought(id, chunk).apply { setExpanded(true) }
-            appendInternal(thought)
-            thought to true
+            return@inTransaction existing
         }
+        val thought = ConversationItem.thought(id, chunk)
+        appendInternal(thought)
+        thought
+    }
 
     fun finishThought(
         state: AssistantContentState = AssistantContentState.Completed,
@@ -608,7 +614,6 @@ internal class ConversationThread(
         mutateMessage(thought.id) {
             (it as ConversationItem.Assistant.Thought).apply {
                 setState(state)
-                setExpanded(false)
             }
         }
         thought
@@ -709,7 +714,7 @@ internal class ConversationThread(
                                 AssistantContentState.Failed(errorText)
                             },
                         )
-                        setCreditExhausted(errorType == CREDIT_INSUFFICIENT_ERROR_TYPE)
+                        setCreditExhausted(isCreditFailureType(errorType))
                         updateCompletedAt(System.currentTimeMillis())
                     }
                 }
@@ -721,7 +726,7 @@ internal class ConversationThread(
                 id = "AGENT-${System.nanoTime()}",
                 text = "",
                 state = AssistantContentState.Failed(errorText),
-                creditExhausted = errorType == CREDIT_INSUFFICIENT_ERROR_TYPE,
+                creditExhausted = isCreditFailureType(errorType),
             )
             append(placeholder)
             placeholder
@@ -813,26 +818,6 @@ internal class ConversationThread(
         card
     }
 
-    fun markAgentError(id: String, errorText: String, errorType: String? = null): Boolean {
-        terminalErrorHandled = true
-        return inTransaction {
-            val agent = message(id) as? ConversationItem.Assistant.Text
-            if (agent != null) {
-                mutateMessage(id) {
-                    (it as ConversationItem.Assistant.Text).apply {
-                        setState(AssistantContentState.Failed(errorText))
-                        setCreditExhausted(errorType == CREDIT_INSUFFICIENT_ERROR_TYPE)
-                        updateCompletedAt(System.currentTimeMillis())
-                    }
-                }
-                return@inTransaction true
-            }
-            // Settling the turn finishes its activity; finishing it here would
-            // leave activeTurnId pointing at a terminal activity.
-            false
-        }
-    }
-
     fun turnAgentText(item: ConversationItem): String = collectTurnAgentText(items(), item)
 
     fun applyToolCall(update: SessionUpdate): ToolChange? = inTransaction {
@@ -922,7 +907,7 @@ internal class ConversationThread(
                 .firstOrNull()
         if (agent != null) {
             agent.setState(agent.state.afterCanonicalResult(result))
-            agent.setCreditExhausted((result as? ActivityResult.Failed)?.error?.type == CREDIT_INSUFFICIENT_ERROR_TYPE)
+            agent.setCreditExhausted(isCreditFailureType((result as? ActivityResult.Failed)?.error?.type))
             if (completedAt != null) agent.updateCompletedAt(completedAt)
         }
         if (result is ActivityResult.Failed) terminalErrorHandled = true
@@ -949,11 +934,15 @@ internal class ConversationThread(
             .map { it.id }
             .toSet()
         if (subtaskUserIds.isNotEmpty()) {
+            val subtaskUserCreatedAtById = messages
+                .filter { it.id in subtaskUserIds }
+                .associate { it.id to it.createdAt }
             restore(
                 insertSubtaskTurnBoundaries(
                     items(),
                     parentIdsByLocalItem(messages),
                     subtaskUserIds,
+                    subtaskUserCreatedAtById,
                 ),
                 clearMetadata = true,
             )

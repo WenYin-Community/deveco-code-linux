@@ -9,8 +9,9 @@ import { Skill } from "@/skill"
 import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
-import { ApiVcsApplyError } from "../groups/instance"
+import { ApiVcsApplyError, ApiVcsDiffQueryError } from "../groups/instance"
 import { markInstanceForDisposal } from "../lifecycle"
+import { refreshInstanceConfig } from "@/server/config-refresh"
 import { SkillNotFoundError } from "../errors"
 import { Runtime } from "@opencode-ai/core/runtime"
 import path from "path"
@@ -27,6 +28,12 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
     const dispose = Effect.fn("InstanceHttpApi.dispose")(function* () {
       yield* markInstanceForDisposal(yield* InstanceState.context)
       return true
+    })
+
+    // Light alternative to dispose: invalidates only config-derived caches;
+    // runtime state is untouched (see config-refresh.ts).
+    const refreshConfig = Effect.fn("InstanceHttpApi.refreshConfig")(function* () {
+      return yield* refreshInstanceConfig()
     })
 
     const getPath = Effect.fn("InstanceHttpApi.path")(function* () {
@@ -58,10 +65,45 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
       return yield* vcs.status()
     })
 
+    const getVcsBases = Effect.fn("InstanceHttpApi.vcsBases")(function* () {
+      return yield* vcs.baseOptions()
+    })
+
     const getVcsDiff = Effect.fn("InstanceHttpApi.vcsDiff")(function* (ctx: {
-      query: { mode: Vcs.Mode; context?: number }
+      query: { mode: Vcs.Mode; context?: number; file?: string; base?: string }
     }) {
-      return yield* vcs.diff(ctx.query.mode, { context: ctx.query.context })
+      if (ctx.query.file === "" || (ctx.query.file && !Vcs.isSafeDiffPath(ctx.query.file))) {
+        return yield* Effect.fail(
+          new ApiVcsDiffQueryError({
+            name: "VcsDiffQueryError",
+            data: { message: "file must be a repository-relative path" },
+          }),
+        )
+      }
+      if (ctx.query.base && !Vcs.isSafeBaseRef(ctx.query.base)) {
+        return yield* Effect.fail(
+          new ApiVcsDiffQueryError({
+            name: "VcsDiffQueryError",
+            data: { message: "base must be a local or remote-tracking branch ref" },
+          }),
+        )
+      }
+      if (ctx.query.file) return yield* vcs.diffFile(ctx.query.mode, ctx.query.file, ctx.query.base)
+      return yield* vcs.diff(ctx.query.mode, { context: ctx.query.context, base: ctx.query.base })
+    })
+
+    const getVcsDiffSummary = Effect.fn("InstanceHttpApi.vcsDiffSummary")(function* (ctx: {
+      query: { mode: Vcs.Mode; base?: string }
+    }) {
+      if (ctx.query.base && !Vcs.isSafeBaseRef(ctx.query.base)) {
+        return yield* Effect.fail(
+          new ApiVcsDiffQueryError({
+            name: "VcsDiffQueryError",
+            data: { message: "base must be a local or remote-tracking branch ref" },
+          }),
+        )
+      }
+      return yield* vcs.diffSummary(ctx.query.mode, ctx.query.base)
     })
 
     const getVcsDiffRaw = Effect.fn("InstanceHttpApi.vcsDiffRaw")(function* () {
@@ -122,10 +164,13 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
 
     return handlers
       .handle("dispose", dispose)
+      .handle("refreshConfig", refreshConfig)
       .handle("path", getPath)
       .handle("vcs", getVcs)
       .handle("vcsStatus", getVcsStatus)
+      .handle("vcsBases", getVcsBases)
       .handle("vcsDiff", getVcsDiff)
+      .handle("vcsDiffSummary", getVcsDiffSummary)
       .handle("vcsDiffRaw", getVcsDiffRaw)
       .handle("vcsApply", applyVcs)
       .handle("command", getCommand)

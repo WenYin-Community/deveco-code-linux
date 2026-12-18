@@ -1,9 +1,11 @@
 import { Config } from "@/config/config"
+import { ConfigV1 } from "@opencode-ai/core/v1/config/config"
 import { GlobalBus, type GlobalEvent as GlobalBusEvent } from "@/bus/global"
 import { EffectBridge } from "@/effect/bridge"
 import { EventV2 } from "@opencode-ai/core/event"
 import { Installation } from "@/installation"
 import { disposeAllInstancesAndEmitGlobalDisposed } from "@/server/global-lifecycle"
+import { refreshAllInstancesConfigInBackground } from "@/server/config-refresh"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { Effect, Queue, Schema } from "effect"
 import * as Stream from "effect/Stream"
@@ -67,6 +69,14 @@ function eventResponse() {
   })
 }
 
+// Keys whose consumers are config-derived caches only; a patch confined to
+// these refreshes caches instead of disposing (in-flight sessions survive).
+const PROVIDER_DOMAIN_KEYS = new Set(["provider", "disabled_providers", "enabled_providers"])
+
+function providerDomainOnly(patch: ConfigV1.Info) {
+  return Object.entries(patch).every(([key, value]) => value === undefined || PROVIDER_DOMAIN_KEYS.has(key))
+}
+
 export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handlers) =>
   Effect.gen(function* () {
     const config = yield* Config.Service
@@ -87,7 +97,11 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
 
     const configUpdate = Effect.fn("GlobalHttpApi.configUpdate")(function* (ctx) {
       const result = yield* config.updateGlobal(ctx.payload)
-      if (result.changed) bridge.fork(disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true }))
+      if (result.changed) {
+        // Provider-only patch: light refresh, detached (see config-refresh.ts).
+        if (providerDomainOnly(ctx.payload)) bridge.fork(refreshAllInstancesConfigInBackground())
+        else bridge.fork(disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true }))
+      }
       return result.info
     })
 

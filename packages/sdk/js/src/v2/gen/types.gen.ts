@@ -93,7 +93,9 @@ export type Event =
   | EventMcpBrowserOpenFailed
   | EventCommandExecuted
   | EventProjectUpdated
+  | EventVcsUpdated
   | EventVcsBranchUpdated
+  | EventVcsIndexUpdated
   | EventWorkspaceReady
   | EventWorkspaceFailed
   | EventWorkspaceStatus
@@ -101,6 +103,7 @@ export type Event =
   | EventWorktreeFailed
   | EventServerConnected
   | EventGlobalDisposed
+  | EventConfigUpdated
   | EventServerInstanceDisposed
 
 export type QuestionReplied = {
@@ -233,6 +236,7 @@ export type Session = {
     partID?: string
     snapshot?: string
     diff?: string
+    files?: Array<string>
   }
 }
 
@@ -360,6 +364,16 @@ export type ModelServiceRateLimitError = {
   }
 }
 
+export type ProviderModelNotFoundError = {
+  name: "ProviderModelNotFoundError"
+  data: {
+    message: string
+    providerID: string
+    modelID: string
+    suggestions?: Array<string>
+  }
+}
+
 export type ApiError = {
   name: "APIError"
   data: {
@@ -395,6 +409,7 @@ export type AssistantMessage = {
     | EmptyCompletionError
     | QueueError
     | ModelServiceRateLimitError
+    | ProviderModelNotFoundError
     | ApiError
   parentID: string
   modelID: string
@@ -639,6 +654,7 @@ export type PatchPart = {
   type: "patch"
   hash: string
   files: Array<string>
+  after?: string
 }
 
 export type AgentPart = {
@@ -718,6 +734,15 @@ export type Prompt = {
   text: string
   files?: Array<PromptFileAttachment>
   agents?: Array<PromptAgentAttachment>
+}
+
+export type SnapshotFileDiff1 = {
+  file?: string
+  patch?: string
+  additions: number
+  deletions: number
+  status?: "added" | "deleted" | "modified"
+  fullContext?: boolean
 }
 
 export type Pty = {
@@ -1297,7 +1322,7 @@ export type GlobalEvent = {
         type: "session.diff"
         properties: {
           sessionID: string
-          diff: Array<SnapshotFileDiff>
+          diff: Array<SnapshotFileDiff1>
         }
       }
     | {
@@ -1305,6 +1330,9 @@ export type GlobalEvent = {
         type: "session.error"
         properties: {
           sessionID?: string
+          agent?: string
+          internal?: boolean
+          terminal?: boolean
           error?:
             | ProviderAuthError
             | UnknownError1
@@ -1316,6 +1344,7 @@ export type GlobalEvent = {
             | EmptyCompletionError
             | QueueError
             | ModelServiceRateLimitError
+            | ProviderModelNotFoundError
             | ApiError
         }
       }
@@ -1761,9 +1790,23 @@ export type GlobalEvent = {
       }
     | {
         id: string
+        type: "vcs.updated"
+        properties: {
+          [key: string]: unknown
+        }
+      }
+    | {
+        id: string
         type: "vcs.branch.updated"
         properties: {
           branch?: string
+        }
+      }
+    | {
+        id: string
+        type: "vcs.index.updated"
+        properties: {
+          [key: string]: unknown
         }
       }
     | {
@@ -1813,6 +1856,13 @@ export type GlobalEvent = {
     | {
         id: string
         type: "global.disposed"
+        properties: {
+          [key: string]: unknown
+        }
+      }
+    | {
+        id: string
+        type: "config.updated"
         properties: {
           [key: string]: unknown
         }
@@ -2449,7 +2499,7 @@ export type GlobalSession = {
     additions: number
     deletions: number
     files: number
-    diffs?: Array<SnapshotFileDiff>
+    diffs?: Array<SnapshotFileDiff1>
   }
   cost?: number
   tokens?: {
@@ -2487,6 +2537,7 @@ export type GlobalSession = {
     partID?: string
     snapshot?: string
     diff?: string
+    files?: Array<string>
   }
   project: ProjectSummary | null
 }
@@ -2556,6 +2607,8 @@ export type Path = {
 }
 
 export type VcsInfo = {
+  isGit?: boolean
+  detached?: boolean
   branch?: string
   default_branch?: string
 }
@@ -2567,12 +2620,41 @@ export type VcsFileStatus = {
   status: "added" | "deleted" | "modified"
 }
 
+export type VcsBaseOption = {
+  name: string
+  ref: string
+  kind: "remote" | "local"
+  isDefault: boolean
+}
+
 export type VcsFileDiff = {
   file: string
   patch?: string
   additions: number
   deletions: number
   status?: "added" | "deleted" | "modified"
+  truncated?: boolean
+  noTextDiff?: boolean
+  binary?: boolean
+}
+
+export type VcsDiffQueryError = {
+  name: "VcsDiffQueryError"
+  data: {
+    message: string
+  }
+}
+
+export type VcsBaseInfo = {
+  state: "ok" | "unknownBase" | "baseMissing" | "noMergeBase" | "noHead"
+  name?: string
+  ref?: string
+  mergeBase?: string
+}
+
+export type VcsDiffSummary = {
+  base: VcsBaseInfo
+  files: Array<VcsFileDiff>
 }
 
 export type VcsApplyError = {
@@ -2591,6 +2673,7 @@ export type Command = {
   source?: "command" | "mcp" | "skill"
   template: string
   subtask?: boolean
+  dispatch?: boolean
   loop?: boolean
   hints: Array<string>
 }
@@ -2983,6 +3066,12 @@ export type SessionBusyError = {
   message: string
 }
 
+export type ConflictError = {
+  _tag: "ConflictError"
+  message: string
+  resource?: string
+}
+
 export type StatsTokens = {
   input: number
   output: number
@@ -3187,12 +3276,6 @@ export type SessionNotFoundError = {
   message: string
 }
 
-export type ConflictError = {
-  _tag: "ConflictError"
-  message: string
-  resource?: string
-}
-
 export type ServiceUnavailableError = {
   _tag: "ServiceUnavailableError"
   message: string
@@ -3236,6 +3319,15 @@ export type QueueError1 = {
     message: string
     responseBody?: string
   }
+}
+
+export type SnapshotFileDiff3 = {
+  file?: string
+  patch?: string
+  additions: number
+  deletions: number
+  status?: "added" | "deleted" | "modified"
+  fullContext?: boolean
 }
 
 export type EventTuiPromptAppend2 = {
@@ -5264,7 +5356,7 @@ export type EventSessionDiff = {
   type: "session.diff"
   properties: {
     sessionID: string
-    diff: Array<SnapshotFileDiff>
+    diff: Array<SnapshotFileDiff3>
   }
 }
 
@@ -5273,6 +5365,9 @@ export type EventSessionError = {
   type: "session.error"
   properties: {
     sessionID?: string
+    agent?: string
+    internal?: boolean
+    terminal?: boolean
     error?:
       | ProviderAuthError
       | UnknownError3
@@ -5284,6 +5379,7 @@ export type EventSessionError = {
       | EmptyCompletionError
       | QueueError1
       | ModelServiceRateLimitError
+      | ProviderModelNotFoundError
       | ApiError
   }
 }
@@ -5717,11 +5813,27 @@ export type EventProjectUpdated = {
   }
 }
 
+export type EventVcsUpdated = {
+  id: string
+  type: "vcs.updated"
+  properties: {
+    [key: string]: unknown
+  }
+}
+
 export type EventVcsBranchUpdated = {
   id: string
   type: "vcs.branch.updated"
   properties: {
     branch?: string
+  }
+}
+
+export type EventVcsIndexUpdated = {
+  id: string
+  type: "vcs.index.updated"
+  properties: {
+    [key: string]: unknown
   }
 }
 
@@ -5778,6 +5890,14 @@ export type EventServerConnected = {
 export type EventGlobalDisposed = {
   id: string
   type: "global.disposed"
+  properties: {
+    [key: string]: unknown
+  }
+}
+
+export type EventConfigUpdated = {
+  id: string
+  type: "config.updated"
   properties: {
     [key: string]: unknown
   }
@@ -5878,96 +5998,6 @@ export type AuthSetResponses = {
 }
 
 export type AuthSetResponse = AuthSetResponses[keyof AuthSetResponses]
-
-export type AuthLoginData = {
-  body?: {
-    jwt: string
-    accessToken: string
-  }
-  path: {
-    providerID: string
-  }
-  query?: never
-  url: "/auth/{providerID}/login"
-}
-
-export type AuthLoginErrors = {
-  /**
-   * BadRequest | InvalidRequestError
-   */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
-}
-
-export type AuthLoginError = AuthLoginErrors[keyof AuthLoginErrors]
-
-export type AuthLoginResponses = {
-  /**
-   * Login status report accepted
-   */
-  200: boolean
-}
-
-export type AuthLoginResponse = AuthLoginResponses[keyof AuthLoginResponses]
-
-export type AuthHostData = {
-  body?: {
-    jwt: string
-    accessToken: string
-  }
-  path: {
-    providerID: string
-  }
-  query?: never
-  url: "/auth/{providerID}/host"
-}
-
-export type AuthHostErrors = {
-  /**
-   * BadRequest | InvalidRequestError
-   */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
-}
-
-export type AuthHostError = AuthHostErrors[keyof AuthHostErrors]
-
-export type AuthHostResponses = {
-  /**
-   * Host credentials validated and saved
-   */
-  200: boolean
-}
-
-export type AuthHostResponse = AuthHostResponses[keyof AuthHostResponses]
-
-export type AuthHostRefreshData = {
-  body?: {
-    jwt: string
-    expectedAccess: string
-  }
-  path: {
-    providerID: string
-  }
-  query?: never
-  url: "/auth/{providerID}/host/refresh"
-}
-
-export type AuthHostRefreshErrors = {
-  /**
-   * BadRequest | InvalidRequestError
-   */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
-}
-
-export type AuthHostRefreshError = AuthHostRefreshErrors[keyof AuthHostRefreshErrors]
-
-export type AuthHostRefreshResponses = {
-  /**
-   * Renewed host access token, or null when renewal fails
-   */
-  200: string | null
-}
-
-export type AuthHostRefreshResponse = AuthHostRefreshResponses[keyof AuthHostRefreshResponses]
 
 export type AppLogData = {
   body?: {
@@ -7296,6 +7326,42 @@ export type InstanceDisposeResponses = {
 
 export type InstanceDisposeResponse = InstanceDisposeResponses[keyof InstanceDisposeResponses]
 
+export type InstanceRefreshConfigData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/instance/refresh-config"
+}
+
+export type InstanceRefreshConfigErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * DirectoryMissingError
+   */
+  409: DirectoryMissingError
+  /**
+   * DirectoryUnreadableError
+   */
+  500: DirectoryUnreadableError
+}
+
+export type InstanceRefreshConfigError = InstanceRefreshConfigErrors[keyof InstanceRefreshConfigErrors]
+
+export type InstanceRefreshConfigResponses = {
+  /**
+   * Instance config refreshed
+   */
+  200: boolean
+}
+
+export type InstanceRefreshConfigResponse = InstanceRefreshConfigResponses[keyof InstanceRefreshConfigResponses]
+
 export type PathGetData = {
   body?: never
   path?: never
@@ -7404,23 +7470,61 @@ export type VcsStatusResponses = {
 
 export type VcsStatusResponse = VcsStatusResponses[keyof VcsStatusResponses]
 
+export type VcsBasesData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/vcs/bases"
+}
+
+export type VcsBasesErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * DirectoryMissingError
+   */
+  409: DirectoryMissingError
+  /**
+   * DirectoryUnreadableError
+   */
+  500: DirectoryUnreadableError
+}
+
+export type VcsBasesError = VcsBasesErrors[keyof VcsBasesErrors]
+
+export type VcsBasesResponses = {
+  /**
+   * VCS branch comparison bases
+   */
+  200: Array<VcsBaseOption>
+}
+
+export type VcsBasesResponse = VcsBasesResponses[keyof VcsBasesResponses]
+
 export type VcsDiffData = {
   body?: never
   path?: never
   query: {
     directory?: string
     workspace?: string
-    mode: "git" | "branch"
+    mode: "git" | "branch" | "unstaged" | "staged" | "committed"
     context?: number
+    file?: string
+    base?: string
   }
   url: "/vcs/diff"
 }
 
 export type VcsDiffErrors = {
   /**
-   * Bad request
+   * VcsDiffQueryError | InvalidRequestError
    */
-  400: BadRequestError
+  400: VcsDiffQueryError | InvalidRequestError
   /**
    * DirectoryMissingError
    */
@@ -7441,6 +7545,44 @@ export type VcsDiffResponses = {
 }
 
 export type VcsDiffResponse = VcsDiffResponses[keyof VcsDiffResponses]
+
+export type VcsDiffSummaryData = {
+  body?: never
+  path?: never
+  query: {
+    directory?: string
+    workspace?: string
+    mode: "git" | "branch" | "unstaged" | "staged" | "committed"
+    base?: string
+  }
+  url: "/vcs/diff/summary"
+}
+
+export type VcsDiffSummaryErrors = {
+  /**
+   * VcsDiffQueryError | InvalidRequestError
+   */
+  400: VcsDiffQueryError | InvalidRequestError
+  /**
+   * DirectoryMissingError
+   */
+  409: DirectoryMissingError
+  /**
+   * DirectoryUnreadableError
+   */
+  500: DirectoryUnreadableError
+}
+
+export type VcsDiffSummaryError = VcsDiffSummaryErrors[keyof VcsDiffSummaryErrors]
+
+export type VcsDiffSummaryResponses = {
+  /**
+   * VCS diff summary
+   */
+  200: VcsDiffSummary
+}
+
+export type VcsDiffSummaryResponse = VcsDiffSummaryResponses[keyof VcsDiffSummaryResponses]
 
 export type VcsDiffRawData = {
   body?: never
@@ -7669,6 +7811,7 @@ export type AppSkillsStatusResponses = {
     content: string
     scope: "global" | "project" | "builtin"
     enabled: boolean
+    bundled?: boolean
   }>
 }
 
@@ -7721,6 +7864,7 @@ export type AppSkillsUpdateResponses = {
     content: string
     scope: "global" | "project" | "builtin"
     enabled: boolean
+    bundled?: boolean
   }
 }
 
@@ -9865,6 +10009,7 @@ export type SessionDiffData = {
     directory?: string
     workspace?: string
     messageID?: string
+    scope?: "session"
   }
   url: "/session/{sessionID}/diff"
 }
@@ -9890,7 +10035,7 @@ export type SessionDiffResponses = {
   /**
    * Successfully retrieved diff
    */
-  200: Array<SnapshotFileDiff>
+  200: Array<SnapshotFileDiff1>
 }
 
 export type SessionDiffResponse = SessionDiffResponses[keyof SessionDiffResponses]
@@ -9971,9 +10116,9 @@ export type SessionPromptData = {
 
 export type SessionPromptErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | ProviderModelNotFoundError | InvalidRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | ProviderModelNotFoundError | InvalidRequestError
   /**
    * NotFoundError
    */
@@ -10094,6 +10239,7 @@ export type SessionMessageResponse = SessionMessageResponses[keyof SessionMessag
 export type SessionForkData = {
   body?: {
     messageID?: string
+    sideChat?: boolean
     btw?: {
       question: string
       answer: string
@@ -10496,9 +10642,9 @@ export type SessionCommandData = {
 
 export type SessionCommandErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | ProviderModelNotFoundError | InvalidRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | ProviderModelNotFoundError | InvalidRequestError
   /**
    * NotFoundError
    */
@@ -10638,6 +10784,8 @@ export type SessionRevertData = {
   body?: {
     messageID: string
     partID?: string
+    skipFiles?: boolean
+    checkConflicts?: boolean
   }
   path: {
     sessionID: string
@@ -10659,9 +10807,9 @@ export type SessionRevertErrors = {
    */
   404: NotFoundError
   /**
-   * SessionBusyError | DirectoryMissingError
+   * SessionBusyError | ConflictError | DirectoryMissingError
    */
-  409: SessionBusyError | DirectoryMissingError
+  409: SessionBusyError | ConflictError | DirectoryMissingError
   /**
    * DirectoryUnreadableError
    */
@@ -10950,7 +11098,7 @@ export type StatsQuotaError = StatsQuotaErrors[keyof StatsQuotaErrors]
 
 export type StatsQuotaResponses = {
   /**
-   * Usage quota windows and allowances
+   * Credit balance and usage
    */
   200: StatsQuota
 }

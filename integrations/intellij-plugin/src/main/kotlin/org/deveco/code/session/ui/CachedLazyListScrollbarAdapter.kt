@@ -5,10 +5,13 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.v2.ScrollbarAdapter
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import kotlinx.coroutines.CoroutineScope
@@ -62,8 +65,8 @@ internal class CachedLazyListScrollbarAdapter(
     // interaction owns it.
     private var reportedScrollOffset = 0.0
 
-    val scrollbarInteracting: Boolean
-        get() = frozenFallbackHeight != null
+    var scrollbarInteracting by mutableStateOf(false)
+        private set
 
     override val scrollOffset: Double
         get() = reportedScrollOffset
@@ -129,6 +132,7 @@ internal class CachedLazyListScrollbarAdapter(
         releaseJob?.cancel()
         releaseJob = null
         if (frozenFallbackHeight != null) return
+        scrollbarInteracting = true
         val info = listState.layoutInfo
         frozenKeys = itemKeys()
         frozenFallbackHeight = fallbackHeight(info)
@@ -141,6 +145,7 @@ internal class CachedLazyListScrollbarAdapter(
             delay(SCROLLBAR_INTERACTION_RELEASE_MS)
             frozenFallbackHeight = null
             frozenKeys = emptyList()
+            scrollbarInteracting = false
             heights.keys.retainAll(itemKeys().toHashSet())
             syncFromLayout()
         }

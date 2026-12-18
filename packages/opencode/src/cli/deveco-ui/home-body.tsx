@@ -18,9 +18,12 @@ import { useTheme } from "@opencode-ai/tui/context/theme"
 import {
   Banner,
   BANNER_HOME_CONTENT_INSET,
+  HOME_BANNER_ESTIMATE_ROWS,
   HOME_BODY_GAP_ROWS,
-  HOME_BODY_MAX_ROWS,
+  HOME_BODY_SLOT_FLOOR_ROWS,
   HOME_CONTENT_MAX_WIDTH,
+  HOME_LAYOUT_FOOTER_ROWS,
+  HOME_LAYOUT_MARGIN_ROWS,
   homeBodySlotRows,
 } from "@opencode-ai/tui/component/banner"
 import { useArgs } from "@opencode-ai/tui/context/args"
@@ -339,16 +342,41 @@ type HomeViewProps = HomeProps & { gate: HomeGate; prompt: ReturnType<typeof cre
 
 function HomeLayout(props: HomeViewProps) {
   const pluginRuntime = usePluginRuntime()
+  const { theme } = useTheme()
+  const dimensions = useTerminalDimensions()
+  const scrollable = createMemo(
+    () =>
+      dimensions().height <
+      HOME_BANNER_ESTIMATE_ROWS +
+        HOME_BODY_GAP_ROWS +
+        HOME_BODY_SLOT_FLOOR_ROWS +
+        HOME_LAYOUT_FOOTER_ROWS +
+        HOME_LAYOUT_MARGIN_ROWS,
+  )
   return (
     <>
       <box flexGrow={1} flexDirection="column" minHeight={0}>
-        <box flexGrow={1} minHeight={0} flexDirection="column" justifyContent="center" alignItems="center">
+        <scrollbox
+          flexGrow={1}
+          minHeight={0}
+          stickyScroll={true}
+          stickyStart="bottom"
+          verticalScrollbarOptions={{
+            trackOptions: {
+              backgroundColor: theme.backgroundElement,
+              foregroundColor: theme.border,
+            },
+          }}
+        >
           <box
             flexDirection="column"
             alignItems="center"
+            alignSelf="center"
             width="100%"
             maxWidth={HOME_CONTENT_MAX_WIDTH}
+            flexGrow={1}
             flexShrink={0}
+            justifyContent={scrollable() ? "flex-start" : "center"}
             position="relative"
           >
             <box zIndex={0} flexShrink={0} width="100%" alignItems="center">
@@ -356,9 +384,9 @@ function HomeLayout(props: HomeViewProps) {
                 <Banner contentInset={BANNER_HOME_CONTENT_INSET} />
               </pluginRuntime.Slot>
             </box>
-            <HomeContent {...props} />
+            <HomeContent {...props} scrollable={scrollable()} />
           </box>
-        </box>
+        </scrollbox>
         <Toast />
       </box>
       <box width="100%" flexShrink={0}>
@@ -368,16 +396,18 @@ function HomeLayout(props: HomeViewProps) {
   )
 }
 
-function HomeContent(props: HomeViewProps) {
+function HomeContent(props: HomeViewProps & { scrollable: boolean }) {
   return (
     <box
       zIndex={1}
       position="relative"
       width="100%"
-      height={props.bodySlotHeight}
-      maxHeight={HOME_BODY_MAX_ROWS}
+      // opentui ignores undefined in size setters, so a numeric height set in tall mode
+      // would stick after resize; min/max pairs keep both modes numeric and reversible.
+      minHeight={props.scrollable ? 0 : props.bodySlotHeight}
+      maxHeight={props.scrollable ? 1000 : props.bodySlotHeight}
       flexDirection="column"
-      justifyContent={props.gate.ready() ? "center" : "flex-start"}
+      justifyContent={props.scrollable ? "flex-start" : props.gate.ready() ? "center" : "flex-start"}
       alignItems="center"
       paddingTop={HOME_BODY_GAP_ROWS}
       flexShrink={0}

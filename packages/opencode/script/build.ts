@@ -18,7 +18,7 @@ const generated = await import("./generate.ts")
 import { Script } from "@opencode-ai/script"
 import { copyLicenses, licenseFiles } from "@opencode-ai/script/license"
 import pkg from "../package.json"
-import { digestSkill, digestSkills, loadResourceSkills, validateSkills, type SkillsData } from "./skill-sources"
+import { digestSkill, digestSkills, loadBuildSkills, validateSkills, type SkillsData } from "./skill-sources"
 
 const require = createRequire(import.meta.url)
 
@@ -63,9 +63,20 @@ const migrations = await Promise.all(
 )
 console.log(`Loaded ${migrations.length} migrations`)
 
-// Harness installs its own Skills through its config hook. Embed only host-owned resources.
-const defaultSkillsData: SkillsData = await loadResourceSkills(path.join(dir, "resources/skills"))
-const skillProblems = validateSkills(defaultSkillsData)
+// Harness registers its package directory at runtime. Embed only host-owned resources.
+const skillVariant = process.env.DEVECO_SKILL_VARIANT?.trim()
+if (skillVariant && skillVariant !== "plugin") {
+  throw new Error(`Unsupported DEVECO_SKILL_VARIANT: ${skillVariant}`)
+}
+const skillOverlayDir = skillVariant === "plugin" ? path.join(dir, "resources/plugin-skills") : undefined
+const requiredOverrides = skillVariant === "plugin" ? ["customize-deveco"] : []
+const defaultSkillsData: SkillsData = await loadBuildSkills(
+  path.join(dir, "resources/skills"),
+  skillOverlayDir,
+  requiredOverrides,
+)
+if (skillOverlayDir) console.log(`Applied plugin skill overlay: ${skillOverlayDir}`)
+const skillProblems = validateSkills(defaultSkillsData, requiredOverrides)
 if (skillProblems.length > 0) {
   console.error(`ERROR: invalid default skills:\n${skillProblems.map((p) => `  - ${p}`).join("\n")}`)
   process.exit(1)

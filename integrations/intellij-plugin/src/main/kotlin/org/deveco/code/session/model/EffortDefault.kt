@@ -35,3 +35,20 @@ internal fun defaultEffortToApply(
     if (!isNewSession && !isFallback) return null
     return forwarded.takeIf { it in choices }
 }
+
+/** A remembered session selection wins over the backend's recomputed default. */
+internal fun rememberedEffortTarget(choices: List<String>, remembered: String?): String? =
+    remembered?.takeIf { it in choices }
+
+/** The effort write for a config refresh: an explicit session choice always wins. */
+internal fun effortToApply(
+    choices: List<String>,
+    currentValue: String,
+    forwarded: String?,
+    remembered: String?,
+    isNewSession: Boolean = false,
+): String? {
+    val rememberedTarget = rememberedEffortTarget(choices, remembered)
+    if (rememberedTarget != null) return rememberedTarget.takeIf { it != currentValue }
+    return defaultEffortToApply(choices, currentValue, forwarded, isNewSession)
+}

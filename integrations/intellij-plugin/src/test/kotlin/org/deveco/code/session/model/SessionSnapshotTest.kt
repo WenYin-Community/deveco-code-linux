@@ -266,6 +266,59 @@ internal class SessionSnapshotTest {
     }
 
     @Test
+    fun `CreditExhausted type without the legacy marker still restores the friendly card`() {
+        val rendered = renderSessionSnapshot(
+            listOf(
+                user("u1", 10),
+                assistant(
+                    id = "a1",
+                    parentID = "u1",
+                    created = 20,
+                    completed = 30,
+                    errorName = "APIError",
+                    errorMessage = "账户额度状态异常，请稍后再试",
+                    errorType = "CreditExhausted",
+                ),
+            ),
+        )
+
+        // The structured type decides, so the marker-less cloud text becomes the
+        // card body instead of leaking as a generic error line.
+        val card = rendered.single(::isCreditExhaustedItem) as ConversationItem.System
+        assertTrue(card.creditExhausted)
+        assertEquals("账户额度状态异常，请稍后再试", card.text)
+        assertNull(localizedCreditExhaustedError(card.text))
+    }
+
+    @Test
+    fun `code-only credit failure restores the localized card`() {
+        // A body that only carries `error.code` normalizes to the canonical type; the
+        // gateway's canonical English summary must not become the card text.
+        assertEquals(
+            "CreditInsufficient",
+            DevEcoHttpApi.gatewayErrorType("""{"error":{"code":"insufficient_credit"}}"""),
+        )
+        val rendered = renderSessionSnapshot(
+            listOf(
+                user("u1", 10),
+                assistant(
+                    id = "a1",
+                    parentID = "u1",
+                    created = 20,
+                    completed = 30,
+                    errorName = "APIError",
+                    errorMessage = "AI credits are unavailable",
+                    errorType = "CreditInsufficient",
+                ),
+            ),
+        )
+
+        val card = rendered.single(::isCreditExhaustedItem) as ConversationItem.System
+        assertTrue(card.creditExhausted)
+        assertEquals(MyMessageBundle.message("session.error.creditExhausted"), card.text)
+    }
+
+    @Test
     fun `durable credit card removes a live generic failure placeholder from the same turn`() {
         val localUser = ConversationItem.user("USER-live", "prompt", createdAt = 10)
         val liveError = ConversationItem.agent(
@@ -454,6 +507,58 @@ internal class SessionSnapshotTest {
         )
 
         assertEquals(listOf("USER-u1", "a1", "USER-u2", "a2"), rendered.map { it.id })
+    }
+
+    @Test
+    fun `parentless assistant keeps chronological order before a later parented assistant`() {
+        val rendered = renderSessionSnapshot(
+            listOf(
+                user("u1", 10),
+                assistant("early", null, 20, 21, parts = listOf(text("p1", "early", "early answer"))),
+                assistant("late", "u1", 30, 31, parts = listOf(text("p2", "late", "late answer"))),
+            ),
+        )
+
+        assertEquals(listOf("USER-u1", "early", "late"), rendered.map { it.id })
+        assertEquals(
+            listOf("early answer", "late answer"),
+            rendered.filterIsInstance<ConversationItem.Assistant.Text>().map { it.text },
+        )
+    }
+
+    @Test
+    fun `parentless assistant between users stays with the earlier turn`() {
+        val rendered = renderSessionSnapshot(
+            listOf(
+                user("u1", 10),
+                user("u2", 30),
+                assistant("early", null, 20, 21, parts = listOf(text("p1", "early", "early answer"))),
+                assistant("late", "u2", 40, 41, parts = listOf(text("p2", "late", "late answer"))),
+            ),
+        )
+
+        assertEquals(listOf("USER-u1", "early", "USER-u2", "late"), rendered.map { it.id })
+    }
+
+    @Test
+    fun `live to snapshot handover preserves parentless assistant order`() {
+        val localUser = ConversationItem.user("USER-live", "prompt", createdAt = 10)
+        val early = ConversationItem.agent("early", "early answer", createdAt = 20, completedAt = 21)
+        val late = ConversationItem.agent("late", "late answer", createdAt = 30, completedAt = 31)
+        val plan = planSessionSnapshot(
+            snapshot = listOf(
+                user("u1", 10),
+                assistant("early", null, 20, 21, parts = listOf(text("p1", "early", "early answer"))),
+                assistant("late", "u1", 30, 31, parts = listOf(text("p2", "late", "late answer"))),
+            ),
+            previousItems = listOf(localUser, early, late),
+            previousOrigins = mapOf(localUser.id to "u1"),
+        )
+
+        assertEquals(
+            listOf("early answer", "late answer"),
+            plan.merged.filterIsInstance<ConversationItem.Assistant.Text>().map { it.text },
+        )
     }
 
     @Test
@@ -960,6 +1065,7 @@ internal class SessionSnapshotTest {
         val boundary = rendered.filterIsInstance<ConversationItem.System>().single()
         assertEquals("TURN-u2", boundary.id)
         assertTrue(boundary.internalOnly)
+        assertEquals(40L, boundary.createdAt)
         assertEquals(
             "second answer",
             org.deveco.code.session.model.conversation.collectTurnAgentText(
@@ -1041,7 +1147,7 @@ internal class SessionSnapshotTest {
 
     private fun assistant(
         id: String,
-        parentID: String,
+        parentID: String?,
         created: Long,
         completed: Long?,
         errorName: String? = null,

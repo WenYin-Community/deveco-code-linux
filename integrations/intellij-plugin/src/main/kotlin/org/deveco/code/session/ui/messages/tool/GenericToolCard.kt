@@ -1,22 +1,18 @@
 package org.deveco.code.session.ui.messages.tool
 
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.sp
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import org.deveco.code.DevEcoTheme
 import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.callId
 import org.deveco.code.session.model.conversation.outputText
 import org.deveco.code.session.model.conversation.rawOutput
-import org.deveco.code.session.ui.messages.MarkdownWithCodeBlocks
 import org.deveco.code.session.ui.messages.tool.output.ToolEmptyOutput
+import org.deveco.code.session.ui.messages.tool.output.ToolPlainTextOutput
 import org.deveco.code.session.ui.messages.tool.output.ToolTextOutput
-import org.jetbrains.jewel.ui.component.Text
 
 internal class GenericToolModel(
     private val item: ToolItem,
@@ -29,6 +25,7 @@ internal class GenericToolModel(
         get() = toolName?.takeIf { it.isNotBlank() }
             ?: item.native.title
     val output: String get() = genericOutput(item.outputText, item.rawOutput())
+    val presentation: ToolCallPresentation get() = item.toolCallPresentation()
 }
 
 private data class StructuredGenericOutput(
@@ -75,9 +72,9 @@ internal fun GenericToolCard(
     model: GenericToolModel,
     expanded: Boolean,
     onToggle: () -> Unit,
-    onOpenUrl: (String) -> Unit,
 ) {
     ToolCallCard(
+        icon = model.presentation.icon,
         expanded = expanded,
         onToggle = onToggle,
         header = { GenericToolHeader(model, it) },
@@ -85,13 +82,7 @@ internal fun GenericToolCard(
         content = {
             when {
                 model.output.isBlank() -> ToolEmptyOutput()
-                else -> ToolTextOutput {
-                    MarkdownWithCodeBlocks(
-                        text = model.output,
-                        modifier = Modifier.fillMaxWidth(),
-                        onUrlClick = onOpenUrl,
-                    )
-                }
+                else -> ToolTextOutput { ToolPlainTextOutput(model.output) }
             }
         },
     )
@@ -99,13 +90,5 @@ internal fun GenericToolCard(
 
 @Composable
 private fun GenericToolHeader(model: GenericToolModel, modifier: Modifier) {
-    ToolCallStatusLabel(
-        itemId = model.callId,
-        state = model.state,
-        runningLabel = { org.deveco.code.MyMessageBundle.message("tool.running", it) },
-        completedLabel = org.deveco.code.MyMessageBundle.message("tool.ran"),
-        failedLabel = org.deveco.code.MyMessageBundle.message("tool.failed"),
-        detail = model.name,
-        modifier = modifier,
-    )
+    ToolCallPresentationLabel(model.presentation, modifier)
 }

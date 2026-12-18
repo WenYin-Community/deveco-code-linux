@@ -1,29 +1,17 @@
 package org.deveco.code.session.ui.messages
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.unit.dp
 import com.intellij.openapi.project.Project
-import org.deveco.code.DevEcoTheme
 import org.deveco.code.session.model.findMarkdownFenceEnd
 import org.deveco.code.session.model.parseMarkdownFenceOpening
-import org.deveco.code.session.ui.LocalMarkdownRenderStyles
 import org.deveco.code.session.ui.LocalMarkdownProject
+import org.deveco.code.session.ui.markdown.MarkdownBlockNode
+import org.deveco.code.session.ui.markdown.MarkdownDocumentParser
+import org.deveco.code.session.ui.markdown.MarkdownDocumentView
+import org.deveco.code.session.ui.markdown.MarkdownOptions
 import org.deveco.code.session.ui.openMarkdownLink
-import org.jetbrains.jewel.markdown.Markdown
-import org.jetbrains.jewel.markdown.extensions.LocalMarkdownBlockRenderer
 
 private val BACKTICK_RUN = Regex("`+")
 private val MARKDOWN_FENCE_LANGUAGES = setOf("markdown", "md")
@@ -95,6 +83,13 @@ internal fun unwrapMarkdownDocumentFence(
     return if (trailing.isEmpty()) content else "$content\n\n$trailing"
 }
 
+/** Parses exactly the markdown the message view paints, so find keys share its blocks. */
+internal fun parseMarkdownDocumentBlocks(text: String, streaming: Boolean = false): List<MarkdownBlockNode> =
+    MarkdownDocumentParser.parse(
+        unwrapMarkdownDocumentFence(text, allowUnclosed = streaming),
+        MarkdownOptions(breaks = streaming),
+    )
+
 @Composable
 internal fun MarkdownWithCodeBlocks(
     text: String,
@@ -106,10 +101,9 @@ internal fun MarkdownWithCodeBlocks(
     onLinkClick: ((String) -> Boolean)? = null,
     onOpenExternal: ((String) -> Unit)? = null,
 ) {
-    val displayText = remember(text, streaming) {
-        unwrapMarkdownDocumentFence(text, allowUnclosed = streaming)
+    val blocks = remember(text, streaming) {
+        parseMarkdownDocumentBlocks(text, streaming)
     }
-    val blocks = remember(displayText) { parseMarkdownBlocks(displayText) }
     val effectiveProject = project ?: LocalMarkdownProject.current
     val effectiveOnUrlClick: (String) -> Unit = remember(
         onUrlClick,
@@ -128,91 +122,13 @@ internal fun MarkdownWithCodeBlocks(
         }
     }
 
-    if (blocks.none { it.type == MarkdownBlock.Type.CODE }) {
-        // No code blocks, let Jewel render the entire markdown directly
-        // This preserves table formatting and inline code styling
-        Markdown(
-            markdown = remember(displayText) { prepareMarkdownForRendering(displayText) },
-            modifier = modifier,
-            onUrlClick = effectiveOnUrlClick,
-            blockRenderer = LocalMarkdownBlockRenderer.current,
-        )
-        return
-    }
-
-    val renderStyles = LocalMarkdownRenderStyles.current
-    Column(modifier = modifier) {
-        blocks.forEach { block: MarkdownBlock ->
-            when (block.type) {
-                MarkdownBlock.Type.CODE -> {
-                    // Reconstruct markdown code block for Jewel to render with syntax highlighting
-                    val markdownCode = markdownCodeFence(block.content, block.language)
-                    if (selectable) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 8.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .border(3.dp, DevEcoTheme.codeBlockBorder, RoundedCornerShape(8.dp))
-                                .background(DevEcoTheme.codeBlockBg)
-                                // Keep content off the 3dp stroke, which draws beneath it.
-                                .padding(3.dp),
-                        ) {
-                            Markdown(
-                                markdown = markdownCode,
-                                modifier = Modifier.fillMaxWidth(),
-                                onUrlClick = effectiveOnUrlClick,
-                                blockRenderer = LocalMarkdownBlockRenderer.current,
-                            )
-                        }
-                        return@forEach
-                    }
-                    val lineCount = block.content.lines().size
-                    val needsExpand = lineCount > 5
-                    var isExpanded by remember { mutableStateOf(false) }
-
-                    CodeBlockWrapper(
-                        code = block.content,
-                        language = block.language,
-                        fileNameHint = block.fileNameHint,
-                        isExpanded = isExpanded,
-                        onExpandToggle = { isExpanded = !isExpanded },
-                        needsExpand = needsExpand,
-                        project = effectiveProject,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp),
-                    ) { wrapped ->
-                        if (wrapped) {
-                            Markdown(
-                                markdown = markdownCode,
-                                modifier = Modifier.fillMaxWidth(),
-                                onUrlClick = effectiveOnUrlClick,
-                                markdownStyling = renderStyles.wrappedStyling,
-                                processor = renderStyles.processor,
-                                blockRenderer = renderStyles.wrappedBlockRenderer,
-                            )
-                        } else {
-                            Markdown(
-                                markdown = markdownCode,
-                                modifier = Modifier.fillMaxWidth(),
-                                onUrlClick = effectiveOnUrlClick,
-                                blockRenderer = LocalMarkdownBlockRenderer.current,
-                            )
-                        }
-                    }
-                }
-                MarkdownBlock.Type.TEXT -> {
-                    Markdown(
-                        markdown = remember(block.content) { prepareMarkdownForRendering(block.content) },
-                        modifier = Modifier.fillMaxWidth(),
-                        onUrlClick = effectiveOnUrlClick,
-                        blockRenderer = LocalMarkdownBlockRenderer.current,
-                    )
-                }
-            }
-        }
-    }
+    MarkdownDocumentView(
+        blocks = blocks,
+        onUrlClick = effectiveOnUrlClick,
+        modifier = modifier,
+        project = effectiveProject,
+        selectableCode = selectable,
+    )
 }
 
 internal fun markdownCodeFence(content: String, language: String?): String {

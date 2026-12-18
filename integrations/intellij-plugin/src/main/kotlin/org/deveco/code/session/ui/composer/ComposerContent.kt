@@ -128,6 +128,7 @@ internal fun ComposerContent(
     onPreviewImage: (ByteArray) -> Unit,
     onDraftChanged: (String) -> Unit = {},
     onOpenUrl: (String) -> Unit,
+    onOpenFind: (() -> Unit)? = null,
     focusRequester: FocusRequester = remember { FocusRequester() },
     showFooter: Boolean = true,
     compact: Boolean = false,
@@ -250,10 +251,38 @@ internal fun ComposerContent(
     var recalledText by remember(inputStateKey) { mutableStateOf<String?>(null) }
     fun recallAllowed(input: String) = input.isEmpty() || input == recalledText
 
-    // ChatGPT-style paste: an image on the clipboard becomes an attachment
+    // ChatGPT-style paste: files and images on the clipboard become attachments
     // instead of being dropped by the text field. Text pastes fall through to
     // the normal editor path.
-    fun pasteImageFromClipboard(): Boolean {
+    fun pasteAttachmentsFromClipboard(): Boolean {
+        fun restorePastedText(snapshot: String?, pastedText: String?) {
+            if (snapshot == null || pastedText == null) return
+            val current = fieldState.text.toString()
+            val inserted = when {
+                current.startsWith(snapshot) -> current.substring(snapshot.length)
+                current.endsWith(snapshot) -> current.substring(0, current.length - snapshot.length)
+                else -> null
+            }
+            if (inserted == pastedText) setInputText(snapshot)
+        }
+
+        val files = ClipboardFiles.read()
+        if (files.isNotEmpty()) {
+            val snapshot = pasteSnapshot
+            val pastedText = ClipboardImage.readText()
+            ApplicationManager.getApplication().executeOnPooledThread {
+                val vfiles = files.mapNotNull(::dropFileToVirtualFile)
+                ApplicationManager.getApplication().invokeLater {
+                    if (!composerActive()) return@invokeLater
+                    if (vfiles.isNotEmpty()) addAttachmentFiles(controller, vfiles, ::composerActive)
+                    restorePastedText(snapshot, pastedText)
+                }
+            }
+            pasteSnapshot = null
+            focusRequester.requestFocus()
+            return true
+        }
+
         val image = ClipboardImage.read() ?: return false
         val snapshot = pasteSnapshot
         val pastedText = ClipboardImage.readText()
@@ -287,15 +316,7 @@ internal fun ComposerContent(
                         }
                     }
                 }
-                if (snapshot != null && pastedText != null) {
-                    val current = fieldState.text.toString()
-                    val inserted = when {
-                        current.startsWith(snapshot) -> current.substring(snapshot.length)
-                        current.endsWith(snapshot) -> current.substring(0, current.length - snapshot.length)
-                        else -> null
-                    }
-                    if (inserted == pastedText) setInputText(snapshot)
-                }
+                restorePastedText(snapshot, pastedText)
             }
         }
         pasteSnapshot = null
@@ -596,13 +617,20 @@ internal fun ComposerContent(
                 .focusRequester(focusRequester)
                 .onFocusChanged { focus ->
                     if (focus.isFocused) {
-                        ComposerPasteHub.activate(pasteToken) { pasteImageFromClipboard() }
+                        ComposerPasteHub.activate(pasteToken) { pasteAttachmentsFromClipboard() }
                     } else {
                         ComposerPasteHub.deactivate(pasteToken)
                     }
                 }
                 .onPreviewKeyEvent { event ->
                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    // The composer owns focus after the find bar closes, but it
+                    // lives outside the conversation's key handler; reopen the
+                    // find bar here so Ctrl+F keeps working.
+                    if (event.key == Key.F && (event.isCtrlPressed || event.isMetaPressed) && onOpenFind != null) {
+                        onOpenFind.invoke()
+                        return@onPreviewKeyEvent true
+                    }
                     // Our own synthetic bare Enter (dispatched below to turn Shift+Enter
                     // into a newline): bypass every branch — including the mention/slash
                     // popup Enter handlers — so it reaches the text field and the desktop
@@ -625,7 +653,7 @@ internal fun ComposerContent(
                             event.key == Key.Insert && event.isShiftPressed &&
                                 !event.isMetaPressed && !event.isCtrlPressed && !event.isAltPressed
                             )
-                    if (plainPaste && pasteImageFromClipboard()) {
+                    if (plainPaste && pasteAttachmentsFromClipboard()) {
                         return@onPreviewKeyEvent true
                     }
                     if (selectedSlashCommand != null &&
@@ -1004,13 +1032,17 @@ internal fun ComposerContent(
                 val showModelProvider = showModelText && maxWidth >= 490.dp
                 val showModelEffort = showModelText && maxWidth >= 450.dp
                 val showSelectorChevron = maxWidth >= 260.dp
-                val compactSelectorRow = !showModeLabel && !showPermissionLabel && !showSelectorChevron
+                val showTokenUsage = maxWidth >= 220.dp
+                val showModelSelector = maxWidth >= 150.dp
                 Row(
                     Modifier.fillMaxWidth().padding(top = 0.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier.weight(1f).clipToBounds(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         AddAttachmentButton(
                             active = mentionPickerOpen,
                             onOpenMentionPicker = {
@@ -1045,7 +1077,7 @@ internal fun ComposerContent(
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (controller.conversationThread.tokenUsage.effectiveTotalTokens > 0L) {
+                        if (showTokenUsage && controller.conversationThread.tokenUsage.effectiveTotalTokens > 0L) {
                             TokenUsageRing(
                                 controller = controller,
                                 muted = muted,
@@ -1056,17 +1088,19 @@ internal fun ComposerContent(
                             )
                             Spacer(Modifier.width(4.dp))
                         }
-                        ModelSelector(
-                            controller = controller,
-                            muted = muted,
-                            project = project,
-                            inputFocusRequester = focusRequester,
-                            showText = showModelText,
-                            showProvider = showModelProvider,
-                            showEffort = showModelEffort,
-                            showChevron = showSelectorChevron,
-                        )
-                        Spacer(Modifier.width(6.dp))
+                        if (showModelSelector) {
+                            ModelSelector(
+                                controller = controller,
+                                muted = muted,
+                                project = project,
+                                inputFocusRequester = focusRequester,
+                                showText = showModelText,
+                                showProvider = showModelProvider,
+                                showEffort = showModelEffort,
+                                showChevron = showSelectorChevron,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                        }
                         val sendInteractionSource = remember { MutableInteractionSource() }
                         val bgIconKey = DevEcoIcons.iconKey("button-icon")
                         val sendIconKey = DevEcoIcons.iconKey("send")
@@ -1141,11 +1175,12 @@ internal fun ComposerContent(
 }
 
 // The shared attachment pipeline behind the "+" chooser, the "@" mention list
-// and the drag-and-drop entry: turns every picked or dropped file into a
-// draft part — images get the thumbnail + prepare pipeline, but only when the
-// model supports them (the same gate that disables the "+" image entry and
-// rejects "@" image mentions, so a text-only model never receives an image
-// part), external text files are inlined, everything else becomes a mention.
+// and the drag-and-drop entry: turns every picked, dropped or pasted file into
+// a draft part — directories become path references, images get the thumbnail
+// + prepare pipeline, but only when the model supports them (the same gate
+// that disables the "+" image entry and rejects "@" image mentions, so a
+// text-only model never receives an image part), external text files are
+// inlined, everything else becomes a mention.
 // The draft model lives on the chat session (PromptDraft), so entries that
 // arrive outside the composable route through here too. isTargetActive is
 // re-read when background reads complete: a composer that was switched away
@@ -1160,10 +1195,11 @@ internal fun addAttachmentFiles(
     val imagesSupported = ModelCapabilities.supportsImages(controller.selectedModel)
     var imageRejected = false
     files.forEach { vfile ->
-        if (vfile.isDirectory) return@forEach
         val name = vfile.name
         val path = vfile.path
-        if (isSupportedImageFile(name)) {
+        if (vfile.isDirectory) {
+            draft.addFileMention(path)
+        } else if (isSupportedImageFile(name)) {
             if (!imagesSupported) {
                 imageRejected = true
             } else {
@@ -1489,7 +1525,9 @@ private fun showComposerPopup(
         .setCancelOnClickOutside(true)
         .setCancelOnOtherWindowOpen(true)
         .setCancelOnWindowDeactivation(true)
-        .setNormalWindowLevel(true)
+        // Keep the platform popup window type. A NORMAL-level AWT window is
+        // decorated by Windows 11 with a rounded system border, which showed
+        // through the transparent area under the slash detail card.
         .setCancelKeyEnabled(false)
         .setFocusOwners(arrayOf(host))
         .setCancelCallback {
@@ -1500,6 +1538,7 @@ private fun showComposerPopup(
     popup.setSize(size)
     popup.content.makeTransparent()
     popup.show(RelativePoint(host, mentionPopupPoint(anchor, size, host.height, density)))
+    WindowsPopupBorder.removeSystemBorder(popupContent)
     return popup
 }
 

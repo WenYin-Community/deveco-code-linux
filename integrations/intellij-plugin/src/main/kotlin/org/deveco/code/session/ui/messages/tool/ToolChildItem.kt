@@ -25,6 +25,10 @@ import org.deveco.code.session.model.conversation.displayLine
 import org.deveco.code.session.model.conversation.displayPath
 import org.deveco.code.session.ui.messages.FileIcon
 import org.deveco.code.session.ui.messages.FileTreeParser
+import org.deveco.code.session.ui.findHighlightedText
+import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.model.SESSION_FIND_CHILD_PATH_RUN
+import org.deveco.code.session.model.SESSION_FIND_CHILD_TEXT_RUN
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Text
 
@@ -34,14 +38,16 @@ internal fun ToolChildItem(
     onOpenFile: (ToolFileLocation) -> Unit,
 ) {
     val path = item.displayPath()
-    if (path == null || !FileTreeParser.isFilePath(path)) {
+    if (path == null || (!FileTreeParser.isFilePath(path) && !FileTreeParser.isDirectoryPath(path))) {
         Text(
-            item.text,
+            findHighlightedText(item.text, SESSION_FIND_CHILD_TEXT_RUN),
             color = DevEcoTheme.foreground,
             fontFamily = FontFamily.Monospace,
             fontSize = 12.sp,
             lineHeight = 17.sp,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+            modifier = Modifier.fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 2.dp)
+                .findHitReveal(SESSION_FIND_CHILD_TEXT_RUN),
         )
         return
     }
@@ -58,10 +64,11 @@ internal fun ToolChildItem(
         FileIcon(filePath = path)
         Spacer(Modifier.width(8.dp))
         Text(
-            text = FileTreeParser.normalizePath(path),
+            text = findHighlightedText(FileTreeParser.normalizePath(path), SESSION_FIND_CHILD_PATH_RUN),
             color = DevEcoTheme.muted,
             fontSize = 12.sp,
             fontFamily = FontFamily.Monospace,
+            modifier = Modifier.findHitReveal(SESSION_FIND_CHILD_PATH_RUN),
         )
     }
 }

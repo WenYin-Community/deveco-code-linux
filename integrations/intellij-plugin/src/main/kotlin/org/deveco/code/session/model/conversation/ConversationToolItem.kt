@@ -4,6 +4,7 @@ import com.agentclientprotocol.model.ContentBlock
 import com.agentclientprotocol.model.SessionUpdate
 import com.agentclientprotocol.model.ToolCallContent
 import com.agentclientprotocol.model.ToolCallStatus
+import com.agentclientprotocol.model.ToolKind
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -80,10 +81,20 @@ internal fun mergeConversationToolItem(
             completedAt = current.completedAt,
             backgroundMerged = backgroundMerged,
         )
-        setExpanded(current.expanded)
     }
-    if (current::class == replacementWithEnvelope::class) {
-        current.updateNative(replacementWithEnvelope.native)
+    // A rebuild that carries no kind (snapshot parts persist no ACP kind)
+    // cannot reclassify a card the live stream already typed as a file
+    // mutation; degrading it would silently drop the card from change capture.
+    val keepsFileMutation = current is ConversationItem.Assistant.ToolItem.FileMutation &&
+        replacementWithEnvelope is ConversationItem.Assistant.ToolItem.Generic &&
+        replacementWithEnvelope.native.kind == null
+    if (current::class == replacementWithEnvelope::class || keepsFileMutation) {
+        val native = if (keepsFileMutation) {
+            replacementWithEnvelope.native.copy(kind = current.native.kind)
+        } else {
+            replacementWithEnvelope.native
+        }
+        current.updateNative(native)
         current.setEnvelope(
             createdAt = current.createdAt,
             completedAt = current.completedAt,
@@ -113,12 +124,11 @@ internal fun toolItemFrom(
     "bash", "shell", "pwsh", "powershell", "cmd" ->
         ConversationItem.Assistant.ToolItem.Shell(native, createdAt, completedAt, backgroundMerged)
 
-    "edit", "write", "apply_patch", "patch", "delete", "delete_file", "remove", "move", "rename",
-    ->
+    else -> if (isFileMutation(native)) {
         ConversationItem.Assistant.ToolItem.FileMutation(native, createdAt, completedAt, backgroundMerged)
-
-    else ->
+    } else {
         ConversationItem.Assistant.ToolItem.Generic(native, createdAt, completedAt, backgroundMerged)
+    }
 }
 
 internal fun toolItemFrom(update: SessionUpdate.ToolCallUpdate): ToolItem = toolItemFrom(
@@ -136,6 +146,8 @@ internal fun toolItemFrom(update: SessionUpdate.ToolCallUpdate): ToolItem = tool
 )
 
 private fun ToolItem.mergeConversationToolNative(update: SessionUpdate.ToolCallUpdate): SessionUpdate.ToolCall {
+    // An update without a kind keeps the kind the card already carries, so a
+    // default Generic update can never degrade a file mutation card.
     val mergedKind = update.kind ?: native.kind
     val mergedMeta = update._meta ?: native._meta
     return native.copy(
@@ -154,11 +166,41 @@ internal fun ToolItem.updateNative(value: SessionUpdate.ToolCall) {
     native = value
 }
 
-internal fun ToolItem.isFileEdit(): Boolean = when (name()?.lowercase()) {
+internal fun ToolItem.isFileEdit(): Boolean = isFileMutation(native)
+
+/**
+ * The IDE MCP server publishes its tools with an `ide_` prefix (`ide_create_new_file`,
+ * `ide_replace_text_in_file`). Stripping the prefix lets one base name set serve the
+ * agent's own tools and the IDE ones; read-only IDE tools such as `open_file_in_editor`
+ * are deliberately absent, so a prefix never implies a write.
+ */
+internal fun normalizeToolName(name: String?): String? = name
+    ?.lowercase()
+    ?.removePrefix("ide_")
+
+/** Tools whose call arguments alone describe a file write the plugin must record. */
+internal val IDE_MCP_WRITE_TOOL_NAMES: Set<String> = setOf("create_new_file", "replace_text_in_file")
+
+internal fun isIdeMcpWriteTool(name: String?): Boolean = normalizeToolName(name) in IDE_MCP_WRITE_TOOL_NAMES
+
+/**
+ * One classification entry for tool cards and change collection.
+ *
+ * The ACP kind is the protocol's own statement about a call, so an `EDIT` kind
+ * names a file mutation even when the tool name is outside the plugin's
+ * whitelist. The name keeps priority for task/read/shell, whose kinds the
+ * engine maps by tool rather than by effect.
+ */
+internal fun isFileMutation(native: SessionUpdate.ToolCall): Boolean = when (
+    normalizeToolName(AcpToolInputParser.toolNameFromMeta(native._meta))
+) {
+    "task", "read", "bash", "shell", "pwsh", "powershell", "cmd" -> false
+
     "edit", "write", "apply_patch", "patch", "delete", "delete_file", "remove", "move", "rename",
+    "create_new_file", "replace_text_in_file",
     -> true
 
-    else -> false
+    else -> native.kind == ToolKind.EDIT
 }
 
 private fun newConversationSubagent(

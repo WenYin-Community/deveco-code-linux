@@ -56,6 +56,9 @@ object DevEcoTheme {
     val searchSelectedForeground: Color get() = JBColor(0x1E1F22, 0xFFFFFF).toComposeColor()
     val searchHighlight: Color get() = JBColor(0xFFE7A3, 0x7F6F42).toComposeColor()
     val searchHighlightForeground: Color get() = JBColor(0x1E1F22, 0xFFFFFF).toComposeColor()
+    // The hit the find bar currently sits on, so it reads as the active one
+    // among the ordinary hits painted with searchHighlight.
+    val searchHighlightActive: Color get() = JBColor(0xFFC062, 0xB5851F).toComposeColor()
     val popupBackground: Color get() = JBColor(0xF2F2F2, 0x2B2B2B).toComposeColor()
     val popupBorder: Color get() = JBColor(0x999999, 0x3C3C3C).toComposeColor()
     val sessionTooltipBackground: Color get() = JBColor(0xFFFFFF, 0x323338).toComposeColor()
@@ -109,6 +112,7 @@ object DevEcoTheme {
     val toolOutputPaddingV: Int get() = 10
 
     val thoughtTextColor: Color get() = Color(0xFF6F737A)
+    val treeLine: Color get() = muted.copy(alpha = 0.35f)
     val thoughtLabelSize: Float get() = 13f
     val thoughtIndent: Int get() = 20
 

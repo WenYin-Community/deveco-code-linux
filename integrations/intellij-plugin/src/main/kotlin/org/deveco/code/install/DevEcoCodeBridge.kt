@@ -111,7 +111,7 @@ object DevEcoCodeBridge {
             // in that window would create another one and fight over the single chat tab. The
             // delivery guard spans the whole async placement — until its handoff is consumed,
             // superseded or settled — and unlike the toolbar's busy flag it is never cleared
-            // by the sidebar's own list refreshes, which start right here via uiOnRefresh.
+            // by the sidebar's own list refreshes, which start right here via refreshUi.
             Target.CreateNew -> {
                 if (actions.busy) return report(project, MyMessageBundle.message("bridge.delivery.busy"), error = false)
                 if (!actions.deliveryGuard.begin()) {
@@ -229,7 +229,7 @@ object DevEcoCodeBridge {
                 actions.stageHandoff(sessionId, handoff)
                 scheduleHandoffSettlement(project, actions, sessionId, handoff)
                 actions.ops.openSession(sessionId, MyMessageBundle.message("toolwindow.deveco.new.title"), true)
-                actions.uiOnRefresh?.invoke()
+                actions.refreshUi()
             }
             handedOff = true
         } finally {
@@ -341,7 +341,7 @@ object DevEcoCodeBridge {
         if (error) log.warn("bridge: $message") else log.info("bridge: $message")
         if (project.isDisposed) return
         project.runInEdt {
-            DevEcoSessionActions.forProject(project).uiOnStateChange?.invoke {
+            DevEcoSessionActions.forProject(project).updateUiState {
                 it.copy(status = message, error = if (error) message else null)
             }
         }

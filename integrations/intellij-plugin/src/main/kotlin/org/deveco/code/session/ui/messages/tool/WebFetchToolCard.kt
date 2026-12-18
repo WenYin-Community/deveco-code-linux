@@ -1,6 +1,5 @@
 package org.deveco.code.session.ui.messages.tool
 
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.sp
@@ -13,7 +12,7 @@ import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.callId
 import org.deveco.code.session.model.conversation.outputText
 import org.deveco.code.session.model.conversation.rawInput
-import org.deveco.code.session.ui.messages.MarkdownWithCodeBlocks
+import org.deveco.code.session.ui.messages.tool.output.ToolPlainTextOutput
 import org.deveco.code.session.ui.messages.tool.output.ToolTextOutput
 import org.jetbrains.jewel.ui.component.Text
 
@@ -27,8 +26,8 @@ internal class WebFetchToolModel(private val item: ToolItem) {
     val state: ToolCallState get() = item.toolCallState()
     val running: Boolean get() = state == ToolCallState.RUNNING
     val url: String? get() = toolString(item.rawInput(), "url")
-    val markdown: Boolean get() = toolString(item.rawInput(), "format") == "markdown"
     val text: String get() = item.outputText
+    val presentation: ToolCallPresentation get() = item.toolCallPresentation()
 }
 
 @Composable
@@ -36,32 +35,24 @@ internal fun WebFetchToolCard(
     model: WebFetchToolModel,
     expanded: Boolean,
     onToggle: () -> Unit,
-    onOpenUrl: (String) -> Unit,
 ) {
     ToolCallCard(
+        icon = model.presentation.icon,
         expanded = expanded,
         onToggle = onToggle,
         header = { WebFetchToolHeader(model, it) },
         hasContent = model.text.isNotBlank() || !model.running,
-        content = { WebFetchContent(model.text, model.markdown, onOpenUrl) },
+        content = { WebFetchContent(model.text) },
     )
 }
 
 @Composable
 private fun WebFetchToolHeader(model: WebFetchToolModel, modifier: Modifier) {
-    ToolCallStatusLabel(
-        itemId = model.callId,
-        state = model.state,
-        runningLabel = { MyMessageBundle.message("fetch.running", it) },
-        completedLabel = MyMessageBundle.message("fetch.ran"),
-        failedLabel = MyMessageBundle.message("fetch.failed"),
-        detail = model.url,
-        modifier = modifier,
-    )
+    ToolCallPresentationLabel(model.presentation, modifier)
 }
 
 @Composable
-private fun WebFetchContent(text: String, markdown: Boolean, onOpenUrl: (String) -> Unit) {
+private fun WebFetchContent(text: String) {
     ToolTextOutput {
         if (text.isBlank()) {
             Text(
@@ -69,15 +60,8 @@ private fun WebFetchContent(text: String, markdown: Boolean, onOpenUrl: (String)
                 color = DevEcoTheme.muted,
                 fontSize = 12.sp,
             )
-        } else if (markdown) {
-            MarkdownWithCodeBlocks(text = text, modifier = Modifier.fillMaxWidth(), onUrlClick = onOpenUrl)
         } else {
-            Text(
-                text,
-                color = DevEcoTheme.foreground,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-            )
+            ToolPlainTextOutput(text)
         }
     }
 }

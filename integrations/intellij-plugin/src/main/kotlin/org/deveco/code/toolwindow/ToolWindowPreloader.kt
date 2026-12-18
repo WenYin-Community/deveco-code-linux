@@ -27,8 +27,7 @@ object ToolWindowPreloader {
     // composition loads from. foundation-desktop is reached through CoreTextFieldKt:
     // layout.Box is a composable function, so no class of that name exists to seed with,
     // and its CoreTextField/KeyboardActions defineClass cost is what the freeze reports
-    // captured. The chat theme also constructs the markdown processor, the GFM table
-    // extension and the markdown styling bridge directly, so those jars need seeds too.
+    // captured.
     // The two jewel bridge names seed one jar across platform lines: 243 ships Jewel 0.27,
     // where JewelComposePanel is a class, while 261 renamed the wrapper composable and
     // has no such class — whichever name the running line cannot resolve is skipped.
@@ -41,9 +40,6 @@ object ToolWindowPreloader {
         "org.jetbrains.skiko.SkiaLayer",
         "org.jetbrains.jewel.ui.theme.JewelThemeKt",
         "org.jetbrains.jewel.foundation.theme.JewelThemeKt",
-        "org.jetbrains.jewel.intui.markdown.bridge.BridgeProvideMarkdownStylingKt",
-        "org.jetbrains.jewel.markdown.MarkdownBlock",
-        "org.jetbrains.jewel.markdown.extensions.github.tables.GfmTableColors",
     )
 
     private val platformUiPackages = listOf(

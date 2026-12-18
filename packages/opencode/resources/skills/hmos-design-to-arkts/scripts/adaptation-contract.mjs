@@ -387,8 +387,7 @@ function buildDeviceScopeIntent(input = {}) {
   const targets = clone(declaredTargets ?? DEFAULT_TARGETS)
   const scopeSource = declaredTargets !== undefined ? 'user' : 'default'
   const barOnlyScope =
-    declaredTargets !== undefined &&
-    sameMembers(declaredTargets, ['bar']) &&
+    sameMembers(targets, ['bar']) &&
     requestedScenes.length === 0 &&
     windowStates.length === 0
   const adaptationMode = disabled ? 'disabled' : (user.adaptationMode ?? 'auto')
@@ -397,7 +396,7 @@ function buildDeviceScopeIntent(input = {}) {
     overrideReason = defaultOverride(
       overrideReason,
       preferenceDisabled
-        ? '项目已记住“仅响应式布局”的选择（可在 .deveco/multidevice-preference.json 修改）'
+        ? '项目已记住“仅响应式布局”的选择（改 .deveco/multidevice-preference.json，或删除该文件恢复默认）'
         : '当前用户明确禁用多设备适配，覆盖默认的多形态目标',
     )
   } else if (barOnlyScope && adaptationMode === 'auto') {
@@ -580,6 +579,7 @@ const WINDOW_LABELS = Object.freeze({
 // ---------------------------------------------------------------------------
 
 export const BASELINE_UNITS = Object.freeze(['vp', 'design-px'])
+
 export const BASELINE_FAMILIES = Object.freeze([
   'bar',
   'tablet',
@@ -901,7 +901,9 @@ function preflightDelivery(deviceScope) {
     }
     return '多设备适配技能：未安装；待选择“由你手动安装”“由我自动安装”或“仅响应式布局”。'
   }
-  return '依赖预检：未执行（多设备适配 未启用，零外部读取）。'
+  return wantsAdaptation(deviceScope)
+    ? '依赖预检：未执行；完成 1+6 技能预检后再交付。'
+    : '依赖预检：未执行（多设备适配 未启用，零外部读取）。'
 }
 
 function enabledByTruthTable(deviceScope) {
@@ -927,7 +929,7 @@ function scopeLabel(deviceScope) {
 
 function getDeviceScopeBaseDelivery(deviceScope) {
   if (deviceScope === undefined) {
-    return '需求澄清未包含 deviceScope：按上线前的响应式基线兼容，不回写、不读取外部多设备资料、不生成 adaptation-matrix.json。'
+    return '需求澄清未包含 deviceScope：本次按纯响应式基线交付，不读取外部多设备资料、不生成 adaptation-matrix.json；新 run 应由 scripts/device-scope.mjs 写入该对象。'
   }
   if (deviceScope.clarificationStatus === 'pending') {
     return [

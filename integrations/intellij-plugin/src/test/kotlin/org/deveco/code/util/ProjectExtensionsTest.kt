@@ -4,8 +4,10 @@ import com.intellij.openapi.application.PathManager
 import com.intellij.testFramework.LightPlatformTestCase
 import com.intellij.util.ui.UIUtil
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import java.nio.file.Path
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -55,5 +57,11 @@ class ProjectExtensionsTest : LightPlatformTestCase() {
         UIUtil.dispatchAllInvocationEvents()
 
         assertTrue(executed.get())
+    }
+
+    fun testResolveVirtualFileWithRefreshDoesNotRefreshMissingPaths() {
+        val missing = Path.of(System.getProperty("java.io.tmpdir"), "deveco-missing-${UUID.randomUUID()}.kt")
+
+        assertNull(project.resolveVirtualFileWithRefresh(missing.toString()))
     }
 }

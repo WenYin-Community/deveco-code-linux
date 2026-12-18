@@ -28,13 +28,19 @@ internal fun readTextFileSnapshot(path: Path?): TextFileSnapshot {
         if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return TextFileSnapshot.Missing
         if (!Files.isRegularFile(path) || Files.isSymbolicLink(path)) return TextFileSnapshot.Unreadable
         if (Files.size(path) > MAX_TEXT_FILE_BYTES) return TextFileSnapshot.BinaryOrOversized
-        val bytes = Files.readAllBytes(path)
-        if (bytes.any { it == 0.toByte() }) return TextFileSnapshot.BinaryOrOversized
+        readTextFileSnapshot(Files.readAllBytes(path))
+    }.getOrDefault(TextFileSnapshot.Unreadable)
+}
+
+internal fun readTextFileSnapshot(bytes: ByteArray): TextFileSnapshot {
+    if (bytes.size > MAX_TEXT_FILE_BYTES) return TextFileSnapshot.BinaryOrOversized
+    if (bytes.any { it == 0.toByte() }) return TextFileSnapshot.BinaryOrOversized
+    return runCatching {
         val text = StandardCharsets.UTF_8.newDecoder()
             .onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT)
             .decode(ByteBuffer.wrap(bytes))
             .toString()
         TextFileSnapshot.Text(text)
-    }.getOrDefault(TextFileSnapshot.Unreadable)
+    }.getOrDefault(TextFileSnapshot.BinaryOrOversized)
 }

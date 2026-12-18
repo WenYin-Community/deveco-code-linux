@@ -21,6 +21,7 @@ import { LOCAL_CREDENTIALS_CORRUPTED_MESSAGE } from "@/auth/messages"
 import { Effect } from "effect"
 import { detectCrashedFlag } from "@/cli/crash-detect"
 import { AGREEMENT_REVIEW_REQUIRED_MESSAGE } from "@/cli/deveco-product-agreement"
+import { ProviderError } from "@/provider/error"
 
 async function readLocalAuthError(): Promise<string | undefined> {
   try {
@@ -40,19 +41,30 @@ async function readLocalAuthError(): Promise<string | undefined> {
 
 /** Supports the current structured gateway type and pre-migration history. */
 export function isCreditExhaustedError(message: string) {
-  return /CreditInsufficient|insufficient_credit|credits?[_\s-]?exhausted/i.test(message)
+  return ProviderError.creditFailure(message) !== undefined
 }
 
+/**
+ * User-facing credit summary. Delegates the classification to the provider
+ * layer so every channel (TUI card, OS notification, ACP, IntelliJ) shares one
+ * contract; returns undefined when the error carries no credit classification.
+ */
 export function creditErrorMessage(error: { data?: { message?: unknown; responseBody?: unknown } }) {
-  if (typeof error.data?.responseBody !== "string") return undefined
-  try {
-    const body = JSON.parse(error.data.responseBody) as { error?: { type?: unknown } }
-    return body.error?.type === "CreditInsufficient" && typeof error.data?.message === "string"
-      ? error.data.message
-      : undefined
-  } catch {
-    return undefined
-  }
+  return ProviderError.creditFailure(error)?.userMessage
+}
+
+/**
+ * Structured-only credit classification, including failures that carry no usable
+ * gateway text. The TUI uses it to pick its localized card; `creditErrorMessage`
+ * stays the "gateway already wrote the copy" signal.
+ *
+ * Deliberately structured-only: the TUI checks this before its provider gate, so
+ * inheriting `creditFailure`'s historical text-marker fallback would turn that
+ * gate into dead code for third-party quota errors.
+ */
+export function creditFailure(error: { data?: { message?: unknown; responseBody?: unknown } }) {
+  const failure = ProviderError.structuredCreditFailure(error)
+  return failure ? { kind: failure.kind, retryable: failure.retryable } : undefined
 }
 
 /**
@@ -82,7 +94,8 @@ export function registerDevEcoTuiExtensions(
     readLocalAuthError,
     openComplainPage,
     pluralize,
-    privacyDialog: () => DialogPrivacyConnected({ onToolImprovementEnabledChange: options.onToolImprovementEnabledChange }),
+    privacyDialog: () =>
+      DialogPrivacyConnected({ onToolImprovementEnabledChange: options.onToolImprovementEnabledChange }),
     agreementReviewDialog: AgreementReviewDialog,
     improvementConsentDialog: (props) =>
       ImprovementConsentDialog(mergeProps(props, { onImprovementChange: options.onToolImprovementEnabledChange })),
@@ -91,6 +104,7 @@ export function registerDevEcoTuiExtensions(
     isRealNameError: (message) => /HUAWEI real-name|real-name verification/i.test(message),
     isCreditExhaustedError,
     creditErrorMessage,
+    creditFailure,
     collectDialog: DialogCollect,
     consumeCrashInfo: detectCrashedFlag,
   })

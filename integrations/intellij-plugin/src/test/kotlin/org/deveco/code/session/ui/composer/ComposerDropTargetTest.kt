@@ -39,6 +39,18 @@ class ComposerDropTargetTest {
     }
 
     @Test
+    fun `transferableFiles preserves dragged folders`() {
+        val root = Files.createTempDirectory("drop-folder-test").toFile()
+        try {
+            val folder = File(root, "src").apply { mkdirs() }
+            val file = File(root, "README.md").apply { createNewFile() }
+            assertEquals(listOf(folder, file), transferableFiles(fileListTransferable(listOf(folder, file))))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `transferableFiles returns null when the flavor is unsupported`() {
         val textTransferable = object : Transferable {
             override fun getTransferData(flavor: DataFlavor): Any = "plain text"

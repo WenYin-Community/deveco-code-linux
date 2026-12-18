@@ -8,6 +8,7 @@ import { FSUtil } from "../fs-util"
 import { Global } from "../global"
 import { LayerNode } from "../effect/layer-node"
 import { Hash } from "./hash"
+import { deadOwnerKey, LockMetaJson, pidNamespace } from "./lock-owner"
 
 export namespace EffectFlock {
   // ---------------------------------------------------------------------------
@@ -55,15 +56,6 @@ export namespace EffectFlock {
   // ---------------------------------------------------------------------------
   // Lock metadata schema
   // ---------------------------------------------------------------------------
-
-  const LockMetaJson = Schema.fromJsonString(
-    Schema.Struct({
-      token: Schema.String,
-      pid: Schema.Number,
-      hostname: Schema.String,
-      createdAt: Schema.String,
-    }),
-  )
 
   const decodeMeta = Schema.decodeUnknownSync(LockMetaJson)
   const encodeMeta = Schema.encodeSync(LockMetaJson)
@@ -147,19 +139,14 @@ export namespace EffectFlock {
         ensuredDirs.add(dir)
       })
 
-      const isStale = Effect.fnUntraced(function* (lockDir: string, heartbeatPath: string, metaPath: string) {
+      const recoveryKey = Effect.fnUntraced(function* (lockDir: string, heartbeatPath: string, metaPath: string) {
         const now = wall()
-
-        const hb = yield* safeStat(heartbeatPath)
-        if (hb) return now - mtimeMs(hb) > STALE_MS
-
-        const meta = yield* safeStat(metaPath)
-        if (meta) return now - mtimeMs(meta) > STALE_MS
-
-        const dir = yield* safeStat(lockDir)
-        if (!dir) return false
-
-        return now - mtimeMs(dir) > STALE_MS
+        const stamp = (yield* safeStat(heartbeatPath)) ?? (yield* safeStat(metaPath)) ?? (yield* safeStat(lockDir))
+        if (!stamp) return
+        const time = mtimeMs(stamp)
+        if (now - time > STALE_MS) return `expired:${time}`
+        const raw = yield* fs.readFileString(metaPath).pipe(Effect.orElseSucceed(() => undefined))
+        if (raw) return deadOwnerKey(raw, time)
       })
 
       // -- single lock attempt --
@@ -176,7 +163,8 @@ export namespace EffectFlock {
           const created = yield* atomicMkdir(lockDir)
 
           if (!created) {
-            if (!(yield* isStale(lockDir, heartbeatPath, metaPath))) return yield* new NotAcquired()
+            const candidate = yield* recoveryKey(lockDir, heartbeatPath, metaPath)
+            if (!candidate) return yield* new NotAcquired()
 
             // Stale — race for breaker ownership
             const breakerPath = lockDir + ".breaker"
@@ -195,7 +183,7 @@ export namespace EffectFlock {
 
             // We own the breaker — double-check staleness, nuke, recreate
             const recreated = yield* Effect.gen(function* () {
-              if (!(yield* isStale(lockDir, heartbeatPath, metaPath))) return false
+              if ((yield* recoveryKey(lockDir, heartbeatPath, metaPath)) !== candidate) return false
               yield* forceRemove(lockDir)
               return yield* atomicMkdir(lockDir)
             }).pipe(Effect.ensuring(forceRemove(breakerPath)))
@@ -206,7 +194,13 @@ export namespace EffectFlock {
           // We own the lock dir — write heartbeat + meta with exclusive create
           yield* exclusiveWrite(heartbeatPath, "", lockDir, "heartbeat already existed")
 
-          const metaJson = encodeMeta({ token, pid: process.pid, hostname, createdAt: new Date().toISOString() })
+          const metaJson = encodeMeta({
+            token,
+            pid: process.pid,
+            pidNamespace,
+            hostname,
+            createdAt: new Date().toISOString(),
+          })
           yield* exclusiveWrite(metaPath, metaJson, lockDir, "meta.json already existed")
 
           return { token, metaPath, heartbeatPath, lockDir } satisfies Handle
@@ -259,10 +253,11 @@ export namespace EffectFlock {
         // acquireRelease: acquire is uninterruptible, release is guaranteed
         const handle = yield* Effect.acquireRelease(acquireHandle(lockfile, key), (handle) => release(handle))
 
-        // Heartbeat fiber — scoped, so it's interrupted before release runs
-        yield* fs
-          .utimes(handle.heartbeatPath, new Date(), new Date())
-          .pipe(Effect.ignore, Effect.repeat(Schedule.spaced(HEARTBEAT_MS)), Effect.forkScoped)
+        // Each repeat must write a fresh timestamp. The scoped fiber stops before release.
+        yield* Effect.suspend(() => {
+          const now = new Date()
+          return fs.utimes(handle.heartbeatPath, now, now)
+        }).pipe(Effect.ignore, Effect.repeat(Schedule.spaced(HEARTBEAT_MS)), Effect.forkScoped)
       })
 
       const withLock: Interface["withLock"] = Function.dual(

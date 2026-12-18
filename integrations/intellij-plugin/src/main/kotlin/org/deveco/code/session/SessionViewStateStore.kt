@@ -5,386 +5,564 @@ import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.util.concurrency.AppExecutorUtil
 import org.deveco.code.session.model.SessionViewState
-import org.deveco.code.session.model.prompt.PromptPart
-import org.deveco.code.session.model.prompt.pathToPromptUri
-import org.deveco.code.session.panel.PanelState
-import org.deveco.code.util.PluginStateFiles
-import java.util.concurrent.ConcurrentHashMap
+import org.deveco.code.session.panel.withRestorableTabs
+import java.nio.file.Files
+import java.nio.file.Path
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 
+/**
+ * Project-level view state: a small index stays in memory, while each session's
+ * body lives in its own hashed file and is loaded on first access.
+ */
 internal class SessionViewStateStore(private val project: Project) : Disposable {
-    private data class PersistedFileReference(
-        var path: String? = null,
-        var startLine: Int? = null,
-        var endLine: Int? = null,
-    )
-
-    private data class PersistedAttachment(
-        var name: String? = null,
-        var path: String? = null,
-        var mimeType: String? = null,
-        var isImage: Boolean? = null,
-    )
-
-    private data class PersistedPromptPart(
-        var type: String? = null,
-        var text: String? = null,
-        var path: String? = null,
-        var uri: String? = null,
-        var name: String? = null,
-        var mimeType: String? = null,
-        var audience: String? = null,
-    )
-
-    private data class PersistedView(
-        var promptBookmarks: MutableList<String>? = null,
-        var viewedTurnIds: MutableList<String>? = null,
-        var findQuery: String? = null,
-        var draft: String? = null,
-        var promptParts: MutableList<PersistedPromptPart>? = null,
-        var textFollowsContext: Boolean? = null,
-        var fileReferences: MutableList<PersistedFileReference>? = null,
-        var attachments: MutableList<PersistedAttachment>? = null,
-        var anchorMessageId: String? = null,
-        var firstVisibleItemIndex: Int? = null,
-        var firstVisibleItemOffset: Int? = null,
-        var followTail: Boolean? = null,
-        var expandedThoughts: MutableMap<String, Boolean>? = null,
-        var expandedTools: MutableMap<String, Boolean>? = null,
-        var previewFilePath: String? = null,
-        var previewLine: Int? = null,
-        var previewOffset: Int? = null,
-        var previewLimit: Int? = null,
-        var previewProportion: Float? = null,
-        var panel: PanelState? = null,
-    )
-
-    private data class PersistedState(var sessions: MutableMap<String, PersistedView>? = null)
-
-    private val states = ConcurrentHashMap<String, SessionViewState>()
-    private val persisted = (
-        PluginStateFiles.readJson(project, STATE_FILE, PersistedState::class.java)
-            ?: PersistedState()
-        ).also { state ->
-        // Gson bypasses constructors: old or externally edited files may omit
-        // `sessions`. Normalize once instead of null-checking every reader.
-        state.sessions = state.sessions ?: mutableMapOf()
+    private class SessionSlot {
+        var generation = 0L
+        var dirty = false
+        var pendingView: PersistedView? = null
+        var persistedView: PersistedView? = null
+        var flushTask: ScheduledFuture<*>? = null
     }
-    private val persistedSessions = persisted.sessions ?: mutableMapOf<String, PersistedView>().also {
-        persisted.sessions = it
-    }
-    private val persistenceLock = Any()
-    private val dirty = AtomicBoolean(false)
-    private val flushScheduled = AtomicBoolean(false)
-    private var scheduledFlush: ScheduledFuture<*>? = null
+
     private val log = Logger.getInstance(SessionViewStateStore::class.java)
+    private val lock = Any()
+    private val lru = object : LinkedHashMap<String, SessionViewState>(
+        SessionViewStateLimits.MAX_CACHED_STATES,
+        0.75f,
+        true,
+    ) {}
+    private val slots = HashMap<String, SessionSlot>()
+    private val sessions = LinkedHashMap<String, IndexedSession>()
+    private val sideChatOwners = LinkedHashMap<String, String>()
+    private var indexDirty = false
+    private var indexFlushTask: ScheduledFuture<*>? = null
+    private var indexRebuildScheduled = false
+    private var disposed = false
 
-    fun get(sessionId: String): SessionViewState? {
-        states[sessionId]?.let { return it }
-        val restored = synchronized(persistenceLock) {
-            persistedSessions[sessionId]?.let { view ->
-                view.toSessionViewState()
-            }
-        } ?: return null
-        return states.putIfAbsent(sessionId, restored) ?: restored
+    init {
+        synchronized(lock) {
+            initializeLocked()
+        }
     }
 
-    /** A side chat's owner is already recorded in its owner's persisted panel tabs. */
-    fun sideChatOwner(sessionId: String): String? {
-        fun PanelState?.containsSideChat(): Boolean = this?.tabs?.any { tab ->
-            tab.type == org.deveco.code.session.panel.PanelTabType.SIDE_CHAT &&
-                tabState(tab.id).sideChatSessionId == sessionId
-        } == true
-        states.entries.firstOrNull { it.value.panel.containsSideChat() }?.key?.let { return it }
-        synchronized(persistenceLock) {
-            return persistedSessions.entries.firstOrNull { it.value.panel.containsSideChat() }?.key
+    fun get(sessionId: String): SessionViewState? = synchronized(lock) {
+        if (sessionId.isBlank() || disposed) return null
+        lru[sessionId]?.let { state ->
+            touchLocked(sessionId, state)
+            return state
         }
+        loadStateLocked(sessionId)?.also { state ->
+            touchLocked(sessionId, state)
+        }
+    }
+
+    /** Owner lookup uses only the in-memory index; it never scans session files. */
+    fun sideChatOwner(sessionId: String): String? = synchronized(lock) {
+        sideChatOwners[sessionId]
     }
 
     fun save(sessionId: String, state: SessionViewState) {
         update(sessionId) { state }
     }
 
-    // Atomic read-modify-write: multiple writers touch one session's state
-    // (draft from the editor, selectedModelId from the controller), and a
-    // plain get+save pair could drop a concurrent field update. A null
-    // return removes the entry.
+    /**
+     * Atomic read-modify-write for one session. Only persisted-field changes
+     * mark the slot dirty; process-only fields such as queued prompts stay in
+     * memory without rewriting the file.
+     */
     fun update(sessionId: String, transform: (SessionViewState?) -> SessionViewState?) {
-        var changed = false
-        states.compute(sessionId) { _, existing ->
-            val next = transform(existing)
-            changed = synchronized(persistenceLock) { updatePersistedLocked(sessionId, next) }
-            next
+        synchronized(lock) {
+            if (sessionId.isBlank() || disposed) return
+            val slot = slotLocked(sessionId)
+            val previous = lru[sessionId] ?: loadStateLocked(sessionId)
+            val next = transform(previous) ?: run {
+                removeLocked(sessionId, slot)
+                return
+            }
+            val previousPersisted = slot.persistedView ?: previous?.toPersistedView() ?: PersistedView()
+            val nextPersisted = next.toPersistedView()
+            val previousIndexed = previous?.toPersistedView() ?: PersistedView()
+            lru[sessionId] = next
+
+            if (nextPersisted.isEffectivelyEmpty()) {
+                clearPersistedLocked(sessionId, slot)
+                mergeSideChatsLocked(sessionId, previousIndexed, nextPersisted)
+                evictLocked()
+                return
+            }
+
+            updateIndexEntryLocked(sessionId, nextPersisted.hasUserInput(), System.currentTimeMillis())
+            mergeSideChatsLocked(sessionId, previousIndexed, nextPersisted)
+
+            if (nextPersisted == previousPersisted) {
+                if (slot.dirty) {
+                    slot.generation++
+                    cancelFlushLocked(slot)
+                    slot.dirty = false
+                    slot.pendingView = null
+                }
+                markIndexDirtyLocked()
+            } else {
+                slot.generation++
+                cancelFlushLocked(slot)
+                slot.dirty = true
+                slot.pendingView = nextPersisted
+                scheduleSessionFlushLocked(sessionId, slot, slot.generation)
+            }
+            evictLocked()
         }
-        if (changed) scheduleFlush()
     }
 
+    /** Synchronous delete: file, index entry and side-chat owners leave together. */
     fun remove(sessionId: String) {
-        states.remove(sessionId)
-        val changed = synchronized(persistenceLock) {
-            persistedSessions.remove(sessionId) != null
+        synchronized(lock) {
+            if (sessionId.isBlank()) return
+            removeLocked(sessionId, slotLocked(sessionId))
         }
-        if (changed) scheduleFlush()
     }
 
-    private fun updatePersistedLocked(sessionId: String, state: SessionViewState?): Boolean {
-        val next = state?.toPersistedView() ?: PersistedView()
-        val current = persistedSessions[sessionId]
-        if (current == next) return false
-        if (isEmpty(next)) {
-            persistedSessions.remove(sessionId)
-        } else {
-            persistedSessions[sessionId] = next
+    override fun dispose() {
+        synchronized(lock) {
+            if (disposed) return
+            disposed = true
+            slots.forEach { (_, slot) ->
+                cancelFlushLocked(slot)
+            }
+            slots.forEach { (sessionId, slot) ->
+                if (slot.dirty) flushSessionLocked(sessionId, slot, slot.generation)
+            }
+            indexFlushTask?.cancel(false)
+            indexFlushTask = null
+            if (indexDirty) writeIndexLocked()
         }
+    }
+
+    private fun initializeLocked() {
+        val read = SessionViewStateFiles.readIndex(project)
+        if (read.index != null) {
+            installIndexLocked(read.index)
+            log.info("view-state index loaded sessions=${sessions.size} bytes=${read.bytes}")
+            pruneLocked()
+            if (indexDirty) writeIndexLocked()
+            return
+        }
+        if (read.corrupt) {
+            quarantineLocked("index", SessionViewStateFiles.indexFile(project), read.error)
+        }
+
+        installIndexLocked(SessionViewIndex(schemaVersion = SessionViewStateFiles.SCHEMA_VERSION))
+        if (SessionViewStateFiles.listSessionFiles(project).isNotEmpty()) {
+            log.info("view-state index loaded sessions=0 bytes=0")
+            scheduleIndexRebuildLocked()
+        } else {
+            indexDirty = true
+            writeIndexLocked()
+            log.info("view-state index loaded sessions=0 bytes=${indexBytesLocked()}")
+        }
+    }
+
+    private fun installIndexLocked(index: SessionViewIndex) {
+        sessions.clear()
+        sessions.putAll(index.sessions.orEmpty())
+        sideChatOwners.clear()
+        sideChatOwners.putAll(index.sideChatOwners.orEmpty())
+        indexDirty = false
+    }
+
+    private fun loadStateLocked(sessionId: String): SessionViewState? {
+        lru[sessionId]?.let { return it }
+        val slot = slotLocked(sessionId)
+        val read = SessionViewStateFiles.readSession(project, sessionId)
+        if (read.missing) {
+            removeIndexEntryLocked(sessionId)
+            return null
+        }
+        if (read.corrupt) {
+            quarantineLocked(sessionId, SessionViewStateFiles.sessionFile(project, sessionId), read.error)
+            removeIndexEntryLocked(sessionId)
+            return null
+        }
+        val file = read.file ?: return null
+        val view = file.view ?: return null
+        // Tabs whose kind this build cannot resolve would take the whole
+        // session composition down on first render; prune them up front.
+        view.panel = view.panel?.withRestorableTabs()
+        val state = view.toSessionViewState()
+        slot.persistedView = view.normalized()
+        lru[sessionId] = state
+        updateIndexEntryLocked(sessionId, view.hasUserInput(), System.currentTimeMillis())
+        mergeSideChatsLocked(sessionId, PersistedView(), view)
+        log.info("view-state session loaded id=$sessionId bytes=${read.bytes}")
+        evictLocked()
+        return state
+    }
+
+    private fun touchLocked(sessionId: String, state: SessionViewState) {
+        val entry = sessions[sessionId]
+        if (entry != null) {
+            entry.lastAccessedAt = System.currentTimeMillis()
+            markIndexDirtyLocked()
+            return
+        }
+        val view = state.toPersistedView()
+        if (view.isEffectivelyEmpty()) return
+        updateIndexEntryLocked(sessionId, view.hasUserInput(), System.currentTimeMillis())
+    }
+
+    private fun updateIndexEntryLocked(sessionId: String, hasUserInput: Boolean, accessedAt: Long) {
+        val expectedFile = SessionViewStateFiles.sessionFileName(sessionId)
+        val entry = sessions[sessionId]
+        if (entry == null) {
+            sessions[sessionId] = IndexedSession(
+                file = expectedFile,
+                lastAccessedAt = accessedAt,
+                hasUserInput = hasUserInput,
+            )
+            markIndexDirtyLocked()
+            return
+        }
+        if (entry.file != expectedFile) {
+            entry.file = expectedFile
+            markIndexDirtyLocked()
+        }
+        if (entry.lastAccessedAt != accessedAt) {
+            entry.lastAccessedAt = accessedAt
+            markIndexDirtyLocked()
+        }
+        if (entry.hasUserInput != hasUserInput) {
+            entry.hasUserInput = hasUserInput
+            markIndexDirtyLocked()
+        }
+    }
+
+    private fun removeIndexEntryLocked(sessionId: String) {
+        var changed = false
+        if (sessions.remove(sessionId) != null) changed = true
+        if (removeSideChatsForOwnerLocked(sessionId)) changed = true
+        if (changed) {
+            markIndexDirtyLocked()
+        }
+    }
+
+    private fun mergeSideChatsLocked(ownerSessionId: String, previous: PersistedView, next: PersistedView) {
+        val before = previous.sideChatSessionIds()
+        val after = next.sideChatSessionIds()
+        var changed = false
+        (before - after).forEach { sideChatId ->
+            if (sideChatOwners[sideChatId] == ownerSessionId) {
+                sideChatOwners.remove(sideChatId)
+                changed = true
+            }
+        }
+        (after - before).forEach { sideChatId ->
+            if (sideChatOwners[sideChatId] != ownerSessionId) {
+                sideChatOwners[sideChatId] = ownerSessionId
+                changed = true
+            }
+        }
+        if (changed) markIndexDirtyLocked()
+    }
+
+    private fun removeSideChatsForOwnerLocked(ownerSessionId: String): Boolean {
+        var changed = false
+        val iterator = sideChatOwners.entries.iterator()
+        while (iterator.hasNext()) {
+            if (iterator.next().value == ownerSessionId) {
+                iterator.remove()
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    private fun clearPersistedLocked(sessionId: String, slot: SessionSlot) {
+        val hadIndex = sessions.containsKey(sessionId)
+        val path = SessionViewStateFiles.sessionFile(project, sessionId)
+        val hadFile = Files.isRegularFile(path)
+        if (!slot.dirty && !hadIndex && !hadFile) {
+            slot.persistedView = PersistedView()
+            return
+        }
+        slot.generation++
+        cancelFlushLocked(slot)
+        slot.dirty = false
+        slot.pendingView = null
+        slot.persistedView = PersistedView()
+        val deleted = SessionViewStateFiles.deleteSession(project, sessionId)
+        if (hadFile && !deleted) {
+            log.warn("Failed to delete empty session view state id=$sessionId file=$path")
+        }
+        sessions.remove(sessionId)
+        removeSideChatsForOwnerLocked(sessionId)
+        markIndexDirtyLocked()
+        writeIndexLocked()
+    }
+
+    private fun removeLocked(sessionId: String, slot: SessionSlot) {
+        slot.generation++
+        cancelFlushLocked(slot)
+        slot.dirty = false
+        slot.pendingView = null
+        slot.persistedView = null
+        lru.remove(sessionId)
+        val path = SessionViewStateFiles.sessionFile(project, sessionId)
+        val hadFile = Files.isRegularFile(path)
+        val deleted = SessionViewStateFiles.deleteSession(project, sessionId)
+        if (hadFile && !deleted) {
+            log.warn("Failed to delete session view state id=$sessionId file=$path")
+        }
+        sessions.remove(sessionId)
+        removeSideChatsForOwnerLocked(sessionId)
+        markIndexDirtyLocked()
+        writeIndexLocked()
+        slots.remove(sessionId)
+    }
+
+    private fun scheduleSessionFlushLocked(sessionId: String, slot: SessionSlot, generation: Long) {
+        val scheduled = runCatching {
+            AppExecutorUtil.getAppScheduledExecutorService().schedule(
+                {
+                    synchronized(lock) {
+                        slot.flushTask = null
+                        if (disposed || projectDisposed()) return@synchronized
+                        flushSessionLocked(sessionId, slot, generation)
+                    }
+                },
+                SessionViewStateLimits.FLUSH_DELAY_MS,
+                TimeUnit.MILLISECONDS,
+            )
+        }.onFailure { log.warn("Failed to schedule session view state flush id=$sessionId", it) }
+        slot.flushTask = scheduled.getOrNull()
+    }
+
+    private fun flushSessionLocked(sessionId: String, slot: SessionSlot, generation: Long) {
+        if (generation != slot.generation || !slot.dirty) return
+        val view = slot.pendingView ?: return
+        val error = runCatching {
+            SessionViewStateFiles.writeSession(project, sessionId, System.currentTimeMillis(), view)
+        }.exceptionOrNull()
+        if (error != null) {
+            log.warn("Failed to persist session view state id=$sessionId", error)
+            return
+        }
+        slot.dirty = false
+        slot.pendingView = null
+        slot.persistedView = view
+        updateIndexEntryLocked(sessionId, view.hasUserInput(), System.currentTimeMillis())
+        pruneLocked()
+        if (indexDirty) writeIndexLocked()
+    }
+
+    private fun cancelFlushLocked(slot: SessionSlot) {
+        slot.flushTask?.cancel(false)
+        slot.flushTask = null
+    }
+
+    private fun evictLocked() {
+        while (lru.size > SessionViewStateLimits.MAX_CACHED_STATES) {
+            val eldest = lru.entries.firstOrNull() ?: return
+            val sessionId = eldest.key
+            val slot = slots[sessionId]
+            if (slot != null && (slot.dirty || slot.flushTask != null)) {
+                if (slot.dirty) {
+                    flushSessionLocked(sessionId, slot, slot.generation)
+                }
+                if (slot.dirty) {
+                    lru[sessionId]
+                    return
+                }
+                cancelFlushLocked(slot)
+            }
+            lru.remove(sessionId)
+            if (slot != null) slots.remove(sessionId)
+        }
+    }
+
+    private fun markIndexDirtyLocked() {
+        indexDirty = true
+        scheduleIndexFlushLocked()
+    }
+
+    private fun scheduleIndexFlushLocked() {
+        if (disposed || indexFlushTask != null) return
+        indexFlushTask = runCatching {
+            AppExecutorUtil.getAppScheduledExecutorService().schedule(
+                {
+                    synchronized(lock) {
+                        indexFlushTask = null
+                        if (disposed || projectDisposed() || !indexDirty) return@synchronized
+                        writeIndexLocked()
+                    }
+                },
+                SessionViewStateLimits.FLUSH_DELAY_MS,
+                TimeUnit.MILLISECONDS,
+            )
+        }.onFailure {
+            log.warn("Failed to schedule session view state index flush", it)
+        }.getOrNull()
+    }
+
+    private fun writeIndexLocked(): Boolean {
+        val snapshot = SessionViewIndex(
+            schemaVersion = SessionViewStateFiles.SCHEMA_VERSION,
+            sessions = LinkedHashMap(sessions),
+            sideChatOwners = LinkedHashMap(sideChatOwners),
+        )
+        val error = runCatching {
+            SessionViewStateFiles.writeIndex(project, snapshot)
+        }.exceptionOrNull()
+        if (error != null) {
+            log.warn("Failed to persist session view state index", error)
+            return false
+        }
+        indexDirty = false
+        indexFlushTask?.cancel(false)
+        indexFlushTask = null
         return true
     }
 
-    private fun scheduleFlush() {
-        dirty.set(true)
-        if (!flushScheduled.compareAndSet(false, true)) return
-        // Drafts now live in this projection, so every keystroke must not hit
-        // the disk. Coalesce a short burst into one atomic write; dispose()
-        // still performs one synchronous last write.
-        scheduledFlush = AppExecutorUtil.getAppScheduledExecutorService().schedule(
-            { drainScheduledFlush() },
-            FLUSH_DELAY_MS,
-            TimeUnit.MILLISECONDS,
-        )
+    private fun pruneLocked() {
+        val files = SessionViewStateFiles.listSessionFiles(project)
+        var fileCount = files.size
+        var totalBytes = files.sumOf { SessionViewStateFiles.fileSize(it) }
+        if (fileCount <= SessionViewStateLimits.MAX_SESSION_FILES &&
+            totalBytes <= SessionViewStateLimits.MAX_TOTAL_BYTES
+        ) {
+            return
+        }
+
+        val lastActive = runCatching { SessionStorage.lastActiveSessionId(project) }.getOrNull()
+        val protected = (lru.keys + slots.filterValues { it.dirty }.keys + listOfNotNull(lastActive))
+            .toMutableSet()
+        val candidates = sessions.entries
+            .filter { it.key !in protected }
+            .sortedWith(compareBy({ it.value.lastAccessedAt }, { it.key }))
+        var removed = 0
+        var protectedUserInput = 0
+
+        for ((sessionId, entry) in candidates) {
+            if (fileCount <= SessionViewStateLimits.MAX_SESSION_FILES &&
+                totalBytes <= SessionViewStateLimits.MAX_TOTAL_BYTES
+            ) {
+                break
+            }
+            val path = SessionViewStateFiles.sessionFile(project, sessionId)
+            if (!Files.isRegularFile(path)) continue
+            if (entry.hasUserInput) {
+                protectedUserInput++
+                continue
+            }
+            val read = SessionViewStateFiles.readSessionFile(path)
+            val view = read.file?.view ?: continue
+            if (view.hasUserInput()) {
+                entry.hasUserInput = true
+                protectedUserInput++
+                markIndexDirtyLocked()
+                continue
+            }
+            if (!SessionViewStateFiles.deleteSession(project, sessionId)) continue
+            sessions.remove(sessionId)
+            removeSideChatsForOwnerLocked(sessionId)
+            fileCount = (fileCount - 1).coerceAtLeast(0)
+            totalBytes = (totalBytes - read.bytes).coerceAtLeast(0)
+            removed++
+            markIndexDirtyLocked()
+        }
+
+        if (removed > 0) {
+            log.info("view-state pruned removed=$removed remaining=$fileCount bytes=$totalBytes")
+        }
+        if (fileCount > SessionViewStateLimits.MAX_SESSION_FILES ||
+            totalBytes > SessionViewStateLimits.MAX_TOTAL_BYTES
+        ) {
+            log.warn("view-state over budget protectedUserInput=$protectedUserInput")
+        }
     }
 
-    private fun drainScheduledFlush() {
+    private fun scheduleIndexRebuildLocked() {
+        if (indexRebuildScheduled || disposed) return
+        val files = SessionViewStateFiles.listSessionFiles(project)
+        if (files.isEmpty()) return
+        indexRebuildScheduled = true
+        val scheduled = runCatching {
+            AppExecutorUtil.getAppExecutorService().execute {
+                rebuildIndex(files)
+            }
+        }
+        scheduled.onFailure {
+            indexRebuildScheduled = false
+            log.warn("Failed to schedule session view state index rebuild", it)
+        }
+    }
+
+    private fun rebuildIndex(files: List<Path>) {
+        val recoveredSessions = LinkedHashMap<String, IndexedSession>()
+        val recoveredOwners = LinkedHashMap<String, String>()
         try {
-            if (projectDisposed()) return
-            dirty.set(false)
-            flushSnapshot()
+            files.forEach { path ->
+                if (disposed) return
+                val read = SessionViewStateFiles.readSessionFile(path)
+                val file = read.file
+                if (file == null) {
+                    if (read.corrupt) {
+                        val target = SessionViewStateFiles.quarantine(path)
+                        log.warn(
+                            "view-state corrupt id=index-rebuild file=$path " +
+                                "action=quarantine target=$target",
+                        )
+                    }
+                    return@forEach
+                }
+                val sessionId = file.sessionId?.takeIf { it.isNotBlank() } ?: return@forEach
+                if (path.fileName.toString() != SessionViewStateFiles.sessionFileName(sessionId)) {
+                    val target = SessionViewStateFiles.quarantine(path)
+                    log.warn(
+                        "view-state corrupt id=$sessionId file=$path " +
+                            "action=quarantine target=$target",
+                    )
+                    return@forEach
+                }
+                val view = file.view ?: return@forEach
+                val accessedAt = runCatching { Files.getLastModifiedTime(path).toMillis() }
+                    .getOrDefault(System.currentTimeMillis())
+                recoveredSessions[sessionId] = IndexedSession(
+                    file = SessionViewStateFiles.sessionFileName(sessionId),
+                    lastAccessedAt = accessedAt,
+                    hasUserInput = view.hasUserInput(),
+                )
+                view.sideChatSessionIds().forEach { sideChatId ->
+                    recoveredOwners[sideChatId] = sessionId
+                }
+            }
         } finally {
-            flushScheduled.set(false)
-            scheduledFlush = null
+            synchronized(lock) {
+                if (!disposed) {
+                    recoveredSessions.forEach { (sessionId, entry) ->
+                        if (!sessions.containsKey(sessionId)) sessions[sessionId] = entry
+                    }
+                    recoveredOwners.forEach { (sideChatId, ownerSessionId) ->
+                        if (!sideChatOwners.containsKey(sideChatId)) {
+                            sideChatOwners[sideChatId] = ownerSessionId
+                        }
+                    }
+                    markIndexDirtyLocked()
+                    pruneLocked()
+                    writeIndexLocked()
+                }
+                indexRebuildScheduled = false
+            }
         }
-        if (dirty.get()) scheduleFlush()
     }
 
-    private fun flushSnapshot() {
-        val snapshot = synchronized(persistenceLock) {
-            PersistedState(
-                sessions = persistedSessions.mapValues { (_, view) -> view.copy() }.toMutableMap(),
-            )
-        }
-        runCatching { PluginStateFiles.writeJson(project, STATE_FILE, snapshot) }
-            .onFailure { log.warn("Failed to persist session view state", it) }
+    private fun slotLocked(sessionId: String): SessionSlot = slots.getOrPut(sessionId) { SessionSlot() }
+
+    private fun quarantineLocked(id: String, path: Path, error: Throwable?) {
+        val target = SessionViewStateFiles.quarantine(path)
+        val message = "view-state corrupt id=$id file=$path action=quarantine target=$target"
+        if (error == null) log.warn(message) else log.warn(message, error)
     }
+
+    private fun indexBytesLocked(): Long = SessionViewStateFiles.fileSize(SessionViewStateFiles.indexFile(project))
 
     private fun projectDisposed(): Boolean = runCatching { project.isDisposed }.getOrDefault(false)
-
-    override fun dispose() {
-        scheduledFlush?.cancel(false)
-        scheduledFlush = null
-        flushScheduled.set(false)
-        if (dirty.getAndSet(false)) flushSnapshot()
-    }
-
-    private fun PersistedView.copy(): PersistedView = PersistedView(
-        promptBookmarks = promptBookmarks?.toMutableList(),
-        viewedTurnIds = viewedTurnIds?.toMutableList(),
-        findQuery = findQuery,
-        draft = draft,
-        promptParts = promptParts?.toMutableList(),
-        textFollowsContext = textFollowsContext,
-        fileReferences = fileReferences?.toMutableList(),
-        attachments = attachments?.toMutableList(),
-        anchorMessageId = anchorMessageId,
-        firstVisibleItemIndex = firstVisibleItemIndex,
-        firstVisibleItemOffset = firstVisibleItemOffset,
-        followTail = followTail,
-        expandedThoughts = expandedThoughts?.toMutableMap(),
-        expandedTools = expandedTools?.toMutableMap(),
-        previewFilePath = previewFilePath,
-        previewLine = previewLine,
-        previewOffset = previewOffset,
-        previewLimit = previewLimit,
-        previewProportion = previewProportion,
-        panel = panel,
-    )
-
-    private fun SessionViewState.toPersistedView(): PersistedView = PersistedView(
-        promptBookmarks = promptBookmarks.toMutableList(),
-        viewedTurnIds = viewedTurnIds.toMutableList(),
-        findQuery = findQuery,
-        draft = draft.takeIf { it.isNotEmpty() }?.take(MAX_DRAFT_CHARS),
-        promptParts = promptParts.takeLast(MAX_PROMPT_PARTS).mapNotNull { part ->
-            when (part) {
-                is PromptPart.Text -> PersistedPromptPart(
-                    type = "text",
-                    text = part.text.take(MAX_DRAFT_CHARS),
-                    audience = part.audience.name,
-                )
-
-                is PromptPart.Image -> PersistedPromptPart(
-                    type = "image",
-                    path = part.path,
-                    name = part.name,
-                    mimeType = part.mimeType,
-                )
-
-                is PromptPart.ResourceLink -> PersistedPromptPart(
-                    type = "link",
-                    uri = part.uri,
-                    name = part.name,
-                )
-
-                is PromptPart.Resource.Text -> PersistedPromptPart(
-                    type = "resource-text",
-                    text = part.text.take(MAX_DRAFT_CHARS),
-                    uri = part.uri,
-                    name = part.name,
-                    mimeType = part.mimeType,
-                )
-
-                is PromptPart.Resource.Blob -> PersistedPromptPart(
-                    type = "resource-blob",
-                    text = part.base64Content,
-                    uri = part.uri,
-                    name = part.name,
-                    mimeType = part.mimeType,
-                )
-            }
-        }.toMutableList(),
-        textFollowsContext = textFollowsContext,
-        anchorMessageId = anchorMessageId,
-        firstVisibleItemIndex = firstVisibleItemIndex,
-        firstVisibleItemOffset = firstVisibleItemOffset,
-        followTail = followTail,
-        expandedThoughts = expandedThoughts.entries.toList().takeLast(MAX_EXPANDED_IDS)
-            .associate { (key, value) -> key to value }
-            .toMutableMap(),
-        expandedTools = expandedTools.entries.toList().takeLast(MAX_EXPANDED_IDS)
-            .associate { (key, value) -> key to value }
-            .toMutableMap(),
-        previewFilePath = previewFilePath,
-        previewLine = previewLine,
-        previewOffset = previewOffset,
-        previewLimit = previewLimit,
-        previewProportion = previewProportion,
-        panel = panel,
-    )
-
-    private fun PersistedView.toSessionViewState(): SessionViewState = SessionViewState.initial().copy(
-        anchorMessageId = anchorMessageId,
-        firstVisibleItemIndex = firstVisibleItemIndex ?: 0,
-        firstVisibleItemOffset = firstVisibleItemOffset ?: 0,
-        followTail = followTail ?: true,
-        expandedThoughts = expandedThoughts.orEmpty(),
-        expandedTools = expandedTools.orEmpty(),
-        previewFilePath = previewFilePath,
-        previewLine = previewLine,
-        previewOffset = previewOffset,
-        previewLimit = previewLimit,
-        previewProportion = previewProportion ?: 0f,
-        panel = panel,
-        draft = draft.orEmpty(),
-        promptParts = restoredPromptParts(),
-        textFollowsContext = textFollowsContext == true,
-        promptBookmarks = promptBookmarks.orEmpty().toSet(),
-        viewedTurnIds = viewedTurnIds.orEmpty().toSet(),
-        findQuery = findQuery.orEmpty(),
-    )
-
-    private fun PersistedView.restoredPromptParts(): List<PromptPart> {
-        val restored = promptParts.orEmpty().mapNotNull { part ->
-            when (part.type) {
-                "text" -> PromptPart.Text(part.text.orEmpty())
-
-                "image" -> {
-                    val path = part.path?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                    PromptPart.Image(
-                        path = path,
-                        name = part.name.orEmpty(),
-                        mimeType = part.mimeType.orEmpty(),
-                    )
-                }
-
-                "link" -> {
-                    val uri = part.uri?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                    PromptPart.ResourceLink(uri = uri, name = part.name.orEmpty())
-                }
-
-                "resource-text" -> {
-                    val uri = part.uri?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                    val text = part.text?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                    PromptPart.Resource.Text(
-                        uri = uri,
-                        text = text,
-                        name = part.name,
-                        mimeType = part.mimeType?.takeIf { it.isNotBlank() } ?: "text/plain",
-                    )
-                }
-
-                "resource-blob" -> {
-                    val uri = part.uri?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                    val content = part.text?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                    PromptPart.Resource.Blob(
-                        uri = uri,
-                        name = part.name,
-                        mimeType = part.mimeType?.takeIf { it.isNotBlank() } ?: "application/octet-stream",
-                        base64Content = content,
-                    )
-                }
-
-                else -> null
-            }
-        }
-        if (restored.isNotEmpty()) return restored
-
-        // Upgrade state written before the prompt model migration.
-        val references = fileReferences.orEmpty().mapNotNull { reference ->
-            val path = reference.path?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val start = reference.startLine ?: 0
-            val end = reference.endLine ?: start
-            val range = if (start > 0 && end >= start) start..end else null
-            PromptPart.ResourceLink(
-                uri = pathToPromptUri(path, range),
-                name = path.substringAfterLast('/').substringAfterLast('\\'),
-            )
-        }
-        val legacyAttachments = attachments.orEmpty().mapNotNull { attachment ->
-            val name = attachment.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val path = attachment.path?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            if (attachment.isImage == true) {
-                PromptPart.Image(path = path, name = name, mimeType = attachment.mimeType.orEmpty())
-            } else {
-                PromptPart.ResourceLink(uri = pathToPromptUri(path), name = name)
-            }
-        }
-        return references + legacyAttachments
-    }
-
-    private fun isEmpty(view: PersistedView): Boolean = view.promptBookmarks.isNullOrEmpty() &&
-        view.viewedTurnIds.isNullOrEmpty() &&
-        view.findQuery.isNullOrEmpty() &&
-        view.draft.isNullOrEmpty() &&
-        view.promptParts.isNullOrEmpty() &&
-        view.fileReferences.isNullOrEmpty() &&
-        view.attachments.isNullOrEmpty() &&
-        view.anchorMessageId == null &&
-        (view.firstVisibleItemIndex ?: 0) == 0 &&
-        (view.firstVisibleItemOffset ?: 0) == 0 &&
-        (view.followTail ?: true) &&
-        view.expandedThoughts.isNullOrEmpty() &&
-        view.expandedTools.isNullOrEmpty() &&
-        view.previewFilePath == null &&
-        view.previewLine == null &&
-        view.previewOffset == null &&
-        view.previewLimit == null &&
-        (view.previewProportion ?: 0f) == 0f &&
-        view.panel == null
-
-    private companion object {
-        const val STATE_FILE = "session-view-state.json"
-        const val FLUSH_DELAY_MS = 400L
-        const val MAX_DRAFT_CHARS = 64 * 1024
-        const val MAX_PROMPT_PARTS = 30
-        const val MAX_EXPANDED_IDS = 300
-    }
 }

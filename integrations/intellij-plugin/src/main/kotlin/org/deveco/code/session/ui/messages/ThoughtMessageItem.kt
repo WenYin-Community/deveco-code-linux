@@ -9,8 +9,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -21,20 +19,22 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.session.model.conversation.AssistantContentState
 import org.deveco.code.session.model.conversation.ConversationItem
-import org.jetbrains.jewel.foundation.code.highlighting.NoOpCodeHighlighter
-import org.jetbrains.jewel.intui.markdown.bridge.ProvideMarkdownStyling
-import org.jetbrains.jewel.intui.markdown.bridge.styling.create as createStyling
-import org.jetbrains.jewel.markdown.Markdown
-import org.jetbrains.jewel.markdown.extensions.LocalMarkdownBlockRenderer
-import org.jetbrains.jewel.markdown.rendering.InlinesStyling
-import org.jetbrains.jewel.markdown.rendering.MarkdownStyling
+import org.deveco.code.session.model.SESSION_FIND_THOUGHT_RUN
+import org.deveco.code.session.model.SESSION_FIND_THOUGHT_HEADER_RUN
+import org.deveco.code.session.ui.findHighlightedText
+import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.ui.rememberFindHitLayout
+import org.deveco.code.session.ui.drawTreeLine
+import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.icon.PathIconKey
@@ -43,6 +43,30 @@ import org.jetbrains.jewel.ui.icons.AllIconsKeys
 internal val DropdownIconKey = PathIconKey("/icons/dropdown.svg", DevEcoTheme::class.java)
 
 internal val StopIconKey = PathIconKey("/icons/stop.svg", DevEcoTheme::class.java)
+
+internal fun ConversationItem.Assistant.Thought.headerText(text: String = this.text): String {
+    val lines = text.lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .toList()
+    val content = if (state is AssistantContentState.Streaming) {
+        lines.lastOrNull()
+    } else {
+        lines.firstOrNull()
+    }
+    return content ?: MyMessageBundle.message(
+        if (state is AssistantContentState.Streaming) {
+            "session.process.thinking.active"
+        } else {
+            "message.thinking"
+        },
+    )
+}
+
+internal fun ConversationItem.Assistant.Thought.displayHeaderText(
+    expanded: Boolean,
+    text: String = this.text,
+): String = if (expanded) "Thinking" else headerText(text)
 
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
@@ -53,12 +77,13 @@ internal fun ThoughtItem(
     preserveScroll: ((() -> Unit) -> Unit),
     showHeader: Boolean = true,
     showTreeLine: Boolean = true,
-    onOpenUrl: (String) -> Unit = {},
     textOverride: String? = null,
 ) {
     val expanded = expandedThoughts[item.id] ?: false
+    val displayText = textOverride ?: item.text
     Column(Modifier.fillMaxWidth()) {
         if (showHeader) {
+            var hovered by remember { mutableStateOf(false) }
             val toggleExpanded = {
                 preserveScroll { expandedThoughts[item.id] = !expanded }
             }
@@ -72,6 +97,7 @@ internal fun ThoughtItem(
                         role = Role.Button
                         contentDescription = if (expanded) "Collapse thinking" else "Expand thinking"
                     }
+                    .hoverable { hovered = it }
                     .onPreviewKeyEvent { event ->
                         if (event.type == KeyEventType.KeyDown &&
                             (event.key == Key.Enter || event.key == Key.Spacebar)
@@ -86,17 +112,43 @@ internal fun ThoughtItem(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) {
-                    Icon(
-                        key = if (expanded) AllIconsKeys.General.ChevronDown else AllIconsKeys.General.ChevronRight,
-                        contentDescription = if (expanded) "Collapse thinking" else "Expand thinking",
-                        modifier = Modifier.size(12.dp),
-                    )
+                    if (hovered) {
+                        Icon(
+                            key = if (expanded) AllIconsKeys.General.ChevronDown else AllIconsKeys.General.ChevronRight,
+                            contentDescription = if (expanded) "Collapse thinking" else "Expand thinking",
+                            modifier = Modifier.size(12.dp),
+                        )
+                    } else {
+                        Icon(
+                            key = AllIconsKeys.Actions.IntentionBulbGrey,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                 }
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    "Thinking",
+                    if (expanded) {
+                        AnnotatedString(item.displayHeaderText(expanded, displayText))
+                    } else {
+                        findHighlightedText(
+                            item.displayHeaderText(expanded, displayText),
+                            SESSION_FIND_THOUGHT_HEADER_RUN,
+                        )
+                    },
                     color = DevEcoTheme.thoughtTextColor,
                     fontSize = DevEcoTheme.thoughtLabelSize.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(
+                            if (expanded) {
+                                Modifier
+                            } else {
+                                Modifier.findHitReveal(SESSION_FIND_THOUGHT_HEADER_RUN)
+                            },
+                        ),
                 )
             }
         }
@@ -105,53 +157,24 @@ internal fun ThoughtItem(
             val contentModifier = Modifier
                 .fillMaxWidth()
                 .then(
-                    if (showTreeLine) {
-                        Modifier.drawBehind {
-                            val treeLineColor = Color(0xFF6F737A)
-                            val lineX = 7.dp.toPx()
-                            drawLine(
-                                color = treeLineColor,
-                                start = Offset(lineX, 0f),
-                                end = Offset(lineX, size.height),
-                                strokeWidth = 1f,
-                            )
-                        }
-                    } else {
-                        Modifier
-                    },
+                    if (showTreeLine) Modifier.drawTreeLine() else Modifier,
                 )
             Box(contentModifier) {
                 Box(Modifier.padding(start = DevEcoTheme.thoughtIndent.dp)) {
-                    // Override markdown styling to match the "Thinking" title
                     val thoughtTextStyle = TextStyle(
                         color = DevEcoTheme.thoughtTextColor,
                         fontSize = DevEcoTheme.thoughtLabelSize.sp,
                     )
-                    val thoughtInlinesStyling = InlinesStyling.createStyling(
-                        textStyle = thoughtTextStyle,
-                        inlineCode = SpanStyle(
-                            color = DevEcoTheme.thoughtTextColor,
-                            fontSize = DevEcoTheme.thoughtLabelSize.sp,
-                        ),
-                        link = SpanStyle(
-                            color = DevEcoTheme.thoughtTextColor,
-                            fontSize = DevEcoTheme.thoughtLabelSize.sp,
-                        ),
+                    val hitLayout = rememberFindHitLayout()
+                    Text(
+                        text = findHighlightedText(displayText, SESSION_FIND_THOUGHT_RUN),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .findHitReveal(SESSION_FIND_THOUGHT_RUN, hitLayout),
+                        style = thoughtTextStyle,
+                        softWrap = true,
+                        onTextLayout = { hitLayout.value = it },
                     )
-                    val thoughtMarkdownStyling = MarkdownStyling.createStyling(
-                        baseTextStyle = thoughtTextStyle,
-                        inlinesStyling = thoughtInlinesStyling,
-                    )
-                    org.jetbrains.jewel.intui.markdown.bridge.ProvideMarkdownStyling(
-                        codeHighlighter = NoOpCodeHighlighter,
-                        markdownStyling = thoughtMarkdownStyling,
-                    ) {
-                        MarkdownWithCodeBlocks(
-                            text = textOverride ?: item.text,
-                            modifier = Modifier.fillMaxWidth(),
-                            onUrlClick = onOpenUrl,
-                        )
-                    }
                 }
             }
         }

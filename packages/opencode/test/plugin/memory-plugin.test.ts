@@ -1,5 +1,6 @@
 import { expect, describe, it } from "bun:test"
 import { FSUtil } from "@opencode-ai/core/fs-util"
+import { EffectFlock } from "@opencode-ai/core/util/effect-flock"
 import { Effect, Layer } from "effect"
 import { FetchHttpClient } from "effect/unstable/http"
 import { EventV2Bridge } from "../../src/event-v2-bridge"
@@ -15,6 +16,7 @@ import { testEffect } from "../lib/effect"
 
 // Enable default plugins so MemoryPlugin loads as a built-in
 const configLayer = Config.layer.pipe(
+  Layer.provide(EffectFlock.defaultLayer),
   Layer.provide(FSUtil.defaultLayer),
   Layer.provide(Env.defaultLayer),
   Layer.provide(AuthTest.empty),

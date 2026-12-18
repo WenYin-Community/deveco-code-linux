@@ -145,6 +145,7 @@ export const layer = Layer.effect(
           spec_write: "deny",
           repo_overview: "deny",
           verify_ui: "deny",
+          get_ui_verification_record: "deny",
           save_ui_screenshot: "deny",
           get_ui_verification_log: "deny",
           // mirrors github.com/github/gitignore Node.gitignore pattern for .env files
@@ -169,6 +170,7 @@ export const layer = Layer.effect(
               plan_write: "deny",
               spec_write: "allow",
               verify_ui: "allow",
+              get_ui_verification_record: "allow",
               save_ui_screenshot: "allow",
               get_ui_verification_log: "allow",
             }),
@@ -494,6 +496,7 @@ export const layer = Layer.effect(
           defaultAgent,
         } satisfies State
       }),
+      { category: "config" },
     )
 
     return Service.of({

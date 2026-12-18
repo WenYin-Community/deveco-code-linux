@@ -75,6 +75,7 @@ import kotlinx.coroutines.launch
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.conversation.ConversationItem
+import org.deveco.code.session.model.conversation.ConversationRow
 import org.deveco.code.session.model.conversation.MessageGroup
 import org.deveco.code.session.ui.messages.ActionButton
 import org.deveco.code.util.handCursor
@@ -94,6 +95,8 @@ private object PromptPianoMetrics {
     val activeWidth = 40.dp
     val popupGap = 8.dp
 }
+
+internal val PROMPT_RAIL_WIDTH = PromptPianoMetrics.activeWidth + RIGHT_CONTROL_INSET
 
 internal data class PromptRailItem(
     val messageId: String,
@@ -165,6 +168,25 @@ internal fun currentPromptIdAt(
     return groups.asReversed()
         .firstOrNull { (it.parent as? ConversationItem.User)?.internalOnly == false }
         ?.parent?.id
+        ?: visiblePrompt
+}
+
+internal fun currentPromptIdAtRows(
+    rows: List<ConversationRow>,
+    firstVisibleIndex: Int,
+    atBottom: Boolean,
+): String? {
+    if (rows.isEmpty()) return null
+    val index = firstVisibleIndex.coerceIn(0, rows.lastIndex)
+    val visiblePrompt = rows.take(index + 1)
+        .flatMap { it.groups }
+        .lastOrNull { (it.group.parent as? ConversationItem.User)?.internalOnly == false }
+        ?.group?.parent?.id
+    if (!atBottom) return visiblePrompt
+    return rows.asReversed()
+        .flatMap { it.groups.asReversed() }
+        .firstOrNull { (it.group.parent as? ConversationItem.User)?.internalOnly == false }
+        ?.group?.parent?.id
         ?: visiblePrompt
 }
 
@@ -360,7 +382,7 @@ internal fun PromptPianoRail(
     Box(
         modifier
             .then(if (window.count > 0) Modifier.fillMaxHeight() else Modifier)
-            .width(PromptPianoMetrics.activeWidth + RIGHT_CONTROL_INSET)
+            .width(PROMPT_RAIL_WIDTH)
             .padding(end = RIGHT_CONTROL_INSET),
     ) {
         Box(

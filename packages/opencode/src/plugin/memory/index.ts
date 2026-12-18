@@ -18,10 +18,14 @@ import {
     checkAllGates,
     isConsolidationInProgress,
     markDreamDone,
+    markDreamFailed,
+    markDreamOutcomeUnknown,
     updateAutoDreamConfig,
 } from './autoDream/autoDream';
 import { isForkedSession, unregisterForkSession, getForkSessionAgent, getForkConfig, type ForkMemoryConfig } from './util/forkManager';
 import { isSubagentSession, detectAndRegisterSubagent } from './util/subagentManager';
+import { automaticSkipReason, clearHandledFork, forgetTurnError, isCreditPaused, isFinishedFork, markBackgroundFailed, markBackgroundSucceeded, pauseForCredit, recordTurnError, resumeAutomaticTasks, takeTurnError, markForkHandled } from './util/backgroundGuard';
+import { ProviderError } from '@/provider/error';
 
 
 // Auto Memory Extraction imports
@@ -652,21 +656,98 @@ interface MessagesTransformOutput {
     messages: Array<{ info?: { sessionID?: string; role?: string; id?: string }; parts: Array<Record<string, unknown>> }>
 }
 
-async function handleExtractionCleanup(sid: string, memRoot: string, state: PluginState): Promise<void> {
+/**
+ * Outcome of the turn that just went idle.
+ *
+ * Three states, not a boolean: a background task must not be cleaned up as a success when
+ * the session could not be read (that would advance the cursor past unprocessed work), and
+ * must not be recorded as a failure either (that would cool the pipeline down and re-run
+ * work that may have succeeded). `unknown` releases the lock and writes nothing.
+ */
+type TurnOutcome =
+    | { state: 'succeeded' }
+    | { state: 'failed'; error: unknown }
+    | { state: 'unknown'; reason: string }
+
+/** Short, log-only description of a failed turn; never reaches the user. */
+function describeTurnFailure(error: unknown): string {
+    const data = (error as { data?: { message?: unknown } } | undefined)?.data;
+    if (typeof data?.message === 'string') { return data.message }
+    return error instanceof Error ? error.message : 'unknown';
+}
+
+/**
+ * Read the turn outcome for a session that just went idle.
+ *
+ * The error this process already saw on `session.error` wins over the message read:
+ * `session.idle` is published from `SessionProcessor.halt` BEFORE
+ * `SessionProcessor.cleanup()` persists the assistant message, so the persisted message
+ * can still be missing the error. Everything the read cannot prove is `unknown`, never
+ * `failed`.
+ */
+async function readTurnOutcome(client: OpencodeClient, sid: string): Promise<TurnOutcome> {
+    const observed = takeTurnError(sid);
+    if (observed.failed) { return { state: 'failed', error: observed.error } }
+    const result = await client.session.messages({ path: { id: sid } }).catch(() => undefined);
+    if (!result || result.error || !result.data) { return { state: 'unknown', reason: 'session_unreadable' } }
+    const messages = result.data as unknown as Array<{ info?: { role?: string; error?: unknown } }>;
+    const lastAssistant = messages.findLast((message) => message.info?.role === 'assistant');
+    if (!lastAssistant) { return { state: 'unknown', reason: 'no_assistant_message' } }
+    if (lastAssistant.info?.error) { return { state: 'failed', error: lastAssistant.info.error } }
+    return { state: 'succeeded' };
+}
+
+async function handleExtractionCleanup(sid: string, memRoot: string, state: PluginState, outcome: TurnOutcome): Promise<void> {
     try {
         await releaseExtractionLock(memRoot);
     }
     catch (e) {
         logger.warn('[SessionIdle]', 'extraction lock release failed:', e instanceof Error ? e.message : String(e));
     }
+    if (outcome.state === 'unknown') {
+        // Unknown outcome: release the lock and write nothing. The cursor, the pending cursor
+        // and the failure status all stay as they are — the in-progress flag self-heals in
+        // checkExtractionPreconditions once the lock is gone. Guessing either way is what turns
+        // one unreadable session into a skipped range or an extraction loop.
+        logger.warn('[SessionIdle]', 'Forked extraction outcome unknown — cursor kept:', outcome.reason, sid);
+        return;
+    }
+    if (outcome.state === 'failed') {
+        // Failed extraction: release the lock and clear the in-progress flag so the next
+        // attempt can start, but never advance the cursor — the same range must be retried.
+        updateThresholdState({ ...getThresholdState(), inProgress: false, pendingLastMessageUuid: undefined });
+        markBackgroundFailed(memRoot, describeTurnFailure(outcome.error));
+        logger.warn('[SessionIdle]', 'Forked extraction failed — cursor kept:', getThresholdState().lastExtractionMessageUuid || '(none)', sid);
+        return;
+    }
     const thresholdState = getThresholdState();
     updateThresholdState(markExtractionCompleted(thresholdState, thresholdState.pendingLastMessageUuid));
     state.skillTriggerState = resetSkillCounter(state.skillTriggerState);
+    markBackgroundSucceeded(memRoot);
     logger.info('[SessionIdle]', 'Forked extraction done — lock released, threshold reset, cursor:', thresholdState.pendingLastMessageUuid || '(none)', sid);
 }
 
-async function handleDreamCleanup(sid: string, storage: MemoryStorage): Promise<void> {
-    await markDreamDone(storage.getMemoryPath());
+async function handleDreamCleanup(sid: string, storage: MemoryStorage, outcome: TurnOutcome): Promise<void> {
+    const memRoot = storage.getMemoryPath();
+    if (outcome.state === 'unknown') {
+        // Unknown outcome: release the lock and the in-process claim, write nothing. The
+        // consolidation marker and sessionCount keep their pre-attempt values, and no failure
+        // is recorded.
+        await markDreamOutcomeUnknown(memRoot);
+        logger.warn('[SessionIdle]', 'Forked dream outcome unknown — nothing recorded:', outcome.reason, sid);
+        return;
+    }
+    if (outcome.state === 'failed') {
+        // A failed dream releases the lock and rolls the consolidation marker back, but
+        // records no success: the time gate keeps its pre-attempt value and sessionCount is
+        // preserved, so the next attempt still has work to do.
+        await markDreamFailed(memRoot);
+        markBackgroundFailed(memRoot, describeTurnFailure(outcome.error));
+        logger.warn('[SessionIdle]', 'Forked dream failed — consolidation not recorded:', sid);
+        return;
+    }
+    await markDreamDone(memRoot);
+    markBackgroundSucceeded(memRoot);
     // The dream agent writes .pending-expiry.json itself and usually omits dreamSessionID,
     // so stamp the fork session that produced the file before it is reported as unknown.
     const pending = await storage.readPendingExpiry();
@@ -676,22 +757,46 @@ async function handleDreamCleanup(sid: string, storage: MemoryStorage): Promise<
     logger.info('[SessionIdle]', 'Forked dream done — consolidation lock/flag reset:', sid);
 }
 
-async function handleSkillReviewCleanup(sid: string, memRoot: string): Promise<void> {
+async function handleSkillReviewCleanup(sid: string, memRoot: string, outcome: TurnOutcome): Promise<void> {
     try {
         await releaseSkillReviewLock(getSkillReviewLockPath(memRoot));
     }
     catch (e) {
         logger.warn('[SessionIdle]', 'skill-review lock release failed:', e instanceof Error ? e.message : String(e));
     }
+    if (outcome.state === 'unknown') {
+        // Unknown outcome: release the lock and write nothing — the counter stays untouched and
+        // no failure is recorded, so the next idle simply re-evaluates the same threshold.
+        logger.warn('[SessionIdle]', 'Forked skill-review outcome unknown — nothing recorded:', outcome.reason, sid);
+        return;
+    }
+    if (outcome.state === 'failed') {
+        // The skill counter is NOT reset: resetting it is what a finished review means, and a
+        // failed one must retry the same call count on the next natural trigger.
+        markBackgroundFailed(memRoot, describeTurnFailure(outcome.error));
+        logger.warn('[SessionIdle]', 'Forked skill-review failed — lock released, counter kept:', sid);
+        return;
+    }
     updateThresholdState(resetExtractionSkillCounter(getThresholdState()));
+    markBackgroundSucceeded(memRoot);
     logger.info('[SessionIdle]', 'Forked skill-review done — lock released, skill counter reset:', sid);
+}
+
+/** Log a failed forked turn once, before its kind-specific cleanup. */
+function logForkedFailure(agentType: string | undefined, outcome: TurnOutcome, sid: string): void {
+    if (outcome.state !== 'failed') { return }
+    logger.warn('[SessionIdle]', 'Forked session failed:', agentType || '(none)', describeTurnFailure(outcome.error), sid);
 }
 
 async function handleForkedSessionIdle(sid: string, state: PluginState, client: OpencodeClient): Promise<void> {
     const agentType = getForkSessionAgent(sid);
     const memRoot = state.storage.getMemoryPath();
+    // Read the turn outcome inside each known branch: an unregistered/unknown fork has no
+    // cleanup to decide on, so it must not pay for a session read.
     if (agentType === 'extraction') {
-        await handleExtractionCleanup(sid, memRoot, state);
+        const outcome = await readTurnOutcome(client, sid);
+        logForkedFailure(agentType, outcome, sid);
+        await handleExtractionCleanup(sid, memRoot, state, outcome);
         try {
             await client.session.delete({ path: { id: sid } });
         }
@@ -699,12 +804,19 @@ async function handleForkedSessionIdle(sid: string, state: PluginState, client: 
             logger.warn('[SessionIdle]', 'delete forked session failed:', e instanceof Error ? e.message : String(e));
         }
     } else if (agentType === 'dream') {
-        await handleDreamCleanup(sid, state.storage);
+        const outcome = await readTurnOutcome(client, sid);
+        logForkedFailure(agentType, outcome, sid);
+        await handleDreamCleanup(sid, state.storage, outcome);
     } else if (agentType === 'skill-review') {
-        await handleSkillReviewCleanup(sid, memRoot);
+        const outcome = await readTurnOutcome(client, sid);
+        logForkedFailure(agentType, outcome, sid);
+        await handleSkillReviewCleanup(sid, memRoot, outcome);
     } else {
         logger.warn('[SessionIdle]', 'Forked session with unknown/missing agent type:', agentType || '(none)', sid);
     }
+    // Remember that this fork is done BEFORE unregistering it: the same session can emit a
+    // second idle, and that one must not be mistaken for a user turn.
+    markForkHandled(sid);
     forgetForkSessionState(state, sid);
     unregisterForkSession(sid);
 }
@@ -713,8 +825,16 @@ async function handleExtractionIdle(sid: string, state: PluginState, projectID: 
     const isSub = isSubagentSession(sid);
     if (isSub && !state.subagentHooksConfig.autoMemoryExtraction) { return }
     if (!isSub) { updateThresholdState(incrementTurnCounter(getThresholdState())) }
-    if (state.memoryToolUsedThisTurn.has(sid)) {
-        state.memoryToolUsedThisTurn.delete(sid);
+    // Consume this turn's "memory tool used" marker BEFORE the pause gate: it describes the turn
+    // that just ended, so a paused turn that used a memory tool must still clear it — otherwise
+    // the leftover marker would swallow the next (un-paused) turn's extraction.
+    const usedMemoryTool = state.memoryToolUsedThisTurn.delete(sid);
+    const skip = automaticSkipReason(state.storage.getMemoryPath());
+    if (skip) {
+        logger.info('[SessionIdle]', 'Automatic extraction skipped:', skip, sid);
+        return;
+    }
+    if (usedMemoryTool) {
         logger.info('[SessionIdle]', 'Skipping extraction — memory tool used this turn:', sid);
         return;
     }
@@ -731,28 +851,69 @@ async function handleExtractionIdle(sid: string, state: PluginState, projectID: 
     }
 }
 
+/**
+ * A non-retryable credit failure means every automatic memory request would fail the same
+ * way, so pause them instead of spending one doomed request per turn. Retryable credit
+ * failures (CreditServiceUnavailable) keep the pipeline running.
+ */
+function handleSessionError(properties: Record<string, unknown> | undefined, state: PluginState): void {
+    const sid = String(properties?.sessionID || '');
+    // `terminal: false` reports an error the turn recovers from (auto compaction
+    // resumes it), so recording it would make a turn that later succeeds look
+    // failed to the idle path — retrying extraction every turn and duplicating memory.
+    if (sid && properties?.terminal !== false) { recordTurnError(sid, properties?.error) }
+    const failure = ProviderError.creditFailure(properties?.error);
+    if (!failure || failure.retryable) { return }
+    pauseForCredit(state.storage.getMemoryPath(), failure.kind);
+}
+
 async function handleSessionEvent(
-    event: { type: string; properties?: Record<string, string> },
+    event: { type: string; properties?: Record<string, unknown> },
     state: PluginState,
     client: OpencodeClient,
     projectID: string,
     directory: string,
 ): Promise<void> {
+    // Handled BEFORE the first await: the event bus fires plugin hooks without awaiting them,
+    // so `session.error` must record its turn outcome synchronously — otherwise the following
+    // `session.idle` can run first (the config stat below yields) and read a turn as successful
+    // that this very process saw fail. The error branch needs no refreshed config.
+    if (event.type === 'session.error') {
+        handleSessionError(event.properties, state);
+        return;
+    }
     await refreshConfig(state);
     if (event.type === 'session.deleted') {
         // Evict the frozen injection snapshot so the session's blocks are not
         // pinned in memory after deletion (the cache also FIFO-bounds itself).
         const props = event.properties as { info?: { id?: string } } | undefined;
         const deletedSid = props?.info?.id || '';
-        if (deletedSid) { forgetForkSessionState(state, deletedSid) }
+        if (deletedSid) {
+            forgetForkSessionState(state, deletedSid);
+            forgetTurnError(deletedSid);
+            clearHandledFork(deletedSid);
+        }
         return;
     }
     if (event.type !== 'session.idle') { return }
-    const sid = event.properties?.sessionID || '';
+    const sid = String(event.properties?.sessionID || '');
     if (!sid) { return }
+    // A finished fork can emit a second idle after it was unregistered (halt publishes one, the
+    // turn runner another). Handling it as a user turn would start an extraction and could even
+    // lift the credit pause — only a real user turn may do that.
+    if (isFinishedFork(sid)) {
+        logger.info('[SessionIdle]', 'Ignoring idle from an already-cleaned fork session:', sid);
+        return;
+    }
     if (isForkedSession(sid)) {
         await handleForkedSessionIdle(sid, state, client);
         return;
+    }
+    // The breaker only closes on a successful USER turn: a subagent/background turn must not
+    // clear a pause the user's next real request would immediately re-open.
+    const memRoot = state.storage.getMemoryPath();
+    if (isCreditPaused(memRoot) && !isSubagentSession(sid) && (await readTurnOutcome(client, sid)).state === 'succeeded') {
+        resumeAutomaticTasks(memRoot, 'user_turn_succeeded');
     }
     logger.info('[SessionIdle]', 'Session idle event:', sid);
     await handleExtractionIdle(sid, state, projectID, directory);
@@ -945,6 +1106,11 @@ async function handleSkillReviewTrigger(
     directory: string,
 ): Promise<void> {
     if (!state.skillConfig.autoTrigger) { return }
+    const skip = automaticSkipReason(state.storage.getMemoryPath());
+    if (skip) {
+        logger.info('[SkillReview]', 'Automatic skill review skipped:', skip, input.sessionID);
+        return;
+    }
     state.skillTriggerState = incrementSkillCounter(state.skillTriggerState);
     if (await isSkillReviewInProgress(state.storage.getMemoryPath())) { return }
     const { shouldTrigger, newState } = checkSkillThreshold(state.skillTriggerState, state.skillConfig);
@@ -1047,6 +1213,11 @@ function dispatchSlashCommand(
 function triggerAutoDream(state: PluginState, sessionID: string, projectID: string, directory: string): void {
     if (!state.config.enabled) { return }
     if (!state.autoDreamConfig.enabled) { return }
+    const skip = automaticSkipReason(state.storage.getMemoryPath());
+    if (skip) {
+        logger.info('[AutoDream]', 'Automatic consolidation skipped:', skip, sessionID);
+        return;
+    }
     if (isConsolidationInProgress(state.storage.getMemoryPath())) { return }
     try {
         void handleChatMessageTrigger({

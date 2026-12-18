@@ -8,7 +8,6 @@ import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.isCreditExhaustedItem
 import org.deveco.code.session.ui.messages.AgentMessage
 import org.deveco.code.session.ui.messages.CompactionDividerItem
-import org.deveco.code.session.ui.messages.CreditExhaustedDivider
 import org.deveco.code.session.ui.messages.SystemItem
 import org.deveco.code.session.ui.messages.ThoughtItem
 import org.deveco.code.session.ui.messages.UserMessage
@@ -41,8 +40,7 @@ internal fun SessionMessageItem(
         return
     }
     if (isCreditExhaustedItem(item)) {
-        val system = item as ConversationItem.System
-        CreditExhaustedDivider(system.text.takeIf { system.creditExhausted && it.isNotBlank() }, muted)
+        // The composer-top credit banner is the only credit-exhaustion surface.
         return
     }
     when (item) {
@@ -61,7 +59,6 @@ internal fun SessionMessageItem(
                 showHeader,
                 showTreeLine = !isChild,
                 textOverride = textOverride,
-                onOpenUrl = onOpenUrl,
             )
 
         is ConversationItem.Assistant.ToolItem ->
@@ -74,7 +71,6 @@ internal fun SessionMessageItem(
                 onOpenFile = onOpenFile,
                 isChild = isChild,
                 onOpenSubagentDetails = onOpenSubagentDetails?.let { open -> { open(item) } },
-                onOpenUrl = onOpenUrl,
             )
 
         is ConversationItem.System -> SystemItem(

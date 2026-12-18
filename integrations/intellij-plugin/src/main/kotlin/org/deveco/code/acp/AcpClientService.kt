@@ -15,14 +15,17 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import kotlinx.coroutines.CancellationException
 import org.deveco.code.search.GlobalSearchResult
+import org.deveco.code.session.SESSION_REFRESH_TOPIC
 import org.deveco.code.session.SessionStorage
 import org.deveco.code.session.SessionTitlePolicy
 import org.deveco.code.session.model.conversation.ActivityResult
 import org.deveco.code.session.model.prompt.Prompt
+import org.deveco.code.session.replay.latestTerminalAssistantAfter
 import org.deveco.code.settings.ImprovementConsentSync
 import org.deveco.code.sidebar.SessionStatusTracker
 import java.io.IOException
 import java.nio.file.Path
+import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
@@ -105,6 +108,7 @@ class AcpClientService(val project: Project) : Disposable {
     }
 
     /** This project's claim on the shared backend; null while disconnected. */
+    @Volatile
     private var attachment: SharedAcpBackend.Attachment? = null
 
     fun isSessionRunning(sessionId: String): Boolean = sessionStatusTracker.isRunning(sessionId)
@@ -126,6 +130,8 @@ class AcpClientService(val project: Project) : Disposable {
     private val serverTurnDoneListeners = CopyOnWriteArrayList<(String) -> Unit>()
     private val abnormalChangedListeners = CopyOnWriteArrayList<(String) -> Unit>()
     private val sessionTitleListeners = CopyOnWriteArrayList<(String, String) -> Unit>()
+    private val vcsUpdatedListeners = CopyOnWriteArrayList<() -> Unit>()
+    private val vcsIndexUpdatedListeners = CopyOnWriteArrayList<() -> Unit>()
     // Mirrors the TUI's synced session store: session.updated titles stay
     // authoritative even when a subsequent session list is briefly stale.
     private val liveSessionTitles = ConcurrentHashMap<String, String>()
@@ -195,6 +201,23 @@ class AcpClientService(val project: Project) : Disposable {
 
     fun removeOnSessionTitleChanged(callback: (String, String) -> Unit) {
         sessionTitleListeners.remove(callback)
+    }
+
+    internal fun addOnVcsUpdated(callback: () -> Unit) {
+        vcsUpdatedListeners.add(callback)
+    }
+
+    internal fun removeOnVcsUpdated(callback: () -> Unit) {
+        vcsUpdatedListeners.remove(callback)
+    }
+
+    /** Index-only changes refresh the index-derived ranges without re-reading VCS info. */
+    internal fun addOnVcsIndexUpdated(callback: () -> Unit) {
+        vcsIndexUpdatedListeners.add(callback)
+    }
+
+    internal fun removeOnVcsIndexUpdated(callback: () -> Unit) {
+        vcsIndexUpdatedListeners.remove(callback)
     }
 
     fun sessionTitle(sessionId: String): String? =
@@ -459,10 +482,6 @@ class AcpClientService(val project: Project) : Disposable {
         requireHttpApi().deleteProvider(providerId, workingDirectory())
     }
 
-    internal fun removeAuthentication(providerId: String) {
-        requireHttpApi().removeAuthentication(providerId, workingDirectory())
-    }
-
     internal fun deleteAuthentication(providerId: String) {
         val api = requireHttpApi()
         log.debug("deleteAuthentication: DELETE /auth/$providerId")
@@ -515,12 +534,19 @@ class AcpClientService(val project: Project) : Disposable {
     internal fun sessionScopeDiff(sessionId: String): List<DevEcoHttpApi.FileEditDiff> =
         shared.httpApi()?.sessionDiff(sessionId, workingDirectory(), sessionScope = true).orEmpty()
 
-    /** Git worktree range; null when this project has no git worktree to read. */
-    internal fun vcsDiff(mode: String): List<DevEcoHttpApi.FileEditDiff>? =
-        shared.httpApi()?.vcsDiff(workingDirectory(), mode)
+    /** Counts-only range list: no patch, so the panel never rebuilds every file. */
+    internal fun vcsDiffSummary(mode: String, base: String? = null): DevEcoHttpApi.VcsDiffSummary? =
+        shared.httpApi()?.vcsDiffSummary(workingDirectory(), mode, base)
+
+    /** Full-context patch for one selected file in the current range. */
+    internal fun vcsFileDiff(mode: String, path: String, base: String? = null): List<DevEcoHttpApi.FileEditDiff>? =
+        shared.httpApi()?.vcsFileDiff(workingDirectory(), mode, path, base)
 
     /** Repository identity for the changes range menu; null on transport failure. */
     internal fun vcsInfo(): DevEcoHttpApi.VcsInfo? = shared.httpApi()?.vcsInfo(workingDirectory())
+
+    internal fun vcsBaseOptions(): List<DevEcoHttpApi.VcsBaseOption>? =
+        shared.httpApi()?.vcsBaseOptions(workingDirectory())
 
     internal fun sessionMessagesOrNull(
         sessionId: String,
@@ -533,6 +559,21 @@ class AcpClientService(val project: Project) : Disposable {
         limit: Int = 0,
     ): List<DevEcoHttpApi.SessionMessageTime> =
         sessionMessagesOrNull(sessionId, limit).orEmpty()
+
+    // Bounded lookup assumes newest-first pages and a terminal assistant as the turn's final message.
+    internal fun exactTerminalAssistant(
+        sessionId: String,
+        userMessageId: String,
+        turnStartedAt: Long,
+    ): DevEcoHttpApi.SessionMessageTime? =
+        shared.httpApi()
+            ?.sessionMessages(
+                sessionId,
+                workingDirectory(),
+                limit = 20,
+                timeout = Duration.ofSeconds(2),
+            )
+            ?.let { latestTerminalAssistantAfter(it, userMessageId, turnStartedAt) }
 
     internal fun globalSearch(
         query: String,
@@ -606,7 +647,16 @@ class AcpClientService(val project: Project) : Disposable {
         requireHttpApi().unrevertSession(sessionId, workingDirectory())
     }
 
-    fun isConnected(): Boolean = shared.isConnected()
+    /**
+     * This project is attached to the shared backend AND its connection is
+     * alive. Attachment is what routes stream events (session.status,
+     * config.updated, resync) to this project: with several open projects
+     * sharing one backend the connection is alive as soon as the FIRST
+     * project connects, so testing the connection alone short-circuits every
+     * later project's connect() call sites — the project stays functional
+     * (sessions route on demand) but blind to stream events.
+     */
+    fun isConnected(): Boolean = attachment != null && shared.isConnected()
 
     /** Migration support: working directory string for source detection. */
     internal fun migrationWorkingDirectory(): String = workingDirectory()
@@ -628,6 +678,21 @@ class AcpClientService(val project: Project) : Disposable {
         // loadSession call fetches fresh configOptions from the backend.
         requireClient().invalidateSessionCache()
         log.info("refreshInstance: completed")
+    }
+
+    // Light alternative to refreshInstance for config-only changes
+    // (provider/model edits, skill import): refreshes the backend's
+    // config-derived caches without disposing the instance, so in-flight
+    // sessions keep running. Reserved full-dispose flows (migration) still
+    // use refreshInstance().
+    internal fun refreshInstanceConfig() {
+        val api = requireHttpApi()
+        log.debug("refreshInstanceConfig: refreshing config caches for ${Path.of(workingDirectory()).fileName}")
+        api.refreshConfig(workingDirectory())
+        // Invalidate the ACP client's session config cache so the next
+        // loadSession call fetches fresh configOptions from the backend.
+        requireClient().invalidateSessionCache()
+        log.info("refreshInstanceConfig: completed")
     }
 
     internal fun mcpMarketplaceList(page: Int, pageSize: Int, keyword: String?): MatrixMcpMarketplace.Page =
@@ -967,6 +1032,52 @@ class AcpClientService(val project: Project) : Disposable {
             return
         }
         settleChild(sessionId)
+    }
+
+    /**
+     * Driven by the backend's config.updated stream event (see
+     * [SharedAcpBackend]): config-derived data (provider, model, auth, skill)
+     * changed for this project's directory — from this IDE or any other
+     * client. Reuses the SESSION_REFRESH_TOPIC refresh, which now runs even
+     * mid-prompt: set_config_option is adapter-local state and the dropdown
+     * update is serialized on the EDT, so the user sees the new model
+     * immediately while the current turn keeps running on the model it
+     * started with. The backend's caches are already refreshed; this only
+     * refreshes IDE-side UI state.
+     */
+    internal fun onConfigUpdatedEvent() {
+        log.info("onConfigUpdatedEvent: refreshing UI state for ${project.name}")
+        ApplicationManager.getApplication().invokeLater {
+            project.messageBus.syncPublisher(SESSION_REFRESH_TOPIC).onSessionsChanged()
+        }
+    }
+
+    /** Driven by the backend's vcs.updated event stream; refreshes visible changes views. */
+    internal fun onVcsUpdatedEvent() {
+        ApplicationManager.getApplication().invokeLater {
+            if (project.isDisposed) return@invokeLater
+            for (listener in vcsUpdatedListeners) {
+                try {
+                    listener()
+                } catch (e: RuntimeException) {
+                    log.warn("VCS update listener failed", e)
+                }
+            }
+        }
+    }
+
+    /** Driven by the backend's vcs.index.updated event stream. */
+    internal fun onVcsIndexUpdatedEvent() {
+        ApplicationManager.getApplication().invokeLater {
+            if (project.isDisposed) return@invokeLater
+            for (listener in vcsIndexUpdatedListeners) {
+                try {
+                    listener()
+                } catch (e: RuntimeException) {
+                    log.warn("VCS index update listener failed", e)
+                }
+            }
+        }
     }
 
     /** The root session a child belongs to; subagents can nest. */

@@ -306,6 +306,59 @@ describe("subagent store", () => {
     store.dispose()
   })
 
+  test("an internal memory failure never settles a subagent entry", () => {
+    const fx = apiFixture({
+      sessions: {
+        ses_child: childSession("ses_parent", { id: "ses_child", agent: "explore" }),
+        ses_memory: childSession("ses_parent", { id: "ses_memory", agent: "memory" }),
+      },
+    })
+    const store = createSubagentStore(fx.api)
+    store.init()
+
+    // A running entry that no child session has claimed yet — exactly what the
+    // unlinked-entry fallback would grab.
+    fx.emit("message.part.updated", {
+      sessionID: "ses_parent",
+      part: toolPart("p6", runningState({ prompt: "x" })),
+    })
+    // Memory consolidation fails on the same event as a user turn. It must not be
+    // claimed by that fallback, and its raw cloud text must not reach the sidebar.
+    fx.emit("session.error", {
+      sessionID: "ses_memory",
+      internal: true,
+      error: { name: "UnknownError", data: { message: "余额不足，整合任务失败" } },
+    })
+
+    const entry = [...store.entriesFor("ses_parent").values()].find((e) => e.id === "tool:p6")
+    expect(entry?.status).toBe("running")
+    expect(entry?.error).toBeUndefined()
+    store.dispose()
+  })
+
+  test("an internal memory idle never settles a subagent entry", () => {
+    const fx = apiFixture({
+      sessions: {
+        ses_child: childSession("ses_parent", { id: "ses_child", agent: "explore" }),
+        ses_memory: childSession("ses_parent", { id: "ses_memory", agent: "memory" }),
+      },
+    })
+    const store = createSubagentStore(fx.api)
+    store.init()
+
+    fx.emit("message.part.updated", {
+      sessionID: "ses_parent",
+      part: toolPart("p7", runningState({ prompt: "x" })),
+    })
+    // `session.idle` carries no `internal` flag; the memory fork's agent is what marks it
+    // as background work, and its completion must not claim the unrelated running entry.
+    fx.emit("session.idle", { sessionID: "ses_memory" })
+
+    const entry = [...store.entriesFor("ses_parent").values()].find((e) => e.id === "tool:p7")
+    expect(entry?.status).toBe("running")
+    store.dispose()
+  })
+
   test("subtask parts are tracked and settled via agent-name fallback", () => {
     const fx = apiFixture({
       sessions: { ses_child: childSession("ses_parent", { id: "ses_child", agent: "explore" }) },

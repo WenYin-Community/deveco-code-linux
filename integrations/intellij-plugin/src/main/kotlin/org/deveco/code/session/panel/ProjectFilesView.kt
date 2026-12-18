@@ -43,6 +43,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.intellij.ide.projectView.ViewSettings
+import com.intellij.ide.projectView.impl.GroupByTypeComparator
+import com.intellij.ide.projectView.impl.ProjectViewPane
 import com.intellij.ide.projectView.impl.ProjectViewTree
 import com.intellij.ide.projectView.impl.nodes.BasePsiNode
 import com.intellij.ide.projectView.impl.nodes.PsiDirectoryNode
@@ -60,6 +62,7 @@ import com.intellij.openapi.vfs.isFile
 import com.intellij.psi.PsiDirectory
 import com.intellij.psi.PsiManager
 import com.intellij.ui.ScrollPaneFactory
+import com.intellij.ui.tree.TreeVisitor
 import com.intellij.util.ui.tree.TreeUtil
 import com.intellij.ui.tree.AsyncTreeModel
 import com.intellij.ui.tree.StructureTreeModel
@@ -73,7 +76,6 @@ import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.ToolFileLocation
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
-import org.jetbrains.jewel.ui.component.Tooltip
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
 import java.awt.BorderLayout
 import java.awt.Cursor
@@ -107,73 +109,90 @@ internal fun ProjectFilesTab(
         val loFraction = minListPx / available
         val hiFraction = ((available - previewMinPx) / available).coerceAtLeast(loFraction)
         val previewPath = tabState.previewPath
+        val treeVisible = tabState.projectTreeVisible != false
         val dividerInteraction = remember { MutableInteractionSource() }
         val dividerHovered by dividerInteraction.collectIsHoveredAsState()
         val resizeCursor = remember { PointerIcon(Cursor.getPredefinedCursor(Cursor.W_RESIZE_CURSOR)) }
 
         Row(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(1f).fillMaxHeight().background(panelBackground)) {
-                if (previewPath == null) {
-                    PanelEmptyState(
-                        PanelTabType.PROJECT_FILES,
-                        "panel.files.open",
-                        "panel.files.open.hint",
-                    )
-                } else {
-                    PanelFilePreview(
-                        project = project,
-                        path = previewPath,
-                        // Back closes the preview pane; the tree stays where it is.
-                        onBack = {
-                            onTabState {
-                                it.copy(previewPath = null, previewLine = null, previewLimit = null)
-                            }
-                        },
-                        onOpenInIde = { path -> onOpenFile(ToolFileLocation(path)) },
-                        onPreviewPath = { nextPath ->
-                            onTabState {
-                                it.copy(previewPath = nextPath, previewLine = null, previewLimit = null)
-                            }
-                        },
-                        line = tabState.previewLine,
-                        limit = tabState.previewLimit,
-                        allowProjectFileSelection = false,
-                        startInReadMode = false,
-                        showMarkdownModeToggle = true,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-            }
-            Box(
-                Modifier
-                    .width(5.dp)
-                    .fillMaxHeight()
-                    .pointerHoverIcon(resizeCursor)
-                    .hoverable(dividerInteraction)
-                    .draggable(
-                        state = rememberDraggableState { delta ->
-                            val next = (listPx - delta) / available
-                            onTabState { it.copy(listFraction = next.coerceIn(loFraction, hiFraction)) }
-                        },
-                        orientation = Orientation.Horizontal,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    Modifier.width(1.dp).fillMaxHeight().background(
-                        DevEcoTheme.lightOverlay.copy(alpha = if (dividerHovered) 1f else 0.6f),
-                    ),
-                )
-            }
-            ProjectFilesView(
-                project = project,
-                onPreview = { path ->
-                    onTabState {
-                        it.copy(previewPath = path, previewLine = null, previewLimit = null)
+                Box(Modifier.weight(1f).fillMaxHeight().background(panelBackground)) {
+                    if (previewPath == null) {
+                        PanelEmptyState(
+                            PanelTabType.PROJECT_FILES,
+                            "panel.files.open",
+                            "panel.files.open.hint",
+                        )
+                    } else {
+                        PanelFilePreview(
+                            project = project,
+                            path = previewPath,
+                            onBack = {
+                                onTabState {
+                                    it.copy(previewPath = null, previewLine = null, previewLimit = null)
+                                }
+                            },
+                            onOpenInIde = { path -> onOpenFile(ToolFileLocation(path)) },
+                            onPreviewPath = { nextPath ->
+                                onTabState {
+                                    it.copy(previewPath = nextPath, previewLine = null, previewLimit = null)
+                                }
+                            },
+                            line = tabState.previewLine,
+                            limit = tabState.previewLimit,
+                            revision = tabState.previewNonce,
+                            allowProjectFileSelection = false,
+                            startInReadMode = false,
+                            showMarkdownModeToggle = true,
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     }
-                },
-                modifier = Modifier.width(with(density) { listPx.toDp() }).fillMaxHeight(),
-            )
+                }
+                if (treeVisible) {
+                    Box(
+                        Modifier
+                            .width(5.dp)
+                            .fillMaxHeight()
+                            .pointerHoverIcon(resizeCursor)
+                            .hoverable(dividerInteraction)
+                            .draggable(
+                                state = rememberDraggableState { delta ->
+                                    val next = (listPx - delta) / available
+                                    onTabState { it.copy(listFraction = next.coerceIn(loFraction, hiFraction)) }
+                                },
+                                orientation = Orientation.Horizontal,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier.width(1.dp).fillMaxHeight().background(
+                                DevEcoTheme.lightOverlay.copy(alpha = if (dividerHovered) 1f else 0.6f),
+                            ),
+                        )
+                    }
+                }
+                // Zero width hides the tree without disposing its Swing model,
+                // so expansion and scroll positions survive the visibility toggle.
+                ProjectFilesView(
+                    project = project,
+                    targetPath = tabState.projectTreeTargetPath,
+                    targetNonce = tabState.projectTreeTargetNonce,
+                    onToggleTree = { onTabState { it.copy(projectTreeVisible = false) } },
+                    onPreview = { path ->
+                        onTabState {
+                            it.copy(previewPath = path, previewLine = null, previewLimit = null)
+                        }
+                    },
+                    // Keep the zero-width tree mounted so hiding it preserves
+                    // its Swing model, expansion and scroll position.
+                    modifier = Modifier
+                        .width(with(density) { if (treeVisible) listPx.toDp() else 0.dp })
+                        .fillMaxHeight(),
+                )
+                if (!treeVisible) {
+                    ProjectTreeToggle(treeVisible = false, onToggle = {
+                        onTabState { it.copy(projectTreeVisible = true) }
+                    })
+                }
         }
     }
 }
@@ -204,7 +223,10 @@ internal fun nodeMatchesFilter(relativePath: String, matches: Set<String>): Bool
 @Composable
 internal fun ProjectFilesView(
     project: Project,
+    targetPath: String? = null,
+    targetNonce: Int = 0,
     onRefresh: () -> Unit = {},
+    onToggleTree: () -> Unit = {},
     onPreview: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -219,6 +241,15 @@ internal fun ProjectFilesView(
     DisposableEffect(tree) {
         tree.attach()
         onDispose { tree.dispose() }
+    }
+
+    LaunchedEffect(tree, targetPath, targetNonce) {
+        if (targetPath == null || targetNonce == 0) return@LaunchedEffect
+        filter = ""
+        hits = emptySet()
+        active = ""
+        tree.setFilter(emptySet())
+        tree.revealDirectoryWhenReady(targetPath)
     }
 
     // 200ms debounce; the hit set is collected off the EDT from the VFS and
@@ -249,6 +280,7 @@ internal fun ProjectFilesView(
                 refreshTick++
                 onRefresh()
             },
+            onToggleTree = onToggleTree,
         )
         Box(Modifier.weight(1f).fillMaxWidth()) {
             key(tree) {
@@ -274,7 +306,7 @@ internal fun ProjectFilesView(
 
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
-private fun FilterField(value: String, onValue: (String) -> Unit, onRefresh: () -> Unit) {
+private fun FilterField(value: String, onValue: (String) -> Unit, onRefresh: () -> Unit, onToggleTree: () -> Unit) {
     val refreshInteraction = remember { MutableInteractionSource() }
     val refreshHovered by refreshInteraction.collectIsHoveredAsState()
     Box(
@@ -313,7 +345,7 @@ private fun FilterField(value: String, onValue: (String) -> Unit, onRefresh: () 
             // The refresh action stays at the same right edge, but outside the
             // rounded search frame. The shared 24dp PanelAction would stretch
             // the row, so this local 18dp button keeps the search-box metrics.
-            Tooltip(tooltip = { Text(MyMessageBundle.message("panel.files.refresh"), fontSize = 12.sp) }) {
+            PanelSwingTooltip(MyMessageBundle.message("panel.files.refresh")) {
                 Box(
                     Modifier
                         .size(18.dp)
@@ -335,8 +367,37 @@ private fun FilterField(value: String, onValue: (String) -> Unit, onRefresh: () 
                     )
                 }
             }
+            Spacer(Modifier.width(4.dp))
+            ProjectTreeToggle(treeVisible = true, onToggle = onToggleTree)
         }
     }
+}
+
+@Composable
+@OptIn(ExperimentalFoundationApi::class)
+private fun ProjectTreeToggle(treeVisible: Boolean, onToggle: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val tooltip = MyMessageBundle.message(if (treeVisible) "panel.files.tree.hide" else "panel.files.tree.show")
+    val button = @Composable {
+        Box(
+            Modifier
+                .size(18.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(if (hovered) DevEcoTheme.hover else Color.Transparent)
+                .hoverable(interaction)
+                .clickable(interactionSource = interaction, indication = null, onClick = onToggle),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (treeVisible) AllIconsKeys.General.HideToolWindow else AllIconsKeys.Actions.ShowAsTree,
+                tooltip,
+                Modifier.size(14.dp),
+                tint = DevEcoTheme.muted,
+            )
+        }
+    }
+    PanelSwingTooltip(tooltip) { button() }
 }
 
 /** Owns the Swing tree and the filtered structure; one instance per composition. */
@@ -347,12 +408,13 @@ private class ProjectFileTree(project: Project, private val onPreview: (String) 
         ?.let { LocalFileSystem.getInstance().findFileByPath(it.replace('\\', '/')) }
         ?.let { PsiManager.getInstance(project).findDirectory(it) }
     private val structure = root?.let { FilteredProjectStructure(it.virtualFile, it) }
+    private val comparator = GroupByTypeComparator(project, ProjectViewPane.ID)
     private var tree: ProjectViewTree? = null
     private var model: StructureTreeModel<FilteredProjectStructure>? = null
 
     fun attach() {
         val structure = structure ?: return
-        val treeModel = StructureTreeModel(structure, anchor)
+        val treeModel = StructureTreeModel(structure, comparator, anchor)
         val view = ProjectViewTree(AsyncTreeModel(treeModel, anchor))
         val background = EditorColorsManager.getInstance().globalScheme.defaultBackground
         host.background = background
@@ -407,6 +469,41 @@ private class ProjectFileTree(project: Project, private val onPreview: (String) 
         // runs after the model reloaded on its own executor.
         model?.invalidateAsync()?.thenRun {
             if (matches.isNotEmpty()) SwingUtilities.invokeLater { TreeUtil.promiseExpandAll(view) }
+        }
+    }
+
+    fun revealDirectoryWhenReady(path: String) {
+        val target = LocalFileSystem.getInstance().findFileByPathIfCached(path.replace('\\', '/')) ?: return
+        if (!target.isDirectory) return
+        val view = tree ?: return
+        val asyncModel = view.model as? AsyncTreeModel ?: return
+        val root = structure?.rootNode ?: return
+        asyncModel.getTreePath(root).onSuccess { rootPath ->
+            SwingUtilities.invokeLater {
+                view.expandPath(rootPath)
+                revealDirectory(path)
+            }
+        }
+    }
+
+    private fun revealDirectory(path: String) {
+        val target = LocalFileSystem.getInstance().findFileByPathIfCached(path.replace('\\', '/')) ?: return
+        if (!target.isDirectory) return
+        val view = tree ?: return
+        TreeUtil.promiseSelect(view, TreeVisitor { pathToVisit ->
+            val file = (TreeUtil.getLastUserObject(pathToVisit) as? BasePsiNode<*>)?.virtualFile
+                ?: return@TreeVisitor TreeVisitor.Action.SKIP_CHILDREN
+            when {
+                file == target -> TreeVisitor.Action.INTERRUPT
+                VfsUtilCore.isAncestor(file, target, false) -> TreeVisitor.Action.CONTINUE
+                else -> TreeVisitor.Action.SKIP_CHILDREN
+            }
+        }).onSuccess { selected ->
+            SwingUtilities.invokeLater {
+                view.expandPath(selected)
+                view.selectionPath = selected
+                view.scrollPathToVisible(selected)
+            }
         }
     }
 }

@@ -7,6 +7,7 @@ import type {
   WorkspaceAdapter as PluginWorkspaceAdapter,
 } from "@opencode-ai/plugin"
 import { Config } from "@/config/config"
+import { ConfigTransforms } from "@/config/transforms"
 import { createOpencodeClient } from "@opencode-ai/sdk"
 import { ServerAuth } from "@/server/auth"
 import { CodexAuthPlugin } from "./openai/codex"
@@ -133,6 +134,14 @@ async function applyPlugin(load: PluginLoader.Loaded, input: PluginInput, hooks:
 
   for (const server of getLegacyPlugins(load.mod)) {
     hooks.push(await server(input, load.options))
+  }
+}
+
+function safeValue<T>(fn: () => T): T | undefined {
+  try {
+    return fn()
+  } catch {
+    return undefined
   }
 }
 
@@ -295,7 +304,20 @@ export const layer = Layer.effect(
           )
         }
 
-        // Notify plugins of current config
+        // Notify plugins of current config. The hooks run exactly once here;
+        // what they change is captured as a change-set and re-applied by the
+        // config rebuilds a light refresh triggers. Re-applying data instead
+        // of re-running hook code keeps hook side effects out of the refresh
+        // path, does not assume the hooks are idempotent, and needs no
+        // receiver binding: the call below goes through the property, so an
+        // object-method hook sees its owner as `this` and the value it
+        // derives is what gets captured.
+        //
+        // The snapshot/capture are best-effort: a plugin that makes the
+        // config graph un-walkable (cycles are handled, throwing getters are
+        // not) must not fail plugin init — the hooks still run as before and
+        // only the light-refresh re-application is skipped.
+        const beforeHooks = safeValue(() => ConfigTransforms.snapshot(cfg))
         for (const hook of hooks) {
           yield* Effect.tryPromise({
             try: () => Promise.resolve((hook as any).config?.(cfg)),
@@ -305,6 +327,16 @@ export const layer = Layer.effect(
             Effect.ignore,
           )
         }
+        const captured =
+          beforeHooks === undefined ? undefined : safeValue(() => ConfigTransforms.captureChanges(beforeHooks, cfg))
+        if (captured === undefined) {
+          yield* Effect.logWarning("skipped plugin config change capture; a light refresh will not re-apply it")
+        }
+        // The finalizer unregisters when this state entry closes (full
+        // dispose), matching the plugin runtime's own lifetime; the next
+        // boot re-derives the change-set against the then-current config.
+        const unregister = ConfigTransforms.registerConfigChanges(ctx.directory, captured ?? [])
+        yield* Effect.addFinalizer(() => Effect.sync(unregister))
 
         const unsubscribe = yield* events.listen((event) => {
           if (event.location?.directory !== ctx.directory) return Effect.void

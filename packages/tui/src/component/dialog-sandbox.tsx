@@ -392,6 +392,17 @@ export function DialogSandbox() {
     return error ? [error] : []
   })
 
+  // FR-UI-007: custom profile details must also show warnings (W-1/W-2/W-3),
+  // not only errors. W-2 (empty/missing filesystem → access remains restricted)
+  // is the one users hit with extends-only profiles.
+  const validationWarnings = createMemo(() => {
+    const cfg = sandboxConfig()
+    if (!cfg) return []
+    const validated = validateSandboxConfigShape(cfg)
+    if (!validated) return []
+    return SandboxResolver.validateAllWarnings(validated)
+  })
+
   const customOptions = createMemo<DialogSelectOption<string>[]>(() =>
     customProfiles().map((p) => {
       const disableReason = getDisableReason(p.id)
@@ -560,6 +571,15 @@ export function DialogSandbox() {
                       {`[${err.rule}] ${err.message}${err.path ? ` (at ${err.path})` : ""}`}
                     </text>
                   )}
+                </For>
+              </box>
+            </Show>
+
+            {/* Validation warnings (FR-UI-007: profile details include warnings) */}
+            <Show when={validationWarnings().length > 0}>
+              <box flexDirection="column" gap={0}>
+                <For each={validationWarnings()}>
+                  {(w) => <text fg={theme.warning}>{w}</text>}
                 </For>
               </box>
             </Show>

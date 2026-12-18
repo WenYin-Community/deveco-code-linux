@@ -103,6 +103,14 @@ export type DevEcoExtensions = {
   isRealNameError?: (message: string) => boolean
   isCreditExhaustedError?: (message: string) => boolean
   creditErrorMessage?: (error: { data?: { message?: unknown; responseBody?: unknown } }) => string | undefined
+  /**
+   * Structured credit classification. Unlike `creditErrorMessage` it also answers
+   * for gateway failures that carry no usable user-facing text, which still belong
+   * on the localized credit card rather than the generic raw-text toast.
+   */
+  creditFailure?: (error: {
+    data?: { message?: unknown; responseBody?: unknown }
+  }) => { kind: string; retryable: boolean } | undefined
   collectDialog?: DevEcoCollectDialog
   consumeCrashInfo?: DevEcoConsumeCrashInfo
 }

@@ -196,9 +196,15 @@ internal class SessionUpdateRouterTest {
 
         assertEquals(listOf("live", "finish-thought"), fixture.events)
         assertEquals(
-            listOf(ActivityError(name = "APIError", message = "HTTP 500 after retries")),
+            listOf(
+                TerminalTurnError(
+                    messageId = "agent-1",
+                    error = ActivityError(name = "APIError", message = "HTTP 500 after retries"),
+                ),
+            ),
             fixture.terminalErrors,
         )
+        assertTrue(fixture.unownedErrors.isEmpty())
     }
 
     @Test
@@ -215,14 +221,52 @@ internal class SessionUpdateRouterTest {
 
         assertEquals(
             listOf(
-                ActivityError(
-                    name = "APIError",
-                    message = "您的AI积分不足，请领取权益后重试",
-                    type = "CreditInsufficient",
+                TerminalTurnError(
+                    messageId = "error-1",
+                    error = ActivityError(
+                        name = "APIError",
+                        message = "您的AI积分不足，请领取权益后重试",
+                        type = "CreditInsufficient",
+                    ),
                 ),
             ),
             fixture.terminalErrors,
         )
+    }
+
+    @Test
+    fun `status codes are read only when numeric`() {
+        val numeric = Fixture(prompting = true)
+        numeric.accept(errorUpdate("agent-1", "gateway rejected", statusCode = 502))
+        numeric.drain()
+        assertEquals(502, numeric.terminalErrors.single().error.statusCode)
+
+        val text = Fixture(prompting = true)
+        text.accept(errorUpdate("agent-1", "gateway rejected", statusCodeText = "502"))
+        text.drain()
+        assertEquals(null, text.terminalErrors.single().error.statusCode)
+    }
+
+    @Test
+    fun `terminal errors no active turn owns reach the unowned path in every router state`() {
+        val cases = listOf(
+            "no active turn accepts" to Fixture(prompting = true, ownsTerminalError = false),
+            "outside the turn window" to Fixture(ownsTerminalError = false),
+            "after stop" to Fixture(stopped = true, ownsTerminalError = false),
+            "while loading" to Fixture(loading = true, ownsTerminalError = false),
+        )
+
+        cases.forEach { (label, fixture) ->
+            fixture.accept(errorUpdate("agent-1", "late failure"))
+            fixture.drain()
+
+            assertEquals("$label: terminal error", 1, fixture.terminalErrors.size)
+            assertEquals("$label: unowned error", listOf("agent-1"), fixture.unownedErrors.map { it.messageId })
+            assertEquals("$label: visible events", listOf("live", "finish-thought"), fixture.events)
+            assertEquals("$label: out-of-window count", 0, fixture.outOfWindow)
+        }
+        // Outside a turn there is nothing to order, so no warning may fire.
+        assertTrue(cases[1].second.warnings.isEmpty())
     }
 
     @Test
@@ -234,24 +278,16 @@ internal class SessionUpdateRouterTest {
         assertTrue(fixture.terminalErrors.isEmpty())
     }
 
-    @Test
-    fun `out-of-window error chunk does not settle the turn`() {
-        val fixture = Fixture()
-        fixture.accept(errorUpdate("agent-1", "late failure"))
-        fixture.drain()
-
-        assertTrue(fixture.terminalErrors.isEmpty())
-        assertEquals(1, fixture.outOfWindow)
-    }
-
     private class Fixture(
         var loading: Boolean = false,
         var prompting: Boolean = false,
         var serverTurn: Boolean = false,
         var stopped: Boolean = false,
+        var ownsTerminalError: Boolean = true,
     ) {
         val events = mutableListOf<String>()
-        val terminalErrors = mutableListOf<ActivityError>()
+        val terminalErrors = mutableListOf<TerminalTurnError>()
+        val unownedErrors = mutableListOf<TerminalTurnError>()
         val routes = events
         val warnings = mutableListOf<String>()
         var outOfWindow = 0
@@ -274,7 +310,11 @@ internal class SessionUpdateRouterTest {
             onAgentMessage = {
                 events.add("agent:${(it.content as ContentBlock.Text).text}")
             },
-            onTerminalTurnError = { terminalErrors.add(it) },
+            onTerminalTurnError = { terminal ->
+                terminalErrors.add(terminal)
+                ownsTerminalError
+            },
+            onUnownedTerminalError = { unownedErrors.add(it) },
             onUserMessage = {
                 events.add("user:${(it.content as ContentBlock.Text).text}")
             },
@@ -321,13 +361,21 @@ internal class SessionUpdateRouterTest {
         messageId = MessageId(id),
     )
 
-    private fun errorUpdate(id: String, text: String, type: String? = null) = SessionUpdate.AgentMessageChunk(
+    private fun errorUpdate(
+        id: String,
+        text: String,
+        type: String? = null,
+        statusCode: Int? = null,
+        statusCodeText: String? = null,
+    ) = SessionUpdate.AgentMessageChunk(
         content = ContentBlock.Text(text),
         messageId = MessageId(id),
         _meta = buildJsonObject {
             putJsonObject("error") {
                 put("name", "APIError")
                 type?.let { put("type", it) }
+                statusCode?.let { put("statusCode", it) }
+                statusCodeText?.let { put("statusCode", it) }
             }
         },
     )

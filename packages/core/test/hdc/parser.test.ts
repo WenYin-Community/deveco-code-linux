@@ -371,6 +371,44 @@ describe("SEC2-001: argv boundary preservation (§2)", () => {
     }
   })
 
+  // 验证: 顶层 hdc bm uninstall (真 hdc 将未知顶层子命令透传设备 shell,
+  // 与 hdc shell bm uninstall 是同一设备命令, report.md 顶层命令表无 bm)
+  // 同样被提升为 uninstall operation, 获得系统前缀硬拒绝 + projectBundles 校验
+  it("top-level bm uninstall extracts bundle name", () => {
+    const result = parse(["bm", "uninstall", "-n", "com.example.app"], V)
+    expect(result._tag).toBe("success")
+    if (result._tag === "success" && result.operation.kind === "uninstall") {
+      expect(result.operation.bundleName).toBe("com.example.app")
+    }
+  })
+
+  // 验证: 顶层 bm uninstall 的 --bundle-name 长选项形式同样提取
+  it("top-level bm uninstall --bundle-name extracts bundle name", () => {
+    const result = parse(["bm", "uninstall", "--bundle-name", "com.example.app"], V)
+    expect(result._tag).toBe("success")
+    if (result._tag === "success" && result.operation.kind === "uninstall") {
+      expect(result.operation.bundleName).toBe("com.example.app")
+    }
+  })
+
+  // 验证: 顶层 bm 非 uninstall 子命令保持 unclassified 兜底 (不误提升)
+  it("top-level bm install stays unclassified", () => {
+    const result = parse(["bm", "install", "-p", "/data/app.hap"], V)
+    expect(result._tag).toBe("success")
+    if (result._tag === "success") {
+      expect(result.operation.kind).toBe("unclassified")
+    }
+  })
+
+  // 验证: 顶层 bm uninstall 缺 -n bundle 时保持 unclassified 兜底 (fail closed)
+  it("top-level bm uninstall without -n stays unclassified", () => {
+    const result = parse(["bm", "uninstall"], V)
+    expect(result._tag).toBe("success")
+    if (result._tag === "success") {
+      expect(result.operation.kind).toBe("unclassified")
+    }
+  })
+
   // 验证: file send 带 -t device 选择器时跳过设备参数, 正确提取 local/remote 路径
   it("file send with -t selector skips device arg", () => {
     const result = parse(["file", "send", "-t", "dev1", "/local/path", "/remote/path"], V)
@@ -606,5 +644,39 @@ describe("SEC2-001/004: categoryOf mapping", () => {
     const op: HdcOperation = { kind: "shell", deviceArgv: ["hilog", "-v"], interactive: false }
     const { categoryOf } = require("../../src/hdc/operation")
     expect(categoryOf(op)).toBe("device_readonly")
+  })
+
+  // 验证: shell hidumper 轻量查询 (-ls 服务列表 / -s 单服务 dump) 是有界
+  // 只读操作 → device_readonly
+  it("shell hidumper -ls → device_readonly", () => {
+    const op: HdcOperation = { kind: "shell", deviceArgv: ["hidumper", "-ls"], interactive: false }
+    const { categoryOf } = require("../../src/hdc/operation")
+    expect(categoryOf(op)).toBe("device_readonly")
+  })
+
+  it("shell hidumper -s <service> → device_readonly", () => {
+    const op: HdcOperation = { kind: "shell", deviceArgv: ["hidumper", "-s", "3301"], interactive: false }
+    const { categoryOf } = require("../../src/hdc/operation")
+    expect(categoryOf(op)).toBe("device_readonly")
+  })
+
+  // 验证: shell hidumper 无参全量 dump / -c 性能采样 / 未知 flag 归
+  // diagnostic (ask/allow, Always allow 候选), 不再是 unclassified (ask/ask)
+  it("shell hidumper full dump → diagnostic", () => {
+    const op: HdcOperation = { kind: "shell", deviceArgv: ["hidumper"], interactive: false }
+    const { categoryOf } = require("../../src/hdc/operation")
+    expect(categoryOf(op)).toBe("diagnostic")
+  })
+
+  it("shell hidumper -c → diagnostic", () => {
+    const op: HdcOperation = { kind: "shell", deviceArgv: ["hidumper", "-c"], interactive: false }
+    const { categoryOf } = require("../../src/hdc/operation")
+    expect(categoryOf(op)).toBe("diagnostic")
+  })
+
+  it("shell hidumper unknown flag → diagnostic", () => {
+    const op: HdcOperation = { kind: "shell", deviceArgv: ["hidumper", "-x"], interactive: false }
+    const { categoryOf } = require("../../src/hdc/operation")
+    expect(categoryOf(op)).toBe("diagnostic")
   })
 })

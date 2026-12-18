@@ -265,6 +265,7 @@ export const layer = Layer.effect(
           read: tool.read,
         }
       }),
+      { category: "config" },
     )
 
     const all: Interface["all"] = Effect.fn("ToolRegistry.all")(function* () {

@@ -28,8 +28,11 @@ import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.interaction.InteractionState
 import org.deveco.code.session.model.interaction.PermissionInteraction
-import org.jetbrains.jewel.markdown.Markdown
-import org.jetbrains.jewel.markdown.extensions.LocalMarkdownBlockRenderer
+import org.deveco.code.session.model.SESSION_FIND_SYSTEM_TEXT_RUN
+import org.deveco.code.session.model.SESSION_FIND_SYSTEM_TITLE_RUN
+import org.deveco.code.session.ui.findHighlightedText
+import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.ui.rememberFindHitLayout
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.icon.PathIconKey
@@ -54,31 +57,10 @@ internal enum class PermissionCardState {
     SYSTEM,
 }
 
-private fun creditExhaustionText(cloudMessage: String?): String = cloudMessage
+internal fun creditExhaustionText(cloudMessage: String?): String = cloudMessage
     ?.replace("\\n", "\n")
     ?.takeIf { it.isNotBlank() }
     ?: MyMessageBundle.message("session.error.creditExhausted.description")
-
-@Composable
-internal fun CreditExhaustedDivider(cloudMessage: String?, muted: Color) {
-    val message = creditExhaustionText(cloudMessage)
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        val line = Modifier.weight(1f).height(1.dp).background(muted.copy(alpha = 0.35f))
-        Box(line)
-        Text(
-            message,
-            color = muted,
-            fontSize = 12.sp,
-            lineHeight = 16.sp,
-            softWrap = true,
-        )
-        Box(line)
-    }
-}
 
 @Composable
 internal fun CreditExhaustedBanner(
@@ -277,8 +259,9 @@ internal fun SystemItem(
                     )
                     Spacer(Modifier.width(6.dp))
                 }
+                val titleHitLayout = rememberFindHitLayout()
                 Text(
-                    item.title,
+                    findHighlightedText(item.title, SESSION_FIND_SYSTEM_TITLE_RUN),
                     color = when (state) {
                         PermissionCardState.SUCCESS -> DevEcoTheme.green
                         PermissionCardState.DENIED -> DevEcoTheme.warning
@@ -286,6 +269,8 @@ internal fun SystemItem(
                     },
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
+                    onTextLayout = { titleHitLayout.value = it },
+                    modifier = Modifier.findHitReveal(SESSION_FIND_SYSTEM_TITLE_RUN, titleHitLayout),
                 )
             }
         }
@@ -294,8 +279,9 @@ internal fun SystemItem(
         // scope; monospace for asks, prose font for the success scope sentence.
         if (item.text.isNotBlank()) {
             if (item.title.isNotBlank()) Spacer(Modifier.height(6.dp))
+            val textHitLayout = rememberFindHitLayout()
             Text(
-                item.text,
+                findHighlightedText(item.text, SESSION_FIND_SYSTEM_TEXT_RUN),
                 color = if (state == PermissionCardState.SYSTEM) DevEcoTheme.foreground else muted,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Normal,
@@ -304,6 +290,8 @@ internal fun SystemItem(
                 } else {
                     FontFamily.Default
                 },
+                onTextLayout = { textHitLayout.value = it },
+                modifier = Modifier.findHitReveal(SESSION_FIND_SYSTEM_TEXT_RUN, textHitLayout),
             )
         }
 

@@ -8,7 +8,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,7 +38,6 @@ import org.deveco.code.session.SessionRefreshListener
 import org.deveco.code.session.SessionSortMode
 import org.deveco.code.session.SessionStorage
 import org.deveco.code.session.SessionTitlePolicy
-import org.deveco.code.session.SessionViewStateStore
 import org.deveco.code.acp.AcpSessionUpdate
 import org.deveco.code.session.panel.SideChatControllers
 import org.deveco.code.session.editor.SessionEditorRegistry
@@ -51,6 +49,7 @@ import org.deveco.code.session.editor.revealChatTab
 import org.deveco.code.session.editor.windowOf
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.sessions.ui.SidebarNav
+import org.deveco.code.sessions.ui.SidebarNewConversation
 import org.deveco.code.sessions.ui.SessionDisplayData
 import org.deveco.code.sessions.ui.SessionItem
 import org.deveco.code.sessions.ui.SessionListCallbacks
@@ -61,6 +60,7 @@ import org.deveco.code.sessions.ui.showRenameDialog
 import org.deveco.code.util.errorMessage
 import org.deveco.code.util.openProductSettings
 import org.deveco.code.util.runInEdt
+import java.util.concurrent.CopyOnWriteArrayList
 
 @Composable
 private fun rememberSelectedSessionId(project: Project, hostEditor: SessionFileEditor?): MutableState<String?> {
@@ -162,13 +162,11 @@ private fun rememberSessionHandlers(
 ) {
     // The action handlers live at project level (DevEcoSessionActions registers them in
     // init) so /new works while the tool window is hidden; the sidebar only lends them
-    // its list state while composed, and takes it back on dispose.
+    // its list state while composed, and unregisters only its own callbacks on dispose.
     DisposableEffect(actions) {
-        actions.uiOnStateChange = onStateChange
-        actions.uiOnRefresh = onRefresh
+        actions.addUiHandlers(onStateChange, onRefresh)
         onDispose {
-            actions.uiOnStateChange = null
-            actions.uiOnRefresh = null
+            actions.removeUiHandlers(onStateChange, onRefresh)
         }
     }
 }
@@ -210,8 +208,12 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
     val ops = actions.ops
     // A single chat tab is re-bound on every switch, so switching content does not fire
     // a FileEditorManager selection event; the ops reports the new session explicitly.
-    // Assigned after composition so a state write during composition cannot loop.
-    SideEffect { ops.onSessionActivated = { id -> selectedSessionId = id } }
+    // Each visible list owns its own listener so docked and detached lists can coexist.
+    DisposableEffect(ops) {
+        val listener: (String) -> Unit = { id -> selectedSessionId = id }
+        ops.addOnSessionActivatedListener(listener)
+        onDispose { ops.removeOnSessionActivatedListener(listener) }
+    }
     val onStateChange: ((SessionsUiState) -> SessionsUiState) -> Unit = { f -> state = f(state) }
     val onRefresh: () -> Unit = { refreshKey++ }
 
@@ -288,18 +290,6 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
         modifier = Modifier.fillMaxSize().background(panel)
             .pointerInput(Unit) { detectTapGestures(onTap = { selectedSessionId = null }) },
     ) {
-        SidebarNav(
-            newConversationEnabled = !state.busy,
-            onNewConversation = { actions.newSession() },
-            onOpenTab = { tab ->
-                // Deferred (see openProductSettings): opening the settings
-                // dialog synchronously builds the whole configurable tree on
-                // the EDT, which must not happen inside the Compose click
-                // dispatch that invoked this handler.
-                project.openProductSettings(tab.settingsId)
-            },
-        )
-        org.deveco.code.migration.MigrationPromptBar(project)
         SessionsSection(
             state = state,
             selectedSessionId = selectedSessionId,
@@ -337,6 +327,24 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
             onRecentOrderChange = { ids ->
                 recentOrder = ids
                 SessionStorage.setRecentOrder(project, ids)
+            },
+            fixedHeader = {
+                SidebarNewConversation(
+                    newConversationEnabled = !state.busy,
+                    onNewConversation = { actions.newSession() },
+                )
+            },
+            header = {
+                SidebarNav(
+                    onOpenTab = { tab ->
+                        // Deferred (see openProductSettings): opening the settings
+                        // dialog synchronously builds the whole configurable tree on
+                        // the EDT, which must not happen inside the Compose click
+                        // dispatch that invoked this handler.
+                        project.openProductSettings(tab.settingsId)
+                    },
+                )
+                org.deveco.code.migration.MigrationPromptBar(project)
             },
             callbacks = SessionListCallbacks(
                 onOpen = { session ->
@@ -589,7 +597,6 @@ private val log = com.intellij.openapi.diagnostic.Logger.getInstance("DevEcoSess
 internal class SessionOps(
     private val project: Project,
     private val service: AcpClientService,
-    private val viewStateStore: SessionViewStateStore,
     private val sessionActions: DevEcoSessionActions,
     private val workingDir: String,
 ) {
@@ -599,7 +606,15 @@ internal class SessionOps(
 
     // Reports the conversation the chat tab now renders; the sidebar cannot rely on
     // FileEditorManager selection events because the tab itself never changes.
-    var onSessionActivated: ((String) -> Unit)? = null
+    private val sessionActivatedListeners = CopyOnWriteArrayList<(String) -> Unit>()
+
+    fun addOnSessionActivatedListener(listener: (String) -> Unit) {
+        sessionActivatedListeners.add(listener)
+    }
+
+    fun removeOnSessionActivatedListener(listener: (String) -> Unit) {
+        sessionActivatedListeners.remove(listener)
+    }
 
     fun openSession(id: String, title: String, focusEditor: Boolean = true, hostEditor: SessionFileEditor? = null) {
         val mgr = FileEditorManager.getInstance(project)
@@ -654,7 +669,13 @@ internal class SessionOps(
             if (mgr is FileEditorManagerImpl) mgr.updateFilePresentation(file)
             project.messageBus.syncPublisher(SESSION_REFRESH_TOPIC).onSessionsChanged()
         }
-        onSessionActivated?.invoke(id)
+        for (listener in sessionActivatedListeners) {
+            try {
+                listener(id)
+            } catch (error: RuntimeException) {
+                log.warn("Session activation listener failed", error)
+            }
+        }
     }
 
     /**

@@ -2,8 +2,6 @@ package org.deveco.code.session.panel
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -44,7 +42,6 @@ import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.editor.SessionEditorPreview
 import org.deveco.code.session.model.ToolFileLocation
-import org.deveco.code.session.ui.TooltipPopup
 import org.deveco.code.session.ui.composer.isSupportedImageFile
 import org.deveco.code.session.ui.messages.ActionButton
 import org.deveco.code.session.ui.messages.DropdownIconKey
@@ -61,14 +58,19 @@ import javax.swing.JPanel
 internal fun PanelFilePreview(
     project: Project,
     path: String,
-    onBack: () -> Unit,
+    onBack: () -> Unit = {},
     onOpenInIde: (String) -> Unit,
     onPreviewPath: (String) -> Unit,
     line: Int? = null,
     limit: Int? = null,
+    // Re-open marker of the per-file tab (PanelTabState.previewNonce): changes
+    // on every click of an already-open file so the preview re-reads even when
+    // path, line and limit are all identical.
+    revision: Int = 0,
     allowProjectFileSelection: Boolean = false,
     startInReadMode: Boolean = true,
     showMarkdownModeToggle: Boolean = false,
+    showBack: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     // SwingPanel recreates its underlying Swing hierarchy when the factory's
@@ -81,7 +83,7 @@ internal fun PanelFilePreview(
     var readMode by remember(path) { mutableStateOf(isMarkdown && startInReadMode) }
     val currentReadMode by rememberUpdatedState(readMode)
     val previewRef = remember { mutableStateOf<SessionEditorPreview?>(null) }
-    DisposableEffect(project, path, line, limit, attempt) {
+    DisposableEffect(project, path, line, limit, revision, attempt) {
         failed = false
         val preview = SessionEditorPreview(
             project,
@@ -143,15 +145,22 @@ internal fun PanelFilePreview(
     }
     Column(modifier.fillMaxWidth().background(panelBackground)) {
         Row(Modifier.fillMaxWidth().height(32.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            ActionButton(
-                onClick = onBack,
-                tint = DevEcoTheme.muted,
-                hoverTint = DevEcoTheme.linkAccent,
-                tooltipText = MyMessageBundle.message("panel.back"),
-            ) { color ->
-                Icon(AllIconsKeys.General.ArrowLeft, MyMessageBundle.message("panel.back"), Modifier.size(16.dp), tint = color)
+            // Per-file panel tabs keep the tab strip's close as their only
+            // exit (showBack=false); in-tab previews keep the back affordance.
+            if (showBack) {
+                PanelSwingTooltip(MyMessageBundle.message("panel.back")) {
+                    ActionButton(
+                        onClick = onBack,
+                        tint = DevEcoTheme.muted,
+                        hoverTint = DevEcoTheme.linkAccent,
+                        tooltipText = null,
+                        contentDescription = MyMessageBundle.message("panel.back"),
+                    ) { color ->
+                        Icon(AllIconsKeys.General.ArrowLeft, MyMessageBundle.message("panel.back"), Modifier.size(16.dp), tint = color)
+                    }
+                }
+                PanelDividerVertical()
             }
-            PanelDividerVertical()
             FileIcon(path, Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
             Text(
@@ -174,9 +183,7 @@ internal fun PanelFilePreview(
                 val modeLabel = MyMessageBundle.message(
                     if (readMode) "panel.file.markdown.edit" else "panel.file.markdown.read",
                 )
-                val modeInteraction = remember { MutableInteractionSource() }
-                val modeHovered by modeInteraction.collectIsHoveredAsState()
-                Box {
+                PanelSwingTooltip(modeLabel) {
                     ActionButton(
                         onClick = {
                             val next = !readMode
@@ -185,8 +192,8 @@ internal fun PanelFilePreview(
                         },
                         tint = DevEcoTheme.muted,
                         hoverTint = DevEcoTheme.linkAccent,
+                        tooltipText = null,
                         contentDescription = modeLabel,
-                        interactionSource = modeInteraction,
                     ) { color ->
                         Icon(
                             if (readMode) AllIconsKeys.Actions.Edit else AllIconsKeys.General.ReaderMode,
@@ -194,9 +201,6 @@ internal fun PanelFilePreview(
                             Modifier.size(16.dp),
                             tint = color,
                         )
-                    }
-                    if (modeHovered) {
-                        TooltipPopup(modeLabel)
                     }
                 }
                 Spacer(Modifier.width(2.dp))
@@ -219,13 +223,16 @@ internal fun PanelFilePreview(
 
 @Composable
 private fun PanelFilePickerAction(onClick: () -> Unit) {
-    ActionButton(
-        onClick = onClick,
-        tint = DevEcoTheme.muted,
-        hoverTint = DevEcoTheme.linkAccent,
-        tooltipText = MyMessageBundle.message("panel.file.choose.another"),
-    ) { color ->
-        Icon(DropdownIconKey, MyMessageBundle.message("panel.file.choose.another"), Modifier.size(12.dp), tint = color)
+    PanelSwingTooltip(MyMessageBundle.message("panel.file.choose.another")) {
+        ActionButton(
+            onClick = onClick,
+            tint = DevEcoTheme.muted,
+            hoverTint = DevEcoTheme.linkAccent,
+            tooltipText = null,
+            contentDescription = MyMessageBundle.message("panel.file.choose.another"),
+        ) { color ->
+            Icon(DropdownIconKey, MyMessageBundle.message("panel.file.choose.another"), Modifier.size(12.dp), tint = color)
+        }
     }
 }
 
@@ -253,7 +260,9 @@ internal fun panelImageDisplaySize(
 
 internal fun resolvePanelPreviewPath(basePath: String?, path: String): String {
     val candidate = runCatching { java.nio.file.Paths.get(path) }.getOrNull() ?: return path
-    if (candidate.isAbsolute) return path
+    // Absolute spellings normalize too: separator style and `..` segments must
+    // not fork the FILE tab identity, which compares previewPath strings.
+    if (candidate.isAbsolute) return candidate.normalize().toString()
     return basePath?.let {
         runCatching { java.nio.file.Paths.get(it).resolve(candidate).normalize().toString() }.getOrNull()
     }

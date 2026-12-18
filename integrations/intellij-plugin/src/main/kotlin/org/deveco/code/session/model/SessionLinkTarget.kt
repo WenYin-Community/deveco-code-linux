@@ -16,6 +16,9 @@ private val URI_SCHEME = Regex("^([A-Za-z][A-Za-z0-9+.-]*):")
 private val WINDOWS_PATH = Regex("^[A-Za-z]:[\\\\/]")
 private val HASH_LINE = Regex("""#L(\d+)(?:-L?(\d+))?$""", RegexOption.IGNORE_CASE)
 private val COLON_LINE = Regex(""":(\d+)(?::\d+)?$""")
+private val NPM_VERSIONED_PACKAGE =
+    Regex("""^@[^/\s]+/[^/\s]+@(?:[~^]|>=|<=|>|<|=)?\d+(?:\.\d+){0,2}(?:[-+][0-9A-Za-z.-]+)?$""")
+private val HTML_PAGE_EXTENSIONS = setOf("html", "htm", "xhtml")
 
 /**
  * Classifies a Markdown link without opening it. HTTP(S) and mailto are the
@@ -45,10 +48,10 @@ internal fun parseSessionLink(raw: String): SessionLinkTarget? {
         }
     }
 
-    // Local candidates arrive percent-encoded from linkifyFileReferences
-    // (`\` -> %5C). Decode once, then re-check: only a revealed Windows drive
-    // path may continue; any other decoded scheme stays rejected so encoded
-    // `javascript%3A` / `file%3A` cannot bypass the policy above.
+    // Local candidates can arrive percent-encoded (`\` -> %5C). Decode once,
+    // then re-check: only a revealed Windows drive path may continue; any other
+    // decoded scheme stays rejected so encoded `javascript%3A` / `file%3A`
+    // cannot bypass the policy above.
     val decoded = decodeLocalLinkPath(text)
     val decodedScheme = URI_SCHEME.find(decoded)?.groupValues?.get(1)?.lowercase()
     if (decodedScheme != null && !WINDOWS_PATH.containsMatchIn(decoded)) return null
@@ -59,12 +62,20 @@ internal fun parseSessionLink(raw: String): SessionLinkTarget? {
     val line = hashLine ?: colon?.groupValues?.get(1)?.toIntOrNull()
     val endLine = hashEndLine ?: line
     if (path.isBlank()) return null
+    if (NPM_VERSIONED_PACKAGE.matches(path.trim())) return null
     return SessionLinkTarget.File(
         path = path,
         line = line?.takeIf { it > 0 },
         endLine = endLine?.takeIf { it > 0 },
     )
 }
+
+internal val SessionLinkTarget.File.isHtmlPage: Boolean
+    get() {
+        if (line != null || endLine != null) return false
+        val name = path.substringAfterLast('/').substringAfterLast('\\')
+        return name.substringAfterLast('.', "").lowercase() in HTML_PAGE_EXTENSIONS
+    }
 
 // Shared with MarkdownLinks preview resolution. `+` is protected so literal
 // plus signs in file names survive; invalid %NN sequences fall back to the

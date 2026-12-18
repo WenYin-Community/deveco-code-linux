@@ -187,8 +187,11 @@ class AttachmentMimeUtilsTest {
     }
 
     @Test
-    fun testFileChooserWhitelistAddsOnlyPdf() {
-        assertEquals(SUPPORTED_TEXT_EXTENSIONS + setOf("pdf"), SUPPORTED_FILE_CHOOSER_EXTENSIONS)
+    fun testFileChooserWhitelistIncludesPdfAndImages() {
+        assertEquals(
+            SUPPORTED_TEXT_EXTENSIONS + SUPPORTED_IMAGE_EXTENSIONS + setOf("pdf"),
+            SUPPORTED_FILE_CHOOSER_EXTENSIONS,
+        )
     }
 
     @Test

@@ -10,6 +10,7 @@ import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.util.concurrency.AppExecutorUtil
+import org.deveco.code.migration.VersionInheritance
 import org.deveco.code.util.devecoStorageRoot
 import java.io.IOException
 import java.net.InetAddress
@@ -20,7 +21,9 @@ import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /** Per-connection credentials for the backend HTTP endpoint's basic auth. */
@@ -115,6 +118,13 @@ class SharedAcpBackend : Disposable {
     private var eventStream: DevEcoHttpApi.GlobalEventStream? = null
 
     /**
+     * The stream reader calls onResync on every (re)connect. The first
+     * connect cannot have missed events; a reconnect may have missed
+     * config.updated events while the stream was down.
+     */
+    private val seenEventStreamConnect = AtomicBoolean(false)
+
+    /**
      * Status events and resyncs mutate per-project routing state, so they run
      * on one ordered worker — never on the SSE reader thread, whose blocking
      * on HTTP would starve the heartbeat watchdog into reconnect loops.
@@ -172,6 +182,9 @@ class SharedAcpBackend : Disposable {
      */
     internal fun attachedFacades(): List<AcpClientService> = synchronized(this) { attachments.keys.toList() }
 
+    /** Whether [facade] still holds its attachment claim on this backend. */
+    internal fun isAttached(facade: AcpClientService): Boolean = synchronized(this) { attachments.containsKey(facade) }
+
     /**
      * Detaches [facade]: its sessions are cancelled and closed synchronously —
      * project close blocks until done, so no agent work survives the dispose.
@@ -205,12 +218,20 @@ class SharedAcpBackend : Disposable {
     fun ensureConnection(): Boolean {
         var fresh: AcpClientConnection? = null
         var retired: AcpClientConnection? = null
+        val respawnedSessions = mutableListOf<Pair<AcpClientService, String>>()
         val connected = synchronized(this) {
             val existing = connectionRef.get()
             if (existing != null && existing.isAlive()) {
                 true
             } else {
-                if (existing != null) retired = retireConnectionLocked()
+                if (existing != null) {
+                    // A respawned backend starts with zero loaded sessions; the
+                    // ones routed on the dead connection must be re-loaded into
+                    // it, or their controllers keep prompting a session the
+                    // backend never saw ("ACP session is not loaded").
+                    respawnedSessions += routes.entries.map { it.value to it.key }
+                    retired = retireConnectionLocked()
+                }
                 fresh = connectLocked()
                 fresh != null
             }
@@ -218,13 +239,16 @@ class SharedAcpBackend : Disposable {
         registerChild(fresh)
         disposeConnection(retired)
         if (connected) startEventStream()
+        if (connected && respawnedSessions.isNotEmpty()) scheduleSessionReloads(respawnedSessions)
         return connected
     }
 
     fun reconnect(): Boolean {
         var fresh: AcpClientConnection? = null
         var retired: AcpClientConnection? = null
+        val respawnedSessions = mutableListOf<Pair<AcpClientService, String>>()
         val reconnected = synchronized(this) {
+            respawnedSessions += routes.entries.map { it.value to it.key }
             retired = retireConnectionLocked()
             if (attachments.isEmpty()) {
                 false
@@ -236,6 +260,7 @@ class SharedAcpBackend : Disposable {
         registerChild(fresh)
         disposeConnection(retired)
         if (reconnected) startEventStream()
+        if (reconnected && respawnedSessions.isNotEmpty()) scheduleSessionReloads(respawnedSessions)
         return reconnected
     }
 
@@ -252,6 +277,18 @@ class SharedAcpBackend : Disposable {
     }
 
     private fun connectLocked(): AcpClientConnection? {
+        // Inheritance gate: the FIRST backend spawn of an IDE version must never
+        // open a storage root that cross-version inheritance is still populating —
+        // the CLI opens the channel-tagged session DB (deveco-stable.db on the
+        // stable release channel) and runs forward migrations the moment it
+        // starts. null = target state uncertain (another IDE window still
+        // settling, or a mid-move failure): fail this attempt cleanly; the next
+        // connect re-runs ensureDone and typically proceeds.
+        if (VersionInheritance.ensureDone() == null) {
+            connectionState = ConnectionState.FAILED
+            statusText = "DevEco Code data inheritance in progress"
+            return null
+        }
         val originalCl = Thread.currentThread().contextClassLoader
         connectionState = ConnectionState.CONNECTING
         statusText = "Connecting to DevEco Code…"
@@ -337,6 +374,44 @@ class SharedAcpBackend : Disposable {
     }
 
     /**
+     * Re-loads the sessions routed on the previous connection into the
+     * respawned backend, staggered across its cold-boot window: an early
+     * attempt dies on the 30s ACP timeout while the instance is still
+     * booting, and every attempt after the first success is a cheap
+     * cache hit on the connection. The backend replays each transcript on
+     * load — the per-session suppression count drops that replay before it
+     * reaches the live panels, which cannot re-absorb a full transcript.
+     * Until a session is re-loaded, prompting it fails ("ACP session is not
+     * loaded") — the reloads close that window as soon as the backend is
+     * ready.
+     */
+    private fun scheduleSessionReloads(sessions: List<Pair<AcpClientService, String>>) {
+        val scheduler = AppExecutorUtil.getAppScheduledExecutorService()
+        for (delayMs in longArrayOf(0L, 20_000L, 60_000L, 120_000L)) {
+            scheduler.schedule({
+                for ((facade, sessionId) in sessions) {
+                    // A project closed inside the reload window detached its
+                    // facade: loadSessionFor would re-register the route and
+                    // load the session into the backend with no owner left to
+                    // close it, and acquireIdeMcp parks 15s in the disposed
+                    // scope before returning null — skip what is no longer ours.
+                    if (!isAttached(facade)) {
+                        log.info("Skipping post-respawn reload of $sessionId: owner project detached")
+                        continue
+                    }
+                    beginReloadSuppression(sessionId)
+                    try {
+                        runCatching { facade.loadSession(sessionId) }
+                            .onFailure { log.debug("Session reload after backend respawn failed: $sessionId", it) }
+                    } finally {
+                        endReloadSuppression(sessionId)
+                    }
+                }
+            }, delayMs, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    /**
      * Clears connection state; the caller disposes the retired connection
      * outside this service's monitor.
      */
@@ -392,12 +467,16 @@ class SharedAcpBackend : Disposable {
         replay: Boolean = false,
         sideChat: Boolean = false,
     ): List<SessionConfigOption> {
+        // A detached facade must never (re-)enter the routing table: its
+        // project is gone, nothing would remove the route again, and the
+        // loaded session would linger in the backend with no owner to close
+        // it. The factory hook runs while the load RPC is in flight, so the
+        // detach window spans it — both registrations guard the same check.
         val options = requireConnection().loadSession(sessionId, cwd, acquireIdeMcp, replay, sideChat) {
-            routes[sessionId] =
-                facade
+            if (isAttached(facade)) routes[sessionId] = facade
         }
         // Refresh covers the already-loaded case, where the factory hook doesn't run.
-        routes[sessionId] = facade
+        if (isAttached(facade)) routes[sessionId] = facade
         return options
     }
 
@@ -460,7 +539,14 @@ class SharedAcpBackend : Disposable {
     private fun startEventStream() {
         if (eventStream != null || attachments.isEmpty()) return
         val api = httpApi ?: return
-        eventStream = api.openGlobalEventStream(::dispatchSessionStatus, ::dispatchSessionTitle, ::resyncSubagents)
+        eventStream = api.openGlobalEventStream(
+            ::dispatchSessionStatus,
+            ::dispatchSessionTitle,
+            ::resyncSubagents,
+            ::dispatchConfigUpdated,
+            ::dispatchVcsUpdated,
+            ::dispatchVcsIndexUpdated,
+        )
     }
 
     @Synchronized
@@ -470,15 +556,61 @@ class SharedAcpBackend : Disposable {
     }
 
     private fun dispatchSessionStatus(directory: String, sessionId: String, status: SessionStatusInfo) {
-        val facades = synchronized(this) { attachments.keys.filter { it.projectDirectory == directory } }
+        val facades = facadesFor(directory)
         if (facades.isEmpty()) return
         postStatusTask {
             for (facade in facades) facade.onSessionStatusEvent(sessionId, status)
         }
     }
 
+    // Event directories arrive as the backend resolved them (Bun's native
+    // realpath, with a non-canonicalizing ENOENT fallback) while facades
+    // canonicalize through java.io.File — two pipelines that can disagree on
+    // case or symlink form, making raw string equality miss a project whose
+    // path form differs. Route both sides through one Java canonicalization
+    // so the filter cannot miss on string form alone.
+    private val eventDirectoryCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private fun facadesFor(directory: String): List<AcpClientService> {
+        val canonical = eventDirectoryCache.computeIfAbsent(directory) {
+            runCatching { java.io.File(it).canonicalPath }.getOrDefault(it)
+        }
+        return synchronized(this) { attachments.keys.filter { it.projectDirectory == canonical } }
+    }
+
+    private fun dispatchConfigUpdated(directory: String) {
+        val facades = facadesFor(directory)
+        // The backend is shared only by this IDE's projects, so a miss means
+        // the event's directory form did not match any attached project —
+        // surface it instead of silently dropping the refresh.
+        if (facades.isEmpty()) {
+            val attached = synchronized(this) { attachments.keys.mapNotNull { it.projectDirectory } }
+            log.warn("config.updated for $directory matched no attached project; attached: $attached")
+            return
+        }
+        postStatusTask {
+            for (facade in facades) facade.onConfigUpdatedEvent()
+        }
+    }
+
+    private fun dispatchVcsUpdated(directory: String) {
+        val facades = facadesFor(directory)
+        if (facades.isEmpty()) return
+        postStatusTask {
+            for (facade in facades) facade.onVcsUpdatedEvent()
+        }
+    }
+
+    private fun dispatchVcsIndexUpdated(directory: String) {
+        val facades = facadesFor(directory)
+        if (facades.isEmpty()) return
+        postStatusTask {
+            for (facade in facades) facade.onVcsIndexUpdatedEvent()
+        }
+    }
+
     private fun dispatchSessionTitle(directory: String, sessionId: String, title: String) {
-        val facades = synchronized(this) { attachments.keys.filter { it.projectDirectory == directory } }
+        val facades = facadesFor(directory)
         if (facades.isEmpty()) return
         postStatusTask {
             for (facade in facades) facade.onSessionTitleEvent(sessionId, title)
@@ -488,8 +620,29 @@ class SharedAcpBackend : Disposable {
     private fun resyncSubagents() {
         val facades = synchronized(this) { attachments.keys.toList() }
         if (facades.isEmpty()) return
+        // Skip the config refresh on the very first connect: it raced the
+        // initial model load and blanked the dropdown (the regression
+        // 708d7b024 removed). On a reconnect the stream may have missed
+        // config.updated events, so one refresh per facade resyncs the model
+        // catalog with the backend's already-refreshed caches — safe even
+        // mid-prompt since the refresh runs against already-loaded state.
+        val mayHaveMissedEvents = seenEventStreamConnect.getAndSet(true)
         postStatusTask {
             for (facade in facades) facade.resyncSubagents()
+            for (facade in facades) facade.onVcsUpdatedEvent()
+        }
+        if (!mayHaveMissedEvents) return
+        // The freshly spawned backend can keep booting its per-directory
+        // instances for minutes on a cold start (slow remote fetches, project
+        // bootstrap); the immediate refresh races that window and dies on its
+        // 10s ACP timeouts. Stagger retries across the boot window — every
+        // attempt is an idempotent catalog read, and the first one to land
+        // after the instance is ready wins.
+        val scheduler = AppExecutorUtil.getAppScheduledExecutorService()
+        for (delayMs in longArrayOf(0L, 20_000L, 60_000L, 120_000L)) {
+            scheduler.schedule({
+                for (facade in facades) facade.onConfigUpdatedEvent()
+            }, delayMs, TimeUnit.MILLISECONDS)
         }
     }
 
@@ -507,7 +660,31 @@ class SharedAcpBackend : Disposable {
         }
     }
 
+    // Sessions being re-registered into a respawned backend (see
+    // scheduleSessionReloads), counted per id rather than tracked as a set:
+    // one load attempt can hold the full 30s ACP timeout, longer than the
+    // 20s stagger between reload waves, so two waves can be inside the same
+    // session at once — the count keeps the suppression up until the LAST
+    // holder finishes, where a plain set let the first wave's finally
+    // un-suppress the second wave's in-flight replay. Entries persist at
+    // zero; the map is bounded by the sessions ever reloaded. The backend
+    // replays the whole transcript on session/load — that replay is what
+    // renders a conversation into a FRESH tab, but a live panel already has
+    // it rendered and cannot absorb it (the guards handle stray late
+    // chunks, not full transcripts), so the replayed updates are dropped
+    // while any holder remains.
+    private val sessionReloadSuppressions = ConcurrentHashMap<String, AtomicInteger>()
+
+    private fun beginReloadSuppression(sessionId: String) {
+        sessionReloadSuppressions.computeIfAbsent(sessionId) { AtomicInteger() }.incrementAndGet()
+    }
+
+    private fun endReloadSuppression(sessionId: String) {
+        sessionReloadSuppressions.computeIfAbsent(sessionId) { AtomicInteger() }.decrementAndGet()
+    }
+
     private fun publishSessionUpdate(update: AcpSessionUpdate) {
+        if ((sessionReloadSuppressions[update.sessionId.value]?.get() ?: 0) > 0) return
         val facade = routes[update.sessionId.value]
         if (facade == null) {
             log.info(

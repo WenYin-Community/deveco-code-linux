@@ -5,7 +5,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import org.deveco.code.util.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -20,6 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -32,6 +35,11 @@ import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.status
+import org.deveco.code.session.ui.addFindHighlights
+import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.ui.LocalSessionFindState
+import org.deveco.code.session.ui.LocalSessionFindItemId
+import org.deveco.code.session.model.SESSION_FIND_TOOL_DETAIL_RUN
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
@@ -77,7 +85,9 @@ internal fun ToolCallStatusLabel(
     detail: String?,
     modifier: Modifier,
     maxLines: Int = 1,
+    style: TextStyle? = null,
     onOpenSubagentDetails: (() -> Unit)? = null,
+    detailFindRunKey: String? = null,
 ) {
     ToolCallHeaderRow(
         itemId = itemId,
@@ -88,7 +98,9 @@ internal fun ToolCallStatusLabel(
         detail = detail,
         modifier = modifier,
         maxLines = maxLines,
+        style = style,
         onOpenSubagentDetails = onOpenSubagentDetails,
+        detailFindRunKey = detailFindRunKey,
     )
 }
 
@@ -102,7 +114,9 @@ private fun ToolCallHeaderRow(
     detail: String?,
     modifier: Modifier,
     maxLines: Int = 1,
+    style: TextStyle? = null,
     onOpenSubagentDetails: (() -> Unit)? = null,
+    detailFindRunKey: String? = null,
 ) {
     androidx.compose.foundation.layout.Row(
         modifier = modifier,
@@ -116,7 +130,9 @@ private fun ToolCallHeaderRow(
             failedLabel = failedLabel,
             detail = detail,
             maxLines = maxLines,
+            style = style,
             modifier = Modifier.weight(1f),
+            detailFindRunKey = detailFindRunKey,
         )
         if (onOpenSubagentDetails != null) {
             var detailsHovered by remember { mutableStateOf(false) }
@@ -141,6 +157,19 @@ private fun ToolCallHeaderRow(
 }
 
 @Composable
+internal fun ToolCallTypeIcon(
+    icon: ToolCallIcon,
+    modifier: Modifier = Modifier,
+) {
+    Icon(
+        key = icon.key,
+        contentDescription = null,
+        modifier = modifier.size(14.dp),
+        tint = DevEcoTheme.muted,
+    )
+}
+
+@Composable
 internal fun ToolCallStatusText(
     itemId: String,
     state: ToolCallState,
@@ -150,16 +179,13 @@ internal fun ToolCallStatusText(
     modifier: Modifier = Modifier,
     detail: String? = null,
     maxLines: Int = 1,
+    style: TextStyle? = null,
+    detailFindRunKey: String? = null,
 ) {
-    var dots by remember(itemId) { mutableIntStateOf(1) }
-    if (state == ToolCallState.RUNNING) {
-        LaunchedEffect(itemId) {
-            while (true) {
-                delay(1000)
-                dots = dots % 3 + 1
-            }
-        }
-    }
+    val dots = rememberRunningDots(itemId, state == ToolCallState.RUNNING)
+    val findState = LocalSessionFindState.current
+    val findItemId = LocalSessionFindItemId.current
+    val runKey = detailFindRunKey ?: SESSION_FIND_TOOL_DETAIL_RUN
     Text(
         buildAnnotatedString {
             when (state) {
@@ -173,15 +199,38 @@ internal fun ToolCallStatusText(
                 ToolCallState.COMPLETED -> append(completedLabel)
                 ToolCallState.FAILED -> append(failedLabel)
             }
-            detail?.takeIf { it.isNotBlank() }?.let {
+            detail?.takeIf { it.isNotBlank() }?.let { text ->
                 append(" ")
-                append(it)
+                val base = length
+                append(text)
+                addFindHighlights(text, findState, findItemId, runKey, base)
             }
         },
-        color = DevEcoTheme.muted,
-        fontSize = DevEcoTheme.toolLabelSize.sp,
+        style = style ?: toolCallStatusStyle(),
         maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
-        modifier = modifier,
+        modifier = modifier.findHitReveal(runKey),
     )
 }
+
+@Composable
+private fun rememberRunningDots(itemId: String, running: Boolean): Int {
+    var dots by remember(itemId, running) {
+        mutableIntStateOf(if (running) 1 else 3)
+    }
+    LaunchedEffect(itemId, running) {
+        if (!running) return@LaunchedEffect
+        while (true) {
+            delay(1000)
+            dots = dots % 3 + 1
+        }
+    }
+    return dots
+}
+
+@Composable
+internal fun toolCallStatusStyle(): TextStyle = TextStyle(
+    color = DevEcoTheme.muted,
+    fontSize = DevEcoTheme.toolLabelSize.sp,
+    lineHeight = 18.sp,
+)

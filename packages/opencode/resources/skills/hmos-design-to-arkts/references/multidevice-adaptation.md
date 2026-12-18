@@ -98,7 +98,7 @@
 
 | 选项 | `dependencyChoice` | 结果 |
 |---|---|---|
-| 由你手动安装 | `manual` | 给出安装命令与地址；用户装完后再解析一次，命中即继续 |
+| 由你手动安装 | `manual` | **给指引就停**：只输出安装命令与地址（[multidevice-setup.md](multidevice-setup.md)），不创建批次/run、不采集、不生成页面；用户明确说装好后重跑 `scripts/device-scope.mjs`，命中 `core-ok` 才继续 |
 | 由我自动安装 | `agent` | 先落 `installAuthorization={mode:'agent',scope:'this-run'}`，再下载解压；装完逐包校验并从安装根读取 |
 | 仅响应式布局 | `skip` | 写 `adaptationMode=disabled`、真实 `overrideReason`、`clarificationStatus=answered`，保留 `targets`；本次只做强制层 |
 
@@ -107,8 +107,9 @@
 1. 问题状态只有两态：`missing`（没解析到技能）与 `installFailed`（自动安装后仍不可读）。不再有"装好待重启"这一态，因为从安装目录读取不依赖会话重扫。
 2. 「由我自动安装」一次 run 最多自动尝试一次；失败后重试仍给三选一，但必须先报告上一次失败原因，不得静默重复安装。
 3. 未选择前保持 `clarificationStatus=pending`，`preCheckCompleted` 不得为 true，不生成矩阵。`dependencyChoice=skip` 后不得再探测。
-4. 问题必须并入现有预检批次，不新增独立问答阶段。内部标识（包名、`adaptationMode`、`targets`）不得出现在问题与选项里，只能放进 `details`。
-5. 用户跳过/不答不写 `skipped` 形态：要么保持 `pending`，要么按 `skip` 落盘。禁止静默回退。
+4. **「由你手动安装」= 给指引就停**：落 `dependencyChoice=manual`（`clarificationStatus` 保持 `pending`；run 尚未创建就跳过落盘），把安装命令与地址原样贴给用户后停下——不创建批次或 run、不采集设计输入、不生成页面，也不得先实现再补。用户明确说装好后才重跑 `scripts/device-scope.mjs`，`core-ok` 才继续。脚本 stdout 的 `nextAction=await-manual-install` 就是这个状态。
+5. 问题必须并入现有预检批次，不新增独立问答阶段；与来源预检（如 MasterGo 通道选择、导出清单、PNG 请求）合并到同一条消息/同一次提问一次给全，不得先完成来源预检再单开多设备轮次。冻结模板文本与字段不变。内部标识（包名、`adaptationMode`、`targets`）不得出现在问题与选项里，只能放进 `details`。
+6. 用户跳过/不答不写 `skipped` 形态：要么保持 `pending`，要么按 `skip` 落盘。禁止静默回退。
 
 ### 5.2 预检：会话列表 + 安装根
 
@@ -135,10 +136,10 @@
 
 ### 5.3 自动安装、直读与项目记忆
 
-1. **授权后只做三件事**：用 zip 端点或 `devecocli skills add --skill <skill-name> --path <目标目录>` 把七个技能装到宿主实际扫描目录；逐个校验 `SKILL.md` 存在；把 `installApplied=true`、`installPackages` 与 `installResult` 落盘。
+1. **授权后只做三件事**：用 zip 端点或 `devecocli skills add --skill <skill-name> --path <目标目录>` 把七个技能装到宿主实际扫描目录；逐个校验 `SKILL.md` 存在；把 `installApplied=true` 与 `installPackages` 落盘（`installResult` 只作为 `answers.json` 的输入，不写进 `deviceScope`）。
 2. **装完直接从安装目录读取，不需要重启**：当前会话的 skill 列表是进程内按目录缓存的快照，新建会话未必刷新；但工作流读的是文件，所以用安装目录解析出的路径继续即可。`coreSource=direct-path` 就是这条路径的机器标记。
 3. **失败才打断**：核心包安装/读取失败时停下，报告失败原因，让用户选择「由你手动安装」「由我自动安装」或「仅响应式布局」；场景包失败只记 `conditionalMissing` 与降级，不阻塞。
-4. **项目级记忆**：用户在某个项目里选择「仅响应式布局」后，`device-scope.mjs --project <项目根>` 会写 `<项目>/.deveco/multidevice-preference.json`（`{schemaVersion:1, adaptationMode:'disabled', reason:'user-skip', updatedAt}`）。下一次同项目的新 run 在用户没有提出任何设备要求时沿用该记忆，并在交付里说明"已记住，可修改该文件或直接提出适配要求"。用户本轮只要提出设备要求，记忆即被覆盖。
+4. **项目级记忆**：用户在某个项目里选择「仅响应式布局」后，`device-scope.mjs --project <项目根>` 会写 `<项目>/.deveco/multidevice-preference.json`（`{schemaVersion:1, adaptationMode:'disabled', reason:'user-skip', updatedAt}`）。下一次同项目的新 run 在用户没有提出任何设备要求时沿用该记忆，并在交付里说明"已记住，可修改或删除该文件，或直接提出适配要求"。文件读不出来时按无偏好继续并在输出里告警，不让一个坏 JSON 卡死该项目。用户本轮只要提出设备要求，本轮就忽略该记忆（文件仍保留，下个没提要求的 run 继续按记忆处理）；显式写入与默认五类完全相同的 targets 不算设备要求。
 5. 仍然禁止，即使已授权：执行外部 `remote_load.sh`、修改 agents 配置或系统级组件、写入 `~/.local/share/deveco/skills` 这类运行时提取目录；安装失败时静默降级。
 
 ## 6. 设备范围交付说明

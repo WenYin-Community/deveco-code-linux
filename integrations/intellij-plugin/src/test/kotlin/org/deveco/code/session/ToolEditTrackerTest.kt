@@ -4,6 +4,7 @@ import com.agentclientprotocol.model.SessionUpdate
 import com.agentclientprotocol.model.ToolCallContent
 import com.agentclientprotocol.model.ToolCallId
 import com.agentclientprotocol.model.ToolCallLocation
+import com.agentclientprotocol.model.ToolCallStatus
 import com.agentclientprotocol.model.ToolKind
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -17,6 +18,7 @@ import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.tool.ToolEditTracker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -37,14 +39,17 @@ class ToolEditTrackerTest {
         rawOutput: Any? = null,
         locations: List<ToolCallLocation>? = null,
         id: String = "tc-1",
+        toolName: String? = null,
+        status: ToolCallStatus? = null,
     ) = ConversationItem.Assistant.ToolItem.FileMutation(
         SessionUpdate.ToolCall(
             toolCallId = ToolCallId(id),
             title = kind.name.lowercase(),
             kind = kind,
+            status = status,
             content = content.orEmpty(),
             locations = locations.orEmpty(),
-            _meta = JsonObject(mapOf("toolName" to JsonPrimitive(kind.name.lowercase()))),
+            _meta = JsonObject(mapOf("toolName" to JsonPrimitive(toolName ?: kind.name.lowercase()))),
             rawInput = (rawInput as? Map<*, *>)?.entries?.associate { (key, value) ->
                 key.toString() to JsonPrimitive(value?.toString())
             }?.let(::JsonObject),
@@ -82,6 +87,40 @@ class ToolEditTrackerTest {
     }
 
     @Test
+    fun `locations without a diff produce unknown counts`() {
+        val locations = listOf(ToolCallLocation(path = "src/a.kt"))
+
+        assertEquals(
+            listOf(ToolEditTracker.FileEdit("src/a.kt", -1, -1)),
+            tracker().parseEdits(tool(locations = locations)),
+        )
+    }
+
+    @Test
+    fun `an ide mcp create that carries only its target still yields that path`() {
+        val tool = tool(
+            rawInput = mapOf("pathInProject" to "src/new.kt"),
+            toolName = "ide_create_new_file",
+        )
+
+        assertEquals(
+            listOf(ToolEditTracker.FileEdit("src/new.kt", -1, -1)),
+            tracker().parseEdits(tool),
+        )
+    }
+
+    @Test
+    fun `a read-only ide tool that only names a path produces no edit`() {
+        val tool = tool(
+            kind = ToolKind.OTHER,
+            rawInput = mapOf("pathInProject" to "src/new.kt"),
+            toolName = "ide_open_file_in_editor",
+        )
+
+        assertTrue(tracker().parseEdits(tool).isEmpty())
+    }
+
+    @Test
     fun `snapshot resolution keeps complete before and after text`() {
         val file = tmp.newFile("a.txt").toPath()
         Files.writeString(file, "one\ntwo\n")
@@ -98,6 +137,57 @@ class ToolEditTrackerTest {
         assertEquals("one\ntwo\n", resolved.beforeText)
         assertEquals("one\ntwo\nthree\n", resolved.afterText)
         assertTrue(resolved.hasFullText)
+    }
+
+    @Test
+    fun `a completed edit without a pending snapshot rebuilds both full sides`() {
+        val file = tmp.newFile("a.txt").toPath()
+        val before = "# note\n\nkeep this line\n"
+        val after = "# note\n\nkeep this line\n\n222\n"
+        val replacement = "keep this line"
+        Files.writeString(file, before)
+        val tool = tool(
+            rawInput = mapOf(
+                "filePath" to file.toString(),
+                "oldString" to replacement,
+                "newString" to "$replacement\n\n222",
+            ),
+            status = ToolCallStatus.COMPLETED,
+        )
+        val tracker = tracker()
+        val parsed = tracker.parseEdits(tool)
+
+        Files.writeString(file, after)
+
+        val resolved = tracker.resolve(tool, parsed).single()
+        assertEquals(before, resolved.beforeText)
+        assertEquals(after, resolved.afterText)
+        assertTrue(resolved.hasFullText)
+        assertEquals(2, resolved.additions)
+        assertEquals(0, resolved.deletions)
+    }
+
+    @Test
+    fun `replaceAll without a captured snapshot never invents a before side`() {
+        val file = tmp.newFile("a.txt").toPath()
+        Files.writeString(file, "foo bar")
+        val tool = tool(
+            rawInput = mapOf(
+                "filePath" to file.toString(),
+                "oldString" to "foo",
+                "newString" to "bar",
+                "replaceAll" to true,
+            ),
+            status = ToolCallStatus.COMPLETED,
+        )
+        val tracker = tracker()
+        val parsed = tracker.parseEdits(tool)
+
+        Files.writeString(file, "bar bar")
+
+        val resolved = tracker.resolve(tool, parsed).single()
+        assertNull(resolved.beforeText)
+        assertFalse(resolved.hasFullText)
     }
 
     @Test

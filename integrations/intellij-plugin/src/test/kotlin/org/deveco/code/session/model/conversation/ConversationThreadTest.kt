@@ -129,6 +129,13 @@ internal class ConversationThreadTest {
     }
 
     @Test
+    fun `compaction divider keeps the submitted turn start time`() {
+        val divider = ConversationThread("session-1").appendCompactionDivider(createdAt = 123)
+
+        assertEquals(123L, divider.createdAt)
+    }
+
+    @Test
     fun `apply replay metadata fills missing origins without overwriting`() {
         val thread = ConversationThread("session-1")
         thread.upsertUser(ConversationInput.text("u1", "hello"))
@@ -1012,7 +1019,7 @@ internal class ConversationThreadTest {
     fun `successful admission completes a lingering streaming thought`() {
         val thread = ConversationThread("session-1")
         thread.append(user("u1", "first"))
-        val thought = thread.appendThoughtChunk(messageId = null, chunk = "thinking").first
+        val thought = thread.appendThoughtChunk(messageId = null, chunk = "thinking")
         assertTrue(thought.state is AssistantContentState.Streaming)
 
         thread.admitTurn(
@@ -1028,7 +1035,7 @@ internal class ConversationThreadTest {
     fun `rejected admission leaves a streaming thought unchanged`() {
         val thread = ConversationThread("session-1")
         thread.append(user("u1", "first"))
-        val thought = thread.appendThoughtChunk(messageId = null, chunk = "thinking").first
+        val thought = thread.appendThoughtChunk(messageId = null, chunk = "thinking")
 
         val result = thread.admitTurn(
             ConversationInput.text(id = "USER-2", text = "next", createdAt = 2),

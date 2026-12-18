@@ -130,6 +130,8 @@ internal fun SessionsSection(
     recentOrder: List<String> = emptyList(),
     onRecentSortModeChange: (SessionSortMode, List<String>) -> Unit = { _, _ -> },
     onRecentOrderChange: (List<String>) -> Unit = {},
+    fixedHeader: @Composable () -> Unit = {},
+    header: @Composable () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val panel = DevEcoTheme.panel
@@ -214,80 +216,93 @@ internal fun SessionsSection(
         contentAlignment = Alignment.TopStart,
     ) {
         Column(
-            modifier = Modifier.fillMaxSize()
-                .verticalScroll(scrollState).padding(start = 8.dp, end = 8.dp, top = 20.dp),
+            modifier = Modifier.fillMaxSize(),
         ) {
-            val sections = remember(
-                state.sessions,
-                newSessionIds,
-                pinnedSortMode,
-                pinnedOrder,
-                recentSortMode,
-                recentOrder,
+            fixedHeader()
+            Box(
+                modifier = Modifier.fillMaxWidth().weight(1f).clipToBounds(),
             ) {
-                sessionSidebarSections(
-                    sessions = state.sessions,
-                    newSessionIds = newSessionIds,
-                    pinnedSortMode = pinnedSortMode,
-                    pinnedManualOrder = pinnedOrder,
-                    recentSortMode = recentSortMode,
-                    recentManualOrder = recentOrder,
-                )
-            }
+                Column(
+                    modifier = Modifier.fillMaxSize().verticalScroll(scrollState),
+                ) {
+                    header()
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 20.dp),
+                    ) {
+                        val sections = remember(
+                            state.sessions,
+                            newSessionIds,
+                            pinnedSortMode,
+                            pinnedOrder,
+                            recentSortMode,
+                            recentOrder,
+                        ) {
+                            sessionSidebarSections(
+                                sessions = state.sessions,
+                                newSessionIds = newSessionIds,
+                                pinnedSortMode = pinnedSortMode,
+                                pinnedManualOrder = pinnedOrder,
+                                recentSortMode = recentSortMode,
+                                recentManualOrder = recentOrder,
+                            )
+                        }
 
-            if (state.error != null) {
-                Text(
-                    state.error,
-                    color = androidx.compose.ui.graphics.Color(0xFFD65A5A),
-                    fontSize = 13.sp,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                )
+                        if (state.error != null) {
+                            Text(
+                                state.error,
+                                color = androidx.compose.ui.graphics.Color(0xFFD65A5A),
+                                fontSize = 13.sp,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                            )
+                        }
+                        if (state.busy && state.sessions.isEmpty()) {
+                            SessionLoadingState(state.status, muted)
+                        } else if (state.sessions.isEmpty() && state.error == null) {
+                            SessionEmptyState()
+                        } else {
+                            SessionListContent(
+                                sections = sections,
+                                muted = muted,
+                                accent = accent,
+                                displayData = displayData,
+                                interaction = interaction,
+                                cardActions = cardActions,
+                                extraCallbacks = extraCallbacks,
+                                batch = batch,
+                                batchCallbacks = batchCallbacks,
+                                pinnedCollapsed = pinnedCollapsed,
+                                recentCollapsed = recentCollapsed,
+                                onTogglePinned = { pinnedCollapsed = !pinnedCollapsed },
+                                onToggleRecent = { recentCollapsed = !recentCollapsed },
+                                pinnedSortMode = pinnedSortMode,
+                                onPinnedSortModeChange = onPinnedSortModeChange,
+                                onPinnedOrderChange = onPinnedOrderChange,
+                                recentSortMode = recentSortMode,
+                                onRecentSortModeChange = onRecentSortModeChange,
+                                onRecentOrderChange = onRecentOrderChange,
+                            )
+                        }
+                        if (batch.active) {
+                            // Keep the last rows reachable above the fixed bottom batch bar.
+                            Spacer(Modifier.height(120.dp))
+                        }
+                    }
+                }
+                if (scrollState.maxValue > 0) {
+                    VerticalScrollbar(
+                        adapter = rememberScrollbarAdapter(scrollState),
+                        modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = 2.dp),
+                        style = ScrollbarStyle(
+                            minimalHeight = 16.dp,
+                            thickness = 6.dp,
+                            shape = RoundedCornerShape(3.dp),
+                            hoverDurationMillis = 300,
+                            unhoverColor = DevEcoTheme.scrollbarThumb,
+                            hoverColor = DevEcoTheme.scrollbarThumbHover,
+                        ),
+                    )
+                }
             }
-            if (state.busy && state.sessions.isEmpty()) {
-                SessionLoadingState(state.status, muted)
-            } else if (state.sessions.isEmpty() && state.error == null) {
-                SessionEmptyState()
-            } else {
-                SessionListContent(
-                    sections = sections,
-                    muted = muted,
-                    accent = accent,
-                    displayData = displayData,
-                    interaction = interaction,
-                    cardActions = cardActions,
-                    extraCallbacks = extraCallbacks,
-                    batch = batch,
-                    batchCallbacks = batchCallbacks,
-                    pinnedCollapsed = pinnedCollapsed,
-                    recentCollapsed = recentCollapsed,
-                    onTogglePinned = { pinnedCollapsed = !pinnedCollapsed },
-                    onToggleRecent = { recentCollapsed = !recentCollapsed },
-                    pinnedSortMode = pinnedSortMode,
-                    onPinnedSortModeChange = onPinnedSortModeChange,
-                    onPinnedOrderChange = onPinnedOrderChange,
-                    recentSortMode = recentSortMode,
-                    onRecentSortModeChange = onRecentSortModeChange,
-                    onRecentOrderChange = onRecentOrderChange,
-                )
-            }
-            if (batch.active) {
-                // Keep the last rows reachable above the fixed bottom batch bar.
-                Spacer(Modifier.height(120.dp))
-            }
-        }
-        if (scrollState.maxValue > 0) {
-            VerticalScrollbar(
-                adapter = rememberScrollbarAdapter(scrollState),
-                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = 2.dp),
-                style = ScrollbarStyle(
-                    minimalHeight = 16.dp,
-                    thickness = 6.dp,
-                    shape = RoundedCornerShape(3.dp),
-                    hoverDurationMillis = 300,
-                    unhoverColor = DevEcoTheme.scrollbarThumb,
-                    hoverColor = DevEcoTheme.scrollbarThumbHover,
-                ),
-            )
         }
         if (batch.active) {
             BatchBottomBar(

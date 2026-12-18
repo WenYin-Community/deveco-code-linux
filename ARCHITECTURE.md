@@ -44,7 +44,8 @@ silently stops working at the next upgrade.
 Host-owned skills come from `packages/opencode/resources/skills/` and are
 embedded at build time. Harness supplies `deveco-cli`, `hmos-arkui-develop-skill`,
 `hmos-dfx-analyzer`, `hmos-one-sdk-skill`, and `ui-verification-with-deeplink` through its config hook.
-The host does not extract resources from CLI packages.
+The host reads them in place from the Harness package's `dist/skill/` directory.
+Loaded built-in names shadow legacy copies in the global configuration's `skills/` directory.
 
 The embedded content is fingerprinted into `DEVECO_DEFAULT_SKILLS_HASH`, so the
 runtime `.version` marker is `${version}+${hash}` and a same-version rebuild with
@@ -58,4 +59,4 @@ and the authoring convention.
 - [packages/opencode/AGENTS.md](packages/opencode/AGENTS.md)
 - [packages/app/AGENTS.md](packages/app/AGENTS.md)
 
-The host keeps the DFX companion listing fallback in `packages/opencode/src/tool/dfx-files.txt`. `src/tool/skill.ts` uses it only when the Harness-installed skill has no `FILES.md`; skill resources remain Harness-owned.
+Harness ships the DFX companion file list alongside its Skill in `FILES.md`.

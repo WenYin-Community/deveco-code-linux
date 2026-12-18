@@ -19,7 +19,6 @@ internal class ConversationStream(
     private val chatSession: ChatSession,
     private val replay: ConversationReplay,
     private val onDebugModeChanged: (Boolean) -> Unit,
-    private val onThoughtExpansionChanged: (id: String, expanded: Boolean) -> Unit,
     private val log: Logger = Logger.getInstance(ConversationStream::class.java),
 ) {
     @Volatile
@@ -32,25 +31,10 @@ internal class ConversationStream(
     fun onAgentMessage(update: SessionUpdate.AgentMessageChunk) {
         val messageId = update.messageId?.value
         val meta = update._meta as? JsonObject
-        val error = meta?.get("error") as? JsonObject
         val debugState = meta?.get("debugState") as? JsonObject
         val text = (update.content as? ContentBlock.Text)?.text
         when {
             debugState != null -> appendDebugStateMarker(debugState, text)
-
-            error != null && !text.isNullOrEmpty() -> {
-                val firstTerminalError = !chatSession.conversation.terminalErrorHandled
-                val errorType = (error["type"] as? JsonPrimitive)?.contentOrNull
-                if (messageId != null && !messageId.startsWith("error-")) {
-                    chatSession.conversation.markAgentError(messageId, text, errorType)
-                } else {
-                    chatSession.conversation.markLastAgentWithError(text, errorType = errorType)
-                }
-                // Invalidate any snapshot fetched before the live failure, then
-                // let the turn-dirty refresh reconcile it against durable state.
-                if (firstTerminalError) chatSession.markSnapshotDirty()
-            }
-
             text != null -> appendAgent(messageId ?: "streaming-agent", text)
         }
     }
@@ -60,19 +44,15 @@ internal class ConversationStream(
         val messageId = update.messageId?.value
         val id = messageId?.let { "thought-$it" } ?: activeThoughtId ?: "thought-${System.nanoTime()}"
         val sourceMessageId = messageId ?: activeAssistantMessageId
-        val (thought, created) = chatSession.conversation.appendThoughtChunk(messageId, text)
+        val thought = chatSession.conversation.appendThoughtChunk(messageId, text)
         if (chatSession.conversation.sourceMessageId(thought.id) == null) {
             chatSession.conversation.bindSourceMessageId(thought.id, sourceMessageId)
         }
-        if (created) onThoughtExpansionChanged(thought.id, true)
         activeThoughtId = id
     }
 
     fun finishThought() {
-        chatSession.conversation.finishThought()?.let { thought ->
-            thought.setExpanded(false)
-            onThoughtExpansionChanged(thought.id, false)
-        }
+        chatSession.conversation.finishThought()
         activeThoughtId = null
     }
 

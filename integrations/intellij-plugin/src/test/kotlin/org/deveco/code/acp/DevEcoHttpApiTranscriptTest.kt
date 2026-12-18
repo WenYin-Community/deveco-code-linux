@@ -80,6 +80,14 @@ internal class DevEcoHttpApiTranscriptTest {
     }
 
     @Test
+    fun `preserves shell exit code from tool metadata`() {
+        val parts = """{"id":"p1","type":"tool","tool":"bash","state":{"status":"completed","input":{"command":"true"},"output":"","metadata":{"exit":7}}}"""
+        val result = api.parseTranscript("[${message("m1", "assistant", parts)}]")
+
+        assertEquals(7, result.entries.single().tool?.exitCode)
+    }
+
+    @Test
     fun `message-level error appends an error entry`() {
         val response = "[${
             message(

@@ -74,6 +74,39 @@ internal object PanelStateMachine {
         )
     }
 
+    /** File links use the project-files tab so its directory tree stays available. */
+    fun openFileTab(
+        state: PanelState,
+        path: String,
+        newId: () -> String,
+        line: Int? = null,
+        limit: Int? = null,
+    ): PanelState {
+        val opened = openView(state, PanelTabType.PROJECT_FILES, newId)
+        val tabId = opened.activeTabId ?: return opened
+        return updateTabState(opened, tabId) {
+            it.copy(
+                previewPath = path,
+                previewLine = line,
+                previewLimit = limit,
+                previewNonce = it.previewNonce + 1,
+                projectTreeVisible = true,
+            )
+        }
+    }
+
+    fun openProjectDirectory(state: PanelState, path: String, newId: () -> String): PanelState {
+        val opened = openView(state, PanelTabType.PROJECT_FILES, newId)
+        val tabId = opened.activeTabId ?: return opened
+        return updateTabState(opened, tabId) {
+            it.copy(
+                projectTreeVisible = true,
+                projectTreeTargetPath = path,
+                projectTreeTargetNonce = it.projectTreeTargetNonce + 1,
+            )
+        }
+    }
+
     /**
      * Subagent views are identity-bearing tabs, an exception to R5 in the same
      * spirit as side-chat sessions: the list is the SUBAGENTS tab without a
@@ -199,6 +232,31 @@ internal object PanelStateMachine {
     fun newBrowserTab(state: PanelState, url: String, newId: () -> String, afterTabId: String? = null): PanelState {
         val address = normalizeAddress(url) ?: return state
         val tab = PanelTab(newId(), PanelTabType.BROWSER, PanelTitles.of(PanelTabType.BROWSER))
+        return appendBrowserTab(state, tab, PanelTabState(url = address), afterTabId)
+    }
+
+    /**
+     * A model-linked local HTML report opens in a Browser tab but keeps its
+     * source path in the existing preview field, so “view source” and restore
+     * reuse the regular file-preview path without adding a second tab model.
+     */
+    fun newLocalBrowserTab(
+        state: PanelState,
+        path: String,
+        url: String,
+        newId: () -> String,
+        afterTabId: String? = null,
+    ): PanelState {
+        val tab = PanelTab(newId(), PanelTabType.BROWSER, panelFileName(path))
+        return appendBrowserTab(state, tab, PanelTabState(url = url, previewPath = path), afterTabId)
+    }
+
+    private fun appendBrowserTab(
+        state: PanelState,
+        tab: PanelTab,
+        tabState: PanelTabState,
+        afterTabId: String?,
+    ): PanelState {
         val anchor = state.tabs.indexOfFirst { it.id == afterTabId }.takeIf { it >= 0 }
         val tabs = state.tabs.toMutableList()
         if (anchor != null) tabs.add(anchor + 1, tab) else tabs.add(tab)
@@ -206,7 +264,7 @@ internal object PanelStateMachine {
             opened = true,
             tabs = tabs,
             activeTabId = tab.id,
-            tabStates = state.tabStates + (tab.id to PanelTabState(url = address)),
+            tabStates = state.tabStates + (tab.id to tabState),
         )
         return recordBrowserTab(next, tab.id)
     }
@@ -228,29 +286,6 @@ internal object PanelStateMachine {
             tabStates = state.tabStates - tabId + (tabId to PanelTabState(url = url)),
         )
         return if (type == PanelTabType.BROWSER) recordBrowserTab(next, tabId) else next
-    }
-
-    /**
-     * File links land in the shared Files tab, exactly like a tree click: the
-     * tab keeps its title and identity while only the preview target changes.
-     */
-    fun previewProjectFile(
-        state: PanelState,
-        path: String,
-        newId: () -> String,
-        line: Int? = null,
-        limit: Int? = null,
-    ): PanelState {
-        val opened = openView(state, PanelTabType.PROJECT_FILES, newId)
-        val tabId = opened.activeTabId ?: return opened
-        return updateTabState(opened, tabId) {
-            it.copy(
-                previewPath = path,
-                previewLine = line,
-                previewLimit = limit,
-                previewSource = null,
-            )
-        }
     }
 
     /** Search turns into a file tab but remembers that Back must return to the search page. */
@@ -369,7 +404,7 @@ internal object PanelStateMachine {
     fun renameTab(state: PanelState, tabId: String, title: String): PanelState {
         val index = state.tabs.indexOfFirst { it.id == tabId }
         if (index < 0 || title.isBlank() || state.tabs[index].title == title) return state
-        if (state.tabState(tabId).previewPath != null) return state
+        if (state.tabState(tabId).previewPath != null && state.tabs[index].type != PanelTabType.BROWSER) return state
         val tabs = state.tabs.toMutableList()
         tabs[index] = tabs[index].copy(title = title)
         return state.copy(tabs = tabs)
@@ -427,8 +462,15 @@ internal object PanelStateMachine {
     }
 
     /** §7.4: dragging is the only writer of the width, clamped to the configured range. */
-    fun resize(state: PanelState, proportion: Float): PanelState =
-        state.copy(proportion = proportion.coerceIn(PanelMetrics.MIN_PROPORTION, PanelMetrics.MAX_PROPORTION))
+    fun minimumConversationProportion(totalWidth: Int, minimumConversationWidth: Int): Float {
+        val widthProportion = if (totalWidth > 0) minimumConversationWidth.toFloat() / totalWidth else 0f
+        return maxOf(PanelMetrics.MIN_PROPORTION, widthProportion).coerceAtMost(1f)
+    }
+
+    fun resize(state: PanelState, proportion: Float, totalWidth: Int = 0): PanelState {
+        val minimum = minimumConversationProportion(totalWidth, PanelMetrics.CONVERSATION_MIN_WIDTH_DP)
+        return state.copy(proportion = proportion.coerceIn(minimum, maxOf(minimum, PanelMetrics.MAX_PROPORTION)))
+    }
 
     fun enterFullscreen(state: PanelState): PanelState = if (state.opened) state.copy(fullscreen = true) else state
 

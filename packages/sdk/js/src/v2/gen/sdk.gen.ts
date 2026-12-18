@@ -18,14 +18,8 @@ import type {
   AppSkillsUpdateErrors,
   AppSkillsUpdateResponses,
   Auth as Auth3,
-  AuthHostErrors,
-  AuthHostRefreshErrors,
-  AuthHostRefreshResponses,
-  AuthHostResponses,
   AuthListErrors,
   AuthListResponses,
-  AuthLoginErrors,
-  AuthLoginResponses,
   AuthRemoveErrors,
   AuthRemoveResponses,
   AuthSetErrors,
@@ -113,6 +107,8 @@ import type {
   GlobalUpgradeResponses,
   InstanceDisposeErrors,
   InstanceDisposeResponses,
+  InstanceRefreshConfigErrors,
+  InstanceRefreshConfigResponses,
   LocationRef,
   LspStatusErrors,
   LspStatusResponses,
@@ -414,10 +410,14 @@ import type {
   V2SkillListResponses,
   VcsApplyErrors,
   VcsApplyResponses,
+  VcsBasesErrors,
+  VcsBasesResponses,
   VcsDiffErrors,
   VcsDiffRawErrors,
   VcsDiffRawResponses,
   VcsDiffResponses,
+  VcsDiffSummaryErrors,
+  VcsDiffSummaryResponses,
   VcsGetErrors,
   VcsGetResponses,
   VcsStatusErrors,
@@ -475,45 +475,6 @@ class HeyApiRegistry<T> {
 
   set(value: T, key?: string): void {
     this.instances.set(key ?? this.defaultKey, value)
-  }
-}
-
-export class Host extends HeyApiClient {
-  /**
-   * Renew host access token
-   *
-   * Renew a host-owned access token without reporting an interactive login.
-   */
-  public refresh<ThrowOnError extends boolean = false>(
-    parameters: {
-      providerID: string
-      jwt?: string
-      expectedAccess?: string
-    },
-    options?: Options<never, ThrowOnError>,
-  ) {
-    const params = buildClientParams(
-      [parameters],
-      [
-        {
-          args: [
-            { in: "path", key: "providerID" },
-            { in: "body", key: "jwt" },
-            { in: "body", key: "expectedAccess" },
-          ],
-        },
-      ],
-    )
-    return (options?.client ?? this.client).post<AuthHostRefreshResponses, AuthHostRefreshErrors, ThrowOnError>({
-      url: "/auth/{providerID}/host/refresh",
-      ...options,
-      ...params,
-      headers: {
-        "Content-Type": "application/json",
-        ...options?.headers,
-        ...params.headers,
-      },
-    })
   }
 }
 
@@ -582,85 +543,6 @@ export class Auth extends HeyApiClient {
         ...params.headers,
       },
     })
-  }
-
-  /**
-   * Report an interactive login
-   *
-   * Report an already persisted interactive login through the shared DevEco usage-report flow.
-   */
-  public login<ThrowOnError extends boolean = false>(
-    parameters: {
-      providerID: string
-      jwt?: string
-      accessToken?: string
-    },
-    options?: Options<never, ThrowOnError>,
-  ) {
-    const params = buildClientParams(
-      [parameters],
-      [
-        {
-          args: [
-            { in: "path", key: "providerID" },
-            { in: "body", key: "jwt" },
-            { in: "body", key: "accessToken" },
-          ],
-        },
-      ],
-    )
-    return (options?.client ?? this.client).post<AuthLoginResponses, AuthLoginErrors, ThrowOnError>({
-      url: "/auth/{providerID}/login",
-      ...options,
-      ...params,
-      headers: {
-        "Content-Type": "application/json",
-        ...options?.headers,
-        ...params.headers,
-      },
-    })
-  }
-
-  /**
-   * Synchronize host credentials
-   *
-   * Validate and save a host-owned JWT/access-token pair without reporting a new login.
-   */
-  public host<ThrowOnError extends boolean = false>(
-    parameters: {
-      providerID: string
-      jwt?: string
-      accessToken?: string
-    },
-    options?: Options<never, ThrowOnError>,
-  ) {
-    const params = buildClientParams(
-      [parameters],
-      [
-        {
-          args: [
-            { in: "path", key: "providerID" },
-            { in: "body", key: "jwt" },
-            { in: "body", key: "accessToken" },
-          ],
-        },
-      ],
-    )
-    return (options?.client ?? this.client).put<AuthHostResponses, AuthHostErrors, ThrowOnError>({
-      url: "/auth/{providerID}/host",
-      ...options,
-      ...params,
-      headers: {
-        "Content-Type": "application/json",
-        ...options?.headers,
-        ...params.headers,
-      },
-    })
-  }
-
-  private _host?: Host
-  get host2(): Host {
-    return (this._host ??= new Host({ client: this.client }))
   }
 }
 
@@ -2306,6 +2188,40 @@ export class Instance extends HeyApiClient {
       ...params,
     })
   }
+
+  /**
+   * Refresh config caches
+   *
+   * Selectively invalidate the instance's config-derived caches (provider, model, skill data) without disposing the instance. In-flight sessions keep running.
+   */
+  public refreshConfig<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      InstanceRefreshConfigResponses,
+      InstanceRefreshConfigErrors,
+      ThrowOnError
+    >({
+      url: "/instance/refresh-config",
+      ...options,
+      ...params,
+    })
+  }
 }
 
 export class Path extends HeyApiClient {
@@ -2341,6 +2257,40 @@ export class Path extends HeyApiClient {
 }
 
 export class Diff extends HeyApiClient {
+  /**
+   * Get VCS diff summary
+   *
+   * Retrieve changed files and line counts without patches.
+   */
+  public summary<ThrowOnError extends boolean = false>(
+    parameters: {
+      directory?: string
+      workspace?: string
+      mode: "git" | "branch" | "unstaged" | "staged" | "committed"
+      base?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "mode" },
+            { in: "query", key: "base" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<VcsDiffSummaryResponses, VcsDiffSummaryErrors, ThrowOnError>({
+      url: "/vcs/diff/summary",
+      ...options,
+      ...params,
+    })
+  }
+
   /**
    * Get raw VCS diff
    *
@@ -2434,6 +2384,36 @@ export class Vcs extends HeyApiClient {
   }
 
   /**
+   * List branch comparison bases
+   *
+   * List local and remote-tracking refs available for branch comparison.
+   */
+  public bases<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<VcsBasesResponses, VcsBasesErrors, ThrowOnError>({
+      url: "/vcs/bases",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
    * Get VCS diff
    *
    * Retrieve the current git diff for the working tree or against the default branch.
@@ -2442,8 +2422,10 @@ export class Vcs extends HeyApiClient {
     parameters: {
       directory?: string
       workspace?: string
-      mode: "git" | "branch"
+      mode: "git" | "branch" | "unstaged" | "staged" | "committed"
       context?: number
+      file?: string
+      base?: string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2456,6 +2438,8 @@ export class Vcs extends HeyApiClient {
             { in: "query", key: "workspace" },
             { in: "query", key: "mode" },
             { in: "query", key: "context" },
+            { in: "query", key: "file" },
+            { in: "query", key: "base" },
           ],
         },
       ],
@@ -4430,6 +4414,7 @@ export class Session2 extends HeyApiClient {
       directory?: string
       workspace?: string
       messageID?: string
+      scope?: "session"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -4442,6 +4427,7 @@ export class Session2 extends HeyApiClient {
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
             { in: "query", key: "messageID" },
+            { in: "query", key: "scope" },
           ],
         },
       ],
@@ -4632,6 +4618,7 @@ export class Session2 extends HeyApiClient {
       directory?: string
       workspace?: string
       messageID?: string
+      sideChat?: boolean
       btw?: {
         question: string
         answer: string
@@ -4648,6 +4635,7 @@ export class Session2 extends HeyApiClient {
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
             { in: "body", key: "messageID" },
+            { in: "body", key: "sideChat" },
             { in: "body", key: "btw" },
           ],
         },
@@ -5133,6 +5121,8 @@ export class Session2 extends HeyApiClient {
       workspace?: string
       messageID?: string
       partID?: string
+      skipFiles?: boolean
+      checkConflicts?: boolean
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -5146,6 +5136,8 @@ export class Session2 extends HeyApiClient {
             { in: "query", key: "workspace" },
             { in: "body", key: "messageID" },
             { in: "body", key: "partID" },
+            { in: "body", key: "skipFiles" },
+            { in: "body", key: "checkConflicts" },
           ],
         },
       ],

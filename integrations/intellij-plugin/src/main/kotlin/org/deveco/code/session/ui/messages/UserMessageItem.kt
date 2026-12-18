@@ -43,6 +43,15 @@ import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.model.prompt.promptName
 import org.deveco.code.session.model.prompt.promptPath
 import org.deveco.code.session.ui.composer.ComposerContent
+import org.deveco.code.session.ui.findHighlightedText
+import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.ui.findHitTap
+import org.deveco.code.session.ui.rememberFindHitLayout
+import org.deveco.code.session.model.SESSION_FIND_USER_BODY_RUN
+import org.deveco.code.session.model.SESSION_FIND_USER_ATTACHMENT_RUN
+import org.deveco.code.session.model.SESSION_FIND_USER_COMMAND_RUN
+import org.deveco.code.session.model.SESSION_FIND_USER_FILE_RUN
+import org.deveco.code.session.model.sessionFindIndexedRun
 import org.deveco.code.session.ui.composer.ComposerSlashCommand
 import org.deveco.code.session.ui.composer.FileReferenceChipRow
 import org.deveco.code.session.ui.composer.ImageViewerPopup
@@ -149,23 +158,32 @@ internal fun UserMessage(
                             controller?.openFileAtLine(fileRef.path, line)
                         },
                         showRemove = false,
+                        findRunKeyPrefix = SESSION_FIND_USER_FILE_RUN,
                         modifier = Modifier.then(if (hasTextAfter) Modifier.padding(bottom = 6.dp) else Modifier),
                     )
                 }
                 // A leading slash command keeps the composer's chip so a sent skill or
                 // subagent prompt still reads as a command, not raw "/name" text.
                 if (command != null) {
-                    SlashCommandChip(ComposerSlashCommand(command.name, command.name, command.icon))
+                    SlashCommandChip(
+                        ComposerSlashCommand(command.name, command.name, command.icon),
+                        findRunKey = SESSION_FIND_USER_COMMAND_RUN,
+                    )
                     if (hasBodyText) Spacer(Modifier.height(6.dp))
                 }
                 // The task text stays plain: no markdown rendering, so typed line
                 // breaks and log/path content show exactly as entered.
                 if (hasBodyText) {
+                    val hitLayout = rememberFindHitLayout()
                     Text(
-                        text = bodyText,
+                        text = findHighlightedText(bodyText, SESSION_FIND_USER_BODY_RUN),
                         color = DevEcoTheme.foreground,
                         fontSize = 14.sp,
-                        modifier = Modifier.wrapContentWidth(),
+                        onTextLayout = { hitLayout.value = it },
+                        modifier = Modifier
+                            .wrapContentWidth()
+                            .findHitTap(SESSION_FIND_USER_BODY_RUN, hitLayout)
+                            .findHitReveal(SESSION_FIND_USER_BODY_RUN, hitLayout),
                     )
                 }
             }
@@ -265,7 +283,7 @@ internal fun UserMessage(
                             text = MessageTimeFormatter.formatHover(item.createdAt),
                             color = DevEcoTheme.muted,
                             fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = FontFamily.SansSerif,
                             modifier = Modifier
                                 .fillMaxHeight()
                                 .wrapContentHeight(Alignment.CenterVertically)
@@ -303,7 +321,7 @@ internal fun UserMessage(
                             }
                         }
                     }
-                    if (controller != null) {
+                    if (controller != null && !controller.isSideChat) {
                         Spacer(Modifier.width(2.dp))
                         Box(modifier = Modifier.hoverable(editInteractionSource)) {
                             val editBlockedReason = controller.editPromptBlockedReason(item)
@@ -356,9 +374,9 @@ private fun InlineUserMessageEditor(
     }
 
     fun submit() {
-        if (!controller.canSubmitEditPrompt()) return
+        // The controller owns the refusal reason; it shows the blocker itself
+        // so a rejected send never looks like a dead button.
         val typed = edit.draft.text.trim()
-        if (typed.isEmpty() && !edit.draft.hasContent) return
         edit.draft.text = resolveMentions(controller.project, typed)
         controller.submitEditedPrompt()
     }
@@ -381,7 +399,7 @@ private fun InlineUserMessageEditor(
             enabled = !controller.editSubmitting,
             onSend = { submit() },
             onStop = {},
-            sendEnabled = !controller.editSubmitting && controller.canSubmitEditPrompt() && hasContent,
+            sendEnabled = !controller.editSubmitting && hasContent,
             isResponding = false,
             onPreviewImage = { viewerBytes = it },
             onDraftChanged = {},
@@ -395,43 +413,71 @@ private fun InlineUserMessageEditor(
             historyEnabled = false,
             editMode = true,
             footerContent = {
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (controller.editSubmitting) {
+                Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                    if (controller.editReconcilePending) {
                         Text(
-                            text = MyMessageBundle.message("session.edit.progress"),
+                            text = MyMessageBundle.message("session.edit.keepFiles.hint"),
                             color = DevEcoTheme.muted,
                             fontSize = 11.sp,
+                            modifier = Modifier.padding(bottom = 4.dp),
                         )
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Spacer(Modifier.weight(1f))
+                            InlineEditButton(
+                                label = MyMessageBundle.message("session.edit.retryQuery"),
+                                primary = false,
+                                enabled = !controller.editSubmitting,
+                            ) {
+                                controller.retryEditReconcile()
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            InlineEditButton(
+                                label = MyMessageBundle.message("session.edit.keepFiles"),
+                                primary = false,
+                                enabled = !controller.editSubmitting && controller.canKeepFilesAndAbandonEdit,
+                            ) {
+                                controller.keepFilesAndAbandonEdit()
+                            }
+                        }
                     }
-                    Spacer(Modifier.weight(1f))
-                    InlineEditButton(
-                        label = MyMessageBundle.message("session.edit.cancel"),
-                        primary = false,
-                        enabled = !controller.editSubmitting,
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        controller.cancelEditPrompt()
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    InlineEditButton(
-                        label = MyMessageBundle.message("session.edit.resend"),
-                        primary = true,
-                        enabled = !controller.editSubmitting && controller.canSubmitEditPrompt() && hasContent,
-                    ) {
-                        submit()
+                        if (controller.editSubmitting) {
+                            Text(
+                                text = MyMessageBundle.message("session.edit.progress"),
+                                color = DevEcoTheme.muted,
+                                fontSize = 11.sp,
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        InlineEditButton(
+                            label = MyMessageBundle.message("session.edit.cancel"),
+                            primary = false,
+                            enabled = !controller.editSubmitting,
+                        ) {
+                            controller.cancelEditPrompt()
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        InlineEditButton(
+                            label = MyMessageBundle.message("session.edit.resend"),
+                            primary = true,
+                            // A refused send must stay clickable so the
+                            // controller can explain the current blocker.
+                            enabled = !controller.editSubmitting && hasContent,
+                        ) {
+                            submit()
+                        }
                     }
                 }
             },
             modifier = Modifier
                 .widthIn(max = USER_EDITOR_MAX_WIDTH_DP.dp)
-                .clip(UserBubbleShape)
-                .border(
-                    1.dp,
-                    DevEcoTheme.linkAccent.copy(alpha = 0.55f),
-                    UserBubbleShape,
-                ),
+                .clip(UserBubbleShape),
         )
     }
 
@@ -508,7 +554,7 @@ private fun UserAttachmentChips(attachments: List<PromptPart>, controller: Sessi
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            files.forEach { att ->
+            files.forEachIndexed { index, att ->
                 val path = att.promptPath().orEmpty()
                 val contextKind = (att as? PromptPart.Resource.Text)
                     ?.takeIf { it.isMentionContext() }
@@ -548,8 +594,9 @@ private fun UserAttachmentChips(attachments: List<PromptPart>, controller: Sessi
                         FileIcon(filePath = path, modifier = Modifier.size(14.dp))
                     }
                     Spacer(Modifier.width(6.dp))
+                    val runKey = sessionFindIndexedRun(SESSION_FIND_USER_ATTACHMENT_RUN, index)
                     Text(
-                        text = att.promptName().orEmpty(),
+                        text = findHighlightedText(att.promptName().orEmpty(), runKey),
                         color = DevEcoTheme.mutedGray,
                         fontSize = 12.sp,
                         fontFamily = if (contextKind == null) {
@@ -559,7 +606,9 @@ private fun UserAttachmentChips(attachments: List<PromptPart>, controller: Sessi
                         },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 180.dp),
+                        modifier = Modifier
+                            .widthIn(max = 180.dp)
+                            .findHitReveal(runKey),
                     )
                 }
             }

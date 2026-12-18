@@ -164,6 +164,17 @@ class SkillStoreTest : LightPlatformTestCase() {
 
     // --- filterSlashSkills ---
 
+    fun testPackagedGlobalSkillNeedsNoDiskCopyAndCannotBeDeleted() {
+        val skillMd = writeSkill("package", "packaged", "body", "dist/skill")
+        val packaged = entry("packaged", DevEcoHttpApi.SkillScope.GLOBAL, skillMd.toString()).copy(bundled = true)
+        val row = SkillEntry("packaged", skillMd, SkillType.GLOBAL, true, "description", bundled = true)
+        SkillStore.delete(row, getProject(), refresh = false)
+        assertTrue(Files.isRegularFile(skillMd))
+        assertEquals(listOf(packaged), SkillStore.filterSlashSkills(listOf(packaged), emptyList(), getProject()))
+        SkillStore.setEnabled("packaged", SkillType.GLOBAL, false, getProject())
+        assertTrue(SkillStore.filterSlashSkills(listOf(packaged), emptyList(), getProject()).isEmpty())
+    }
+
     fun testFilterSlashSkillsKeepsBuiltinsAndLoadedSelectedUserSkills() {
         val builtin = entry("b-keep", DevEcoHttpApi.SkillScope.BUILTIN)
         val backendUser = entry("u-loaded", DevEcoHttpApi.SkillScope.PROJECT)

@@ -3,7 +3,7 @@ package org.deveco.code.session.panel
 import org.deveco.code.MyMessageBundle
 
 /** Tab kinds the extension panel can host (§1). */
-internal enum class PanelTabType { BLANK, CHANGES, BROWSER, TERMINAL, SIDE_CHAT, PROJECT_FILES, ARTIFACTS, SUBAGENTS }
+internal enum class PanelTabType { BLANK, CHANGES, BROWSER, TERMINAL, SIDE_CHAT, PROJECT_FILES, ARTIFACTS, SUBAGENTS, FILE }
 
 /**
  * Range the changes view lists, matching the reference menu one-to-one:
@@ -47,6 +47,8 @@ internal data class PanelTabState(
     val listFilter: String = "",
     // Changes view: the card/tab opens on the turn the user just finished.
     val changesFilter: ChangesFilter = ChangesFilter.LAST_TURN,
+    // Changes view: null selects the backend's automatically resolved base.
+    val branchBaseRef: String? = null,
     // Only rebuildable identifiers live here (§7.8): the live browser, shell and
     // side-chat controller are owned by the tab, never by persisted state.
     val url: String? = null,
@@ -68,7 +70,14 @@ internal data class PanelTabState(
     val previewPath: String? = null,
     val previewLine: Int? = null,
     val previewLimit: Int? = null,
+    // Bumped whenever a file link opens the preview again:
+    // the preview re-runs its read effect when this changes, so a repeat click
+    // with unchanged line/limit still re-reads the file.
+    val previewNonce: Int = 0,
     val previewSource: PanelTabType? = null,
+    val projectTreeVisible: Boolean? = null,
+    val projectTreeTargetPath: String? = null,
+    val projectTreeTargetNonce: Int = 0,
     val draft: String = "",
     val anchorMessageId: String? = null,
     val firstVisibleItemIndex: Int = 0,
@@ -97,6 +106,32 @@ internal data class PanelState(
     fun tabState(tabId: String): PanelTabState = tabStates[tabId] ?: PanelTabState()
 }
 
+/**
+ * Gson bypasses constructors and resolves a missing or unknown enum name to
+ * null, so a state file round-tripped through a build that lacks one tab kind
+ * restores that tab with a null type — and the panel's exhaustive `when` on
+ * the type would then abort the whole session composition. Drop unrestorable
+ * tabs once at restore, together with the per-tab state and active id keyed
+ * by them; every later reader sees a well-formed panel.
+ */
+internal fun PanelState.withRestorableTabs(): PanelState {
+    if (tabs.all { it.restorable }) return this
+    val tabs = tabs.filter { it.restorable }
+    val ids = tabs.mapTo(HashSet()) { it.id }
+    return copy(
+        tabs = tabs,
+        activeTabId = activeTabId?.takeIf { it in ids },
+        tabStates = tabStates.filterKeys { it in ids },
+    )
+}
+
+// Read through nullable views: Gson can null any persisted field despite the
+// non-null declarations (see withRestorableTabs).
+private val PanelTab.restorable: Boolean
+    get() = persistedFields().all { it != null }
+
+private fun PanelTab.persistedFields(): List<Any?> = listOf(id, type, title)
+
 /** Central tuning values (§7.4/§7.7); no magic numbers scattered in the views. */
 internal object PanelMetrics {
     // Splitter proportion is the conversation's share, so the panel's own share
@@ -104,6 +139,7 @@ internal object PanelMetrics {
     const val DEFAULT_PROPORTION = 0.55f
     const val MIN_PROPORTION = 0.25f
     const val MAX_PROPORTION = 0.75f
+    const val CONVERSATION_MIN_WIDTH_DP = 320
     const val PANEL_MIN_WIDTH_DP = 360
     const val TAB_MAX_TITLE_WIDTH_DP = 188
     const val COLLAPSED_PROPORTION = 0.999f
@@ -142,6 +178,12 @@ internal data class ChangeEntry(
     val afterExists: Boolean? = null,
     /** A rename is not representable as one text file; the card is disabled. */
     val isMove: Boolean = false,
+    /** The range summary reported no line counts (binary file). */
+    val binary: Boolean = false,
+    /** The detail patch hit the backend size cap. */
+    val truncated: Boolean = false,
+    /** The detail patch has no text hunk (empty file or mode-only change). */
+    val noTextDiff: Boolean = false,
 ) {
     val name: String get() = panelFileName(path)
     val directory: String get() = path.replace('\\', '/').substringBeforeLast('/', "")
@@ -214,6 +256,9 @@ internal object PanelTitles {
         PanelTabType.PROJECT_FILES -> MyMessageBundle.message("panel.tab.files")
         PanelTabType.ARTIFACTS -> MyMessageBundle.message("panel.tab.artifacts")
         PanelTabType.SUBAGENTS -> MyMessageBundle.message("panel.tab.subagents")
+        // FILE tabs carry the file name as their title; this is only the
+        // type→label fallback for restored states without one.
+        PanelTabType.FILE -> MyMessageBundle.message("panel.tab.files")
     }
 }
 
@@ -239,6 +284,15 @@ internal val ChangesFilter.emptyTitleKey: String
         ChangesFilter.STAGED -> "panel.changes.range.staged.empty"
         ChangesFilter.COMMITTED -> "panel.changes.range.committed.empty"
         ChangesFilter.BRANCH -> "panel.changes.range.branch.empty"
+    }
+
+internal val ChangesFilter.comparisonKey: String
+    get() = when (this) {
+        ChangesFilter.UNCOMMITTED -> "panel.changes.comparison.uncommitted"
+        ChangesFilter.UNSTAGED -> "panel.changes.comparison.unstaged"
+        ChangesFilter.STAGED -> "panel.changes.comparison.staged"
+        ChangesFilter.COMMITTED -> "panel.changes.comparison.committed"
+        else -> "panel.changes.comparison.uncommitted"
     }
 
 internal val ChangesFilter.emptyHintKey: String

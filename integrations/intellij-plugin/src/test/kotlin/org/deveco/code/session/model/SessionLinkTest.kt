@@ -1,7 +1,9 @@
 package org.deveco.code.session.model
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 internal class SessionLinkTest {
@@ -46,12 +48,31 @@ internal class SessionLinkTest {
     }
 
     @Test
+    fun `html page links have no line while source references keep their line`() {
+        val page = parseSessionLink("docs/Report.HTML") as SessionLinkTarget.File
+        val source = parseSessionLink("docs/report.html#L10") as SessionLinkTarget.File
+        val markdown = parseSessionLink("docs/report.md") as SessionLinkTarget.File
+
+        assertTrue(page.isHtmlPage)
+        assertFalse(source.isHtmlPage)
+        assertFalse(markdown.isHtmlPage)
+    }
+
+    @Test
     fun `unsafe and unknown schemes are rejected`() {
         assertNull(parseSessionLink("javascript:alert(1)"))
         assertNull(parseSessionLink("data:image/png;base64,AAAA"))
         assertNull(parseSessionLink("file:///C:/secret.txt"))
         assertNull(parseSessionLink("vscode://file/C:/secret.txt"))
         assertNull(parseSessionLink(""))
+    }
+
+    @Test
+    fun `npm package specs are not file links`() {
+        assertNull(parseSessionLink("@ohos/hypium@1.0.29"))
+        assertNull(parseSessionLink("@ohos/hamock@1.0.0"))
+        assertNull(parseSessionLink("@scope/package@^1.2.3"))
+        assertNull(parseSessionLink("@scope/package@1.0.0-beta.1"))
     }
 
     @Test

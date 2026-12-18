@@ -164,13 +164,15 @@ describe("tool.registry", () => {
         "switch_cwd",
         "spec_write",
         "verify_ui",
-        "get_ui_verification_log",
-        "save_ui_screenshot",
+        "get_ui_verification_record",
       ]) {
         const matches = tools.filter((tool) => tool.id === id)
-        expect(matches).toHaveLength(1)
+        expect(matches, id).toHaveLength(1)
         expect(matches[0].source).toBe("custom")
       }
+      const ids = tools.map((tool) => tool.id)
+      expect(ids).not.toContain("get_ui_verification_log")
+      expect(ids).not.toContain("save_ui_screenshot")
     }),
   )
 
@@ -185,6 +187,7 @@ describe("tool.registry", () => {
       expect(ids).not.toContain("switch_cwd")
       expect(ids).not.toContain("spec_write")
       expect(ids).not.toContain("verify_ui")
+      expect(ids).not.toContain("get_ui_verification_record")
       expect(ids).not.toContain("get_ui_verification_log")
       expect(ids).not.toContain("save_ui_screenshot")
     }),

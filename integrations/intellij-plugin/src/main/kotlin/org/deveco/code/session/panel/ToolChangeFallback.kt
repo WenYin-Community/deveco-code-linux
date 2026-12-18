@@ -1,6 +1,7 @@
 package org.deveco.code.session.panel
 
 import com.agentclientprotocol.model.ToolCallStatus
+import com.intellij.openapi.diagnostic.Logger
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -13,15 +14,20 @@ import org.deveco.code.acp.DevEcoHttpApi
 import org.deveco.code.session.tool.ToolEditTracker
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.ToolItem
+import org.deveco.code.session.model.conversation.callId
 import org.deveco.code.session.model.conversation.displayFileEdits
 import org.deveco.code.session.model.conversation.displayPath
 import org.deveco.code.session.model.conversation.isFileEdit
+import org.deveco.code.session.model.conversation.name
+import org.deveco.code.session.model.conversation.normalizeToolName
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.rawOutput
 import org.deveco.code.session.model.conversation.status
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
+
+private val toolChangeLog = Logger.getInstance("org.deveco.code.session.panel.ToolChangeFallback")
 
 /**
  * Change entries rebuilt from the tool calls the conversation already rendered.
@@ -55,14 +61,30 @@ internal fun lastChangedTurnChangeEntries(
 ): List<ChangeEntry> {
     val completedTurns = cards.count { (it as? ConversationItem.User)?.internalOnly == false } -
         if (turnActive) 1 else 0
+    // The footer card and 「上一轮」must describe the same turn. Prefer the
+    // already validated card snapshot; when it is missing or still needs repair,
+    // use the same transcript reconstruction that heals the card. Aggregating
+    // tool rows directly here would create a second source of truth and can
+    // report the last local edit instead of the complete first-to-last diff.
+    val reconstructed by lazy(LazyThreadSafetyMode.NONE) {
+        reconstructTurnChangeSnapshots(cards, basePath)
+    }
     turnWindowsNewestFirst(cards, turnActive).forEachIndexed { index, window ->
         val ordinal = completedTurns - 1 - index
         val snapshot = turnChanges[ordinal]
         if (snapshot?.undone == true) {
             return liveChangesForUndoneTurn(snapshot.changes, readCurrentFile)
         }
-        if (!hasEditRecords(window)) return@forEachIndexed
-        val entries = toolChangeEntries(window)
+        val stored = snapshot
+            ?.normalizedTurnCounts()
+            ?.takeIf {
+                it.changes.isNotEmpty() &&
+                    !it.needsTurnCountRecovery() &&
+                    it.changes.none { change -> change.hasIdenticalSides() }
+            }
+        val entries = stored?.changes
+            ?: reconstructed[ordinal].orEmpty().takeIf { it.isNotEmpty() }
+            ?: (if (hasEditRecords(window)) toolChangeEntries(window) else emptyList())
         if (entries.isEmpty()) return@forEachIndexed
         return entries.map { it.copy(path = panelPath(basePath, it.path)) }
     }
@@ -219,7 +241,9 @@ internal fun turnWindows(cards: List<ConversationItem>): List<List<ConversationI
 private fun hasEditRecords(window: List<ConversationItem>): Boolean = window.any {
     it is ToolItem &&
         it.isFileEdit() &&
-        (it.status() == null || it.status() == ToolCallStatus.COMPLETED)
+        (it.status() == null ||
+            it.status() == ToolCallStatus.COMPLETED ||
+            it.status() == ToolCallStatus.FAILED)
 }
 
 internal fun toolChangeEntries(
@@ -243,6 +267,7 @@ internal fun toolChangeEntries(
                     beforeExists = analysis.beforeExists,
                     afterExists = analysis.afterExists,
                     isMove = analysis.isMove,
+                    textCountsStale = analysis.textCountsStale,
                 )
             }
         }
@@ -283,6 +308,11 @@ private data class ToolItemChange(
     val beforeExists: Boolean,
     val afterExists: Boolean,
     val isMove: Boolean,
+    /**
+     * Complete text produced 0/0 while independent evidence proves a change.
+     * The pair cannot be used to derive counts for a multi-touch diff.
+     */
+    val textCountsStale: Boolean,
 )
 
 private fun analyzeToolItem(
@@ -290,24 +320,44 @@ private fun analyzeToolItem(
     recoverApproximateCounts: Boolean,
 ): List<ToolItemChange> {
     if (!card.isFileEdit()) return emptyList()
-    if (card.status() != null && card.status() != ToolCallStatus.COMPLETED) return emptyList()
+    val cardStatus = card.status()
+    if (cardStatus != null &&
+        cardStatus != ToolCallStatus.COMPLETED &&
+        cardStatus != ToolCallStatus.FAILED
+    ) {
+        return emptyList()
+    }
+    // A failed call may or may not have reached disk. Neither its arguments nor
+    // its hunk prove the result, so only a tracker snapshot is trusted here. The
+    // entry still exists so the file cannot be silently omitted from a revert.
+    val failed = cardStatus == ToolCallStatus.FAILED
 
     val counts = card.displayFileEdits().associateBy { it.path }
-    val patches = toolPatches(card.rawOutput())
-    val types = AcpToolInputParser.patchedFileTypes(card.rawOutput())
-    val existedBefore = AcpToolInputParser.wroteExistingFile(card.rawOutput())
-    val writtenBody = writtenContent(card)
+    val patches = if (failed) emptyMap() else toolPatches(card.rawOutput())
+    val types = if (failed) emptyMap() else AcpToolInputParser.patchedFileTypes(card.rawOutput())
+    val existedBefore = if (failed) null else AcpToolInputParser.wroteExistingFile(card.rawOutput())
+    val writtenBody = if (failed) null else writtenContent(card)
     val paths = LinkedHashSet<String>().apply {
         addAll(patches.keys)
         addAll(types.keys)
         addAll(counts.keys)
         card.displayPath()?.takeIf { it.isNotBlank() }?.let(::add)
     }
-    return paths.map { path ->
+    return paths.mapNotNull { path ->
         val patch = patches[path]
-        val parsed = DevEcoHttpApi.patchTexts(patch?.str("patch"))
+        val parsed = if (failed) {
+            null to null
+        } else {
+            DevEcoHttpApi.patchTexts(patch?.str("patch"))
+        }
         val edit = counts[path]
-        val status = statusOf(card, types[path], existedBefore, edit?.beforeExists)
+        val status = statusOf(
+            card = card,
+            patchType = types[path],
+            existedBefore = existedBefore,
+            trackedBeforeExists = edit?.beforeExists,
+            trustArguments = !failed,
+        )
         // Existence outranks heuristics: a deleted file has no after side, a
         // created file has no before side, and only a tracker snapshot or a
         // whole-file write body proves a complete side for undo.
@@ -341,12 +391,24 @@ private fun analyzeToolItem(
             !hasCompleteTrackerText &&
             edit?.additions == 0 &&
             edit.deletions == 0
-        val trustedTextCounts = fromText?.takeUnless {
-            suspiciousTrackerZero && it[0] == 0 && it[1] == 0
+        val fromDiff = if (failed) null else unifiedDiffCounts(card, path)
+        val fromProtocol = if (failed) {
+            null
+        } else {
+            patch?.let { intArrayOf(it.int("additions") ?: -1, it.int("deletions") ?: -1) }
         }
-        val fromDiff = unifiedDiffCounts(card, path)
-        val fromProtocol = patch?.let { intArrayOf(it.int("additions") ?: -1, it.int("deletions") ?: -1) }
-        val fromInput = if (recoverApproximateCounts || suspiciousTrackerZero) {
+        val exactInput = if (failed) null else exactInputCounts(card)
+        val hasIndependentChange = listOfNotNull(fromDiff, fromProtocol, exactInput)
+            .any { it[0] > 0 || it[1] > 0 }
+        val textIsZero = fromText != null && fromText[0] == 0 && fromText[1] == 0
+        val staleTextZero = textIsZero && hasIndependentChange
+        val textCountsStale = textIsZero && (suspiciousTrackerZero || staleTextZero)
+        val trustedTextCounts = fromText?.takeUnless { textCountsStale }
+        val approximateInput = if (
+            exactInput == null &&
+            !failed &&
+            (recoverApproximateCounts || suspiciousTrackerZero)
+        ) {
             AcpToolInputParser.computeLineDiff(card.rawInput())?.let {
                 intArrayOf(it.added, it.removed)
             }
@@ -354,9 +416,31 @@ private fun analyzeToolItem(
             null
         }
         val fromTracker = intArrayOf(edit?.additions ?: -1, edit?.deletions ?: -1)
-        val countPair = listOfNotNull(trustedTextCounts, fromDiff, fromProtocol, fromInput, fromTracker)
-            .firstOrNull { it[0] >= 0 && it[1] >= 0 }
+        val countCandidates = listOfNotNull(
+            trustedTextCounts,
+            fromDiff,
+            fromProtocol,
+            exactInput,
+            approximateInput,
+            fromTracker,
+        )
+            .filter { it[0] >= 0 && it[1] >= 0 }
+        // If complete text said 0/0 but independent evidence says it changed,
+        // a later zero from a less precise source must not undo that repair.
+        val positiveCount = if (staleTextZero) {
+            countCandidates.firstOrNull { it[0] > 0 || it[1] > 0 }
+        } else {
+            null
+        }
+        val countPair = positiveCount
+            ?: countCandidates.firstOrNull()
             ?: intArrayOf(-1, -1)
+        // A failed call whose captured sides are complete and identical
+        // provably left the file unchanged. Keeping it as the first touch would
+        // hide the later successful edit's complete before side from the turn.
+        if (failed && fullBefore && fullAfter && before == after && beforeExists == afterExists) {
+            return@mapNotNull null
+        }
         ToolItemChange(
             path = path,
             status = status,
@@ -369,7 +453,15 @@ private fun analyzeToolItem(
             beforeExists = beforeExists,
             afterExists = afterExists,
             isMove = edit?.isMove == true,
+            textCountsStale = textCountsStale,
         )
+    }.also { changes ->
+        if (failed && changes.isNotEmpty()) {
+            toolChangeLog.debug(
+                "Failed file tool ${card.callId()} reported ${changes.size} path(s) " +
+                    "without verified write evidence",
+            )
+        }
     }
 }
 
@@ -404,9 +496,29 @@ internal fun reconstructTurnChangeSnapshots(
                 recordedAfter != null &&
                 recordedBefore == recordedAfter &&
                 recordedBefore.exists
-            val before = (if (beforeIsStale && prior != null && prior != recordedBefore) prior else recordedBefore)
-                ?: prior
-                ?: if (entry.status == ChangeStatus.ADDED) ChangeFileSide(false, null) else null
+            // A failed edit without captured sides may have written anything or
+            // nothing. Reusing the previous turn's after side as this turn's
+            // before would silently attribute that unknown state to the model.
+            val unverifiedFailure = window.asSequence()
+                .filterIsInstance<ToolItem>()
+                .filter { it.status() == ToolCallStatus.FAILED && it.isFileEdit() }
+                .any { card ->
+                    val tracked = card.displayFileEdits()
+                        .filter { panelPath(basePath, it.path) == key }
+                    val touchesPath = tracked.isNotEmpty() ||
+                        card.displayPath()
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { panelPath(basePath, it) == key } == true
+                    touchesPath && tracked.none { it.hasFullText }
+                }
+            val before = when {
+                beforeIsStale && prior != null && prior != recordedBefore -> prior
+                recordedBefore != null -> recordedBefore
+                unverifiedFailure -> null
+                prior != null -> prior
+                entry.status == ChangeStatus.ADDED -> ChangeFileSide(false, null)
+                else -> null
+            }
             val after = recordedAfter
                 ?: if (entry.status == ChangeStatus.DELETED) ChangeFileSide(false, null)
                 else applyWindowEdits(window, entry.path, before, basePath)
@@ -417,7 +529,11 @@ internal fun reconstructTurnChangeSnapshots(
                 null
             }
             val counts = derivedCounts
-                ?.takeIf { it[0] >= 0 && it[1] >= 0 }
+                ?.takeIf {
+                    it[0] >= 0 &&
+                        it[1] >= 0 &&
+                        !(it[0] == 0 && it[1] == 0 && (entry.additions > 0 || entry.deletions > 0))
+                }
                 ?: intArrayOf(entry.additions, entry.deletions)
             if (after != null) {
                 if (after.exists) latestFull[key] = after else latestFull.remove(key)
@@ -457,8 +573,10 @@ internal fun ChangeEntry.needsTurnCountRecovery(): Boolean = !hasTurnChangeCount
  */
 internal fun ChangeEntry.normalizedTurnCounts(): ChangeEntry {
     if (!hasFullSnapshot) return this
-    val before = beforeText ?: return this
-    val after = afterText ?: return this
+    val beforeSide = beforeSide() ?: return this
+    val afterSide = afterSide() ?: return this
+    val before = if (beforeSide.exists) beforeSide.text ?: return this else ""
+    val after = if (afterSide.exists) afterSide.text ?: return this else ""
     if (before == after) return this
     val counts = ToolEditTracker.diffLineCounts(before, after)
     if (counts[0] < 0 || counts[1] < 0) return this
@@ -536,34 +654,46 @@ private fun mergeTurnChanges(
     return kept + added
 }
 
-private fun preferredTurnChange(existing: ChangeEntry, rebuilt: ChangeEntry?): ChangeEntry {
+/**
+ * One stored entry combined with the same turn's rebuilt entry for the same
+ * normalized path.
+ *
+ * A complete stored side is never replaced. A missing side may only be filled
+ * from a complete rebuilt side; a hunk or a self-equal rebuild can repair
+ * counts but can never become a whole-file side.
+ */
+internal fun preferredTurnChange(existing: ChangeEntry, rebuilt: ChangeEntry?): ChangeEntry {
     val normalized = existing.normalizedTurnCounts()
     if (rebuilt == null) return normalized
     val candidate = rebuilt.normalizedTurnCounts()
-    val existingHasCounts = normalized.hasTurnChangeCounts()
-    val candidateHasCounts = candidate.hasTurnChangeCounts()
     val existingTextIsStale = normalized.hasIdenticalSides()
-    if (existingHasCounts && !existingTextIsStale) {
-        if (!normalized.hasFullSnapshot && candidate.hasFullSnapshot && candidateTextIsUsable(candidate)) {
-            return candidate
-        }
-        return normalized
-    }
-    if (candidate.hasFullSnapshot && candidateTextIsUsable(candidate)) return candidate
-    if (candidateHasCounts) {
+    val existingBefore = normalized.beforeSide()
+    val existingAfter = normalized.afterSide()
+    // Both stored sides complete and distinct: the stored card is the authority.
+    if (existingBefore != null && existingAfter != null && !existingTextIsStale) return normalized
+    val candidateBefore = candidate.beforeSide()
+    val candidateAfter = candidate.afterSide()
+    if (candidateBefore == null || candidateAfter == null || candidate.hasIdenticalSides()) {
+        if (!candidate.hasTurnChangeCounts()) return normalized
         return normalized.copy(
             status = candidate.status,
             additions = candidate.additions,
             deletions = candidate.deletions,
         )
     }
-    return normalized
-}
-
-private fun candidateTextIsUsable(change: ChangeEntry): Boolean {
-    val before = change.beforeText ?: return false
-    val after = change.afterText ?: return false
-    return before != after
+    val keepBefore = existingBefore != null && !existingTextIsStale
+    val keepAfter = existingAfter != null && !existingTextIsStale
+    return normalized.copy(
+        status = candidate.status,
+        additions = candidate.additions,
+        deletions = candidate.deletions,
+        beforeText = if (keepBefore) normalized.beforeText else candidate.beforeText,
+        afterText = if (keepAfter) normalized.afterText else candidate.afterText,
+        beforeExists = if (keepBefore) normalized.beforeExists else candidate.beforeExists,
+        afterExists = if (keepAfter) normalized.afterExists else candidate.afterExists,
+        hasFullSnapshot = true,
+        isMove = normalized.isMove || candidate.isMove,
+    ).normalizedTurnCounts()
 }
 
 /**
@@ -609,9 +739,12 @@ private fun applyWindowEdits(
     window.asSequence()
         .filterIsInstance<ToolItem>()
         .filter { it.isFileEdit() }
-        .filter { it.status() == null || it.status() == ToolCallStatus.COMPLETED }
         .sortedBy { it.createdAt }
         .forEach { card ->
+            val failed = card.status() == ToolCallStatus.FAILED
+            if (!failed && card.status() != null && card.status() != ToolCallStatus.COMPLETED) {
+                return@forEach
+            }
             val tracked = card.displayFileEdits().firstOrNull {
                 panelPath(basePath, it.path) == key && it.hasFullText
             }
@@ -620,6 +753,9 @@ private fun applyWindowEdits(
                 applied = true
                 return@forEach
             }
+            // A failed call's own arguments describe the write it intended, not
+            // the file it left behind.
+            if (failed) return@forEach
             val displayPath = card.displayPath()?.takeIf { it.isNotBlank() } ?: return@forEach
             if (panelPath(basePath, displayPath) != key) return@forEach
             val body = writtenContent(card)
@@ -639,8 +775,25 @@ private fun applyWindowEdits(
 
 private data class TextReplacement(val old: String, val new: String, val all: Boolean)
 
+/**
+ * Line counts from an explicit old/new replacement.
+ *
+ * This is separate from [AcpToolInputParser.computeLineDiff], which counts the
+ * whole new and old strings. For an append such as `old="222\n"` and
+ * `new="222\n222\n222\n"` the old side contributes zero removed lines, while
+ * counting both strings independently would report one deletion.
+ */
+private fun exactInputCounts(card: ToolItem): IntArray? {
+    val replacement = textReplacement(card)?.takeUnless { it.all } ?: return null
+    val counts = ToolEditTracker.diffLineCounts(replacement.old, replacement.new)
+    return counts.takeIf { it[0] >= 0 && it[1] >= 0 }?.let { intArrayOf(it[0], it[1]) }
+}
+
 private fun textReplacement(card: ToolItem): TextReplacement? {
     val input = card.rawInput() as? JsonObject ?: return null
+    // A regex replacement cannot be replayed as a literal substring, so its
+    // arguments never describe the text the file ended up with.
+    if ((input["regex"] as? JsonPrimitive)?.booleanOrNull == true) return null
     val pairs = listOf(
         "old_text" to "new_text",
         "oldText" to "newText",
@@ -655,7 +808,10 @@ private fun textReplacement(card: ToolItem): TextReplacement? {
         val new = (input[newKey] as? JsonPrimitive)?.contentOrNull
         if (old == null || new == null) null else old to new
     } ?: return null
-    val all = (input["replaceAll"] as? JsonPrimitive)?.booleanOrNull == true
+    // The IDE MCP replace tool replaces every occurrence unless told otherwise;
+    // the agent's own edit tools replace the first match.
+    val all = (input["replaceAll"] as? JsonPrimitive)?.booleanOrNull
+        ?: (normalizeToolName(card.name()) == "replace_text_in_file")
     return TextReplacement(pair.first, pair.second, all)
 }
 
@@ -737,8 +893,16 @@ private fun statusOf(
     patchType: String?,
     existedBefore: Boolean?,
     trackedBeforeExists: Boolean?,
+    trustArguments: Boolean = true,
 ): ChangeStatus {
-    val wholeFileWrite = AcpToolInputParser.isWholeFileWrite(card.rawInput())
+    // A failed call's arguments describe the write it intended, so they cannot
+    // decide whether the file existed before it.
+    val wholeFileWrite = trustArguments && AcpToolInputParser.isWholeFileWrite(card.rawInput())
+    // `create_new_file(overwrite=true)` replaces an existing file, so its arguments
+    // prove no create. Without a tracker snapshot or a reported existence the
+    // pre-write state is unknown; claiming ADDED would make an undo delete the
+    // file that was overwritten.
+    val overwriteCreate = trustArguments && overwritesExistingFile(card)
     return when {
         patchType == "add" -> ChangeStatus.ADDED
 
@@ -756,10 +920,16 @@ private fun statusOf(
 
         // No patch and no flag: a whole-file write is the create shape, an
         // oldString/newString pair is an edit of a file that already existed.
-        wholeFileWrite -> ChangeStatus.ADDED
+        wholeFileWrite && !overwriteCreate -> ChangeStatus.ADDED
 
         else -> ChangeStatus.MODIFIED
     }
+}
+
+/** `create_new_file` explicitly allowed to replace a file that already existed. */
+private fun overwritesExistingFile(card: ToolItem): Boolean {
+    val input = card.rawInput() as? JsonObject ?: return false
+    return (input["overwrite"] as? JsonPrimitive)?.booleanOrNull == true
 }
 
 /**
@@ -780,6 +950,7 @@ private class FileAccumulator(val path: String) {
     private var isMove = false
     private var lastAdditions: Int? = null
     private var lastDeletions: Int? = null
+    private var firstTextCountsStale = false
 
     fun add(
         status: ChangeStatus,
@@ -792,12 +963,17 @@ private class FileAccumulator(val path: String) {
         beforeExists: Boolean,
         afterExists: Boolean,
         isMove: Boolean,
+        textCountsStale: Boolean,
     ) {
         if (touchCount == 0) {
             this.status = status
             beforeText = before
             this.fullBefore = fullBefore
             this.beforeExists = beforeExists
+            // The merged diff always starts from the first touch's before side.
+            // If that side was recorded as unchanged while independent evidence
+            // says otherwise, it cannot anchor a whole-file count.
+            firstTextCountsStale = textCountsStale
         }
         touchCount++
         // A later card without a full after side invalidates the earlier copy:
@@ -811,8 +987,21 @@ private class FileAccumulator(val path: String) {
     }
 
     fun toEntry(): ChangeEntry {
-        val derived = if (beforeText != null && afterText != null) {
-            ToolEditTracker.diffLineCounts(beforeText, afterText)
+        // An absent side is a complete empty side, not unknown content. This is
+        // what makes "create a file, then edit part of it" diff from "" to the
+        // final text instead of falling back to the last local edit's counts.
+        val before = when {
+            beforeExists == false -> ""
+            beforeText != null -> beforeText
+            else -> null
+        }
+        val after = when {
+            afterExists == false -> ""
+            afterText != null -> afterText
+            else -> null
+        }
+        val derived = if (!firstTextCountsStale && fullBefore && fullAfter && before != null && after != null) {
+            ToolEditTracker.diffLineCounts(before, after)
         } else {
             null
         }

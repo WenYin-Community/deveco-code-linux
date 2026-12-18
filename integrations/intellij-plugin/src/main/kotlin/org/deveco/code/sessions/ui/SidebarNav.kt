@@ -46,10 +46,9 @@ enum class ConfigTab(
 
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
-fun SidebarNav(
+fun SidebarNewConversation(
     newConversationEnabled: Boolean,
     onNewConversation: () -> Unit,
-    onOpenTab: (ConfigTab) -> Unit,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 12.dp),
@@ -65,6 +64,17 @@ fun SidebarNav(
                 tint = if (newConversationEnabled) Color.Unspecified else DevEcoTheme.muted,
             )
         }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalComposeUiApi::class)
+fun SidebarNav(
+    onOpenTab: (ConfigTab) -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp),
+    ) {
         ConfigTab.entries.forEach { tab ->
             SidebarNavRow(
                 label = tab.displayName,
@@ -75,6 +85,7 @@ fun SidebarNav(
         }
     }
 }
+
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
 private fun SidebarNavRow(

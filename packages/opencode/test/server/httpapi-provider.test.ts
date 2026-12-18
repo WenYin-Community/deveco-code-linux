@@ -1,13 +1,15 @@
 import { describe, expect } from "bun:test"
 import { FSUtil } from "@opencode-ai/core/fs-util"
-import { Context, Effect, Layer } from "effect"
+import { Global } from "@opencode-ai/core/global"
+import { Context, Effect, Fiber, Layer } from "effect"
 import path from "path"
 import { HttpApiApp } from "../../src/server/routes/instance/httpapi/server"
 import { resetDatabase } from "../fixture/db"
-import { TestInstance } from "../fixture/fixture"
+import { TestInstance, tmpdir } from "../fixture/fixture"
 import { markPluginDependenciesReady } from "../fixture/plugin"
 import { testEffect } from "../lib/effect"
 import { httpApiLayer, request } from "./httpapi-layer"
+import { waitGlobalBusEvent } from "./global-bus"
 
 const testStateLayer = Layer.effectDiscard(
   Effect.acquireRelease(
@@ -69,6 +71,77 @@ function hasProviderMutationMarker(input: unknown, key: "all" | "providers", id:
   if (!isRecord(provider)) return false
   if (provider.name === "mutated-provider") return true
   return isRecord(provider.options) && provider.options.mutatedByPlugin === true
+}
+
+// The DELETE /provider handlers mutate the shared global config file, so
+// these tests point the global config at an isolated temp dir first — the
+// default test XDG config dir is shared by every test in this file.
+const deleteRefreshProviderID = "test-delete-refresh"
+const deleteRefreshModelID = "delete-me"
+const deleteRefreshKeptModelID = "keep-me"
+
+function writeGlobalProviderConfig(dir: string, models: Record<string, { name: string }>) {
+  return Effect.promise(() =>
+    Bun.write(
+      path.join(dir, "deveco.json"),
+      JSON.stringify({
+        $schema: "https://opencode.ai/config.json",
+        provider: {
+          [deleteRefreshProviderID]: {
+            name: "Delete Refresh",
+            npm: "@ai-sdk/openai-compatible",
+            models,
+            options: { apiKey: "test-key", baseURL: "http://localhost:1/v1" },
+          },
+        },
+      }),
+    ),
+  )
+}
+
+const withIsolatedGlobalConfig = (models: Record<string, { name: string }>) =>
+  Effect.gen(function* () {
+    const global = yield* Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+    )
+    yield* writeGlobalProviderConfig(global.path, models)
+    const previous = Global.Path.config
+    Global.Path.config = global.path
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        Global.Path.config = previous
+      }),
+    )
+  })
+
+// A DELETE must refresh, not dispose: prove the absence of the disposal
+// event by giving it a short window before checking.
+const waitDisposedEvent = (directory: string) =>
+  waitGlobalBusEvent({
+    message: "unexpected instance disposal",
+    predicate: (event) =>
+      event.payload.type === "server.instance.disposed" && event.directory === directory,
+  })
+
+const noDisposeWithin = (directory: string, ms: number) =>
+  Effect.race(
+    waitDisposedEvent(directory).pipe(Effect.map(() => "disposed" as const)),
+    Effect.sleep(ms).pipe(Effect.map(() => "no-dispose" as const)),
+  )
+
+// The DELETE-driven refresh runs detached; waiting for config.updated keeps
+// the read-after-delete assertions deterministic.
+const waitConfigRefreshed = (directory: string) =>
+  waitGlobalBusEvent({
+    message: "timed out waiting for the config refresh",
+    predicate: (event) => event.payload.type === "config.updated" && event.directory === directory,
+  })
+
+function modelIDs(input: unknown, providerID: string): string[] {
+  const provider = providerByID(input, "all", providerID)
+  if (!isRecord(provider) || !isRecord(provider.models)) return []
+  return Object.keys(provider.models)
 }
 
 function requestAuthorize(input: {
@@ -601,6 +674,97 @@ describe("saved credential management", () => {
       expect(remaining).toContainEqual({ providerID: second, type: "oauth", removable: true })
     }),
     projectOptions,
+    30000,
+  )
+
+  it.live(
+    "deleting a provider refreshes the instance config without disposing it",
+    Effect.gen(function* () {
+      // No up-front instance load (unlike it.instance): the instance boots on
+      // the first request below, inside the isolated-global-config window,
+      // so its provider state actually contains the provider under test.
+      const project = yield* Effect.acquireRelease(
+        Effect.promise(() => tmpdir(projectOptions)),
+        (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+      )
+      yield* withIsolatedGlobalConfig({ [deleteRefreshModelID]: { name: "Delete Model" } })
+      const directory = project.path
+      const headers = { "x-deveco-directory": directory }
+
+      // Boot the instance and its provider state while the provider still
+      // exists, so its later disappearance proves the caches were refreshed.
+      const before = yield* request("/provider", { headers })
+      expect(before.status).toBe(200)
+      expect(providerByID(yield* before.json, "all", deleteRefreshProviderID)).toBeDefined()
+
+      const refreshed = yield* waitConfigRefreshed(directory).pipe(Effect.forkScoped({ startImmediately: true }))
+      const response = yield* request(`/provider/${deleteRefreshProviderID}`, { method: "DELETE", headers })
+      expect(response.status).toBe(200)
+      expect(yield* response.json).toBe(true)
+      yield* Fiber.join(refreshed)
+
+      // The deletion refreshed the config-derived caches: the next provider
+      // read no longer lists the provider...
+      const after = yield* request("/provider", { headers })
+      expect(after.status).toBe(200)
+      expect(providerByID(yield* after.json, "all", deleteRefreshProviderID)).toBeUndefined()
+
+      // ...without disposing the instance (the pre-refresh behavior marked it
+      // for disposal): give the unwanted disposal event a short window, then
+      // confirm the instance keeps serving requests.
+      expect(yield* noDisposeWithin(directory, 500)).toBe("no-dispose")
+      expect((yield* request("/config", { headers })).status).toBe(200)
+
+      // A second delete finds nothing left: changed stays false and no
+      // refresh runs, so the response is false.
+      const repeat = yield* request(`/provider/${deleteRefreshProviderID}`, { method: "DELETE", headers })
+      expect(repeat.status).toBe(200)
+      expect(yield* repeat.json).toBe(false)
+    }),
+    30000,
+  )
+
+  it.live(
+    "deleting a provider model refreshes the instance config without disposing it",
+    Effect.gen(function* () {
+      const project = yield* Effect.acquireRelease(
+        Effect.promise(() => tmpdir(projectOptions)),
+        (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+      )
+      yield* withIsolatedGlobalConfig({
+        [deleteRefreshKeptModelID]: { name: "Kept Model" },
+        [deleteRefreshModelID]: { name: "Deleted Model" },
+      })
+      const directory = project.path
+      const headers = { "x-deveco-directory": directory }
+
+      const before = yield* request("/provider", { headers })
+      expect(before.status).toBe(200)
+      const beforeModels = modelIDs(yield* before.json, deleteRefreshProviderID)
+      expect(beforeModels).toContain(deleteRefreshKeptModelID)
+      expect(beforeModels).toContain(deleteRefreshModelID)
+
+      const refreshed = yield* waitConfigRefreshed(directory).pipe(Effect.forkScoped({ startImmediately: true }))
+      const response = yield* request(
+        `/provider/${deleteRefreshProviderID}/models/${deleteRefreshModelID}`,
+        { method: "DELETE", headers },
+      )
+      expect(response.status).toBe(200)
+      expect(yield* response.json).toBe(true)
+      yield* Fiber.join(refreshed)
+
+      // The provider survives with its remaining model; the deleted model is
+      // gone from the refreshed caches.
+      const after = yield* request("/provider", { headers })
+      expect(after.status).toBe(200)
+      expect(providerByID(yield* after.json, "all", deleteRefreshProviderID)).toBeDefined()
+      const afterModels = modelIDs(yield* after.json, deleteRefreshProviderID)
+      expect(afterModels).toContain(deleteRefreshKeptModelID)
+      expect(afterModels).not.toContain(deleteRefreshModelID)
+
+      expect(yield* noDisposeWithin(directory, 500)).toBe("no-dispose")
+      expect((yield* request("/config", { headers })).status).toBe(200)
+    }),
     30000,
   )
 })

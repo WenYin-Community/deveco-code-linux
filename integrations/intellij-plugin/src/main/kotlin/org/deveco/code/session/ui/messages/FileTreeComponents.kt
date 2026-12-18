@@ -1,18 +1,13 @@
 package org.deveco.code.session.ui.messages
 
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.ScrollbarStyle
-import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import org.deveco.code.util.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,6 +28,12 @@ import com.intellij.ui.JBColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.deveco.code.DevEcoTheme
+import org.deveco.code.session.panel.panelPath
+import org.deveco.code.session.ui.LocalMarkdownProject
+import org.deveco.code.session.model.SESSION_FIND_TOOL_FILE_RUN
+import org.deveco.code.session.model.sessionFindIndexedRun
+import org.deveco.code.session.ui.findHighlightedText
+import org.deveco.code.session.ui.findHitReveal
 import org.deveco.code.util.fileNameFromPath
 import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.component.Icon as JewelIcon
@@ -201,6 +202,7 @@ internal fun FileTreeItem(
     isPreviewed: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    runKey: String = SESSION_FIND_TOOL_FILE_RUN,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
@@ -243,13 +245,13 @@ internal fun FileTreeItem(
             Spacer(Modifier.width(8.dp))
 
             Text(
-                text = FileTreeParser.normalizePath(filePath),
+                text = findHighlightedText(FileTreeParser.normalizePath(filePath), runKey),
                 color = textColor,
                 fontSize = 12.sp,
                 fontFamily = FontFamily.Monospace,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).findHitReveal(runKey),
             )
         }
     }
@@ -257,7 +259,7 @@ internal fun FileTreeItem(
 
 /**
  * File tree list component that displays file paths with scrollable container.
- * When there are more than 5 files, a scrollbar appears and new files are shown at the bottom.
+ * Uses the shared tool output viewport so long lists stay within the unified height.
  */
 @Composable
 internal fun FileTreeList(
@@ -267,76 +269,27 @@ internal fun FileTreeList(
 ) {
     if (filePaths.isEmpty()) return
 
-    val maxVisibleFiles = 5
-    val hasMoreFiles = filePaths.size > maxVisibleFiles
-    val scrollState = rememberScrollState()
     val previewedFilePath = LocalPreviewedFilePath.current
-
-    // Auto-scroll to bottom when new files are added
-    LaunchedEffect(filePaths.size) {
-        if (hasMoreFiles) {
-            scrollState.animateScrollTo(scrollState.maxValue)
-        }
-    }
+    // The accent value is panel-canonical (panelPath of the active FILE tab)
+    // while rows keep their tool-output spelling — relative, absolute, either
+    // separator — so normalize each row through the same function before
+    // comparing; a raw string compare only hits one spelling.
+    val basePath = LocalMarkdownProject.current?.basePath
 
     Column(
         modifier = modifier.fillMaxWidth(),
     ) {
-        if (hasMoreFiles) {
-            // Scrollable container with fixed height for 5 items + scrollbar
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = (maxVisibleFiles * 28).dp),
-            ) {
-                val scrollbarWidth = 6.dp
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(scrollState),
-                ) {
-                    Column {
-                        filePaths.forEachIndexed { index, filePath ->
-                            FileTreeItem(
-                                filePath = filePath,
-                                isPreviewed = previewedFilePath == filePath,
-                                onClick = {
-                                    onFileClick(filePath)
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            if (index < filePaths.lastIndex) {
-                                Spacer(Modifier.height(1.dp))
-                            }
-                        }
-                    }
-                }
-                VerticalScrollbar(
-                    adapter = rememberScrollbarAdapter(scrollState),
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .fillMaxHeight()
-                        .padding(end = 2.dp),
-                    style = ScrollbarStyle(
-                        minimalHeight = 16.dp,
-                        thickness = 6.dp,
-                        shape = RoundedCornerShape(3.dp),
-                        hoverDurationMillis = 300,
-                        unhoverColor = Color(0x33FFFFFF), // 半透明白色，暗色主题协调
-                        hoverColor = Color(0x66FFFFFF),    // 悬停时稍亮
-                    ),
-                )
-            }
-        } else {
-            // No scrollbar needed, show all files directly
+        ToolOutputViewport(autoScrollToEnd = true) {
             filePaths.forEachIndexed { index, filePath ->
                 FileTreeItem(
                     filePath = filePath,
-                    isPreviewed = previewedFilePath == filePath,
+                    isPreviewed = previewedFilePath != null &&
+                        panelPath(basePath, filePath) == previewedFilePath,
                     onClick = {
                         onFileClick(filePath)
                     },
                     modifier = Modifier.fillMaxWidth(),
+                    runKey = sessionFindIndexedRun(SESSION_FIND_TOOL_FILE_RUN, index),
                 )
                 if (index < filePaths.lastIndex) {
                     Spacer(Modifier.height(1.dp))

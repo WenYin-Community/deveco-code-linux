@@ -2,6 +2,7 @@ package org.deveco.code.session
 
 import com.intellij.testFramework.LightPlatformTestCase
 import org.deveco.code.acp.DevEcoHttpApi
+import org.deveco.code.session.model.configuration.ModelDetails
 import org.deveco.code.util.PluginStateFiles
 import java.nio.file.Files
 
@@ -218,5 +219,21 @@ class SessionModelStoreTest : LightPlatformTestCase() {
             setOf("prov/model-a", "prov/model-b", "custom-prov/model-x"),
             store.catalogModelIds(),
         )
+    }
+
+    fun testCatalogCachePreservesModelDetailsForSessionChoices() {
+        val details = ModelDetails(
+            contextLimit = 128000,
+            outputLimit = 8192,
+            inputCost = 0.5,
+            reasoning = true,
+            inputModalities = listOf("text", "image"),
+        )
+        store.cacheCatalog(
+            listOf(DevEcoHttpApi.ModelInfo("prov", "Prov", "model-a", "Model A", "builtin", details)),
+        )
+
+        assertEquals(details, store.detailsFor("prov", "model-a"))
+        assertNull(store.detailsFor("prov", "missing"))
     }
 }

@@ -27,6 +27,7 @@ import org.deveco.code.search.GlobalSearchScope
 import org.deveco.code.search.GlobalSearchSessionHit
 import org.deveco.code.search.GlobalSearchTotals
 import org.deveco.code.search.SearchArtifactKind
+import org.deveco.code.session.model.configuration.ModelDetails
 import java.io.IOException
 import java.io.InputStream
 import java.net.Proxy
@@ -101,6 +102,7 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         // (disk scan, builtin placeholders). Used to reverse-match expanded
         // skill templates during replay (see session/model/SkillExpansion.kt).
         val content: String = "",
+        val bundled: Boolean = false,
     )
     data class CodePaths(
         val home: String?,
@@ -115,6 +117,7 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val modelId: String,
         val modelName: String,
         val source: String,
+        val details: ModelDetails? = null,
     )
     data class ProviderInfo(
         val id: String,
@@ -156,6 +159,29 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val afterText: String?,
         val status: String? = null,
         val patch: String? = null,
+        val fullContext: Boolean = false,
+        /** The backend hit a size cap; [patch] is absent rather than a fake empty diff. */
+        val truncated: Boolean = false,
+        /** The file changed without a text hunk (empty file or mode-only change). */
+        val noTextDiff: Boolean = false,
+        /** No line counts are available for this file. */
+        val binary: Boolean = false,
+    )
+
+    data class VcsBase(
+        val state: String,
+        val name: String?,
+        val ref: String?,
+        val mergeBase: String?,
+    )
+
+    data class VcsDiffSummary(val base: VcsBase?, val files: List<FileEditDiff>)
+
+    data class VcsBaseOption(
+        val name: String,
+        val ref: String,
+        val kind: String,
+        val isDefault: Boolean,
     )
 
     data class VcsInfo(
@@ -173,6 +199,8 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val errorName: String? = null,
         val errorMessage: String? = null,
         val errorType: String? = null,
+        /** HTTP status the persisted error carries; null when it is absent or not a number. */
+        val errorStatusCode: Int? = null,
         val parentID: String? = null,
         val partIds: Set<String> = emptySet(),
         val hasSubtaskPart: Boolean = false,
@@ -394,13 +422,30 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
     }
 
     /**
-     * Git worktree ranges (`git` | `unstaged` | `staged` | `committed` | `branch`).
-     * Null means the request failed; a project without git answers with an empty
-     * list, which the panel shows as "nothing here" rather than as an error.
+     * File list and counts only: no patch, so opening a range never builds both
+     * full sides of every file. The single-file detail call follows selection.
      */
-    fun vcsDiff(directory: String, mode: String): List<FileEditDiff>? {
-        val response = runCatching { get("vcs/diff?directory=${encQuery(directory)}&mode=${encQuery(mode)}") }
-            .onFailure { log.debug("vcs diff read failed for mode $mode", it) }
+    fun vcsDiffSummary(directory: String, mode: String, base: String? = null): VcsDiffSummary? {
+        val path = "vcs/diff/summary?directory=${encQuery(directory)}&mode=${encQuery(mode)}" + baseQuery(base)
+        val response = runCatching { get(path) }
+            .onFailure { log.debug("vcs diff summary read failed for mode $mode", it) }
+            .getOrNull() ?: return null
+        val parsed = runCatching { Json.parseToJsonElement(response) }.getOrNull() as? JsonObject ?: return null
+        val files = parsed["files"] as? JsonArray ?: return null
+        val base = parsed.obj("base")?.let { value ->
+            val state = value.str("state") ?: return@let null
+            VcsBase(state, value.str("name"), value.str("ref"), value.str("mergeBase"))
+        }
+        return VcsDiffSummary(base, parseFileDiffs(files.toString()) ?: return null)
+    }
+
+    /** One file's full-context patch for the selected range. */
+    fun vcsFileDiff(directory: String, mode: String, path: String, base: String? = null): List<FileEditDiff>? {
+        val url =
+            "vcs/diff?directory=${encQuery(directory)}&mode=${encQuery(mode)}&file=${encQuery(path)}" +
+            baseQuery(base)
+        val response = runCatching { get(url) }
+            .onFailure { log.debug("vcs file diff read failed for mode $mode", it) }
             .getOrNull() ?: return null
         return parseFileDiffs(response)
     }
@@ -425,6 +470,24 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         return VcsInfo(isGit, branch, defaultBranch, detached)
     }
 
+    fun vcsBaseOptions(directory: String): List<VcsBaseOption>? {
+        val response = runCatching { get("vcs/bases?directory=${encQuery(directory)}") }
+            .onFailure { log.debug("vcs base options read failed", it) }
+            .getOrNull() ?: return null
+        val parsed = runCatching { Json.parseToJsonElement(response) }.getOrNull() as? JsonArray ?: return null
+        return parsed.mapNotNull { item ->
+            val value = item as? JsonObject ?: return@mapNotNull null
+            VcsBaseOption(
+                value.str("name") ?: return@mapNotNull null,
+                value.str("ref") ?: return@mapNotNull null,
+                value.str("kind") ?: return@mapNotNull null,
+                value["isDefault"]?.jsonPrimitive?.booleanOrNull ?: false,
+            )
+        }
+    }
+
+    private fun baseQuery(base: String?): String = base?.let { "&base=${encQuery(it)}" }.orEmpty()
+
     private fun parseFileDiffs(response: String): List<FileEditDiff>? {
         val parsed = runCatching { Json.parseToJsonElement(response) }.getOrNull()
         if (parsed !is JsonArray) return null
@@ -435,7 +498,19 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             val deletions = file["deletions"]?.jsonPrimitive?.intOrNull ?: -1
             val patch = file.str("patch")
             val texts = patchTexts(patch)
-            FileEditDiff(pathValue, additions, deletions, texts.first, texts.second, file.str("status"), patch)
+            FileEditDiff(
+                pathValue,
+                additions,
+                deletions,
+                texts.first,
+                texts.second,
+                file.str("status"),
+                patch,
+                file["fullContext"]?.jsonPrimitive?.booleanOrNull == true,
+                file["truncated"]?.jsonPrimitive?.booleanOrNull == true,
+                file["noTextDiff"]?.jsonPrimitive?.booleanOrNull == true,
+                file["binary"]?.jsonPrimitive?.booleanOrNull == true,
+            )
         }
     }
 
@@ -443,9 +518,10 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         sessionId: String,
         directory: String,
         limit: Int = 0,
+        timeout: Duration = Duration.ofSeconds(10),
     ): List<SessionMessageTime> {
         val path = "session/${encode(sessionId)}/message?directory=${encQuery(directory)}&limit=$limit"
-        val response = get(path)
+        val response = get(path, timeout)
         val parsed = Json.parseToJsonElement(response)
         if (parsed !is JsonArray) return emptyList()
         return parsed.mapNotNull { item ->
@@ -460,6 +536,10 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             val errorName = error?.str("name")
             val errorMessage = error?.obj("data")?.str("message")
             val errorType = error?.obj("data")?.str("responseBody")?.let(::gatewayErrorType)
+            // Only a JSON number is a status code; a quoted value stays unknown.
+            val errorStatusCode = (error?.obj("data")?.get("statusCode") as? JsonPrimitive)
+                ?.takeUnless { it.isString }
+                ?.intOrNull
             val parentID = info.str("parentID")
             val providerId = info.str("providerID")
             val modelId = info.str("modelID")
@@ -483,6 +563,7 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
                 errorName = errorName,
                 errorMessage = errorMessage,
                 errorType = errorType,
+                errorStatusCode = errorStatusCode,
                 parentID = parentID,
                 partIds = partIds,
                 hasSubtaskPart = hasSubtaskPart,
@@ -723,6 +804,7 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val title: String?,
         val input: String?,
         val output: String?,
+        val exitCode: Int? = null,
     )
 
     /** One renderable row of a session transcript. */
@@ -873,6 +955,7 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             title = state.str("title"),
             input = state.obj("input")?.let { capTranscriptField(prettyJson(it)) },
             output = output?.let { capTranscriptField(it) },
+            exitCode = AcpToolInputParser.shellExitCode(state.obj("metadata")),
         )
         return TranscriptEntry(
             partId,
@@ -1342,7 +1425,8 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
                 else -> skillScope(location, codePaths)
             }
             val enabled = value["enabled"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true
-            SkillEntry(name, value.str("description") ?: "", location, scope, enabled, value.str("content") ?: "")
+            val bundled = value["bundled"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
+            SkillEntry(name, value.str("description") ?: "", location, scope, enabled, value.str("content") ?: "", bundled)
         }.sortedBy { it.name }
     }
 
@@ -1438,7 +1522,7 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
                 val model = value as? JsonObject
                 val modelId = model?.str("id") ?: key
                 val modelName = model?.str("name") ?: modelId
-                ModelInfo(providerId, providerName, modelId, modelName, source)
+                ModelInfo(providerId, providerName, modelId, modelName, source, model?.details())
             }
         }.flatten()
         return result.sortedWith(
@@ -1579,14 +1663,20 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         }
         sendJson("global/config", "PATCH", config, "provider configuration")
 
-        disposeInstance(directory)
+        // The light refresh is load-bearing here, unlike addCustomProvider:
+        // the auth read-back verification below reads the instance's
+        // config-derived provider cache, and the PATCH route's refresh is
+        // detached (background) with no ordering guarantee — only this
+        // synchronous invalidation makes the verification observe the
+        // current auth.json state.
+        refreshConfig(directory)
 
-        // After disposing and recreating the instance, verify the auth
-        // actually persisted. When apiKey=null, the PUT /auth was skipped,
-        // but the auth might not be in the current auth.json (e.g., after
-        // a mode switch from DEFAULT to DEVECO-STUDIO, the auth was stored
-        // in the old path but the new path's auth.json doesn't have it).
-        // This check catches that case and gives the user a clear error.
+        // Verify the auth actually persisted. When apiKey=null, the PUT /auth
+        // was skipped, but the auth might not be in the current auth.json
+        // (e.g., after a mode switch from DEFAULT to DEVECO-STUDIO, the auth
+        // was stored in the old path but the new path's auth.json doesn't
+        // have it). This check catches that case and gives the user a clear
+        // error.
         if (apiKey == null) {
             val providers = availableProviders(directory)
             val provider = providers.firstOrNull { it.id == providerId }
@@ -1614,13 +1704,6 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val response =
             delete("provider/${encode(providerId)}/models/${encode(modelId)}?directory=${encQuery(directory)}")
         requireSuccess(response, "model deletion")
-    }
-
-    fun removeAuthentication(providerId: String, directory: String) {
-        require(providerId.isNotBlank()) { "Provider is required" }
-        val response = delete("auth/${encode(providerId)}")
-        requireSuccess(response, "authentication removal")
-        disposeInstance(directory)
     }
 
     fun deleteAuthentication(providerId: String) {
@@ -1681,7 +1764,10 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             put("disabled_providers", disabledAgain)
         }
         sendJson("global/config", "PATCH", config, "custom provider configuration")
-        disposeInstance(directory)
+        // No refreshConfig here: this provider-domain PATCH makes the backend
+        // refresh its instance caches detached, and every caller (Apply's and
+        // the rollback's refreshInstanceConfig) refreshes once after the whole
+        // batch — a per-write refresh only multiplied config.updated events.
     }
 
     fun deleteProvider(providerId: String, directory: String) {
@@ -1704,6 +1790,31 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
     fun disposeInstance(directory: String) {
         postEmpty("instance/dispose?directory=${encQuery(directory)}", "project instance reload")
     }
+
+    // Light alternative to disposeInstance: refreshes only the backend's
+    // config-derived caches (provider/model/skill data) without tearing the
+    // instance down, so in-flight sessions, pending permission asks, and
+    // MCP/LSP clients keep running. The backend rebuilds the caches before
+    // responding, so the next read already reflects config/auth writes.
+    // A backend predating this endpoint must fall back to the full dispose
+    // so the config change still applies instead of surfacing a misleading
+    // "reload failed" error after an already-successful write. The old
+    // backend's SPA catch-all answers unmatched paths with 200 text/html
+    // (index.html), not 404 — treat both shapes as endpoint-missing, or the
+    // HTML answer would pass requireSuccess and silently refresh nothing.
+    fun refreshConfig(directory: String) {
+        val response = postEmptyRaw("instance/refresh-config?directory=${encQuery(directory)}")
+        if (response.statusCode() == 404 || isHtmlResponse(response)) {
+            log.info("refresh-config endpoint missing (old backend), falling back to instance dispose")
+            disposeInstance(directory)
+            return
+        }
+        requireSuccess(response, "project instance config refresh")
+    }
+
+    /** True for the SPA catch-all's index.html answer (see [refreshConfig]). */
+    private fun isHtmlResponse(response: HttpResponse<String>): Boolean =
+        response.headers().firstValue("Content-Type").orElse("").contains("text/html", ignoreCase = true)
 
     private fun providerPayload(directory: String): JsonObject {
         val path = "provider?directory=${encQuery(directory)}"
@@ -1808,8 +1919,12 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         onStatus: (directory: String, sessionId: String, status: SessionStatusInfo) -> Unit,
         onTitle: (directory: String, sessionId: String, title: String) -> Unit,
         onResync: () -> Unit,
+        onConfigUpdated: (directory: String) -> Unit,
+        onVcsUpdated: (directory: String) -> Unit,
+        onVcsIndexUpdated: (directory: String) -> Unit,
     ): GlobalEventStream {
-        val stream = GlobalEventStream(onStatus, onTitle, onResync)
+        val stream =
+            GlobalEventStream(onStatus, onTitle, onResync, onConfigUpdated, onVcsUpdated, onVcsIndexUpdated)
         stream.start()
         return stream
     }
@@ -1834,10 +1949,14 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
     }
 
     private fun postEmpty(path: String, operation: String, timeoutSeconds: Long = 30) {
+        requireSuccess(postEmptyRaw(path, timeoutSeconds), operation)
+    }
+
+    /** Raw POST; callers decide how to treat the status (refreshConfig falls back on 404). */
+    private fun postEmptyRaw(path: String, timeoutSeconds: Long = 30): HttpResponse<String> {
         val request = newRequest(path, Duration.ofSeconds(timeoutSeconds))
             .POST(HttpRequest.BodyPublishers.noBody())
-        val response = client.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
-        requireSuccess(response, operation)
+        return client.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
     }
 
     /** Raw DELETE; callers decide how to treat the status (deleteProvider tolerates 404). */
@@ -1923,6 +2042,33 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
 
     private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
     private fun JsonObject.array(key: String): JsonArray? = this[key] as? JsonArray
+    private fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
+    private fun JsonObject.double(key: String): Double? = (this[key] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+    private fun JsonObject.bool(key: String): Boolean = (this[key] as? JsonPrimitive)?.booleanOrNull ?: false
+
+    private fun JsonObject.details(): ModelDetails {
+        val limit = obj("limit")
+        val cost = obj("cost")
+        val capabilities = obj("capabilities")
+        return ModelDetails(
+            contextLimit = limit?.long("context"),
+            inputLimit = limit?.long("input"),
+            outputLimit = limit?.long("output"),
+            inputCost = cost?.double("input"),
+            outputCost = cost?.double("output"),
+            cacheReadCost = cost?.obj("cache")?.double("read"),
+            cacheWriteCost = cost?.obj("cache")?.double("write"),
+            releaseDate = str("release_date"),
+            reasoning = capabilities?.bool("reasoning") ?: false,
+            toolCall = capabilities?.bool("toolcall") ?: false,
+            attachment = capabilities?.bool("attachment") ?: false,
+            inputModalities = capabilities?.obj("input")?.modalities().orEmpty(),
+            outputModalities = capabilities?.obj("output")?.modalities().orEmpty(),
+        )
+    }
+
+    private fun JsonObject.modalities(): List<String> =
+        listOf("text", "image", "audio", "video", "pdf").filter { bool(it) }
 
     /** Blanks an inline `data:` URI (base64 media body) while keeping the part's other fields. */
     private fun JsonObject.withoutInlineDataUri(): JsonObject {
@@ -1934,14 +2080,18 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
     /**
      * Reader for /global/event. One daemon thread owns the connection and its
      * reconnection; a watchdog closes a stream that stops heartbeating so a
-     * half-dead socket cannot masquerade as live. Only session.status and
-     * session.updated events are forwarded — everything else is dropped
+     * half-dead socket cannot masquerade as live. Only session.status,
+     * session.updated, config.updated, vcs.updated, and vcs.index.updated
+     * events are forwarded — everything else is dropped
      * without logging.
      */
     internal inner class GlobalEventStream(
         private val onStatus: (directory: String, sessionId: String, status: SessionStatusInfo) -> Unit,
         private val onTitle: (directory: String, sessionId: String, title: String) -> Unit,
         private val onResync: () -> Unit,
+        private val onConfigUpdated: (directory: String) -> Unit,
+        private val onVcsUpdated: (directory: String) -> Unit,
+        private val onVcsIndexUpdated: (directory: String) -> Unit,
     ) {
         private val closed = AtomicBoolean(false)
         private val lastAliveAt = AtomicLong(System.currentTimeMillis())
@@ -2007,10 +2157,10 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             val envelope = runCatching { Json.parseToJsonElement(payload) as? JsonObject }.getOrNull() ?: return
             val event = envelope.obj("payload") ?: return
             val directory = envelope.str("directory") ?: return
-            val properties = event.obj("properties") ?: return
-            val sessionId = properties.str("sessionID") ?: return
             when (event.str("type")) {
                 "session.status" -> {
+                    val properties = event.obj("properties") ?: return
+                    val sessionId = properties.str("sessionID") ?: return
                     val statusObj = properties.obj("status") ?: return
                     val type = statusObj.str("type") ?: return
                     val info = SessionStatusInfo(
@@ -2022,9 +2172,27 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
                     onStatus(directory, sessionId, info)
                 }
                 "session.updated" -> {
+                    val properties = event.obj("properties") ?: return
+                    val sessionId = properties.str("sessionID") ?: return
                     val title = properties.obj("info")?.str("title") ?: return
                     onTitle(directory, sessionId, title)
                 }
+
+                // Config/skill data changed for a directory (provider, model,
+                // auth, or skill changes from any client). The backend has
+                // already refreshed its caches; this only lets attached
+                // projects refresh their UI state.
+                "config.updated" -> onConfigUpdated(directory)
+
+                // A ref or HEAD change may have come from another client or a
+                // terminal. The backend invalidated its caches; refresh any
+                // visible changes view for this directory.
+                "vcs.updated" -> onVcsUpdated(directory)
+
+                // A terminal-stage/reset changed .git/index only. Branch and
+                // committed history did not move, so only index-derived
+                // ranges need invalidation.
+                "vcs.index.updated" -> onVcsIndexUpdated(directory)
             }
         }
     }
@@ -2061,29 +2229,56 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             val parentID: String? = null,
         )
 
+        // Gateway `code`s that name the same failure as a credit `type`. The gateway moved
+        // some credit failures onto `code` (`insufficient_credit`) or the raw
+        // `CreditExhausted` alias, so both fold onto the canonical type; every IntelliJ
+        // entry point (snapshot projection, turn-end read-back, update routing) then agrees
+        // with the TUI and ACP classification.
+        //
+        // Sync points: `gatewayErrorType` in packages/opencode/src/acp/event.ts and
+        // `CREDIT_CODE_KINDS` in packages/opencode/src/provider/error.ts.
+        private val CREDIT_ERROR_TYPE_ALIASES = mapOf(
+            "insufficient_credit" to "CreditInsufficient",
+            "CreditExhausted" to "CreditInsufficient",
+        )
+
+        /**
+         * Normalized gateway error type of a `responseBody`, or null when the body carries
+         * neither `error.type` nor `error.code`.
+         *
+         * `type` is the current field; a body that predates it (notably the credit
+         * failures) only carries `error.code`, which would otherwise leave the same failure
+         * as a credit card in the TUI and a generic error in the IDE.
+         */
         internal fun gatewayErrorType(responseBody: String): String? = runCatching {
-            val body = Json.parseToJsonElement(responseBody) as? JsonObject
-            ((body?.get("error") as? JsonObject)?.get("type") as? JsonPrimitive)?.contentOrNull
+            val error = (Json.parseToJsonElement(responseBody) as? JsonObject)?.get("error") as? JsonObject
+            val token = (error?.get("type") as? JsonPrimitive)?.contentOrNull
+                ?: (error?.get("code") as? JsonPrimitive)?.contentOrNull
+            token?.let(CREDIT_ERROR_TYPE_ALIASES::get) ?: token
         }.getOrNull()
 
         internal fun sessionPath(sessionId: String, directory: String): String =
             "session/${encode(sessionId)}?directory=${encQuery(directory)}"
 
-        /** Reconstructs the two sides of a unified patch for session diff and tool fallback views. */
+        /**
+         * Reconstructs the two sides of a unified patch for session diff and tool fallback views.
+         * The backend joins patch records with LF, so a CR retained from split('\n') is file content.
+         */
         internal fun patchTexts(patch: String?): Pair<String?, String?> {
             if (patch.isNullOrBlank()) return null to null
             val before = StringBuilder()
             val after = StringBuilder()
             var hunk = false
             var previous = 0.toChar()
-            for (line in patch.lines()) {
-                if (line.startsWith("@@")) {
+            for (line in patch.split('\n')) {
+                val structural = line.removeSuffix("\r")
+                if (structural.startsWith("@@")) {
                     hunk = true
                     previous = 0.toChar()
                     continue
                 }
                 if (!hunk) continue
-                if (line == "\\ No newline at end of file") {
+                if (structural == "\\ No newline at end of file") {
                     if ((previous == ' ' || previous == '-') && before.isNotEmpty()) before.setLength(before.length - 1)
                     if ((previous == ' ' || previous == '+') && after.isNotEmpty()) after.setLength(after.length - 1)
                     continue

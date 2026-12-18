@@ -138,7 +138,6 @@ internal sealed interface ConversationItem {
             state: AssistantContentState = AssistantContentState.Streaming,
             createdAt: Long = java.lang.System.currentTimeMillis(),
             completedAt: Long = 0,
-            expanded: Boolean = false,
         ) : Content {
             override var text: String by mutableStateOf(text)
                 private set
@@ -151,9 +150,6 @@ internal sealed interface ConversationItem {
 
             override var completedAt: Long by mutableStateOf(completedAt)
                 internal set
-
-            var expanded: Boolean by mutableStateOf(expanded)
-                private set
 
             internal fun appendText(chunk: String) {
                 text += chunk
@@ -174,14 +170,6 @@ internal sealed interface ConversationItem {
             internal fun updateCompletedAt(value: Long) {
                 completedAt = value
             }
-
-            internal fun setExpanded(value: Boolean) {
-                expanded = value
-            }
-
-            internal fun toggleExpanded() {
-                expanded = !expanded
-            }
         }
 
         @Stable
@@ -190,7 +178,6 @@ internal sealed interface ConversationItem {
             createdAt: Long = java.lang.System.currentTimeMillis(),
             completedAt: Long = 0,
             backgroundMerged: Boolean = false,
-            expanded: Boolean = false,
         ) : Assistant {
             var native: SessionUpdate.ToolCall by mutableStateOf(native)
                 internal set
@@ -204,9 +191,6 @@ internal sealed interface ConversationItem {
             var backgroundMerged: Boolean by mutableStateOf(backgroundMerged)
                 private set
 
-            var expanded: Boolean by mutableStateOf(expanded)
-                private set
-
             override val id: String = "tool-${native.toolCallId.value}"
             override val text: String get() = outputText
 
@@ -218,14 +202,6 @@ internal sealed interface ConversationItem {
                 this.createdAt = createdAt
                 this.completedAt = completedAt
                 this.backgroundMerged = backgroundMerged
-            }
-
-            internal fun setExpanded(value: Boolean) {
-                expanded = value
-            }
-
-            internal fun toggleExpanded() {
-                expanded = !expanded
             }
 
             @Stable
@@ -408,13 +384,15 @@ internal fun isTurnBoundary(item: ConversationItem): Boolean = when (item) {
     is ConversationItem.Assistant -> false
 }
 
-internal fun newTurnBoundary(id: String) = ConversationItem.system(
-    id = id,
-    title = "",
-    text = "",
-    internalOnly = true,
-    role = SystemRole.TURN_BOUNDARY,
-)
+internal fun newTurnBoundary(id: String, createdAt: Long = java.lang.System.currentTimeMillis()) =
+    ConversationItem.system(
+        id = id,
+        title = "",
+        text = "",
+        internalOnly = true,
+        role = SystemRole.TURN_BOUNDARY,
+        createdAt = createdAt,
+    )
 
 internal sealed interface AssistantContentState {
     data object Streaming : AssistantContentState

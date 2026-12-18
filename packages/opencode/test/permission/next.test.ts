@@ -6,6 +6,7 @@ import { EventV2Bridge } from "../../src/event-v2-bridge"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { Database } from "@opencode-ai/core/database/database"
 import { Permission } from "../../src/permission"
+import { refreshConfigInstance } from "../../src/effect/instance-registry"
 import { InstanceBootstrap } from "../../src/project/bootstrap-service"
 import { InstanceStore } from "../../src/project/instance-store"
 import { TestInstance, tmpdirScoped } from "../fixture/fixture"
@@ -1066,6 +1067,35 @@ it.instance(
       const exit = yield* Fiber.await(fiber)
       expect(Exit.isFailure(exit)).toBe(true)
       if (Exit.isFailure(exit)) expect(Cause.squash(exit.cause)).toBeInstanceOf(PermissionV1.RejectedError)
+    }),
+  { git: true },
+)
+
+it.instance(
+  "pending permission survives a config-category refresh and stays answerable",
+  () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const fiber = yield* ask({
+        id: PermissionV1.ID.make("per_refresh"),
+        sessionID: SessionID.make("session_refresh"),
+        permission: "bash",
+        patterns: ["ls"],
+        metadata: {},
+        always: [],
+        ruleset: [],
+      }).pipe(Effect.forkScoped)
+
+      expect(yield* waitForPending(1)).toHaveLength(1)
+      // A config-category refresh (provider/model/skill changes) must not
+      // touch runtime state: the pending ask stays live and answerable,
+      // unlike the full dispose/reload above.
+      yield* Effect.promise(() => refreshConfigInstance(test.directory))
+      expect(yield* waitForPending(1)).toHaveLength(1)
+
+      yield* reply({ requestID: PermissionV1.ID.make("per_refresh"), reply: "once" })
+      const exit = yield* Fiber.await(fiber)
+      expect(Exit.isSuccess(exit)).toBe(true)
     }),
   { git: true },
 )

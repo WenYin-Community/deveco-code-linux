@@ -132,8 +132,8 @@ class ModelSettingsConfigurable(private val project: Project) : Configurable {
     private var selectedRow = -1
     // Reuses AcpClientService.backendMutationLock — the same lock
     // AddModelDialog.resetApiKey uses — so backend mutations from the
-    // dialog (deleteAuthentication + refreshInstance) cannot race with
-    // apply()'s deleteProviderModel + refreshInstance flow.
+    // dialog (deleteAuthentication + refreshInstanceConfig) cannot race
+    // with apply()'s deleteProviderModel + refreshInstanceConfig flow.
     private val applyDeletesLock get() = service.backendMutationLock
 
     // Re-entrancy guard: apply() must stay single-flight. While one apply is
@@ -618,15 +618,18 @@ class ModelSettingsConfigurable(private val project: Project) : Configurable {
                                 modelStore.addProviderType(edit.newProvider.id, edit.newProvider.name, "manual", edit.newProvider.apiNpm)
                             }
                     }
-                    // Delete auth for disconnected providers BEFORE
-                    // refreshInstance — this ensures the backend reads
-                    // the updated auth state when it restarts.
+                    // Delete auth for disconnected providers BEFORE the
+                    // config refresh — this ensures the backend reads the
+                    // updated auth state when it rebuilds.
                     for (providerId in authRemovals) {
                         log.debug("Apply: deleteAuthentication $providerId")
                         runCatching { service.deleteAuthentication(providerId) }
                             .onFailure { log.warn("Apply: deleteAuthentication $providerId failed", it) }
                     }
-                    runCatching { service.refreshInstance() }
+                    // Light config refresh: invalidates the backend's
+                    // config-derived caches without disposing the instance,
+                    // so in-flight sessions survive this Apply.
+                    runCatching { service.refreshInstanceConfig() }
                         .onFailure { errors.add("Backend reload failed: ${it.message ?: "unknown error"}") }
                     // pollUntilStable and storeApiKey must stay inside the
                     // lock — storeApiKey does PUT /auth which would race
@@ -898,7 +901,7 @@ class ModelSettingsConfigurable(private val project: Project) : Configurable {
                                 .onFailure { log.warn("Rollback failed for ${snapshot.providerId}", it) }
                         }
                     }
-                    runCatching { service.refreshInstance() }
+                    runCatching { service.refreshInstanceConfig() }
                 }
                 edtRender {
                     setBusyUi(false)
@@ -1465,10 +1468,10 @@ class ModelSettingsConfigurable(private val project: Project) : Configurable {
             val configNpms = runCatching { service.customProviderNpms() }.getOrElse { emptyMap() }
             // Filter out models from providers whose API key was removed
             // (hasAuth=false). modelCatalog() already checks the "key" field,
-            // but if the backend hasn't fully restarted after
-            // resetApiKey's refreshInstance, it may serve stale data from
-            // the old instance. availableProviders() reads the same payload
-            // but the hasAuth check is an independent safety net.
+            // but if the backend still serves a stale snapshot around
+            // resetApiKey's config refresh, it may return stale data from
+            // before the deletion. availableProviders() reads the same
+            // payload but the hasAuth check is an independent safety net.
             val disconnectedIds = providers.filter { !it.hasAuth }.map { it.id }.toSet()
             val filteredModels = if (models.isNotEmpty() && disconnectedIds.isNotEmpty()) {
                 models.filter { it.providerId !in disconnectedIds }
@@ -1546,7 +1549,11 @@ class ModelSettingsConfigurable(private val project: Project) : Configurable {
         var prevKeys = current.map { it.providerId to it.modelId }.toSet()
         var attempts = 0
         while (attempts < 8) {
-            try { Thread.sleep(300) } catch (_: InterruptedException) {
+            // 50ms: the backend's lazy rebuild is synchronous inside the GET
+            // handler (the old 300ms waited for the pre-refresh async dispose,
+            // which no longer exists), so the first read already returns fresh
+            // data; the short retry window only covers network jitter.
+            try { Thread.sleep(50) } catch (_: InterruptedException) {
                 // Restore the interrupt flag (see reload()'s health loop for
                 // rationale) before bailing.
                 Thread.currentThread().interrupt()
@@ -1558,9 +1565,9 @@ class ModelSettingsConfigurable(private val project: Project) : Configurable {
                 .orEmpty()
             val nextKeys = next.map { it.providerId to it.modelId }.toSet()
             current = next
-            // Don't break on empty-empty: the backend is likely still
-            // restarting after refreshInstance(). Two consecutive empty
-            // reads do NOT mean "stable" — they mean "not ready yet".
+            // Don't break on empty-empty: the backend may still be settling
+            // after the config refresh (e.g. a slow rebuild). Two consecutive
+            // empty reads do NOT mean "stable" — they mean "not ready yet".
             // Only break when we have a non-empty stable result, or after
             // exhausting all attempts.
             if (nextKeys == prevKeys && nextKeys.isNotEmpty()) break

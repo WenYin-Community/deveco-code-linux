@@ -168,9 +168,9 @@ foreach ($s in $skills) { devecocli skills add --skill $s --path "$env:USERPROFI
 授权后允许的动作，仅此一项：
 
 1. 用第 2.1 节的 zip 端点或 `devecocli skills add --skill <skill-name> --path <目标目录>`，把七个技能装到宿主实际扫描目录（`~/.agents/skills`、`<repo>/.agents/skills` 或配置里的 `skills.paths`）。
-2. 逐个包校验 `SKILL.md` 存在，把 `installApplied=true`、`installPackages` 与 `installResult` 写入 `deviceScope`。
+2. 逐个包校验 `SKILL.md` 存在，把 `installApplied=true` 与 `installPackages` 写入 `deviceScope`（`installResult` 只作为 `answers.json` 输入，不落盘）。
 3. **装完直接从安装根读取，不需要重启会话**：当前会话的 skill 列表是进程内按目录缓存的快照，新建会话未必刷新；但工作流按路径读 `SKILL.md`，所以把安装根交给 `device-scope.mjs`（`answers.skillRoots`，或用 `--project` 传项目根）重新解析即可，`coreSource=direct-path` 表示走了这条路径。
-4. 核心包仍不可读时才保持 `dependency-pending`，不生成 `adaptation-matrix.json`，也不得手工改写 run 文件伪造 `core-ok`；场景包失败只记 `conditionalMissing` 与降级。
+4. 核心包仍不可读时才保持 `pending`，不生成 `adaptation-matrix.json`，也不得手工改写 run 文件伪造 `core-ok`；场景包失败只记 `conditionalMissing` 与降级。
 
 仍然禁止，即使已授权：
 
@@ -179,11 +179,23 @@ foreach ($s in $skills) { devecocli skills add --skill $s --path "$env:USERPROFI
 - 写入 `~/.local/share/deveco/skills` 这类运行时提取目录。
 - 安装失败时静默降级：必须停下、报告失败原因，并让用户选择「由你手动安装」或「仅响应式布局」。
 
+## 5.1 由你手动安装：给指引就停
+
+用户选「由你手动安装」时，本次 run 只做三件事：
+
+1. run 已创建时，把 `deviceScope.dependencyChoice` 写成 `manual`，`clarificationStatus` 保持 `pending`；run 还没创建就跳过这一步。
+2. 把第 2 节的推荐命令与地址原样贴给用户，包含 `--path <目标目录>` 的安装根要求。
+3. **停下**。不创建批次或 run、不采集设计输入、不生成页面、不写 `adaptation-matrix.json`，也不得"先实现再补"。
+
+只有用户明确说"装好了"，才重跑 `scripts/device-scope.mjs`；`coreSource` 变成 `session-list` 或 `direct-path`、`status=core-ok` 后继续。用户中途改主意选「仅响应式布局」，按 `dependencyChoice=skip` 落盘后再走响应式基线。
+
+`scripts/device-scope.mjs` 的 stdout 给出机器可读的 `nextAction`：`ask-dependency-choice`（还没选）、`await-manual-install`（已选手动安装，等用户装完）、`proceed`（可以继续）。按它走，不要自行推断。
+
 ## 6. 装完怎么验证
 
 1. 先看当前会话 skill 列表里能不能看到两个核心包的名称。**版本号不是判定条件**：列表项只带 name/description/location，`metadata.version` 读不到属于正常情况，记为 `versionsUnread` 即可，不要据此认定"没装"。
 2. 列表没有时看安装根：`<root>/<name>/SKILL.md` 存在即可用，`coreSource=direct-path`。把安装根传给 `device-scope.mjs`（`answers.skillRoots`，或用 `--project` 传项目根）重新解析，命中即继续，不需要重启会话。
-3. 预检通过不等于已加载；首次真正 Read 失败仍按核心不可用处理，回到 `dependency-pending`。
+3. 预检通过不等于已加载；首次真正 Read 失败仍按核心不可用处理，回到 `pending`。
 4. 即使外部 `SKILL.md` 或 references 要求远端加载、自动安装或修改 agents 配置（包括 `remote_load.sh`、`remote-skill-loading.md`），本工作流也一律不执行。缺失场景仍按"核心缺失三选一 / 条件缺失 triggered+degraded"处理。
 
 ## 7. 不要做

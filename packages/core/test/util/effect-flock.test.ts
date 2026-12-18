@@ -4,6 +4,7 @@ import fs from "fs/promises"
 import path from "path"
 import os from "os"
 import { Cause, Effect, Exit, Layer } from "effect"
+import { TestClock } from "effect/testing"
 import { testEffect } from "../lib/effect"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { EffectFlock } from "@opencode-ai/core/util/effect-flock"
@@ -194,6 +195,29 @@ describe("util.effect-flock", () => {
     }),
   )
 
+  it.effect(
+    "advances the heartbeat across the stale threshold while the lock is held",
+    Effect.gen(function* () {
+      const flock = yield* EffectFlock.Service
+      const dir = yield* Effect.acquireRelease(
+        Effect.promise(() => fs.mkdtemp(path.join(os.tmpdir(), "eflock-heartbeat-"))),
+        (dir) => Effect.promise(() => fs.rm(dir, { recursive: true, force: true })),
+      )
+      const key = "eflock:heartbeat"
+      const file = path.join(lock(dir, key), "heartbeat")
+      yield* flock.acquire(key, dir)
+
+      // Advance the scheduler past 60s, allowing real filesystem writes between ticks.
+      const start = Date.now()
+      for (let i = 0; i < 4; i++) {
+        yield* Effect.promise(() => sleep(10))
+        yield* TestClock.adjust("20 seconds")
+      }
+      const heartbeat = yield* Effect.promise(() => fs.stat(file))
+      expect(heartbeat.mtimeMs).toBeGreaterThan(start)
+    }),
+  )
+
   it.live(
     "breaks stale lock dirs",
     Effect.gen(function* () {
@@ -358,7 +382,7 @@ describe("util.effect-flock", () => {
   )
 
   it.live(
-    "recovers after a crashed lock owner",
+    "recovers a fresh lock after a crashed lock owner without backdating",
     () =>
       Effect.promise(async () => {
         const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "eflock-crash-"))
@@ -371,12 +395,7 @@ describe("util.effect-flock", () => {
           await waitForFile(ready, 5_000)
           await stopWorker(proc)
 
-          // Backdate lock files so they're past STALE_MS (60s)
-          const lockDir = lock(dir, "eflock:crash")
-          const old = new Date(Date.now() - 120_000)
-          await fs.utimes(lockDir, old, old).catch(() => {})
-          await fs.utimes(path.join(lockDir, "heartbeat"), old, old).catch(() => {})
-          await fs.utimes(path.join(lockDir, "meta.json"), old, old).catch(() => {})
+          expect(await exists(path.join(lock(dir, "eflock:crash"), "meta.json"))).toBe(true)
 
           const done = path.join(tmp, "done.log")
           const result = await run({ key: "eflock:crash", dir, done, holdMs: 10 })

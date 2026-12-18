@@ -95,7 +95,7 @@ class DevEcoSessionsTest : LightPlatformTestCase() {
         )
         actions = project.getService(DevEcoSessionActions::class.java)!!
         activatedIds = mutableListOf()
-        actions.ops.onSessionActivated = { id -> activatedIds.add(id) }
+        actions.ops.addOnSessionActivatedListener { id -> activatedIds.add(id) }
     }
 
     override fun tearDown() {
@@ -105,6 +105,48 @@ class DevEcoSessionsTest : LightPlatformTestCase() {
 
     private fun openLiveEditor(sessionId: String): SessionFileEditor =
         SessionFileEditor(getProject(), SessionVirtualFile(sessionId, "Title for $sessionId", getProject()))
+
+    fun testMultipleUiHandlersReceiveUpdatesIndependently() {
+        var first = SessionsUiState()
+        var second = SessionsUiState()
+        var firstRefresh = 0
+        var secondRefresh = 0
+        val firstState: ((SessionsUiState) -> SessionsUiState) -> Unit = { change -> first = change(first) }
+        val secondState: ((SessionsUiState) -> SessionsUiState) -> Unit = { change -> second = change(second) }
+        val firstOnRefresh: () -> Unit = { firstRefresh++ }
+        val secondOnRefresh: () -> Unit = { secondRefresh++ }
+
+        actions.addUiHandlers(firstState, firstOnRefresh)
+        actions.addUiHandlers(secondState, secondOnRefresh)
+        actions.updateUiState { it.copy(status = "shared") }
+        actions.refreshUi()
+        assertEquals("shared", first.status)
+        assertEquals("shared", second.status)
+        assertEquals(1, firstRefresh)
+        assertEquals(1, secondRefresh)
+
+        actions.removeUiHandlers(firstState, firstOnRefresh)
+        actions.updateUiState { it.copy(status = "remaining") }
+        actions.refreshUi()
+        assertEquals("shared", first.status)
+        assertEquals("remaining", second.status)
+        assertEquals(1, firstRefresh)
+        assertEquals(2, secondRefresh)
+    }
+
+    fun testSessionActivationFansOutToEachVisibleList() {
+        val first = mutableListOf<String>()
+        val second = mutableListOf<String>()
+        val firstListener: (String) -> Unit = { first.add(it) }
+        val secondListener: (String) -> Unit = { second.add(it) }
+        actions.ops.addOnSessionActivatedListener(firstListener)
+        actions.ops.addOnSessionActivatedListener(secondListener)
+
+        actions.ops.openSession("s1", "First conversation")
+
+        assertEquals(listOf("s1"), first)
+        assertEquals(listOf("s1"), second)
+    }
 
     fun testOpenSessionPersistsLastActiveAndReportsActivation() {
         actions.ops.openSession("s1", "First conversation")
@@ -184,7 +226,7 @@ class DevEcoSessionsTest : LightPlatformTestCase() {
                 ),
             ),
         )
-        actions.uiOnStateChange = { update -> state = update(state) }
+        actions.addUiHandlers({ update -> state = update(state) }, {})
 
         actions.promptSent("s1", "重新分析工程")
 
@@ -207,7 +249,7 @@ class DevEcoSessionsTest : LightPlatformTestCase() {
                 ),
             ),
         )
-        actions.uiOnStateChange = { update -> state = update(state) }
+        actions.addUiHandlers({ update -> state = update(state) }, {})
         val service = getProject().getService(AcpClientService::class.java)
 
         actions.promptSent("s1", "分析这个工程")

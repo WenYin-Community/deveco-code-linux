@@ -539,6 +539,21 @@ export function resolveSandboxAndMapError(
   )
 }
 
+// Detailed variant: also returns the collected sandbox warnings (W-1/W-2/W-3
+// plus W-root) so callers can surface them (FR-UI-007 /sandbox UI, shell
+// denial hints). Used by shell.ts; profile goes through the same win32
+// normalization as resolveSandboxAndMapError.
+export function resolveSandboxDetailedAndMapError(
+  layers: SandboxResolver.LayeredSandboxConfig,
+): Effect.Effect<SandboxResolver.ProfileResolution, SandboxError, never> {
+  return SandboxResolver.resolveProfileDetailed(layers).pipe(
+    Effect.flatMap(({ profile, warnings }) =>
+      validateResolvedProfile(layers)(profile).pipe(Effect.map((p) => ({ profile: p, warnings }))),
+    ),
+    Effect.mapError(mapResolutionError),
+  )
+}
+
 function validateResolvedProfile(layers: SandboxResolver.LayeredSandboxConfig) {
   return (resolved: ResolvedProfile) => {
     if (process.platform !== "win32") return Effect.succeed(resolved)

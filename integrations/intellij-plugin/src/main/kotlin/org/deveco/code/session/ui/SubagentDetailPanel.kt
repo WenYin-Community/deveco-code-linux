@@ -63,15 +63,19 @@ import org.deveco.code.session.model.terminalTranscriptError
 import org.deveco.code.session.model.transcriptEndedAt
 import org.deveco.code.session.model.ToolFileLocation
 import org.deveco.code.session.model.conversation.ConversationItem
+import org.deveco.code.session.model.conversation.ConversationRow
 import org.deveco.code.session.model.conversation.ConversationThread
 import org.deveco.code.session.model.conversation.MessageGroup
 import org.deveco.code.session.model.conversation.ToolItem as ConversationToolItem
 import org.deveco.code.session.model.conversation.TurnTerminalStatus
+import org.deveco.code.session.model.conversation.conversationRows
 import org.deveco.code.session.model.conversation.groupMessages
+import org.deveco.code.session.model.conversation.turnFooterAnchors
 import org.deveco.code.session.ui.messages.SubagentAvatar
 import org.deveco.code.session.ui.messages.SubagentState
 import org.deveco.code.session.ui.messages.SubagentStateTexts
 import org.deveco.code.session.ui.messages.TurnFooter
+import org.deveco.code.session.ui.messages.MessageTimeFormatter
 import org.deveco.code.session.ui.messages.formatSubagentElapsed
 import org.deveco.code.session.ui.messages.isSubagentFailure
 import org.deveco.code.session.ui.messages.rememberSecondTicker
@@ -121,6 +125,10 @@ internal fun SubagentPane(
     store: SubagentStore,
     childSessionId: String?,
     onOpenFile: (ToolFileLocation) -> Unit,
+    // Markdown links inside the transcript (linkified file references, grep
+    // header/Line rows) route through the session link handler so they open
+    // the panel's per-file tabs; the renderers' default would swallow them.
+    onOpenUrl: (String) -> Unit = {},
     onNavigate: (String?) -> Unit,
     onBack: () -> Unit = {},
     onTitle: (String) -> Unit = {},
@@ -159,7 +167,7 @@ internal fun SubagentPane(
             val entry = store.transcript(childSessionId)
             SubagentDetailsToolbar(childSessionId, owner, store, onBack)
             Box(Modifier.fillMaxWidth().height(1.dp).background(panelSeparator))
-            SubagentDetailsTranscript(childSessionId, entry, owner, controller, onOpenFile)
+            SubagentDetailsTranscript(childSessionId, entry, owner, controller, onOpenFile, onOpenUrl)
         }
     }
 }
@@ -539,6 +547,7 @@ private fun SubagentDetailsTranscript(
     owner: ConversationThread,
     controller: SessionController,
     onOpenFile: (ToolFileLocation) -> Unit,
+    onOpenUrl: (String) -> Unit,
 ) {
     val card = DevEcoTheme.userBubbleBg
     val muted = DevEcoTheme.muted
@@ -557,10 +566,22 @@ private fun SubagentDetailsTranscript(
 
         else -> {
             val groups = groupMessages(items)
+            val anchors = remember(groups, entry?.startedAt) {
+                turnFooterAnchors(
+                    groups = groups,
+                    initialTurnStartedAt = entry?.startedAt ?: 0,
+                )
+            }
+            val running = owner.isSubagentRunning(childSessionId)
+            val rows = remember(groups, running) {
+                conversationRows(
+                    groups,
+                    expandedTurnStartIndex = if (running) 0 else null,
+                )
+            }
             val truncatedCount = entry?.takeIf { it.truncated }?.messageCount
             val expandedTools = remember(childSessionId) { mutableStateMapOf<String, Boolean>() }
             val expandedThoughts = remember(childSessionId) { mutableStateMapOf<String, Boolean>() }
-            val running = owner.isSubagentRunning(childSessionId)
             val listState = rememberLazyListState()
             // Follow the tail while the child streams, unless the user scrolled up.
             var followTail by remember(childSessionId) { mutableStateOf(true) }
@@ -568,14 +589,14 @@ private fun SubagentDetailsTranscript(
                 snapshotFlow { listState.canScrollForward }.collectLatest { followTail = !it }
             }
             LaunchedEffect(items.size, running) {
-                if (followTail && groups.isNotEmpty()) {
+                if (followTail && rows.isNotEmpty()) {
                     // The truncated/loading notices sit before the groups in the
                     // LazyColumn, so the last group's item index is shifted by
                     // one per notice; scrolling to the list index would stop one
                     // item short.
                     val prefix = (if (truncatedCount != null) 1 else 0) +
                         (if (items.isEmpty() && loading) 1 else 0)
-                    listState.scrollToItem(prefix + groups.lastIndex)
+                    listState.scrollToItem(prefix + rows.lastIndex)
                 }
             }
             LazyColumn(
@@ -598,14 +619,138 @@ private fun SubagentDetailsTranscript(
                         CenteredNotice(MyMessageBundle.message("session.subagent.details.loading"), muted)
                     }
                 }
-                items(groups, key = { it.parent.id }) { group ->
+                items(rows, key = { it.id }) { row ->
+                    if (row is ConversationRow.Activity) {
+                        val expanded = expandedTools[row.id] ?: false
+                        ActivityBatchItem(
+                            groups = row.groups,
+                            expanded = expanded,
+                            muted = muted,
+                            onToggle = { expandedTools[row.id] = !expanded },
+                            debugItemCount = row.groups.sumOf { it.group.children.size + 1 },
+                        ) {
+                            Column(Modifier.fillMaxWidth()) {
+                                row.groups.forEach { indexed ->
+                                    TranscriptGroup(
+                                        group = indexed.group,
+                                        card = card,
+                                        muted = muted,
+                                        expandedTools = expandedTools,
+                                        expandedThoughts = expandedThoughts,
+                                        onOpenFile = onOpenFile,
+                                        onOpenUrl = onOpenUrl,
+                                    )
+                                }
+                            }
+                        }
+                        return@items
+                    }
+                    if (row is ConversationRow.Process) {
+                        val activityGroups = row.activityGroups
+                        if (processHasVisibleActivity(activityGroups)) {
+                            val rowKey = row.activityRowId ?: row.id
+                            val expanded = expandedTools[rowKey] ?: false
+                            val durationText = row.groups.firstNotNullOfOrNull {
+                                anchors.turnDurationByAnchorId[it.group.parent.id]
+                            }?.takeIf { it > 0 }?.let {
+                                MyMessageBundle.message(
+                                    "session.turn.duration.label",
+                                    MessageTimeFormatter.formatDuration(it),
+                                )
+                            }
+                            AgentProcessItem(
+                                header = {
+                                    AgentProcessTextHeader(
+                                        durationText ?: processHeaderText(
+                                            row.groups.flatMap {
+                                                listOf(it.group.parent) + it.group.children
+                                            },
+                                        ),
+                                        muted,
+                                    )
+                                },
+                                expanded = expanded,
+                                muted = muted,
+                                onToggle = { expandedTools[rowKey] = !expanded },
+                                debugItemCount = activityGroups.sumOf { it.group.children.size + 1 },
+                            ) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    agentProcessSections(activityGroups).forEach { section ->
+                                        when (section) {
+                                            is AgentProcessSection.Group -> TranscriptGroup(
+                                                group = section.group.group,
+                                                card = card,
+                                                muted = muted,
+                                                expandedTools = expandedTools,
+                                                expandedThoughts = expandedThoughts,
+                                                onOpenFile = onOpenFile,
+                                                onOpenUrl = onOpenUrl,
+                                            )
+
+                                            is AgentProcessSection.Batch -> {
+                                                val batchKey = activityBatchKey(section.groups)
+                                                val batchExpanded = expandedTools[batchKey] ?: false
+                                                ActivityBatchItem(
+                                                    groups = section.groups,
+                                                    expanded = batchExpanded,
+                                                    muted = muted,
+                                                    onToggle = {
+                                                        expandedTools[batchKey] = !batchExpanded
+                                                    },
+                                                    debugItemCount = section.groups.sumOf {
+                                                        it.group.children.size + 1
+                                                    },
+                                                ) {
+                                                    Column(Modifier.fillMaxWidth()) {
+                                                        section.groups.forEach { indexed ->
+                                                            TranscriptGroup(
+                                                                group = indexed.group,
+                                                                card = card,
+                                                                muted = muted,
+                                                                expandedTools = expandedTools,
+                                                                expandedThoughts = expandedThoughts,
+                                                                onOpenFile = onOpenFile,
+                                                                onOpenUrl = onOpenUrl,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        row.finalBodies.forEachIndexed { bodyIndex, indexed ->
+                            Spacer(
+                                Modifier.height(
+                                    if (bodyIndex == 0) {
+                                        DevEcoTheme.turnNodeTop.dp
+                                    } else {
+                                        (DevEcoTheme.nodeGap + 2 * DevEcoTheme.nodePadding).dp
+                                    },
+                                ),
+                            )
+                            TranscriptGroup(
+                                group = indexed.group,
+                                card = card,
+                                muted = muted,
+                                expandedTools = expandedTools,
+                                expandedThoughts = expandedThoughts,
+                                onOpenFile = onOpenFile,
+                                onOpenUrl = onOpenUrl,
+                            )
+                        }
+                        return@items
+                    }
                     TranscriptGroup(
-                        group = group,
+                        group = row.groups.single().group,
                         card = card,
                         muted = muted,
                         expandedTools = expandedTools,
                         expandedThoughts = expandedThoughts,
                         onOpenFile = onOpenFile,
+                        onOpenUrl = onOpenUrl,
                     )
                 }
                 if (!running && items.isNotEmpty()) {
@@ -647,6 +792,7 @@ private fun TranscriptGroup(
     expandedTools: MutableMap<String, Boolean>,
     expandedThoughts: MutableMap<String, Boolean>,
     onOpenFile: (ToolFileLocation) -> Unit,
+    onOpenUrl: (String) -> Unit,
 ) {
     val editorBackground = com.intellij.openapi.editor.colors.EditorColorsManager.getInstance()
         .globalScheme.defaultBackground.toComposeColor()
@@ -678,6 +824,7 @@ private fun TranscriptGroup(
             expandedTools,
             onOpenFile = onOpenFile,
             preserveScroll = { it() },
+            onOpenUrl = onOpenUrl,
             children = mergedChildren,
             textOverride = group.displayText,
         )
@@ -696,6 +843,7 @@ private fun TranscriptGroup(
                         expandedTools,
                         onOpenFile = onOpenFile,
                         preserveScroll = { it() },
+                        onOpenUrl = onOpenUrl,
                         isChild = true,
                     )
                 }

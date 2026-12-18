@@ -30,7 +30,28 @@ export const VcsDiffQuery = Schema.Struct({
   ...WorkspaceRoutingQueryFields,
   mode: Vcs.Mode,
   context: Schema.optional(Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0))),
+  /** Return one full-context patch for this repository-root-relative path. */
+  file: Schema.optional(Schema.String),
+  /** Compare the branch range against this local or remote-tracking ref. */
+  base: Schema.optional(Schema.String),
 })
+
+export const VcsDiffSummaryQuery = Schema.Struct({
+  ...WorkspaceRoutingQueryFields,
+  mode: Vcs.Mode,
+  /** Compare the branch range against this local or remote-tracking ref. */
+  base: Schema.optional(Schema.String),
+})
+
+export class ApiVcsDiffQueryError extends Schema.ErrorClass<ApiVcsDiffQueryError>("VcsDiffQueryError")(
+  {
+    name: Schema.Literal("VcsDiffQueryError"),
+    data: Schema.Struct({
+      message: Schema.String,
+    }),
+  },
+  { httpApiStatus: 400 },
+) {}
 
 export class ApiVcsApplyError extends Schema.ErrorClass<ApiVcsApplyError>("VcsApplyError")(
   {
@@ -45,10 +66,13 @@ export class ApiVcsApplyError extends Schema.ErrorClass<ApiVcsApplyError>("VcsAp
 
 export const InstancePaths = {
   dispose: "/instance/dispose",
+  refreshConfig: "/instance/refresh-config",
   path: "/path",
   vcs: "/vcs",
   vcsStatus: "/vcs/status",
+  vcsBases: "/vcs/bases",
   vcsDiff: "/vcs/diff",
+  vcsDiffSummary: "/vcs/diff/summary",
   vcsDiffRaw: "/vcs/diff/raw",
   vcsApply: "/vcs/apply",
   command: "/command",
@@ -71,6 +95,17 @@ export const InstanceApi = HttpApi.make("instance")
             identifier: "instance.dispose",
             summary: "Dispose instance",
             description: "Clean up and dispose the current OpenCode instance, releasing all resources.",
+          }),
+        ),
+        HttpApiEndpoint.post("refreshConfig", InstancePaths.refreshConfig, {
+          query: WorkspaceRoutingQuery,
+          success: described(Schema.Boolean, "Instance config refreshed"),
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "instance.refresh-config",
+            summary: "Refresh config caches",
+            description:
+              "Selectively invalidate the instance's config-derived caches (provider, model, skill data) without disposing the instance. In-flight sessions keep running.",
           }),
         ),
         HttpApiEndpoint.get("path", InstancePaths.path, {
@@ -105,14 +140,36 @@ export const InstanceApi = HttpApi.make("instance")
             description: "Retrieve changed files in the current working tree without patches.",
           }),
         ),
+        HttpApiEndpoint.get("vcsBases", InstancePaths.vcsBases, {
+          query: WorkspaceRoutingQuery,
+          success: described(Schema.Array(Vcs.BaseOption), "VCS branch comparison bases"),
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "vcs.bases",
+            summary: "List branch comparison bases",
+            description: "List local and remote-tracking refs available for branch comparison.",
+          }),
+        ),
         HttpApiEndpoint.get("vcsDiff", InstancePaths.vcsDiff, {
           query: VcsDiffQuery,
           success: described(Schema.Array(Vcs.FileDiff), "VCS diff"),
+          error: ApiVcsDiffQueryError,
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "vcs.diff",
             summary: "Get VCS diff",
             description: "Retrieve the current git diff for the working tree or against the default branch.",
+          }),
+        ),
+        HttpApiEndpoint.get("vcsDiffSummary", InstancePaths.vcsDiffSummary, {
+          query: VcsDiffSummaryQuery,
+          success: described(Vcs.DiffSummary, "VCS diff summary"),
+          error: ApiVcsDiffQueryError,
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "vcs.diff.summary",
+            summary: "Get VCS diff summary",
+            description: "Retrieve changed files and line counts without patches.",
           }),
         ),
         HttpApiEndpoint.get("vcsDiffRaw", InstancePaths.vcsDiffRaw, {

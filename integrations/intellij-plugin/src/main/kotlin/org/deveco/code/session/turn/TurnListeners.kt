@@ -7,9 +7,10 @@ import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.SessionContext
 import org.deveco.code.session.SessionStorage
 import org.deveco.code.session.model.conversation.ActivityResult
-import org.deveco.code.session.model.conversation.CREDIT_INSUFFICIENT_ERROR_TYPE
 import org.deveco.code.session.model.conversation.ConversationInput
 import org.deveco.code.session.model.conversation.ConversationItem
+import org.deveco.code.session.model.conversation.IncompleteReason
+import org.deveco.code.session.model.isCreditFailureType
 import org.deveco.code.session.model.localizedCreditExhaustedError
 import org.deveco.code.session.model.prompt.promptMimeType
 
@@ -65,11 +66,21 @@ internal class TurnPromptListener(
     }
 }
 
+/**
+ * Durable credit message of a settled turn, or null when the failure is not a credit one.
+ *
+ * The provider id is deliberately absent: the structured gateway type is the same signal
+ * the snapshot path trusts, so gating on `deveco` would make the IDE and the TUI disagree
+ * about the same payload. Only the historical text marker would need a provider, and this
+ * read-back always carries the structured type.
+ */
+internal fun creditReadBackMessage(error: Pair<String, String>?): String? =
+    error?.takeIf { isCreditFailureType(it.first) }?.second
+
 internal class TurnNoResponseListener(
     private val context: SessionContext,
     connection: MessageBusConnection,
     private val selectedModelId: () -> String?,
-    private val selectedProviderId: () -> String?,
     private val appendError: (String) -> Unit,
     private val appendCreditError: (String, String?) -> Unit,
     private val log: Logger = Logger.getInstance(TurnNoResponseListener::class.java),
@@ -82,15 +93,7 @@ internal class TurnNoResponseListener(
         if (event !is TurnEvent.Settled || event.refined || event.sessionId != context.sessionId) return
         if (!event.dispatched) return
         if (event.result is ActivityResult.Cancelled) return
-        if ((event.result as? ActivityResult.Failed)?.error?.type == CREDIT_INSUFFICIENT_ERROR_TYPE) return
-        val items = context.conversation.activity(event.activityId)?.items ?: return
-        val answerText = items.any {
-            it is ConversationItem.Assistant.Text && it.text.isNotBlank()
-        }
-        if (event.result == ActivityResult.Completed && answerText) return
-        val hasAgentOrTool = items.any {
-            it is ConversationItem.Assistant.Text || it is ConversationItem.Assistant.ToolItem
-        }
+        if (isCreditFailureType((event.result as? ActivityResult.Failed)?.error?.type)) return
         // A 402 from the gateway ends the ACP turn normally (PromptResponse
         // arrives, no error travels the ACP wire) while the reason is persisted
         // on the backend's newest assistant message — so the only way to name
@@ -102,6 +105,10 @@ internal class TurnNoResponseListener(
         ApplicationManager.getApplication().executeOnPooledThread {
             val creditMessage = turnEndedInCreditExhaustion(event.userMessageId)
             context.updateUi {
+                // Re-read inside the callback: the pooled read-back above can
+                // take seconds, and the turn may have produced output or a
+                // refined terminal since this event was published.
+                val items = context.conversation.activity(event.activityId)?.items ?: return@updateUi
                 if (creditMessage != null) {
                     appendCreditError(
                         event.activityId,
@@ -109,37 +116,35 @@ internal class TurnNoResponseListener(
                     )
                     return@updateUi
                 }
+                // A canonical failure already carries its own reason.
                 if (event.result is ActivityResult.Failed) return@updateUi
-                if (hasAgentOrTool) return@updateUi
+                // One judgement for every surface: text, an error the turn
+                // already shows, or a tool row all mean the turn produced output.
+                if (items.any(ConversationItem::hasGeneratedContent)) return@updateUi
                 val input = items.asReversed()
                     .filterIsInstance<ConversationItem.User>()
                     .firstOrNull()
                     ?.input
                     ?: return@updateUi
-                appendNoResponseMessage(input)
+                appendNoResponseMessage(input, event.result)
             }
         }
     }
 
-    // Only the built-in model runs through the Huawei credit gateway, so a
-    // third-party turn can never end in credit exhaustion. The provider is read
-    // at turn settle time, before the read-back, so a mid-turn model switch
-    // cannot skew the gate.
+    // No provider gate: decision 3 makes any provider's structured credit code a DevEco
+    // credit failure, and the snapshot path already trusts the same type without asking
+    // which provider served the turn.
     private fun turnEndedInCreditExhaustion(userMessageId: String?): String? {
-        if (!selectedProviderId().equals("deveco", ignoreCase = true)) return null
         val error = runCatching {
             context.acp.lastAssistantCreditError(context.sessionId, expectedParentId = userMessageId)
         }.getOrElse { failure ->
             log.debug("Credit read-back failed for session ${context.sessionId}", failure)
             null
         }
-        // The live read-back always carries the structured gateway type; matching
-        // the raw text too would let a third-party quota error that merely
-        // mentions credits render the Huawei credit card.
-        return error?.takeIf { it.first == CREDIT_INSUFFICIENT_ERROR_TYPE }?.second
+        return creditReadBackMessage(error)
     }
 
-    private fun appendNoResponseMessage(input: ConversationInput) {
+    private fun appendNoResponseMessage(input: ConversationInput, result: ActivityResult) {
         val hasAttachments = input.prompt.attachmentParts.isNotEmpty()
         val model = selectedModelId()
         val modelInfo = model?.let { " (model: $it)" } ?: " (no model selected)"
@@ -149,14 +154,17 @@ internal class TurnNoResponseListener(
                 "MIMEs=${input.prompt.contextParts.joinToString(",") { it.promptMimeType().orEmpty() }}, " +
                 "model=$model",
         )
-        val message = if (hasAttachments) {
-            MyMessageBundle.message(
+        val message = when {
+            (result as? ActivityResult.Incomplete)?.reason == IncompleteReason.REFUSED ->
+                MyMessageBundle.message("session.error.refused")
+
+            hasAttachments -> MyMessageBundle.message(
                 "session.error.noResponseWithAttachments",
                 input.prompt.contextParts
                     .joinToString(", ") { it.promptMimeType().orEmpty().ifBlank { "-" } },
             ) + modelInfo
-        } else {
-            MyMessageBundle.message("session.error.noResponsePlain") + modelInfo
+
+            else -> MyMessageBundle.message("session.error.noResponsePlain") + modelInfo
         }
         appendError(message)
     }

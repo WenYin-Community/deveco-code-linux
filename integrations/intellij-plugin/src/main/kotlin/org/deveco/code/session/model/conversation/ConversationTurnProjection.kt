@@ -9,6 +9,7 @@ internal fun insertSubtaskTurnBoundaries(
     messages: List<ConversationItem>,
     parentByLocalItemId: Map<String, String?>,
     subtaskUserIds: Set<String>,
+    createdAtBySubtaskUserId: Map<String, Long> = emptyMap(),
 ): List<ConversationItem> {
     val insertedParents = mutableSetOf<String>()
     return messages.flatMap { message ->
@@ -17,7 +18,13 @@ internal fun insertSubtaskTurnBoundaries(
             parentId in subtaskUserIds &&
             insertedParents.add(parentId)
         ) {
-            listOf(newTurnBoundary("TURN-$parentId"), message)
+            listOf(
+                newTurnBoundary(
+                    "TURN-$parentId",
+                    createdAtBySubtaskUserId[parentId] ?: System.currentTimeMillis(),
+                ),
+                message,
+            )
         } else {
             listOf(message)
         }
@@ -64,6 +71,7 @@ internal data class TurnTerminalStatus(
 
 internal fun turnFooterAnchors(
     groups: List<MessageGroup>,
+    initialTurnStartedAt: Long = 0,
     sourceMessageId: (ConversationItem) -> String? = { null },
 ): TurnFooterAnchors {
     val agentByAnchorId = mutableMapOf<String, String>()
@@ -73,7 +81,7 @@ internal fun turnFooterAnchors(
     var turnAgents = mutableListOf<ConversationItem.Assistant.Text>()
     var turnGroups = mutableListOf<MessageGroup>()
     var lastVisibleGroupId: String? = null
-    var turnStartedAt = 0L
+    var turnStartedAt = initialTurnStartedAt
     var firstAssistantGroupId: String? = null
     var turnHasIncomplete = false
 
@@ -139,7 +147,7 @@ internal fun turnFooterAnchors(
         val parent = group.parent
         if (isTurnBoundary(parent)) {
             flushTurn()
-            if (parent is ConversationItem.User && !parent.internalOnly) turnStartedAt = parent.createdAt
+            turnStartedAt = parent.createdAt
             continue
         }
         if (firstAssistantGroupId == null && parent is ConversationItem.Assistant) {

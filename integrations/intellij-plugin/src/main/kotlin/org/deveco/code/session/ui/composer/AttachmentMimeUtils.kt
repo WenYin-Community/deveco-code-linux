@@ -131,5 +131,6 @@ internal val SUPPORTED_TEXT_EXTENSIONS: Set<String> = MIME_TYPE_MAP
     .filterValues { isTextLikeMimeType(it) }
     .keys
 
-// 文件选择对话框的扩展名白名单：文本/代码/PDF（PDF 非文本但可被模型直接处理）。
-internal val SUPPORTED_FILE_CHOOSER_EXTENSIONS: Set<String> = SUPPORTED_TEXT_EXTENSIONS + setOf("pdf")
+// 文件选择对话框的扩展名白名单：文本/代码/图片/PDF。
+internal val SUPPORTED_FILE_CHOOSER_EXTENSIONS: Set<String> =
+    SUPPORTED_TEXT_EXTENSIONS + SUPPORTED_IMAGE_EXTENSIONS + setOf("pdf")

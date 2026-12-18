@@ -38,7 +38,11 @@ import org.jetbrains.jewel.ui.component.Text
 
 // Mirrors the TUI autocomplete cap (packages/tui/src/component/prompt/autocomplete.tsx).
 private val SLASH_POPUP_MAX_ITEMS = 10
-internal val SLASH_POPUP_WIDTH = 560.dp
+private val SLASH_PIN_ACTION_WIDTH = 22.dp
+private val SLASH_PIN_ACTION_GAP = 6.dp
+// Skill rows always reserve the pin slot; add its width here so ordinary rows
+// keep their original description width and hover never reflows the list.
+internal val SLASH_POPUP_WIDTH = 560.dp + SLASH_PIN_ACTION_WIDTH + SLASH_PIN_ACTION_GAP
 private val SLASH_DETAIL_WIDTH = 340.dp
 private val SLASH_DETAIL_GAP = 10.dp
 internal val SLASH_POPUP_TOTAL_WIDTH = SLASH_POPUP_WIDTH + SLASH_DETAIL_WIDTH + SLASH_DETAIL_GAP
@@ -174,11 +178,6 @@ private val CLIENT_COMMANDS = mapOf(
     "new" to "slash.command.new.desc",
 )
 
-// Commands the backend registers but the product does not expose yet: hidden
-// from autocomplete only. Typed "/goal ..." still goes through the send path
-// unchanged (controller.commands keeps the entry), so echo/replay stay correct.
-private val HIDDEN_COMMANDS = setOf("goal")
-
 // Server-side commands come from the server list (the single source of truth for
 // what can actually execute); KNOWN_COMMANDS only localizes the description of
 // names we ship bundle keys for, so a stale entry here can never offer a dead command.
@@ -186,6 +185,7 @@ private val KNOWN_COMMANDS = CLIENT_COMMANDS + mapOf(
     "debug" to "slash.command.debug.desc",
     "explore" to "slash.command.explore.desc",
     "general" to "slash.command.general.desc",
+    "goal" to "slash.command.goal.desc",
     "init" to "slash.command.init.desc",
     "review" to "slash.command.review.desc",
     "analyze" to "slash.command.analyze.desc",
@@ -278,7 +278,7 @@ private fun buildFilterItems(filter: String, commands: List<CommandChoice>): Lis
         )
     }
     val serverCommands = commands
-        .filter { cmd -> cmd.name.lowercase().let { it !in CLIENT_COMMANDS && it !in HIDDEN_COMMANDS } }
+        .filter { it.name.lowercase() !in CLIENT_COMMANDS }
         .sortedBy { it.kind.ordinal }
         .map { cmd ->
             SlashItem(
@@ -360,6 +360,8 @@ internal fun SlashCommandPopupContent(
     onHoverIndexChange: (Int) -> Unit,
 ) {
     var hoveredItem by remember { mutableStateOf<SlashItem?>(null) }
+    // Keep the detail pane populated before the pointer enters the list.
+    val detailItem = hoveredItem ?: items.getOrNull(selectedIndex)
     Row(
         Modifier
             .width(SLASH_POPUP_TOTAL_WIDTH)
@@ -381,7 +383,7 @@ internal fun SlashCommandPopupContent(
             onHoverIndex = onHoverIndexChange,
         )
         Spacer(Modifier.width(SLASH_DETAIL_GAP))
-        SlashDetailCard(hoveredItem, background, muted)
+        SlashDetailCard(detailItem, background, muted)
     }
 }
 
@@ -641,7 +643,6 @@ private fun SlashItemRow(
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
         )
         Spacer(Modifier.width(10.dp))
         Text(
@@ -652,9 +653,13 @@ private fun SlashItemRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        if (onTogglePin != null && (hovered || selected || pinned)) {
-            Spacer(Modifier.width(6.dp))
-            SlashPinButton(pinned, accent, muted, onTogglePin)
+        if (onTogglePin != null) {
+            Spacer(Modifier.width(SLASH_PIN_ACTION_GAP))
+            if (hovered || selected || pinned) {
+                SlashPinButton(pinned, accent, muted, onTogglePin)
+            } else {
+                Spacer(Modifier.size(SLASH_PIN_ACTION_WIDTH))
+            }
         }
         item.tag?.takeIf { it != "Skill" }?.let { tag ->
             Spacer(Modifier.width(8.dp))
@@ -734,7 +739,7 @@ private fun SlashPinButton(
     val label = MyMessageBundle.message(if (pinned) "composer.slash.unpin" else "composer.slash.pin")
     Box(
         Modifier
-            .size(22.dp)
+            .size(SLASH_PIN_ACTION_WIDTH)
             .clip(RoundedCornerShape(4.dp))
             .hoverable { hovered = it }
             .clickable(onClick = onTogglePin)

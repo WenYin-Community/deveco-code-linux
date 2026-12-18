@@ -3,6 +3,7 @@ import os from "os"
 import { randomBytes, randomUUID } from "crypto"
 import { mkdir, readFile, rm, stat, utimes, writeFile } from "fs/promises"
 import { Hash } from "./hash"
+import { deadOwnerKey, pidNamespace } from "./lock-owner"
 import { Effect } from "effect"
 
 export type FlockGlobal = {
@@ -124,25 +125,13 @@ export namespace Flock {
     }
   }
 
-  async function stale(lockDir: string, heartbeatPath: string, metaPath: string, staleMs: number) {
-    // Stale detection allows automatic recovery after crashed owners.
+  async function recoveryKey(lockDir: string, heartbeatPath: string, metaPath: string, staleMs: number) {
     const now = wall()
-    const heartbeat = await stats(heartbeatPath)
-    if (heartbeat) {
-      return now - heartbeat.mtimeMs > staleMs
-    }
-
-    const meta = await stats(metaPath)
-    if (meta) {
-      return now - meta.mtimeMs > staleMs
-    }
-
-    const dir = await stats(lockDir)
-    if (!dir) {
-      return false
-    }
-
-    return now - dir.mtimeMs > staleMs
+    const stamp = (await stats(heartbeatPath)) ?? (await stats(metaPath)) ?? (await stats(lockDir))
+    if (!stamp) return
+    if (now - stamp.mtimeMs > staleMs) return `expired:${stamp.mtimeMs}`
+    const raw = await readFile(metaPath, "utf8").catch(() => undefined)
+    if (raw) return deadOwnerKey(raw, stamp.mtimeMs)
   }
 
   async function tryAcquireLockDir(lockDir: string, opts: Opts): Promise<Owned | { acquired: false }> {
@@ -157,9 +146,8 @@ export namespace Flock {
         throw err
       }
 
-      if (!(await stale(lockDir, heartbeatPath, metaPath, opts.staleMs))) {
-        return { acquired: false }
-      }
+      const candidate = await recoveryKey(lockDir, heartbeatPath, metaPath, opts.staleMs)
+      if (!candidate) return { acquired: false }
 
       const breakerPath = lockDir + ".breaker"
       try {
@@ -183,7 +171,7 @@ export namespace Flock {
 
       try {
         // Breaker ownership ensures only one contender performs stale cleanup.
-        if (!(await stale(lockDir, heartbeatPath, metaPath, opts.staleMs))) {
+        if ((await recoveryKey(lockDir, heartbeatPath, metaPath, opts.staleMs)) !== candidate) {
           return { acquired: false }
         }
 
@@ -206,6 +194,7 @@ export namespace Flock {
     const meta = {
       token,
       pid: process.pid,
+      pidNamespace,
       hostname: os.hostname(),
       createdAt: new Date().toISOString(),
     }

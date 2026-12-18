@@ -38,6 +38,7 @@ import {
   releaseExtractionLock,
   isExtractionLocked,
 } from './extractionLock'
+import { markBackgroundFailed, markBackgroundRunning } from '../util/backgroundGuard'
 
 // ============================================================================
 // Types
@@ -262,7 +263,8 @@ export async function executeExtraction(
     result.error = error instanceof Error ? error.message : "Unknown error"
 
     await releaseExtractionLock(context.memoryRoot)
-    updateThresholdState({ ...getThresholdState(), inProgress: false })
+    updateThresholdState({ ...getThresholdState(), inProgress: false, pendingLastMessageUuid: undefined })
+    markBackgroundFailed(context.memoryRoot, result.error)
 
     logger.error('[AutoMemoryExtraction]', 'Error:', result.error)
     return result
@@ -282,6 +284,7 @@ async function runExtraction(
   }
 
   updateThresholdState(markExtractionStarted(getThresholdState()))
+  markBackgroundRunning(context.memoryRoot)
   await announceExtractionStart(reviewMode)
 
   if (!storage) {
@@ -319,6 +322,13 @@ async function runExtraction(
   return { success: true, extractionRan: true, reviewMode }
 }
 
+/**
+ * Announce that an extraction run started.
+ *
+ * This is the automatic pipeline's only user-facing toast: it reports that work began, never
+ * that work failed. Failures stay silent by product decision (background memory problems must
+ * not disturb the conversation), so do not add an error toast next to it.
+ */
 async function announceExtractionStart(reviewMode: ReviewMode): Promise<void> {
   const reviewModeLabels: Record<ReviewMode, string> = {
     'combined': '记忆+技能',
@@ -366,13 +376,14 @@ function updateLastMessageCursor(messages: unknown[]): void {
 
 async function failExtraction(context: ExtractionRunnerContext, error: string | undefined): Promise<void> {
   await releaseExtractionLock(context.memoryRoot)
-  updateThresholdState({ ...getThresholdState(), inProgress: false })
-  await showToast(
-    `提取启动失败: ${error || '未知错误'}`,
-    'error',
-    'Auto Memory',
-    4000
-  )
+  // The launch never produced a turn, so no idle will clean up after it: clear the pending
+  // cursor here so a later successful extraction cannot advance past an unprocessed range.
+  updateThresholdState({ ...getThresholdState(), inProgress: false, pendingLastMessageUuid: undefined })
+  markBackgroundFailed(context.memoryRoot, error || 'extraction_launch_failed')
+  // No user-facing toast: background memory failures are silent by product decision, and the
+  // error object would stringify to "[object Object]" here anyway. The diagnostic stays in
+  // the log, and the guard status keeps the failure observable.
+  logger.error('[AutoMemoryExtraction]', 'Extraction launch failed:', error || 'unknown error')
 }
 
 async function checkExtractionPreconditions(context: ExtractionRunnerContext): Promise<string | null> {

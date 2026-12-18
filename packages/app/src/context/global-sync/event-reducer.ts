@@ -24,7 +24,11 @@ export function applyGlobalEvent(input: {
   setGlobalProject: (next: Project[] | ((draft: Project[]) => Project[])) => void
   refresh: () => void
 }) {
-  if (input.event.type === "global.disposed" || input.event.type === "server.connected") {
+  if (
+    input.event.type === "global.disposed" ||
+    input.event.type === "config.updated" ||
+    input.event.type === "server.connected"
+  ) {
     input.refresh()
     return
   }

@@ -17,6 +17,7 @@ import { MessageV2 } from "../../src/session/message-v2"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { SessionPrompt } from "../../src/session/prompt"
 import { SessionRunState } from "../../src/session/run-state"
+import { refreshConfigInstance } from "@/effect/instance-registry"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import { SessionStatus } from "../../src/session/status"
 import { SessionV2 } from "@opencode-ai/core/session"
@@ -46,6 +47,7 @@ import {
   cfg,
   providerCfg,
   writeText,
+  writeConfig,
   useServerConfig,
   deferredAsPromise,
 } from "../fixture/session-prompt"
@@ -3225,4 +3227,172 @@ it.instance("deliverBackground wakes the session immediately when it was not can
 
     yield* sessions.remove(chat.id)
   }),
+)
+
+// Provider/model/skill config changes refresh the instance's config-derived
+// caches instead of disposing it: an in-flight provider turn must survive the
+// refresh (the old dispose path cancelled it via the run-state finalizer).
+it.instance("provider config changes mid-turn do not interrupt the in-flight prompt", () =>
+  Effect.gen(function* () {
+    const { dir, llm } = yield* useServerConfig(providerCfg)
+    const config = yield* Config.Service
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    yield* config.get()
+    const chat = yield* sessions.create({ title: "Refresh in flight" })
+
+    const gate = defer<string>()
+    yield* llm.hold("held reply", gate.promise)
+    const turn = yield* prompt
+      .prompt({
+        sessionID: chat.id,
+        agent: "build",
+        parts: [{ type: "text", text: "say hi" }],
+      })
+      .pipe(Effect.forkScoped)
+    // The provider turn is in flight, parked mid-stream on the gate.
+    yield* llm.wait(1)
+
+    // Config change + selective refresh while the turn runs: only the
+    // config-derived caches drop and rebuild; the runner must survive.
+    yield* writeConfig(dir, { ...providerCfg(llm.url), username: "refreshed-user" })
+    yield* Effect.promise(() => refreshConfigInstance(dir))
+    expect((yield* config.get()).username).toBe("refreshed-user")
+
+    gate.resolve("release")
+    const result = yield* Fiber.join(turn)
+    expect(result.info.role === "assistant" && result.info.error).toBeUndefined()
+    expect(yield* llm.calls).toBe(1)
+  }),
+  30_000,
+)
+
+// Deleting the in-use model fails the loop at the next step boundary (the
+// in-flight step already resolved its model). That failure must become durable:
+// without a persisted terminal message every rebuild shows the turn as
+// normally completed and the IDE loses the error card after a reload.
+it.instance("a mid-turn model deletion persists a terminal error message for the turn", () =>
+  Effect.gen(function* () {
+    const { dir, llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({
+      title: "Model deleted mid-turn",
+      permission: [{ permission: "*", pattern: "*", action: "allow" }],
+    })
+    const file = path.join(dir, "probe.txt")
+    yield* writeText(file, "probe")
+
+    // Step 1 streams a tool call parked on the gate, so the deletion lands
+    // between step 1 (model already resolved) and step 2 (getModel re-reads
+    // the refreshed provider state).
+    const gate = defer<string>()
+    yield* llm.push(reply().tool("glob", { pattern: "**/*.txt" }).wait(gate.promise))
+    const turn = yield* prompt
+      .prompt({
+        sessionID: session.id,
+        agent: "build",
+        parts: [{ type: "text", text: "find text files" }],
+      })
+      .pipe(Effect.forkScoped)
+    yield* llm.wait(1)
+
+    const withoutModel = providerCfg(llm.url)
+    yield* writeConfig(dir, {
+      ...withoutModel,
+      provider: { test: { ...withoutModel.provider.test, models: {} } },
+    })
+    yield* Effect.promise(() => refreshConfigInstance(dir))
+
+    gate.resolve("release")
+    const exit = yield* Fiber.join(turn).pipe(Effect.exit)
+    expect(Exit.isFailure(exit)).toBe(true)
+    expect(yield* llm.calls).toBe(1)
+
+    const failed = yield* pollWithTimeout(
+      Effect.gen(function* () {
+        const msgs = yield* MessageV2.filterCompactedEffect(session.id)
+        return msgs.find((msg) => msg.info.role === "assistant" && msg.info.error)
+      }),
+      "expected a persisted terminal error message for the deleted-model turn",
+    )
+    const msgs = yield* MessageV2.filterCompactedEffect(session.id)
+    const user = msgs.find((msg) => msg.info.role === "user")
+    if (failed.info.role !== "assistant" || user === undefined) return
+    expect(failed.info.parentID).toBe(user.info.id)
+    expect(failed.info.modelID).toBe(ref.modelID)
+    expect(failed.info.providerID).toBe(ref.providerID)
+    // The durable turn carries the structured error, so replay and async
+    // clients get the wire shape the SDK declares.
+    expect(failed.info.error).toMatchObject({
+      name: "ProviderModelNotFoundError",
+      data: { providerID: ref.providerID, modelID: ref.modelID },
+    })
+    expect(failed.info.time.completed).toBeDefined()
+  }),
+  30_000,
+)
+
+// The subtask's own model resolution (task.model) dies before the subtask's
+// assistant message exists — the same step-boundary shape as the main loop's
+// getModel, one branch later. That failure must become durable too, or every
+// rebuild shows the turn as normally completed and the IDE loses the card.
+it.instance(
+  "a subtask model deletion persists a terminal error message for the turn",
+  () =>
+    Effect.gen(function* () {
+      const subtaskModel = ModelV2.ID.make("subtask-model")
+      const { dir, llm } = yield* useServerConfig((url) => {
+        const base = providerCfg(url)
+        return {
+          ...base,
+          provider: {
+            ...base.provider,
+            test: {
+              ...base.provider.test,
+              models: {
+                ...base.provider.test.models,
+                "subtask-model": {
+                  ...base.provider.test.models["test-model"]!,
+                  id: "subtask-model",
+                  name: "Subtask Model",
+                },
+              },
+            },
+          },
+        }
+      })
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const chat = yield* sessions.create({ title: "Subtask model deleted" })
+
+      // Only the subtask's model entry is removed; the turn's own model stays
+      // valid, so the loop reaches the subtask resolution and dies there.
+      const msg = yield* user(chat.id, "inspect the cache key path")
+      yield* addSubtask(chat.id, msg.id, { providerID: ref.providerID, modelID: subtaskModel })
+      yield* writeConfig(dir, providerCfg(llm.url))
+      yield* Effect.promise(() => refreshConfigInstance(dir))
+
+      const exit = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.exit)
+      expect(Exit.isFailure(exit)).toBe(true)
+
+      const failed = yield* pollWithTimeout(
+        Effect.gen(function* () {
+          const msgs = yield* MessageV2.filterCompactedEffect(chat.id)
+          return msgs.find((item) => item.info.role === "assistant" && item.info.error)
+        }),
+        "expected a persisted terminal error message for the deleted subtask model",
+      )
+      if (failed.info.role !== "assistant") return
+      expect(failed.info.parentID).toBe(msg.id)
+      expect(failed.info.providerID).toBe(ref.providerID)
+      expect(failed.info.modelID).toBe(subtaskModel)
+      expect(failed.info.agent).toBe("general")
+      expect(failed.info.error).toMatchObject({
+        name: "ProviderModelNotFoundError",
+        data: { providerID: ref.providerID, modelID: subtaskModel },
+      })
+      expect(failed.info.time.completed).toBeDefined()
+    }),
+  30_000,
 )

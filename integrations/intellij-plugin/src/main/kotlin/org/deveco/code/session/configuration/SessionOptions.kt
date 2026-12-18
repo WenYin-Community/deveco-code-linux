@@ -16,9 +16,10 @@ import org.deveco.code.session.model.EffortChoice
 import org.deveco.code.session.model.ModelPreferenceResolver
 import org.deveco.code.session.model.configuration.ModeChoice
 import org.deveco.code.session.model.configuration.ModelChoice
-import org.deveco.code.session.model.defaultEffortToApply
 import org.deveco.code.session.model.effortDisplayName
+import org.deveco.code.session.model.effortToApply
 import org.deveco.code.session.model.forwardedDefaultEffort
+import org.deveco.code.session.model.rememberedEffortTarget
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -31,7 +32,6 @@ internal class SessionOptions(
     private val service: AcpClientService,
     private val modelStore: SessionModelStore,
     private val sessionId: () -> String,
-    private val isPrompting: () -> Boolean,
     private val isReady: () -> Boolean,
     private val isHeadless: () -> Boolean,
     private val isDisposed: () -> Boolean,
@@ -39,6 +39,8 @@ internal class SessionOptions(
     private val settleStatus: () -> Unit,
     private val reportError: (String, Exception) -> Unit,
     private val dispatchUi: (() -> Unit) -> Unit,
+    initialEffortId: String? = null,
+    private val onEffortSelected: (String) -> Unit = {},
     private val log: Logger = Logger.getInstance(SessionOptions::class.java),
 ) {
     var models by mutableStateOf(emptyList<ModelChoice>())
@@ -66,6 +68,9 @@ internal class SessionOptions(
     private val effortSelectionGeneration = AtomicLong()
 
     @Volatile
+    private var rememberedEffortId = initialEffortId
+
+    @Volatile
     private var rawModels: List<ModelChoice> = emptyList()
 
     @Volatile
@@ -74,24 +79,22 @@ internal class SessionOptions(
     @Volatile
     private var modelConfigId: String? = null
 
-    @Volatile
-    private var pendingModelRefresh = false
-
     private var listening = false
 
     private val globalModelListener: (String?) -> Unit = {
         applyGlobalModelPreference()
     }
 
+    // Re-filters models when the blacklist changes; falls back to the
+    // default model if the current selection was just blacklisted. Runs even
+    // mid-prompt: the list rebuild is local Compose state and the fallback's
+    // config write is an adapter-local update, so the running turn keeps its
+    // model while the dropdown switches.
     private val blacklistListener: () -> Unit = {
-        if (isPrompting()) {
-            pendingModelRefresh = true
-        } else {
-            rebuildRawModels()
-            val current = selectedModel
-            if (current != null && models.none { it.id == current.id }) {
-                selectFallbackModel()
-            }
+        rebuildRawModels()
+        val current = selectedModel
+        if (current != null && models.none { it.id == current.id }) {
+            selectFallbackModel()
         }
     }
 
@@ -156,11 +159,19 @@ internal class SessionOptions(
 
     fun selectEffort(id: String) {
         val option = efforts.firstOrNull { it.id == id } ?: return
-        if (option.id == selectedEffort?.id) return
+        if (option.id == selectedEffort?.id) {
+            if (option.id != rememberedEffortId) {
+                rememberedEffortId = option.id
+                onEffortSelected(option.id)
+            }
+            return
+        }
         val configId = effortConfigId ?: return
         val previous = selectedEffort
+        val previousRemembered = rememberedEffortId
         val generation = effortSelectionGeneration.incrementAndGet()
         selectedEffort = option
+        rememberedEffortId = option.id
         setStatus(MyMessageBundle.message("session.effort.switching", option.name))
         ApplicationManager.getApplication().executeOnPooledThread {
             try {
@@ -168,10 +179,14 @@ internal class SessionOptions(
                 dispatchUi {
                     if (!isDisposed() && effortSelectionGeneration.get() == generation) {
                         updateEfforts(options.filterIsInstance<SessionConfigOption.Select>())
+                        onEffortSelected(option.id)
                     }
                 }
             } catch (e: Exception) {
-                if (effortSelectionGeneration.get() == generation) selectedEffort = previous
+                if (effortSelectionGeneration.get() == generation) {
+                    selectedEffort = previous
+                    rememberedEffortId = previousRemembered
+                }
                 reportError("session.effort.error", e)
             } finally {
                 settleStatus()
@@ -196,6 +211,24 @@ internal class SessionOptions(
         updateModes(selects)
     }
 
+    fun restoreRememberedEffort() {
+        val target = rememberedEffortTarget(efforts.map { it.id }, rememberedEffortId) ?: return
+        val configId = effortConfigId ?: return
+        // A remembered value is an explicit user choice, so it also suppresses
+        // the in-flight cloud-default write scheduled by the initial load.
+        val generation = effortSelectionGeneration.incrementAndGet()
+        if (selectedEffort?.id == target) return
+        runCatching { service.setSessionConfigOption(sessionId(), configId, target) }
+            .onSuccess { options ->
+                dispatchUi {
+                    if (!isDisposed() && effortSelectionGeneration.get() == generation) {
+                        updateEfforts(options.filterIsInstance<SessionConfigOption.Select>())
+                    }
+                }
+            }
+            .onFailure { log.warn("restoreRememberedEffort: failed to apply $target", it) }
+    }
+
     fun applyGlobalModelPreference() {
         if (isHeadless() || !isReady() || models.isEmpty()) return
         if (modelStore.wasManuallySelected(sessionId())) return
@@ -213,28 +246,21 @@ internal class SessionOptions(
         }
     }
 
+    // Re-fetches the model list on SESSION_REFRESH_TOPIC so model/API-key
+    // changes in the settings page are reflected in the dropdown. Uses
+    // set_config_option, not session/load — load replays the conversation
+    // into the chat panel, duplicating already-rendered messages.
+    // Runs even mid-prompt: set_config_option is an adapter-local state
+    // update (independent of the in-flight ACP prompt stream), and the
+    // Compose state update via dispatchUi is serialized with streaming
+    // message updates on the EDT — the user sees the new model immediately
+    // while the current turn keeps running on the model it started with.
     fun refreshModels() {
-        if (isPrompting()) {
-            pendingModelRefresh = true
-            return
-        }
         ApplicationManager.getApplication().executeOnPooledThread {
             try {
                 refreshCatalogAndModels()
             } catch (e: Exception) {
                 log.warn("refreshModels failed for ${sessionId()}", e)
-            }
-        }
-    }
-
-    fun flushDeferredRefresh() {
-        if (!pendingModelRefresh) return
-        pendingModelRefresh = false
-        ApplicationManager.getApplication().executeOnPooledThread {
-            try {
-                refreshCatalogAndModels()
-            } catch (e: Exception) {
-                log.warn("Deferred model refresh failed for ${sessionId()}", e)
             }
         }
     }
@@ -255,10 +281,9 @@ internal class SessionOptions(
         if (safeCatalog.isEmpty()) return
         val previousProviders = previousCatalog.map { it.providerId.lowercase() }.toSet()
         if (previousProviders == safeCatalog.map { it.providerId.lowercase() }.toSet()) return
-        if (isPrompting()) {
-            pendingModelRefresh = true
-            return
-        }
+        // Runs even mid-prompt, same as refreshModels: set_config_option is an
+        // adapter-local update and the dropdown change is EDT-serialized, so
+        // the running turn keeps its model while the dropdown catches up.
         val refreshed = refreshConfigOptions() ?: return
         dispatchUi {
             updateConfigOptions(refreshed)
@@ -364,7 +389,7 @@ internal class SessionOptions(
             val slashIdx = value.indexOf('/')
             val providerId = if (slashIdx >= 0) value.substring(0, slashIdx) else ""
             val modelId = if (slashIdx >= 0) value.substring(slashIdx + 1) else value
-            ModelChoice(value, it.name, providerId, modelId)
+            ModelChoice(value, it.name, providerId, modelId, modelStore.detailsFor(providerId, modelId))
         } ?: run {
             log.debug(
                 "updateModels: model Select not found in configOptions, selects=${selects.map { it.id.value }}",
@@ -459,10 +484,11 @@ internal class SessionOptions(
 
     private fun applyDefaultEffort(selects: List<SessionConfigOption.Select>, isNewSession: Boolean = false) {
         val (option, choices) = findSelectOption(selects, "effort") { it.value.value } ?: return
-        val target = defaultEffortToApply(
+        val target = effortToApply(
             choices,
             option.currentValue.value,
             forwardedDefaultEffort(option._meta),
+            rememberedEffortId,
             isNewSession,
         ) ?: return
         val generation = effortSelectionGeneration.get()

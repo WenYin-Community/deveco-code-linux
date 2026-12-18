@@ -74,6 +74,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -81,33 +82,29 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.intellij.openapi.ui.popup.JBPopup
-import com.intellij.openapi.ui.popup.JBPopupFactory
-import com.intellij.ui.awt.RelativePoint
 import com.intellij.ui.JBColor
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.deveco.code.DevEcoIcons
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
-import org.deveco.code.platform.devEcoComposePanel
 import org.deveco.code.session.ui.messages.ActionButton
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
-import org.jetbrains.jewel.ui.component.Tooltip
 import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.icon.PathIconKey
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
-import java.awt.BorderLayout
 import java.awt.Dimension
 import java.awt.Rectangle
 import javax.swing.JComponent
-import javax.swing.JPanel
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val TAB_HEIGHT = 30.dp
 internal val PANEL_TAB_STRIP_HEIGHT = TAB_HEIGHT + 6.dp
+internal val PANEL_ACTION_BUTTON_SIZE = 28.dp
+internal val PANEL_ACTION_ICON_SIZE = 16.dp
 private val DRAG_SLOP_DP = 6.dp
 private val TAB_GAP = 4.dp
 private val TAB_STRIP_INSET = 8.dp
@@ -227,6 +224,10 @@ internal fun PanelTabStrip(
     onToggleFullscreen: () -> Unit,
     onTogglePanel: () -> Unit,
     onReorder: (Int, Int) -> Unit = { _, _ -> },
+    // Hover tooltip per tab: file tabs show their full path (the title is
+    // only the base name, so truncated same-name tabs are indistinguishable),
+    // every other kind keeps its title.
+    tabTooltip: (PanelTab) -> String = { it.title },
 ) {
     // Scroll offset lives in the strip, not in PanelState: it is pure view
     // state, and persisting it made a closed tab leave the strip offset.
@@ -281,6 +282,7 @@ internal fun PanelTabStrip(
             onActivate = onActivate,
             onClose = onClose,
             onReorder = onReorder,
+            tabTooltip = tabTooltip,
             modifier = Modifier.weight(1f),
         )
         Spacer(Modifier.width(TAB_STRIP_INSET))
@@ -319,6 +321,7 @@ private fun TabList(
     onActivate: (String) -> Unit,
     onClose: (String) -> Unit,
     onReorder: (Int, Int) -> Unit,
+    tabTooltip: (PanelTab) -> String,
 ) {
     val latestOnWheelSteps by rememberUpdatedState(onWheelSteps)
     val latestOnReorder by rememberUpdatedState(onReorder)
@@ -459,6 +462,7 @@ private fun TabList(
                             } ?: 0f,
                         onActivate = { onActivate(tab.id) },
                         onClose = { onClose(tab.id) },
+                        tooltip = tabTooltip(tab),
                     )
                 }
             }
@@ -479,6 +483,7 @@ private fun PanelTabChip(
     dragTranslationX: Float,
     onActivate: () -> Unit,
     onClose: () -> Unit,
+    tooltip: String,
 ) {
     var hovered by remember { mutableStateOf(false) }
     var wasDragging by remember { mutableStateOf(false) }
@@ -598,7 +603,15 @@ private fun PanelTabChip(
     if (dragActive) {
         chip()
     } else {
-        Tooltip(tooltip = { Text(tab.title, fontSize = 12.sp) }) { chip() }
+        // File-path tooltips use monospace; a native popup is required because
+        // the tab strip sits above SwingPanel interop that paints over Compose
+        // popups.
+        val isFile = tab.type == PanelTabType.FILE
+        PanelSwingTooltip(
+            text = tooltip,
+            fontSize = if (isFile) 11.sp else 12.sp,
+            fontFamily = if (isFile) FontFamily.Monospace else null,
+        ) { chip() }
     }
 }
 
@@ -610,22 +623,24 @@ internal fun PanelAction(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    // Reuses the conversation's ActionButton so hover metrics and the native
-    // Jewel tooltip (IDE delays/colors/radius) match the rest of the plugin —
-    // a contentDescription alone never shows a tooltip (§6 P1).
-    ActionButton(
-        onClick = onClick,
-        tint = if (active) DevEcoTheme.accent else DevEcoTheme.muted.copy(alpha = DevEcoTheme.mutedActionAlpha),
-        hoverTint = DevEcoTheme.linkAccent,
-        enabled = enabled,
-        tooltipText = tooltip,
-    ) { color ->
-        Icon(
-            key = icon,
+    // Reuses the conversation's ActionButton for hover metrics; the tooltip is
+    // a native popup so tab content that uses SwingPanel interop cannot cover it.
+    PanelSwingTooltip(tooltip) {
+        ActionButton(
+            onClick = onClick,
+            tint = if (active) DevEcoTheme.accent else DevEcoTheme.muted.copy(alpha = DevEcoTheme.mutedActionAlpha),
+            hoverTint = DevEcoTheme.linkAccent,
+            enabled = enabled,
+            tooltipText = null,
             contentDescription = tooltip,
-            modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
-            tint = color,
-        )
+        ) { color ->
+            Icon(
+                key = icon,
+                contentDescription = tooltip,
+                modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
+                tint = color,
+            )
+        }
     }
 }
 
@@ -647,33 +662,37 @@ private fun PanelTabListAction(
         onDispose { popup?.cancel() }
     }
     Box(Modifier.onGloballyPositioned { anchor = it.boundsInWindow() }) {
-        ActionButton(
-            onClick = {
-                val bounds = anchor
-                if (host != null && bounds != null) {
-                    popup?.cancel()
-                    popup = showTabListPopup(
-                        host = host,
-                        anchor = tabListPopupAnchor(bounds, density.density),
-                        tabs = tabs,
-                        activeTabId = activeTabId,
-                        width = TAB_MENU_WIDTH.value.roundToInt(),
-                        height = (
-                            TAB_MENU_SEARCH_HEIGHT +
-                                TAB_MENU_SEARCH_DIVIDER +
-                                (TAB_MENU_ROW_HEIGHT * tabs.size + TAB_MENU_VERTICAL_PADDING)
-                                    .coerceIn(TAB_MENU_MIN_HEIGHT, TAB_MENU_MAX_LIST_HEIGHT)
-                            ).value.roundToInt(),
-                        anchorGap = TAB_MENU_ANCHOR_GAP.value.roundToInt(),
-                        onActivate = onActivate,
-                    )
-                }
-            },
-            tint = DevEcoTheme.foreground,
-            hoverTint = DevEcoTheme.linkAccent,
-            tooltipText = MyMessageBundle.message("panel.tabs.list"),
-        ) { color ->
-            ChevronDownGlyph(Modifier.size(DevEcoTheme.actionIconSize.dp), color)
+        PanelSwingTooltip(MyMessageBundle.message("panel.tabs.list")) {
+            ActionButton(
+                onClick = {
+                    val bounds = anchor
+                    if (host != null && bounds != null) {
+                        popup?.cancel()
+                        popup = showTabListPopup(
+                            host = host,
+                            anchor = tabListPopupAnchor(bounds, density.density),
+                            tabs = tabs,
+                            activeTabId = activeTabId,
+                            width = TAB_MENU_WIDTH.value.roundToInt(),
+                            height = (
+                                TAB_MENU_SEARCH_HEIGHT +
+                                    TAB_MENU_SEARCH_DIVIDER +
+                                    (TAB_MENU_ROW_HEIGHT * tabs.size + TAB_MENU_VERTICAL_PADDING)
+                                        .coerceIn(TAB_MENU_MIN_HEIGHT, TAB_MENU_MAX_LIST_HEIGHT)
+                                ).value.roundToInt(),
+                            anchorGap = TAB_MENU_ANCHOR_GAP.value.roundToInt(),
+                            onActivate = onActivate,
+                        )
+                    }
+                },
+                tint = DevEcoTheme.foreground,
+                hoverTint = DevEcoTheme.linkAccent,
+                tooltipText = null,
+                contentDescription = MyMessageBundle.message("panel.tabs.list"),
+                buttonSize = PANEL_ACTION_BUTTON_SIZE,
+            ) { color ->
+                ChevronDownGlyph(Modifier.size(PANEL_ACTION_ICON_SIZE), color)
+            }
         }
     }
 }
@@ -840,38 +859,13 @@ private fun showTabListPopup(
     anchorGap: Int,
     onActivate: (String) -> Unit,
 ): JBPopup {
-    lateinit var popup: JBPopup
-    val menu = devEcoComposePanel {
+    val bounds = tabListPopupBounds(anchor, width, height, anchorGap)
+    return showPanelPopup(host, bounds) { dismiss ->
         PanelTabListMenu(tabs, activeTabId) { id ->
-            popup.cancel()
+            dismiss()
             onActivate(id)
         }
-    }.apply {
-        isOpaque = false
     }
-    // ComposePanel derives its preferred size from the scene, which is unbounded
-    // inside a popup. A fixed-size Swing wrapper gives JBPopup the compact menu
-    // bounds while the Compose content fills it.
-    val menuContainer = JPanel(BorderLayout()).apply {
-        isOpaque = false
-        preferredSize = Dimension(width, height)
-        minimumSize = Dimension(width, height)
-        maximumSize = Dimension(width, height)
-        add(menu, BorderLayout.CENTER)
-    }
-    popup = JBPopupFactory.getInstance()
-        .createComponentPopupBuilder(menuContainer, menu)
-        .setRequestFocus(true)
-        .setResizable(false)
-        .setMovable(false)
-        .setShowBorder(false)
-        .setCancelOnClickOutside(true)
-        .setCancelOnOtherWindowOpen(true)
-        .createPopup()
-    val bounds = tabListPopupBounds(anchor, width, height, anchorGap)
-    popup.setSize(Dimension(width, height))
-    popup.show(RelativePoint(host, bounds.location))
-    return popup
 }
 
 internal fun tabListPopupBounds(
@@ -953,30 +947,38 @@ private fun ChevronDownGlyph(modifier: Modifier, tint: Color) {
  */
 @Composable
 private fun PanelPlusAction(tooltip: String, onClick: () -> Unit) {
-    ActionButton(
-        onClick = onClick,
-        tint = DevEcoTheme.foreground,
-        hoverTint = DevEcoTheme.linkAccent,
-        enabled = true,
-        tooltipText = tooltip,
-    ) { color ->
-        PlusGlyph(Modifier.size(DevEcoTheme.actionIconSize.dp), color)
+    PanelSwingTooltip(tooltip) {
+        ActionButton(
+            onClick = onClick,
+            tint = DevEcoTheme.foreground,
+            hoverTint = DevEcoTheme.linkAccent,
+            enabled = true,
+            tooltipText = null,
+            contentDescription = tooltip,
+            buttonSize = PANEL_ACTION_BUTTON_SIZE,
+        ) { color ->
+            PlusGlyph(Modifier.size(PANEL_ACTION_ICON_SIZE), color)
+        }
     }
 }
 
 @Composable
 private fun PanelExpandAction(tooltip: String, onClick: () -> Unit) {
-    ActionButton(
-        onClick = onClick,
-        tint = DevEcoTheme.foreground,
-        hoverTint = DevEcoTheme.linkAccent,
-        tooltipText = tooltip,
-    ) { color ->
-        ExpandPanelGlyph(
-            fullscreen = false,
-            modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
-            tint = color,
-        )
+    PanelSwingTooltip(tooltip) {
+        ActionButton(
+            onClick = onClick,
+            tint = DevEcoTheme.foreground,
+            hoverTint = DevEcoTheme.linkAccent,
+            tooltipText = null,
+            contentDescription = tooltip,
+            buttonSize = PANEL_ACTION_BUTTON_SIZE,
+        ) { color ->
+            ExpandPanelGlyph(
+                fullscreen = false,
+                modifier = Modifier.size(PANEL_ACTION_ICON_SIZE),
+                tint = color,
+            )
+        }
     }
 }
 
@@ -990,7 +992,7 @@ private fun PanelToggleAction(onClick: () -> Unit) {
     val button = @Composable {
         Box(
             Modifier
-                .size(DevEcoTheme.actionButtonSize.dp)
+                .size(PANEL_ACTION_BUTTON_SIZE)
                 .clip(RoundedCornerShape(8.dp))
                 .background(if (active) DevEcoTheme.lightOverlay else DevEcoTheme.subtleOverlay)
                 .hoverable { hovered = it }
@@ -1006,14 +1008,12 @@ private fun PanelToggleAction(onClick: () -> Unit) {
             Icon(
                 key = DevEcoIcons.iconKey("panel-toggle"),
                 contentDescription = MyMessageBundle.message("panel.entry.toggle.tooltip"),
-                modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
+                modifier = Modifier.size(PANEL_ACTION_ICON_SIZE),
                 tint = if (active) DevEcoTheme.linkAccent else DevEcoTheme.foreground,
             )
         }
     }
-    Tooltip(
-        tooltip = { Text(MyMessageBundle.message("panel.entry.toggle.tooltip"), fontSize = 12.sp) },
-    ) { button() }
+    PanelSwingTooltip(MyMessageBundle.message("panel.entry.toggle.tooltip")) { button() }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1044,7 +1044,7 @@ private fun PanelExitFullscreenAction(label: String, onClick: () -> Unit) {
         ) {
             ExpandPanelGlyph(
                 fullscreen = true,
-                modifier = Modifier.size(DevEcoTheme.actionIconSize.dp),
+                modifier = Modifier.size(PANEL_ACTION_ICON_SIZE),
                 tint = color,
             )
             Spacer(Modifier.width(6.dp))
@@ -1057,7 +1057,7 @@ private fun PanelExitFullscreenAction(label: String, onClick: () -> Unit) {
             )
         }
     }
-    Tooltip(tooltip = { Text(label, fontSize = 12.sp) }) { button() }
+    PanelSwingTooltip(label) { button() }
 }
 
 /** Two diagonal corner brackets, matching the compact editor-toolbar expand affordance. */
@@ -1139,5 +1139,6 @@ internal fun TabTypeIcon(type: PanelTabType, modifier: Modifier = Modifier, tint
         PanelTabType.PROJECT_FILES -> Icon(AllIconsKeys.Actions.ShowAsTree, null, modifier, tint = tint)
         PanelTabType.ARTIFACTS -> Icon(AllIconsKeys.Nodes.Artifact, null, modifier, tint = tint)
         PanelTabType.SUBAGENTS -> Icon(DevEcoIcons.iconKey("panel-subagent"), null, modifier, tint = tint)
+        PanelTabType.FILE -> Icon(AllIconsKeys.FileTypes.Any_type, null, modifier, tint = tint)
     }
 }

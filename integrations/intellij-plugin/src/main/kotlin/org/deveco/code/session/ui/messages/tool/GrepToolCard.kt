@@ -1,19 +1,17 @@
 package org.deveco.code.session.ui.messages.tool
 
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import org.deveco.code.DevEcoTheme
-import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.callId
 import org.deveco.code.session.model.conversation.outputText
 import org.deveco.code.session.model.conversation.rawInput
-import org.deveco.code.session.ui.messages.MarkdownWithCodeBlocks
 import org.deveco.code.session.ui.messages.tool.output.ToolEmptyOutput
+import org.deveco.code.session.ui.messages.tool.output.ToolPlainTextOutput
 import org.deveco.code.session.ui.messages.tool.output.ToolTextOutput
 
 internal class GrepToolModel(private val item: ToolItem) {
@@ -26,6 +24,7 @@ internal class GrepToolModel(private val item: ToolItem) {
             ?.let { (it as? JsonPrimitive)?.contentOrNull }
             ?.takeIf { it.isNotBlank() }
     val hit: String get() = item.outputText
+    val presentation: ToolCallPresentation get() = item.toolCallPresentation()
 }
 
 @Composable
@@ -33,40 +32,30 @@ internal fun GrepToolCard(
     model: GrepToolModel,
     expanded: Boolean,
     onToggle: () -> Unit,
-    onOpenUrl: (String) -> Unit,
 ) {
     ToolCallCard(
+        icon = model.presentation.icon,
         expanded = expanded,
         onToggle = onToggle,
         header = { GrepToolHeader(model, it) },
         hasContent = model.hit.isNotBlank() || !model.running,
-        content = { GrepContent(model.hit, onOpenUrl) },
+        content = { GrepContent(model.hit) },
     )
 }
 
 @Composable
 private fun GrepToolHeader(model: GrepToolModel, modifier: Modifier) {
-    ToolCallStatusLabel(
-        itemId = model.callId,
-        state = model.state,
-        runningLabel = { MyMessageBundle.message("search.content.running", it) },
-        completedLabel = MyMessageBundle.message("search.content.ran"),
-        failedLabel = MyMessageBundle.message("search.content.failed"),
-        detail = model.pattern,
-        modifier = modifier,
-    )
+    ToolCallPresentationLabel(model.presentation, modifier)
 }
 
 @Composable
-private fun GrepContent(hit: String, onOpenUrl: (String) -> Unit) {
+private fun GrepContent(hit: String) {
     if (hit.isBlank()) {
         ToolEmptyOutput()
         return
     }
     ToolTextOutput(
-        backgroundColor = DevEcoTheme.toolSearchBg,
-        borderColor = DevEcoTheme.toolSearchBorder,
-    ) {
-        MarkdownWithCodeBlocks(text = hit, modifier = Modifier.fillMaxWidth(), onUrlClick = onOpenUrl)
-    }
+        backgroundColor = DevEcoTheme.toolExecBg,
+        borderColor = DevEcoTheme.toolExecBorder,
+    ) { ToolPlainTextOutput(hit) }
 }

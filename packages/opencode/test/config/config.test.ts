@@ -27,6 +27,7 @@ import {
 } from "../fixture/fixture"
 import { InstanceRuntime } from "@/project/instance-runtime"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
+import { refreshConfigInstance } from "@/effect/instance-registry"
 import { testEffect } from "../lib/effect"
 import path from "path"
 import fs from "fs/promises"
@@ -354,6 +355,28 @@ it.instance(
     expect(config.username).toBe("testuser")
   }),
   { config: { model: "test/model", username: "testuser" } },
+)
+
+it.effect("config-category refresh drops the process-level global snapshot after an external write", () =>
+  withGlobalConfig({ config: { username: "before" } }, ({ dir }) =>
+    Effect.gen(function* () {
+      // Populate both the per-directory state and the process-level global
+      // snapshot (Duration.infinity) with the initial value.
+      yield* Config.use.get().pipe(provideInstanceEffect(dir))
+      expect((yield* Config.use.getGlobal()).username).toBe("before")
+
+      // Another backend process (standalone CLI/TUI) rewrites the shared
+      // global config file while this process holds its cached snapshot.
+      yield* writeConfigEffect(dir, schemaConfig({ username: "after" }))
+
+      yield* Effect.promise(() => refreshConfigInstance(dir))
+
+      // The refresh must drop the process-level snapshot too, or the
+      // per-directory rebuild re-merges the stale global data.
+      expect((yield* Config.use.getGlobal()).username).toBe("after")
+      expect((yield* Config.use.get().pipe(provideInstanceEffect(dir))).username).toBe("after")
+    }).pipe(Effect.provide(testInstanceStoreLayer), Effect.provide(CrossSpawnSpawner.defaultLayer)),
+  ),
 )
 
 it.instance(

@@ -129,12 +129,42 @@ class DevEcoHttpApiTest {
     }
 
     @Test
+    fun sessionMessagesReadOnlyNumericErrorStatusCodes() {
+        server.stub(
+            "/session",
+            body = """
+                [{"info":{"id":"a-1","role":"assistant","time":{"created":1,"completed":2},
+                "error":{"name":"APIError","data":{"message":"gateway rejected","statusCode":502}}}},
+                {"info":{"id":"a-2","role":"assistant","time":{"created":1,"completed":2},
+                "error":{"name":"APIError","data":{"message":"gateway rejected","statusCode":"502"}}}},
+                {"info":{"id":"a-3","role":"assistant","time":{"created":1,"completed":2},
+                "error":{"name":"APIError","data":{"message":"gateway rejected"}}}}]
+            """.trimIndent(),
+        )
+
+        val messages = api.sessionMessages("s-1", "/dir").associateBy { it.id }
+
+        assertEquals(502, messages.getValue("a-1").errorStatusCode)
+        assertNull(messages.getValue("a-2").errorStatusCode)
+        assertNull(messages.getValue("a-3").errorStatusCode)
+    }
+
+    @Test
+    fun sessionMessagesSendsBoundedPageLimit() {
+        server.stub("/session", body = "[]")
+
+        api.sessionMessages("s-1", "/dir", limit = 20)
+
+        assertEquals("directory=%2Fdir&limit=20", server.recordedRequests.single().query)
+    }
+
+    @Test
     fun sessionDiffParsesPatchTexts() {
         server.stub(
             "/session",
             body = """
                 [{"file":"a.kt","additions":2,"deletions":1,
-                "patch":"@@ -1,2 +1,3 @@\n line0\n-old\n+new\n+extra\n"}]
+                "fullContext":true,"patch":"@@ -1,2 +1,3 @@\n line0\n-old\n+new\n+extra\n"}]
             """.trimIndent(),
         )
         val diff = api.sessionDiff("s-1", "/dir").single()
@@ -143,6 +173,22 @@ class DevEcoHttpApiTest {
         assertEquals(1, diff.deletions)
         assertEquals("line0\nold\n", diff.beforeText)
         assertEquals("line0\nnew\nextra\n", diff.afterText)
+        assertTrue(diff.fullContext)
+    }
+
+    @Test
+    fun sessionDiffPreservesCrLfContentAndNoNewlineMarker() {
+        server.stub(
+            "/session",
+            body = """
+                [{"file":"q.txt","additions":3,"deletions":1,"status":"modified","fullContext":true,
+                "patch":"@@ -1,1 +1,3 @@\n-22\n\\ No newline at end of file\n+22\n+line1\n+line2\r\n"}]
+            """.trimIndent(),
+        )
+        val diff = api.sessionDiff("s-1", "/dir").single()
+        assertEquals("22", diff.beforeText)
+        assertEquals("22\nline1\nline2\r\n", diff.afterText)
+        assertTrue(diff.fullContext)
     }
 
     @Test
@@ -269,6 +315,56 @@ class DevEcoHttpApiTest {
         assertEquals(listOf("deveco", "acme"), models.map { it.providerId })
         assertEquals(listOf("glm", "m1"), models.map { it.modelId })
         assertEquals("GLM", models[0].modelName)
+    }
+
+    @Test
+    fun modelsParseLimitsPricingCapabilitiesAndModalities() {
+        server.stub(
+            "/provider",
+            body = """
+                {
+                  "all": [
+                    {
+                      "id": "acme",
+                      "name": "Acme",
+                      "key": "sk-1",
+                      "models": {
+                        "m1": {
+                          "id": "m1",
+                          "name": "Model One",
+                          "limit": {"context": 128000, "input": 96000, "output": 8192},
+                          "cost": {"input": 0.5, "output": 1.25, "cache": {"read": 0.1, "write": 0.2}},
+                          "capabilities": {
+                            "reasoning": true,
+                            "toolcall": true,
+                            "attachment": false,
+                            "input": {"text": true, "image": true},
+                            "output": {"text": true}
+                          },
+                          "release_date": "2026-01-02"
+                        }
+                      }
+                    }
+                  ],
+                  "connected": ["acme"]
+                }
+            """.trimIndent(),
+        )
+        val details = api.models("/dir").single().details ?: error("expected model details")
+
+        assertEquals(128000L, details.contextLimit)
+        assertEquals(96000L, details.inputLimit)
+        assertEquals(8192L, details.outputLimit)
+        assertEquals(0.5, details.inputCost!!, 0.0)
+        assertEquals(1.25, details.outputCost!!, 0.0)
+        assertEquals(0.1, details.cacheReadCost!!, 0.0)
+        assertEquals(0.2, details.cacheWriteCost!!, 0.0)
+        assertEquals("2026-01-02", details.releaseDate)
+        assertTrue(details.reasoning)
+        assertTrue(details.toolCall)
+        assertFalse(details.attachment)
+        assertEquals(listOf("text", "image"), details.inputModalities)
+        assertEquals(listOf("text"), details.outputModalities)
     }
 
     @Test

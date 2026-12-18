@@ -1035,6 +1035,7 @@ it.instance(
       expect(diffs[0].patch).toContain("+modified content")
       expect(diffs[0].additions).toBeGreaterThan(0)
       expect(diffs[0].deletions).toBeGreaterThan(0)
+      expect(diffs[0].fullContext).toBe(true)
     }),
   ),
   { git: true },
@@ -1148,8 +1149,48 @@ it.instance(
       expect(diffs.length).toBe(1)
       expect(diffs[0].file).toBe("binary.bin")
       expect(diffs[0].patch).toBe("")
+      expect(diffs[0].fullContext).toBe(false)
     }),
   ),
+  { git: true },
+)
+
+it.instance(
+  "diffFull keeps non-UTF-8 text out of full snapshots",
+  Effect.gen(function* () {
+    const tmp = yield* bootstrap()
+    const snapshot = yield* Snapshot.Service
+    const file = `${tmp.path}/latin1.txt`
+    yield* write(file, new Uint8Array([0x63, 0x61, 0x66, 0xe9, 0x0a]))
+    const before = yield* snapshot.track()
+    expect(before).toBeTruthy()
+    yield* write(file, new Uint8Array([0x63, 0x61, 0x66, 0xe9, 0x20, 0x78, 0x0a]))
+    const after = yield* snapshot.track()
+    expect(after).toBeTruthy()
+    const diff = (yield* snapshot.diffFull(before!, after!)).find((item) => item.file === "latin1.txt")
+    expect(diff).toBeDefined()
+    expect(diff!.fullContext).toBe(false)
+  }),
+  { git: true },
+)
+
+it.instance(
+  "diffFull preserves a leading BOM so undo can restore it",
+  Effect.gen(function* () {
+    const tmp = yield* bootstrap()
+    const snapshot = yield* Snapshot.Service
+    const file = `${tmp.path}/bom.txt`
+    yield* write(file, "\uFEFFhello\n")
+    const before = yield* snapshot.track()
+    expect(before).toBeTruthy()
+    yield* write(file, "hello\n")
+    const after = yield* snapshot.track()
+    expect(after).toBeTruthy()
+    const diff = (yield* snapshot.diffFull(before!, after!)).find((item) => item.file === "bom.txt")
+    expect(diff).toBeDefined()
+    expect(diff!.fullContext).toBe(true)
+    expect(diff!.patch).toContain("-\uFEFFhello")
+  }),
   { git: true },
 )
 

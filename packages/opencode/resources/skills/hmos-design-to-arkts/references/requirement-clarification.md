@@ -14,7 +14,7 @@
 
 ```json
 {
-  "preCheckCompleted": true,
+  "preCheckCompleted": false,
   "clarificationTimestamp": "",
   "deviceScope": {
     "targets": ["bar", "foldable-bifold", "foldable-trifold", "foldable-widefold", "tablet"],
@@ -81,6 +81,8 @@
 }
 ```
 
+模板里 `preCheckCompleted` 是 `false`：文件创建时预检还没结束，`deviceScope` 也还没写入。阶段 1 的步骤是「创建文件 → 用 `scripts/device-scope.mjs` 写入 `deviceScope` 并结算依赖 → 把 `preCheckCompleted` 置为 `true`」。依赖未决时 `clarificationStatus` 保持 `pending`，此时不得把 `preCheckCompleted` 置为 `true`；脚本在已有 `deviceScope` 且其状态不是 `pending` 时拒绝再次改写。模板不含 `deviceScope`：该对象只由脚本写入，禁止手写。
+
 ## 字段说明
 
 ### 预检收集项
@@ -113,11 +115,12 @@
 
 **默认覆盖直板机、双折叠、三折叠、阔折叠与平板**：用户没有提出设备要求时 `targets` 写这五类、`scopeSource=default`，不再询问形态。用户明确收窄或提出专项要求时按用户输入写 `targets` / `customRequirements` / `requestedScenes`，并保留真实 `sourceRefs` 与 `overrideReason`。工程清单不作为范围来源（DevEco 模板默认 `deviceTypes:["phone"]`），只能作为证据。`disabled` 只来自用户明确禁用。
 
-技能解析不到时只问一次处置方式（由你手动安装 / 由我自动安装 / 仅响应式布局）。`clarificationStatus=pending` 只表示这次依赖处置尚未完成，不能设 `preCheckCompleted=true`；选择后写 `answered` 或 `disabled`，不存在 `skipped` 形态。
+技能解析不到时只问一次处置方式（由你手动安装 / 由我自动安装 / 仅响应式布局）。`clarificationStatus=pending` 只表示这次依赖处置尚未完成，不能设 `preCheckCompleted=true`；选择「仅响应式布局」写 `clarificationStatus=answered` 并同时写 `adaptationMode=disabled`；选择「由我自动安装」装完且核心可读之后才写 `answered`；选择「由你手动安装」写 `dependencyChoice=manual` 并保持 `pending`，只给安装指引就停下，等用户明确说装好后重跑 `scripts/device-scope.mjs`，解析到 `core-ok` 才写 `answered` 继续。不存在 `skipped` 形态。
+若同批还有来源预检未决项（如 MasterGo 通道选择、导出清单、索图），并入同一条消息/同一次提问一次给全，不单开轮次，冻结模板文本与字段不变。
 
 依赖预检按「当前会话 skill 列表 → 安装根」解析七个技能：命中列表记 `coreSource=session-list`，命中安装根（`~/.agents/skills` 等，存在 `<name>/SKILL.md` 即可）记 `coreSource=direct-path`，都没有才是 `core-missing`。结果写入 `dependencyPreflight`。核心缺失在同一澄清处置中给出三选一；选择「仅响应式布局」只更新 `adaptationMode=disabled`、`overrideReason`、`clarificationStatus`、`dependencyChoice`，保留 targets/requestedScenes。五个场景技能仅探测存在性并记录 `conditionalMissing`，不读正文、不追加追问；命中场景时仍走 triggered+degraded。安装指引见 `references/multidevice-setup.md`，首选命令为 `devecocli skills add --skill <skill-name> --path <目标目录>` 或 `matrix skill install <skill-name> --dir <目标目录>`。
 
-`deviceScope` 只允许由 `scripts/device-scope.mjs` 写入（它调用 `resolveDeviceScope` 并回吐冻结文案），禁止手写对象或事后补写；脚本拒绝在 `preCheckCompleted=true` 之后改写范围。
+`deviceScope` 只允许由 `scripts/device-scope.mjs` 写入（它调用 `resolveDeviceScope` 并回吐冻结文案），禁止手写对象或事后补写；脚本在已有 `deviceScope` 且 `clarificationStatus` 不是 `pending` 时拒绝再次改写；依赖待决时仍可再次调用以结算。
 
 **预检不等于已安装**：`core-ok` 只表示名称或 `SKILL.md` 可定位（版本读不到不影响），不证明可被实际加载；首次 Read 失败仍按核心不可用处理。核心仍不可用必须保持 `pending`，禁止返回 `answered + core-missing`。`answered` 且多设备适配已启用时必须有完整 `dependencyPreflight`，缺整个对象与显式 `not-checked` 一样不得通过阶段 1；**从安装目录读取后直接继续，不需要重启会话**；上线前缺整个 `deviceScope` 的 run 仍按默认响应式基线兼容。
 
@@ -172,7 +175,7 @@
 
 ## MasterGo 来源
 
-MasterGo 网页链接或桌面选区使用 designSource=mastergo；页面、工程、交互与数据策略复用公共预检。顶层记录 acquisitionMethod=mastergo-link/mastergo-selection/mastergo-d2c；MasterGo 细节统一记录在 `mastergo` 块：`channel`（来源预检选定的取数通道，只允许 `mixed`=Vibe 截图 + Magic DSL、`vibe`=客户端本地服务可达但 Magic 不可用、`magic-manual`=纯 Magic + 用户手工导出截图、`community`=社区插件，阶段 1 按它执行且不重复询问；记录缺失或按记录读取失败时按 mastergo/mcp-setup.md 的判定顺序重新取得用户选择）、`mode`=magic/vibe/community（转换依据所在的通道；混合取数 mode=magic，另以说明文字记录双通道分工）、`servers`（实际使用的连接名，混合取数含两个）、`documentId`/`nodeId`（或待官方解析的短链接），不使用其余块名。先通过已有输入与工程探索补齐，缺少真实目标时一次澄清，不索取令牌。Full/Fast 目录、visualCalibration 配置和 Figma 相同；具体输入与初次连接见 mastergo/input-contract.md 和 mastergo/mcp-setup.md。
+MasterGo 网页链接或桌面选区使用 designSource=mastergo；页面、工程、交互与数据策略复用公共预检。顶层记录 acquisitionMethod=mastergo-link/mastergo-selection/mastergo-d2c；MasterGo 细节统一记录在 `mastergo` 块：`channel`（来源预检选定的取数通道，只允许 `mixed`=Vibe 截图 + Magic DSL、`vibe`=客户端本地服务可达但 Magic 鉴权/席位失败或未配置、`magic-manual`=纯 Magic + 用户手工导出截图、`community`=社区插件，阶段 1 按它执行且不重复询问；记录缺失或按记录读取失败时按 mastergo/mcp-setup.md 的判定顺序重新取得用户选择）、`mode`=magic/vibe/community（转换依据所在的通道；混合取数 mode=magic，另以说明文字记录双通道分工）、`servers`（实际使用的连接名，混合取数含两个）、`documentId`/`nodeId`（或待官方解析的短链接），不使用其余块名。先通过已有输入与工程探索补齐，缺少真实目标时一次澄清，不索取令牌。Full/Fast 目录、visualCalibration 配置和 Figma 相同；具体输入与初次连接见 mastergo/input-contract.md 和 mastergo/mcp-setup.md。
 
 ## 蓝湖 Full/Fast 字段映射
 

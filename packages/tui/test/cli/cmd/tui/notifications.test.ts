@@ -213,6 +213,65 @@ describe("internal notifications TUI plugin", () => {
     ])
   })
 
+  test("suppresses an internal background failure and the idle that follows it", async () => {
+    const harness = await setup()
+
+    harness.emit({
+      id: "event-1",
+      type: "session.status",
+      properties: { sessionID: "session", status: { type: "busy" } },
+    })
+    // Memory extraction fails on the same event as a user turn, but with the
+    // internal flag the backend marks it as background work.
+    harness.emit({
+      id: "event-2",
+      type: "session.error",
+      properties: {
+        sessionID: "session",
+        error: { name: "APIError", data: { message: "余额不足，内部整合任务失败", isRetryable: false } },
+        internal: true,
+      },
+    })
+    harness.emit({
+      id: "event-3",
+      type: "session.status",
+      properties: { sessionID: "session", status: { type: "idle" } },
+    })
+
+    // Neither the raw cloud text nor a "Session done" chime reaches the user.
+    expect(harness.notifications).toEqual([])
+  })
+
+  test("localizes the async prompt admission failure instead of showing its backend text", async () => {
+    const harness = await setup()
+
+    harness.emit({
+      id: "event-1",
+      type: "session.status",
+      properties: { sessionID: "session", status: { type: "busy" } },
+    })
+    // The message is the backend's English fallback; the notification must render the
+    // localized copy keyed by the ref.
+    harness.emit({
+      id: "event-2",
+      type: "session.error",
+      properties: {
+        sessionID: "session",
+        error: {
+          name: "UnknownError",
+          data: { message: "prompt failed: Cause.pretty(cause) diagnostic dump", ref: "prompt_async_failed" },
+        },
+      },
+    })
+
+    expect(harness.notifications).toEqual([
+      {
+        message: "Request failed. Check the logs for details.",
+        sound: { name: "error", when: "always" },
+      },
+    ])
+  })
+
   test("special-cases aborts and model response timeouts", async () => {
     const harness = await setup()
 

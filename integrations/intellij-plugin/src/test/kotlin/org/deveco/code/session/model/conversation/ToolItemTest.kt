@@ -136,7 +136,6 @@ internal class ToolItemTest {
                 _meta = JsonObject(mapOf("toolName" to JsonPrimitive("grep"))),
             ),
         )
-        previous.toggleExpanded()
         val update = SessionUpdate.ToolCallUpdate(
             toolCallId = ToolCallId("call-1"),
             status = ToolCallStatus.COMPLETED,
@@ -145,7 +144,6 @@ internal class ToolItemTest {
         val merged = reduceConversationToolItem(previous, update)
 
         assertSame(previous, merged)
-        assertTrue(merged.expanded)
         assertEquals("Search project", merged.native.title)
         assertEquals(ToolCallStatus.COMPLETED, merged.status())
     }
@@ -363,7 +361,6 @@ internal class ToolItemTest {
                 status = ToolCallStatus.IN_PROGRESS,
             ),
         )
-        previous.toggleExpanded()
         val update = SessionUpdate.ToolCallUpdate(
             toolCallId = ToolCallId("call-1"),
             title = "Read file",
@@ -378,7 +375,6 @@ internal class ToolItemTest {
         assertSame(previous, reduced)
         assertTrue(reduced is ConversationItem.Assistant.ToolItem.Generic)
         assertEquals(previous.id, reduced.id)
-        assertTrue(reduced.expanded)
         assertEquals(ToolCallStatus.COMPLETED, reduced.status())
     }
 }

@@ -8,8 +8,12 @@ import org.deveco.code.acp.SharedAcpBackend
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.model.prompt.pathToPromptUri
+import org.deveco.code.util.PluginStateFiles
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import java.nio.file.Files
+import java.nio.file.Paths
+import java.util.Comparator
 
 class SessionPromptQueueTest : LightPlatformTestCase() {
 
@@ -20,6 +24,7 @@ class SessionPromptQueueTest : LightPlatformTestCase() {
 
     override fun setUp() {
         super.setUp()
+        deleteViewStateDirectory()
         (ApplicationManager.getApplication() as ComponentManagerImpl).replaceServiceInstance(
             SharedAcpBackend::class.java,
             SharedAcpBackend(),
@@ -46,17 +51,29 @@ class SessionPromptQueueTest : LightPlatformTestCase() {
         super.tearDown()
     }
 
+    private fun deleteViewStateDirectory() {
+        val root = PluginStateFiles.path(getProject(), "session-view-state")
+        if (!Files.exists(root)) return
+        Files.walk(root).use { paths ->
+            paths.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists)
+        }
+    }
+
     private fun newController(): SessionController =
         SessionController("s1", service, modelStore, null, getProject(), null, null)
 
     fun testEnqueuePersistsFifoWithAttachmentsAndReferences() {
         val attachment = PromptPart.Resource.Blob(
-            uri = pathToPromptUri("/tmp/notes.txt"),
+            uri = pathToPromptUri(Paths.get("tmp", "notes.txt").toAbsolutePath().normalize().toString()),
             name = "notes.txt",
             mimeType = "text/plain",
             base64Content = "aGVsbG8=",
         )
-        val reference = FileReference("/tmp/Main.ets", 2, 4)
+        val reference = FileReference(
+            Paths.get("src", "Main.ets").toAbsolutePath().normalize().toString(),
+            2,
+            4,
+        )
         val referencePart = PromptPart.ResourceLink(
             uri = pathToPromptUri(reference.path, reference.startLine..reference.endLine),
             name = reference.fileName,

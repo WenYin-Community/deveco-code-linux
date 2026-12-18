@@ -41,6 +41,13 @@ internal fun ConversationThread.subagentDisplayState(item: ConversationItem): Su
 internal fun ConversationThread.subagentStartedAt(item: ConversationItem): Long =
     subagentStartedAtById[item.id] ?: item.createdAt
 
+/** Stable parent-side start time for the card that owns [childSessionId]. */
+internal fun ConversationThread.subagentStartedAtForChild(childSessionId: String): Long =
+    subagentListItems()
+        .firstOrNull { subagentChildId(it) == childSessionId }
+        ?.let(::subagentStartedAt)
+        ?: 0L
+
 /** Stream-order index of a THINK card; picks its avatar without repeats. */
 internal fun ConversationThread.subagentOrdinal(item: ConversationItem): Int =
     subagentListItems().indexOfFirst { it.id == item.id }.coerceAtLeast(0)

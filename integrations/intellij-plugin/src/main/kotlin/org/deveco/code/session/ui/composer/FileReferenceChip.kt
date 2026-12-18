@@ -10,6 +10,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -17,6 +18,9 @@ import androidx.compose.ui.unit.sp
 import com.intellij.openapi.util.text.StringUtil
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.session.model.FileReference
+import org.deveco.code.session.model.sessionFindIndexedRun
+import org.deveco.code.session.ui.findHighlightedText
+import org.deveco.code.session.ui.findHitReveal
 import org.deveco.code.session.ui.messages.FileIcon
 import org.deveco.code.util.handCursor
 import org.jetbrains.jewel.ui.component.Icon
@@ -42,6 +46,7 @@ internal fun FileReferenceChipRow(
     onClick: (FileReference) -> Unit,
     modifier: Modifier = Modifier,
     showRemove: Boolean = true,
+    findRunKeyPrefix: String? = null,
     trailing: @Composable FlowRowScope.() -> Unit = {},
 ) {
     FlowRow(
@@ -49,7 +54,7 @@ internal fun FileReferenceChipRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        fileRefs.forEach { fileRef ->
+        fileRefs.forEachIndexed { index, fileRef ->
             Tooltip(
                 tooltip = {
                     Text(
@@ -64,6 +69,7 @@ internal fun FileReferenceChipRow(
                     onRemove = { onRemove(fileRef) },
                     onClick = { onClick(fileRef) },
                     showRemove = showRemove,
+                    findRunKey = findRunKeyPrefix?.let { sessionFindIndexedRun(it, index) },
                 )
             }
         }
@@ -80,6 +86,7 @@ private fun ChipContent(
     onRemove: () -> Unit,
     onClick: () -> Unit,
     showRemove: Boolean,
+    findRunKey: String?,
     modifier: Modifier = Modifier,
 ) {
     val backgroundColor = DevEcoTheme.fileRefChipBg
@@ -96,13 +103,19 @@ private fun ChipContent(
         FileIcon(filePath = fileRef.path, modifier = Modifier.size(14.dp))
         Spacer(Modifier.width(6.dp))
         Text(
-            text = fileRef.fileName,
+            text = if (findRunKey != null) {
+                findHighlightedText(fileRef.fileName, findRunKey)
+            } else {
+                AnnotatedString(fileRef.fileName)
+            },
             color = Color(0xFF94A3B8),
             fontSize = 12.sp,
             fontFamily = FontFamily.Monospace,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 180.dp),
+            modifier = Modifier
+                .widthIn(max = 180.dp)
+                .then(if (findRunKey != null) Modifier.findHitReveal(findRunKey) else Modifier),
         )
         if (fileRef.hasLineRange) {
             Spacer(Modifier.width(6.dp))

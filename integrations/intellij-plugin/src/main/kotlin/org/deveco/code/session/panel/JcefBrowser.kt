@@ -38,6 +38,17 @@ internal class JcefBrowser : Disposable {
         private set
 
     @Volatile
+    private var localDocumentSource: String? = null
+
+    /** Browser back/forward may return from a web page to the local report. */
+    @Volatile
+    private var allowHistoryLocalReturn = false
+
+    /** Target URL of the active main-frame document, updated when navigation is allowed. */
+    @Volatile
+    private var activeMainFrameUrl: String? = null
+
+    @Volatile
     private var currentTitle: String = ""
 
     @Volatile
@@ -97,7 +108,8 @@ internal class JcefBrowser : Disposable {
     private val displayHandler = object : CefDisplayHandler {
         override fun onAddressChange(browser: CefBrowser, frame: CefFrame, url: String) {
             if (!frame.isMain) return
-            if (!isHttpUrl(url)) return
+            if (!isHttpUrl(url) && !isAllowedLocalDocument(url)) return
+            activeMainFrameUrl = url
             currentUrl = url
             runOnEdt { listeners.forEach { it.onAddress(url) } }
         }
@@ -159,6 +171,7 @@ internal class JcefBrowser : Disposable {
             if (!frame.isMain) return
             navigationGeneration++
             loading = true
+            allowHistoryLocalReturn = false
             mediaUnsupported = false
             forceLightColorScheme(browser)
             runOnEdt {
@@ -208,7 +221,7 @@ internal class JcefBrowser : Disposable {
             targetUrl: String,
             targetFrameName: String,
         ): Boolean {
-            if (!isHttpUrl(targetUrl)) return false
+            if (!isHttpUrl(targetUrl)) return localDocumentSource != null
             val handler = newTabHandler ?: return false
             runOnEdt { handler(targetUrl) }
             return true
@@ -242,12 +255,12 @@ internal class JcefBrowser : Disposable {
             arrayOf(org.cef.handler.CefRequestHandler::class.java),
         ) { _, method, args ->
             when (method.name) {
-                "onBeforeBrowse",
                 "onOpenURLFromTab",
                 "getAuthCredentials",
                 "onCertificateError",
                 -> false
 
+                "onBeforeBrowse" -> beforeBrowse(args)
                 "getResourceRequestHandler" -> resourceHandler
                 "onRenderProcessTerminated" -> {
                     val browser = args?.getOrNull(0) as? CefBrowser
@@ -269,6 +282,43 @@ internal class JcefBrowser : Disposable {
                 }
             }
         } as org.cef.handler.CefRequestHandler
+
+    private fun beforeBrowse(args: Array<Any?>?): Boolean {
+        val source = localDocumentSource ?: return false
+        val request = args?.firstOrNull { it is org.cef.network.CefRequest } as? org.cef.network.CefRequest
+            ?: return false
+        val frame = args.firstOrNull { it is CefFrame } as? CefFrame
+        val url = request.url
+        if (frame?.isMain == true) {
+            val returnFromHistory = allowHistoryLocalReturn
+            allowHistoryLocalReturn = false
+            // Web navigation drops the local directory grant for this frame.
+            if (!url.startsWith("file:", ignoreCase = true)) {
+                activeMainFrameUrl = url
+                return false
+            }
+            if (!isAllowedLocalBrowserFile(url, source)) return true
+            if (isLocalReportDocument(activeMainFrameUrl, source) || returnFromHistory) {
+                activeMainFrameUrl = url
+                return false
+            }
+            // A web page cannot open local files by link or script; only the
+            // browser's back/forward action may return to the report, which
+            // restores the directory confinement.
+            return true
+        }
+        return shouldBlockLocalBrowserResource(url, source, frameDocumentUrl(frame))
+    }
+
+    private fun frameDocumentUrl(frame: CefFrame?): String? {
+        if (frame == null) return null
+        val frameUrl = runCatching { frame.url }.getOrNull()
+        val parentUrl = if (frame.isMain) null else frameDocumentUrl(runCatching { frame.parent }.getOrNull())
+        return effectiveDocumentUrl(frame.isMain, frameUrl, activeMainFrameUrl, parentUrl)
+    }
+
+    private fun isAllowedLocalDocument(url: String): Boolean =
+        localDocumentSource?.let { isAllowedLocalBrowserFile(url, it) } ?: false
 
     private fun onRendererTerminated(browser: CefBrowser, status: Any?) {
         val last = lastResources.joinToString(" | ")
@@ -298,7 +348,9 @@ internal class JcefBrowser : Disposable {
             // crashes CEF 122's renderer while the microphone permission
             // prompt is being resolved. Blocking the script keeps the page
             // alive; the rest of the article renders normally.
-            return request.url.contains("banti-static.cdn.bcebos.com", ignoreCase = true)
+            if (request.url.contains("banti-static.cdn.bcebos.com", ignoreCase = true)) return true
+            if (localDocumentSource == null || isMainFrameRequest(request)) return false
+            return shouldBlockLocalBrowserResource(request.url, localDocumentSource, frameDocumentUrl(frame))
         }
 
         override fun getResourceHandler(
@@ -313,7 +365,11 @@ internal class JcefBrowser : Disposable {
             request: org.cef.network.CefRequest,
             response: org.cef.network.CefResponse,
             newUrl: org.cef.misc.StringRef,
-        ) = Unit
+        ) {
+            if (shouldBlockLocalBrowserResource(newUrl.get(), localDocumentSource, frameDocumentUrl(frame))) {
+                newUrl.set("about:blank")
+            }
+        }
 
         override fun onResourceResponse(
             browser: CefBrowser,
@@ -554,6 +610,28 @@ internal class JcefBrowser : Disposable {
 
     fun load(url: String) {
         if (!isHttpUrl(url) || disposed) return
+        localDocumentSource = null
+        allowHistoryLocalReturn = false
+        activeMainFrameUrl = null
+        loadUrl(url)
+    }
+
+    /**
+     * Loads a model-linked local HTML report after validating that the file is
+     * beside the selected source path. The same source path constrains later
+     * file navigations so the report cannot browse arbitrary local files.
+     */
+    fun loadLocalFile(url: String, sourcePath: String): Boolean {
+        if (disposed || !isAllowedLocalBrowserFile(url, sourcePath)) return false
+        localDocumentSource = sourcePath
+        allowHistoryLocalReturn = false
+        activeMainFrameUrl = url
+        currentUrl = url
+        loadUrl(url)
+        return true
+    }
+
+    private fun loadUrl(url: String) {
         crashRecoveryAttempts = 0
         runOnEdt {
             if (!disposed) browser.loadURL(url)
@@ -561,11 +639,19 @@ internal class JcefBrowser : Disposable {
     }
 
     fun goBack() {
-        runOnEdt { if (!disposed && browser.cefBrowser.canGoBack()) browser.cefBrowser.goBack() }
+        runOnEdt {
+            if (disposed || !browser.cefBrowser.canGoBack()) return@runOnEdt
+            if (localDocumentSource != null) allowHistoryLocalReturn = true
+            browser.cefBrowser.goBack()
+        }
     }
 
     fun goForward() {
-        runOnEdt { if (!disposed && browser.cefBrowser.canGoForward()) browser.cefBrowser.goForward() }
+        runOnEdt {
+            if (disposed || !browser.cefBrowser.canGoForward()) return@runOnEdt
+            if (localDocumentSource != null) allowHistoryLocalReturn = true
+            browser.cefBrowser.goForward()
+        }
     }
 
     fun reload() {
@@ -661,6 +747,10 @@ internal class JcefBrowser : Disposable {
 
     companion object {
         fun isSupported(): Boolean = runCatching { JBCefApp.isSupported() }.getOrDefault(false)
+
+        private fun isMainFrameRequest(request: org.cef.network.CefRequest): Boolean =
+            runCatching { request.resourceType == org.cef.network.CefRequest.ResourceType.RT_MAIN_FRAME }
+                .getOrDefault(false)
 
         fun isHttpUrl(value: String): Boolean {
             val uri = runCatching { URI(value) }.getOrNull() ?: return false

@@ -67,11 +67,8 @@ object SkillStore {
                 Files.isRegularFile(Path.of(it.location), LinkOption.NOFOLLOW_LINKS)
             }.getOrDefault(false)
         }
-        // DevEco Code's /skill de-duplicates skills by name across scopes,
-        // preferring the built-in location: a project/global skill whose name
-        // collides with a built-in is returned as built-in (built-in location)
-        // and never as PROJECT/GLOBAL — so it would vanish from the Settings
-        // table. Recover by also scanning the user-managed skill dirs on disk.
+        // The backend returns one entry per name. Recover other user scopes
+        // from disk without restoring shadowed global copies.
         val entries = validBackend + disk
         if (log.isDebugEnabled) {
             log.debug("listAll: backend=${backend.size} valid=${validBackend.size} disk-merged=${entries.size} " +
@@ -93,6 +90,7 @@ object SkillStore {
                     type = type,
                     enabled = isSkillEnabled(entry.name, type, project),
                     description = entry.description,
+                    bundled = entry.bundled,
                 )
             }
     }
@@ -167,8 +165,16 @@ object SkillStore {
                 stream.filter(java.nio.file.Files::isDirectory).forEach { skillDir ->
                     val skillMd = skillDir.resolve("SKILL.md")
                     if (java.nio.file.Files.isRegularFile(skillMd, LinkOption.NOFOLLOW_LINKS)) {
-                        val name = skillDir.fileName.toString()
+                        val global = scope == DevEcoHttpApi.SkillScope.GLOBAL
+                        val declaredName = if (global) {
+                            runCatching {
+                                Files.newBufferedReader(skillMd).useLines { frontmatterField(it, "name") }
+                            }.getOrNull()
+                        } else null
+                        val name = declaredName ?: skillDir.fileName.toString()
                         val matching = backend.firstOrNull { it.name == name }
+                        val packaged = matching?.bundled == true || matching?.scope == DevEcoHttpApi.SkillScope.BUILTIN
+                        if (global && packaged) return@forEach
                         val desc = matching?.description ?: extractDescription(skillMd)
                         result += DevEcoHttpApi.SkillEntry(name, desc, skillMd.toString(), scope, true)
                     }
@@ -278,7 +284,7 @@ object SkillStore {
             }
             for (p in targets) {
                 runCatching {
-                    p.getService(AcpClientService::class.java)?.refreshInstance()
+                    p.getService(AcpClientService::class.java)?.refreshInstanceConfig()
                     publishSkillChanged(p)
                 }.onFailure { log.warn("Skill installed but instance refresh failed in ${p.name}", it) }
             }
@@ -287,7 +293,7 @@ object SkillStore {
     }
 
     fun delete(entry: SkillEntry, project: Project, refresh: Boolean = true) {
-        if (entry.type == SkillType.BUILTIN) return
+        if (entry.type == SkillType.BUILTIN || entry.bundled) return
         try {
             val skillDir = entry.skillMdPath.parent
             if (skillDir != null && !skillDir.endsWith("skills") && Files.isDirectory(skillDir, LinkOption.NOFOLLOW_LINKS)) {
@@ -317,7 +323,7 @@ object SkillStore {
             }
             for (p in targets) {
                 runCatching {
-                    p.getService(AcpClientService::class.java)?.refreshInstance()
+                    p.getService(AcpClientService::class.java)?.refreshInstanceConfig()
                     publishSkillChanged(p)
                 }.onFailure { log.warn("Failed to refresh instance after deleting '${entry.name}' in ${p.name}", it) }
             }
@@ -405,10 +411,10 @@ object SkillStore {
 
     /**
      * Skills that should appear in the `/` invoke list: every built-in skill
-     * plus user skills selected in any scope they exist in on disk.
+     * plus enabled packaged skills and user skills selected in any disk scope.
      *
      * DevEco Code's `/skill` de-duplicates by name across scopes and returns a
-     * single (non-deterministic) scope per name — so a skill the user selected
+     * single scope per name — so a skill the user selected
      * in the GLOBAL scope might be reported as PROJECT, and the filter would
      * look up the wrong store. We resolve selection from the on-disk truth
      * (`disk` carries every scope a user skill actually exists in) instead of
@@ -421,17 +427,18 @@ object SkillStore {
         project: Project,
         availableCommandNames: Set<String> = emptySet(),
     ): List<DevEcoHttpApi.SkillEntry> {
-        val diskNames = disk.map { it.name }.toSet()
         val builtin = backend
             .filter { it.scope == DevEcoHttpApi.SkillScope.BUILTIN }
             .map { DevEcoHttpApi.SkillEntry(it.name, it.description, "", DevEcoHttpApi.SkillScope.BUILTIN, true) }
+        // Packaged Skills keep their global preference but have no config copy.
+        val packaged = backend.filter { it.bundled && isSkillEnabled(it.name, typeOf(it.scope), project) }
         // User skills: from disk scan, filtered by local enabled state.
         // Only show skills the backend has loaded (in available_commands).
         val loadedNames = if (backend.isNotEmpty()) backend.map { it.name }.toSet() else availableCommandNames
         val selectedUser = disk.filter {
             it.name in loadedNames && isSkillEnabled(it.name, typeOf(it.scope), project)
         }
-        val byName = (builtin + selectedUser)
+        val byName = (builtin + packaged + selectedUser)
             .groupBy { it.name }
             .map { (_, group) -> group.first() }
         return byName.sortedWith(compareBy({ scopePriority(it.scope) }, { it.name }))
@@ -448,20 +455,20 @@ object SkillStore {
             val content = Files.readString(file)
             // Prefer YAML frontmatter `description:`; fall back to the first
             // non-blank line so the table still shows something for bare .md.
-            val frontmatter = parseFrontmatterDescription(content)
+            val frontmatter = frontmatterField(content.lineSequence(), "description")
             if (!frontmatter.isNullOrBlank()) frontmatter else firstLine(content)
         } catch (e: Exception) {
             log.warn("Failed to extract description", e); ""
         }
     }
 
-    private fun parseFrontmatterDescription(text: String): String? {
-        val lines = text.replace("\r\n", "\n").split("\n")
-        if (lines.isEmpty() || lines[0].trim() != "---") return null
-        for (i in 1 until lines.size) {
-            val line = lines[i]
+    private fun frontmatterField(lines: Sequence<String>, key: String): String? {
+        val iterator = lines.iterator()
+        if (!iterator.hasNext() || iterator.next().trim() != "---") return null
+        val pattern = Regex("^${key}\\s*:\\s*(.*)$")
+        for (line in iterator) {
             if (line.trim() == "---" || line.trim() == "...") break
-            val m = Regex("^description\\s*:\\s*(.*)$").matchEntire(line) ?: continue
+            val m = pattern.matchEntire(line) ?: continue
             var v = m.groupValues[1].trim()
             if ((v.startsWith("\"") && v.endsWith("\"")) || (v.startsWith("'") && v.endsWith("'"))) {
                 v = v.substring(1, v.length - 1)

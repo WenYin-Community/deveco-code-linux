@@ -1,6 +1,7 @@
 ---
 name: hmos-design-to-arkts
 description: 处理 Figma、Pixso、MasterGo、蓝湖设计稿，或单页面 HTML 源文件、单页面 UI 截图转 HarmonyOS ArkTS 代码的任务。当用户提供 Figma/Pixso/MasterGo/蓝湖链接、Pixso/MasterGo 客户端选中节点、直接提供的本地 Pixso DSL、单页面 HTML 源文件或其所在目录、单个页面的完整 UI 截图图片或其路径、包含这些设计源的本地压缩包，或在上述任一设计输入的上下文中以“实现此页面”“把这个页面做出来”“将设计稿转成代码”等自然语言要求实现页面时，必须使用本 skill。
+  用户显式以 `/hmos-design-to-arkts`、`/hmos-design2arkts` 或 `/hmos-d2a` 调用，或直接点名旧别名 hmos-design2arkts、hmos-d2a 时，也必须使用本 skill。
 ---
 
 # hmos-design-to-arkts
@@ -34,7 +35,8 @@ description: 处理 Figma、Pixso、MasterGo、蓝湖设计稿，或单页面 HT
 
 多设备适配技能（1 个入口技能 + 6 个场景技能）按两条来源解析：**当前会话 skill 列表**按名称判定，列表没有时再看**安装根**（`~/.agents/skills`、项目 `.agents/skills`、`.deveco/skills`、配置 `skills.paths`）下是否存在 `<name>/SKILL.md`。命中列表记 `coreSource=session-list`，命中安装根记 `coreSource=direct-path`，都没有才是 `core-missing`。列表项只有 name/description/location，版本能读到就记进 `versions`、读不到只记 `versionsUnread`，不影响判定。
 
-解析不到时，用 `references/multidevice-prompts.json` 的冻结模板**只问一次**处置方式（由你手动安装 / 由我自动安装 / 仅响应式布局），未选择前保持 `dependency-pending`，不得静默继续或静默回退。选择「仅响应式布局」写 `dependencyChoice=skip`、`adaptationMode=disabled`、真实 `overrideReason`、`clarificationStatus=answered`，保留 `targets`。选择「由我自动安装」必须先落 `installAuthorization={mode:'agent',scope:'this-run'}`，装完逐包校验 `SKILL.md` 并用 `installResult` 回填；**从安装目录读取后直接继续，不需要重启会话**；核心仍不可用才停下报告，场景包失败只记 `conditionalMissing` 与降级。五个场景技能只探测存在性，不读正文、不追加追问。安装指引见 `references/multidevice-setup.md`，首选命令为 `devecocli skills add --skill <skill-name> --path <目标目录>` 或 `matrix skill install <skill-name> --dir <目标目录>`；devecocli 报错或不可用时不要先修复它，改用 zip 直下、Matrix CLI 或原始仓库。
+解析不到时，用 `references/multidevice-prompts.json` 的冻结模板**只问一次**处置方式（由你手动安装 / 由我自动安装 / 仅响应式布局），逐字渲染，直接读该 JSON、不解析脚本源码；未选择前保持 `clarificationStatus=pending`，不静默继续也不静默回退。选择「仅响应式布局」写 `dependencyChoice=skip`、`adaptationMode=disabled`、真实 `overrideReason`、`clarificationStatus=answered`，保留 `targets`。选择「由你手动安装」写 `dependencyChoice=manual`、`clarificationStatus` 保持 `pending`，**只输出 `references/multidevice-setup.md` 的安装指引并停下**——不创建批次或 run、不采集输入、不生成页面、也不得先实现再补；等用户明确说装好后重跑 `scripts/device-scope.mjs`，`core-ok` 才继续。选择「由我自动安装」必须先落 `installAuthorization={mode:'agent',scope:'this-run'}`，装完逐包校验 `SKILL.md` 并从安装根直接读取；**不需要重启会话**；核心仍不可读才停下报告，场景包失败只记 `conditionalMissing` 与降级。五个场景技能只探测存在性，不读正文、不追加追问。安装指引见 `references/multidevice-setup.md`，首选命令为 `devecocli skills add --skill <skill-name> --path <目标目录>` 或 `matrix skill install <skill-name> --dir <目标目录>`；`devecocli` 报错或不可用时不要要求用户先修复它，改用 zip 直下、Matrix CLI 或原始仓库。
+多设备处置问题若与来源预检未决项同批发生（如 MasterGo 通道选择、导出清单、索图），必须并入同一条消息/同一次 `question` 调用一次给全，不得先完成来源预检再单开多设备依赖轮次；冻结模板文本与字段不变。
 
 **预检不等于已安装**：列表里有名称或磁盘上有 `SKILL.md` 只表示可定位，不证明可加载；首次实际 Read 失败仍按核心不可用处理。`answered` 且多设备适配已启用时必须有完整 `dependencyPreflight`，缺整个对象与显式 `not-checked` 一样不得通过阶段 1；上线前缺整个 `deviceScope` 的 run 仍按默认响应式基线兼容。
 
@@ -42,7 +44,7 @@ description: 处理 Figma、Pixso、MasterGo、蓝湖设计稿，或单页面 HT
 
 蓝湖开始使用：识别到 lanhuapp.com 链接后，先读 `references/lanhu/mcp-setup.md` 并运行 `scripts/lanhu-setup.mjs --action status`。按状态完成安装、浏览器登录和独立连接验证；这是来源预检，不要求先确定工程或启动 Controller。无需用户自行下载 GitHub 源码、安装 Python、编辑 MCP 配置或复制 Cookie。依赖与连接验证通过后继续需求预检和原设计链接选定的 Full/Fast 流程；等待登录时保留链接和用户已提供的信息。
 
-MasterGo 开始使用：识别到 MasterGo 链接或客户端选区后，先读 `references/mastergo/mcp-setup.md` 并运行 `scripts/mastergo-preflight.mjs` 探测桌面客户端本地服务（Vibe 截图通道）。客户端本地服务可达时按默认 Magic+Vibe 混合取数继续需求预检；不可达时停止并一次性给出两条路——**路径 A** 恢复客户端后继续自动化取数；**路径 B** 不用客户端继续：Magic 通道按 `references/mastergo/mcp-setup.md` 的判定顺序以本机已配置连接优先、`MG_MCP_TOKEN` 只作无连接时的依据，可用则纯 Magic + 手工导出图片，并在同一条消息一次给全导出清单（1× 必须、2× 可选、资源原图条件）、放置目录 `<runDir>/source/mastergo/export/`、导入配置 `recognition.scale=1` 与 `reference.scale` 为 1 或 2、单文件 ≤10 MiB / 总量 ≤100 MiB / 像素 ≤4000 万，同时立即索要图片路径或文件——未提供前不把阶段 1 当作已完成取数，capture 脚本强制校验截图，缺图时按其报错向用户索图或按 `missing_asset` 阻塞；Magic 也不可用则按社区插件通道是否可行判定，都不行按 blocked 报告。两条路可与其余澄清问题同批提出，用户选定后才继续；选定结果由阶段 1 记录进 `requirement-clarification.json` 的 `mastergo.channel`，入口与阶段文档沿用该记录。这是来源预检，不要求先确定工程、安装 runtime 或启动 Controller；用户已声明社区插件模式时该探测不作为门禁。
+MasterGo 开始使用：识别到 MasterGo 链接或客户端选区后，先读 `references/mastergo/mcp-setup.md` 并运行 `scripts/mastergo-preflight.mjs` 探测桌面客户端本地服务（Vibe 截图通道）。客户端本地服务可达时按默认 Magic+Vibe 混合取数继续需求预检；不可达时不要单独停在通道选择，把两条路与同一预检批次内其余未决项——尤其是多设备适配技能三选一——合并为同一条消息/同一次提问一次给全：**路径 A** 恢复客户端后继续自动化取数；**路径 B** 不用客户端继续：Magic 状态按 `references/mastergo/mcp-setup.md` 的判定顺序以本机已配置连接优先、`MG_MCP_TOKEN` 只作无连接时的依据，按四态区分——`未配置` 只给一次性令牌/席位引导且不索要 PNG；`已配置未验证` 可提出 B1 但只能标注“已配置，尚未验证”；`真实只读成功` 才可直接提出 B1；`已配置但鉴权/席位失败`（含 10003）不提供 B1 手工导出、不索要 PNG，只给一次性令牌/席位引导并走可用替代（恢复客户端/社区）或 blocked。B1 为纯 Magic + 手工导出图片，在同一条消息一次给全导出清单（1× 必须、2× 可选、资源原图条件）、放置目录 `<runDir>/source/mastergo/export/`、导入配置 `recognition.scale=1` 与 `reference.scale` 为 1 或 2、单文件 ≤10 MiB / 总量 ≤100 MiB / 像素 ≤4000 万，同时立即索要图片路径或文件——未提供前不把阶段 1 当作已完成取数，capture 脚本强制校验截图，缺图时按 capture 报错引用同一导出路径并按 `missing_asset` 阻塞；Magic 鉴权/席位失败或未配置则按社区插件通道是否可行判定，都不行按 blocked 报告。Magic 已配置但未真实只读前只能报告“已配置，尚未验证”，不得写“可用”“已实测”“令牌席位正常”；`未配置` 只按未配置给一次性引导；tools/list 可见、历史缓存、环境变量或文件存在都不能作为可用结论。B1 的完整索图清单只发一次；后续缺图只引用同一路径与 capture 报错/`missing_asset`，不重复发整段索图轮次，仍未提供按 `stage-complete --result blocked --reason-code missing_asset` 阻塞。用户未选定通道前仍不得 `init`，未拿到截图前 capture 仍按原闸门拒绝取数；选定结果由阶段 1 记录进 `requirement-clarification.json` 的 `mastergo.channel`，入口与阶段文档沿用该记录。这是来源预检，不要求先确定工程、安装 runtime 或启动 Controller；用户已声明社区插件模式时该探测不作为门禁。
 
 预检完成后必须生成需求澄清文档，由阶段 1 写入运行目录的 `requirement-clarification.json`。
 
@@ -75,7 +77,7 @@ variant 确定后、执行 `init` 前，Pixso/Figma 确认「MCP 依赖检查」
 
 Pixso/Figma 依赖不满足时：停止并给出安装建议/修复引导（见 `references/mcp-dependency.md`；只给指引不代装），不得进入 `init`、不得获取 DSL/JSX。Pixso 路径下开发者直接提供 DSL/截图/本地资源（全程不调用 MCP）时，依赖检查记录为不适用并继续。
 
-MasterGo 路径单独按 `references/mastergo/mcp-setup.md` 完成连接检查与接入：`init` 前先完成来源预检——运行 `scripts/mastergo-preflight.mjs` 探测桌面客户端本地服务，`available` 时用默认 Magic+Vibe 混合取数（Magic 出结构化 DSL 与素材、Vibe 补截图）；`unavailable` 时按该指引的判定顺序交给用户选定（Magic 可用按本机已配置连接优先判定→纯 Magic + 手工导出截图，导出清单、放置目录、导入 scale 与体积上限一次给全；Magic 不可用→社区通道可行则引导，否则 blocked），选择由阶段 1 记录进 `mastergo.channel` 并沿用；已有用户明确选择且可用的方案直接复用。依赖未就绪时不初始化工作流，按该指引完成配置或报告阻塞；不要套用 Pixso/Anchor 工具名或安装步骤。初始化并启动 MasterGo 阶段 1 后，在工程目录运行 `scripts/mastergo-capture.mjs --config <capture-config.json> --connection <connection.json> --runtime <runtime>`。脚本独立连接外部 MCP，完成只读检查、取数与原始响应落盘，不需要新增 Code 内置工具或注册内部 MCP 会话。沿用命令执行权限，用户禁用的服务或工具不能改用脚本绕过。工具可见只证明协议可达，目标文件、节点与资源是否可读仍须实际验证。详情见 `references/mastergo/acquire.md`。
+MasterGo 路径单独按 `references/mastergo/mcp-setup.md` 完成连接检查与接入：`init` 前先完成来源预检——运行 `scripts/mastergo-preflight.mjs` 探测桌面客户端本地服务，`available` 时用默认 Magic+Vibe 混合取数（Magic 出结构化 DSL 与素材、Vibe 补截图）；`unavailable` 时按该指引的判定顺序交给用户选定（Magic 状态按“未配置 / 已配置未验证 / 真实只读成功 / 已配置但鉴权或席位失败”判定，未真实只读前不得宣称可用或把 B1 当成已确定可行方案；已配置未验证或真实只读成功时纯 Magic + 手工导出截图，导出清单、放置目录、导入 scale 与体积上限与同批未决项一次给全；鉴权或席位失败时不提供 B1、不索要 PNG，只给一次性令牌/席位引导与可用替代或 blocked；`未配置` 给一次性令牌/席位引导，不索要 PNG，并走社区通道或 blocked），选择由阶段 1 记录进 `mastergo.channel` 并沿用；已有用户明确选择且可用的方案直接复用。依赖未就绪时不初始化工作流，按该指引完成配置或报告阻塞；不要套用 Pixso/Anchor 工具名或安装步骤。初始化并启动 MasterGo 阶段 1 后，在工程目录运行 `scripts/mastergo-capture.mjs --config <capture-config.json> --connection <connection.json> --runtime <runtime>`。脚本独立连接外部 MCP，完成只读检查、取数与原始响应落盘，不需要新增 Code 内置工具或注册内部 MCP 会话。沿用命令执行权限，用户禁用的服务或工具不能改用脚本绕过。工具可见只证明协议可达，目标文件、节点与资源是否可读仍须实际验证。详情见 `references/mastergo/acquire.md`。
 
 ## 运行目录
 

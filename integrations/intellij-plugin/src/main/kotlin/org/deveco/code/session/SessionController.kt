@@ -10,6 +10,7 @@ import com.intellij.ide.SaveAndSyncHandler
 import com.intellij.ide.BrowserUtil
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.WriteAction
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.util.Disposer
@@ -27,7 +28,6 @@ import org.deveco.code.acp.SessionStatusInfo
 import org.deveco.code.action.DevEcoSessionActions
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.util.errorMessage
-import org.deveco.code.util.resolveVirtualFileWithRefresh
 import org.deveco.code.util.runInEdt
 import org.deveco.code.acp.AcpToolInputParser
 import org.deveco.code.acp.AcpSessionUpdate
@@ -69,8 +69,10 @@ import org.deveco.code.session.model.command.slashCommandName
 import org.deveco.code.session.model.conversation.ActivityResult
 import org.deveco.code.session.panel.ChangeEntry
 import org.deveco.code.session.panel.ChangeFileSide
+import org.deveco.code.session.panel.resolvedBeforeExists
 import org.deveco.code.session.panel.TurnChangeTarget
 import org.deveco.code.session.panel.TurnChangeSnapshot
+import org.deveco.code.session.panel.TurnChangeUndoResolution
 import org.deveco.code.session.panel.TurnChangeWrite
 import org.deveco.code.session.panel.TurnChangeWritePlan
 import org.deveco.code.session.panel.afterSide
@@ -83,6 +85,7 @@ import org.deveco.code.session.panel.planTurnChangeWrites
 import org.deveco.code.session.panel.readTurnChangeFile
 import org.deveco.code.session.panel.reconstructTurnChangeSnapshots
 import org.deveco.code.session.panel.resolveTurnChangePath
+import org.deveco.code.session.panel.resolveTurnChangesForUndo
 import org.deveco.code.session.panel.targetSide
 import org.deveco.code.session.replay.ConversationLoader
 import org.deveco.code.session.replay.ConversationReplay
@@ -115,6 +118,7 @@ import org.deveco.code.session.turn.TurnStatusListener
 import org.deveco.code.session.turn.TurnPromptListener
 import org.deveco.code.session.turn.TurnWatchdog
 import org.deveco.code.session.turn.TurnNoResponseListener
+import org.deveco.code.session.turn.UnownedTerminalErrorHandler
 import org.deveco.code.session.turn.publishTurnEvent
 import org.deveco.code.session.turn.subscribeTurnEvents
 import org.deveco.code.session.update.SessionUpdateQueue
@@ -211,6 +215,8 @@ private data class EditRejectionResult(
     val fileConflicts: List<String> = emptyList(),
     val keptRevert: Boolean = false,
     val filesKept: Boolean = false,
+    /** No edit owned the pending revert, so none was written. */
+    val ownerMissing: Boolean = false,
 )
 
 /**
@@ -291,8 +297,29 @@ internal fun retainedEditCanResume(
 ): Boolean = !editSubmitting && !editUncertain &&
     (!revertPending || (sourceServerId != null && sourceServerId == retainedSourceServerId))
 
-/** A failed revert cleanup must stay blocked unless the backend confirms it is gone. */
-internal fun editRequestFinishedKeepsRevert(hasRevert: Boolean?): Boolean = hasRevert != false
+/**
+ * How a finished edit request that was never proven admitted settles.
+ *
+ * `RELEASE` requires the backend to confirm the revert is gone. A failed or
+ * missing query is `UNKNOWN`: the revert stays retained so the user can retry
+ * the query or explicitly give the edit up. An unknown state is never read as
+ * "the revert still exists", and never as "it is gone".
+ */
+internal enum class EditRequestFinishedSettlement {
+    RELEASE,
+    KEEP_REVERT,
+    UNKNOWN,
+}
+
+internal fun editRequestFinishedSettlement(
+    accepted: Boolean?,
+    hasRevert: Boolean?,
+): EditRequestFinishedSettlement = when {
+    accepted == true -> EditRequestFinishedSettlement.RELEASE
+    hasRevert == false -> EditRequestFinishedSettlement.RELEASE
+    hasRevert == true -> EditRequestFinishedSettlement.KEEP_REVERT
+    else -> EditRequestFinishedSettlement.UNKNOWN
+}
 
 private class EditPromptException(val key: String, val detail: String? = null) : IllegalStateException(key)
 
@@ -370,6 +397,20 @@ internal class SessionController(
     var editUncertain by mutableStateOf(false)
         private set
 
+    /** The edit owns a retained backend revert whose state is still unresolved. */
+    val editReconcilePending: Boolean
+        get() = revertPending &&
+            !editSubmitting &&
+            retainedEditRevert?.sourceServerId == editingPrompt?.sourceServerId
+
+    /** Giving the edit up while keeping the files is only valid for an unresolved revert. */
+    val canKeepFilesAndAbandonEdit: Boolean
+        get() = editReconcilePending &&
+            (
+                retainedEditRevert?.restorePlan == EditRestorePlan.KEEP_REVERT ||
+                    retainedEditRevert?.restorePlan == EditRestorePlan.TEXT_KEEP_REVERT
+                )
+
     @Volatile
     private var expectedEditMessageId: String? = null
     @Volatile
@@ -400,7 +441,10 @@ internal class SessionController(
     @Volatile
     var onReady: (() -> Unit)? = null
 
-    var permissionMode by mutableStateOf(PermissionMode.RECOMMENDED)
+    var permissionMode by mutableStateOf(
+        PermissionMode.entries.firstOrNull { it.id == restoredState?.permissionModeId }
+            ?: PermissionMode.RECOMMENDED,
+    )
         private set
 
     val queuedPrompts = mutableStateListOf<QueuedPrompt>()
@@ -471,7 +515,6 @@ internal class SessionController(
         service = service,
         modelStore = modelStore,
         sessionId = { sessionId },
-        isPrompting = { prompting },
         isReady = { ready },
         isHeadless = { detached },
         isDisposed = { disposed },
@@ -484,6 +527,8 @@ internal class SessionController(
             addSystemMessage(MyMessageBundle.message("session.message.system"), error(key, cause))
         },
         dispatchUi = ::enqueueSessionUiUpdate,
+        initialEffortId = restoredState?.selectedEffortId,
+        onEffortSelected = { id -> persistSessionConfiguration(effortId = id) },
         log = log,
     )
     val models get() = sessionOptions.models
@@ -626,7 +671,6 @@ internal class SessionController(
         chatSession = chatSession,
         replay = conversationReplay,
         onDebugModeChanged = sessionCommands::setDebugModeActive,
-        onThoughtExpansionChanged = { id, expanded -> expandedThoughts[id] = expanded },
     )
     private val conversationLoader = ConversationLoader(
         context = sessionContext,
@@ -759,20 +803,24 @@ internal class SessionController(
     }
 
     fun canSubmitEditPrompt(): Boolean {
-        val edit = editingPrompt ?: return false
-        if (editSubmitting || !ready || sessionLoading || memoryLimitReached || disposed) {
-            return false
+        return editSubmitBlockedReason() == null
+    }
+
+    /** Returns the reason the edited prompt cannot be sent yet, as a message key. */
+    fun editSubmitBlockedReason(): String? {
+        val edit = editingPrompt ?: return "session.action.error.edit.source"
+        if (editSubmitting) return "session.action.error.busy"
+        if (!ready || sessionLoading) return "session.status.loading"
+        if (memoryLimitReached || disposed) return "message.tooltip.edit.disabled"
+        if (isTurnActive || serverTurn) return "session.action.error.busy"
+        if (isSideChat) return "message.tooltip.edit.disabled"
+        if (chatSession.pendingPromptDraft != null) return "session.action.error.edit.pending"
+        if (revertPending && edit.sourceServerId != retainedEditRevert?.sourceServerId) {
+            return "session.action.error.edit.revert"
         }
-        if (isTurnActive || serverTurn || isSideChat) return false
-        return chatSession.pendingPromptDraft == null &&
-            retainedEditCanResume(
-                editSubmitting = editSubmitting,
-                editUncertain = editUncertain,
-                revertPending = revertPending,
-                sourceServerId = edit.sourceServerId,
-                retainedSourceServerId = retainedEditRevert?.sourceServerId,
-            ) &&
-            edit.draft.hasContent
+        if (editUncertain) return "session.action.error.edit.uncertain"
+        if (!edit.draft.hasContent) return "session.action.error.edit.empty"
+        return null
     }
 
     fun beginEditPrompt(prompt: ConversationItem.User) {
@@ -826,7 +874,7 @@ internal class SessionController(
                         expectedEditMessageId = null
                         editAdmission = null
                         editRequestFinishedFor = null
-                        DevEcoSessionActions.forProject(project).uiOnRefresh?.invoke()
+                        DevEcoSessionActions.forProject(project).refreshUi()
                     }
                 }
             }
@@ -841,6 +889,102 @@ internal class SessionController(
     }
 
     /**
+     * Re-runs the admission and revert queries for an edit whose result is
+     * still unknown. Only one query runs at a time; the state converges through
+     * the same settlement as a request-finished callback.
+     */
+    fun retryEditReconcile(): Boolean {
+        val retained = retainedEditRevert ?: return false
+        if (editSubmitting || !revertPending) return false
+        // A rejected local send has no pending message id, so only the backend
+        // revert state can converge; an unknown admission never invents one.
+        val messageId = expectedEditMessageId
+        editSubmitting = true
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val accepted = messageId?.let(::queryPromptAccepted)
+            val hasRevert = if (accepted == true) null else service.sessionHasRevert(sessionId)
+            project.runInEdt {
+                if (disposed) return@runInEdt
+                if (expectedEditMessageId != messageId) return@runInEdt
+                editSubmitting = false
+                applyEditRequestFinishedSettlement(
+                    messageId = messageId,
+                    accepted = accepted,
+                    hasRevert = hasRevert,
+                    onlyWhenUncertain = false,
+                )
+            }
+        }
+        return true
+    }
+
+    /**
+     * Gives the edit up and keeps every file as it is now.
+     *
+     * The backend revert may already have rewritten files, and this action does
+     * not restore them: it rebuilds the pending revert as a message-only
+     * boundary, clears that boundary, and only then unlocks the session. Any
+     * failure keeps the owner so the action can be retried.
+     */
+    fun keepFilesAndAbandonEdit(): Boolean {
+        val retained = retainedEditRevert ?: return false
+        if (editSubmitting) return false
+        if (!revertPending) return false
+        if (retained.restorePlan != EditRestorePlan.KEEP_REVERT &&
+            retained.restorePlan != EditRestorePlan.TEXT_KEEP_REVERT
+        ) {
+            return false
+        }
+        editSubmitting = true
+        ApplicationManager.getApplication().executeOnPooledThread {
+            // The backend boundary must become message-only before it is
+            // cleared: `unrevert` restores whatever the revert changed, so it
+            // may only run once the boundary can no longer touch files.
+            val boundary = runCatching {
+                forceConversationOnlyRevert(sessionId, retained.sourceServerId)
+            }.exceptionOrNull()
+            val unrevert = if (boundary == null) {
+                runCatching { service.unrevertSession(sessionId) }.exceptionOrNull()
+            } else {
+                null
+            }
+            project.runInEdt {
+                if (disposed) return@runInEdt
+                // A different edit may have taken over while the backend
+                // calls ran; that edit owns every local field from here on.
+                if (retainedEditRevert?.sourceServerId != retained.sourceServerId ||
+                    editingPrompt?.sourceServerId != retained.sourceServerId
+                ) {
+                    return@runInEdt
+                }
+                editSubmitting = false
+                val failure = boundary ?: unrevert
+                if (failure != null) {
+                    // The owner and its plan stay untouched: the action is
+                    // retryable, and a retry re-creates the message-only
+                    // boundary before clearing it again.
+                    log.warn("Failed to abandon edit while keeping files for $sessionId", failure)
+                    appendMessageActionError("session.action.error.edit.abandonFailed", errorMessage(failure))
+                    DevEcoSessionActions.forProject(project).refreshUi()
+                    return@runInEdt
+                }
+                editingPrompt = null
+                revertPending = false
+                editUncertain = false
+                retainedEditRevert = null
+                expectedEditMessageId = null
+                editAdmission = null
+                editRequestFinishedFor = null
+                conversationLoader.invalidateSnapshots()
+                conversationLoader.refreshSnapshot("edit-abandoned-files-kept")
+                appendMessageActionError("session.action.warning.edit.filesKeptAbandoned")
+                DevEcoSessionActions.forProject(project).refreshUi()
+            }
+        }
+        return true
+    }
+
+    /**
      * Rolls the worktree back through the backend snapshot, truncates the
      * conversation at the edited prompt and sends inside the same session.
      *
@@ -852,7 +996,15 @@ internal class SessionController(
      */
     fun submitEditedPrompt(): Boolean {
         val edit = editingPrompt ?: return false
-        if (!canSubmitEditPrompt()) return false
+        // A silent return leaves the composer looking ready while the send was
+        // refused, so the current blocker is always surfaced.
+        editSubmitBlockedReason()?.let { reason ->
+            appendMessageActionError(
+                "session.action.error.edit.blocked",
+                MyMessageBundle.message(reason),
+            )
+            return false
+        }
         if (isEditDisabledSlashCommand(edit.draft.text)) {
             appendMessageActionError("session.action.error.edit.commandDisabled")
             return false
@@ -1075,7 +1227,7 @@ internal class SessionController(
                         revertPending = false
                         editUncertain = false
                         editSubmitting = false
-                        DevEcoSessionActions.forProject(project).uiOnRefresh?.invoke()
+                        DevEcoSessionActions.forProject(project).refreshUi()
                     }
                 } else {
                     project.runInEdt {
@@ -1097,7 +1249,7 @@ internal class SessionController(
                         appendMessageActionError("session.action.error.edit.uncertain")
                         observeLateEditAdmission(admission, messageId)
                         settleUncertainEditIfRequestFinished(messageId)
-                        DevEcoSessionActions.forProject(project).uiOnRefresh?.invoke()
+                        DevEcoSessionActions.forProject(project).refreshUi()
                     }
                 }
             } catch (failure: Throwable) {
@@ -1134,6 +1286,9 @@ internal class SessionController(
                     project.runInEdt {
                         if (disposed) return@runInEdt
                         when {
+                            rejection.ownerMissing -> appendMessageActionError(
+                                "session.action.error.edit.revertOwnerMissing",
+                            )
                             rejection.fileConflicts.isNotEmpty() -> appendMessageActionError(
                                 "session.action.error.turnChangesConflict",
                                 rejection.fileConflicts.joinToString(", "),
@@ -1191,7 +1346,7 @@ internal class SessionController(
                             "session.action.error.edit.uncertain",
                             errorMessage(failure),
                         )
-                        DevEcoSessionActions.forProject(project).uiOnRefresh?.invoke()
+                        DevEcoSessionActions.forProject(project).refreshUi()
                     }
                 }
             }
@@ -1300,38 +1455,98 @@ internal class SessionController(
             project.runInEdt {
                 uncertainEditSettlements.remove(messageId)
                 if (disposed || expectedEditMessageId != messageId) return@runInEdt
-                if (accepted == true) {
-                    editAdmission?.complete(messageId)
-                    completeUncertainEditNow(messageId, "edit-admission-finished")
-                    return@runInEdt
-                }
-                if (!editUncertain) return@runInEdt
-                editSubmitting = false
-                editUncertain = false
-                expectedEditMessageId = null
-                editAdmission = null
-                editRequestFinishedFor = null
-                val keepRevert = editRequestFinishedKeepsRevert(hasRevert)
-                revertPending = keepRevert
-                if (keepRevert) {
-                    if (retainedEditRevert == null) {
-                        editingPrompt?.let { edit ->
-                            retainedEditRevert = RetainedEditRevert(
-                                sourceServerId = edit.sourceServerId,
-                                fileGuards = emptyList(),
-                                restorePlan = EditRestorePlan.KEEP_REVERT,
-                            )
-                        }
-                    }
-                } else {
-                    retainedEditRevert = null
-                }
-                conversationLoader.invalidateSnapshots()
-                conversationLoader.refreshSnapshot("edit-request-finished")
-                appendMessageActionError("session.action.error.edit.requestFinished")
-                DevEcoSessionActions.forProject(project).uiOnRefresh?.invoke()
+                applyEditRequestFinishedSettlement(
+                    messageId = messageId,
+                    accepted = accepted,
+                    hasRevert = hasRevert,
+                    onlyWhenUncertain = true,
+                )
             }
         }
+    }
+
+    /**
+     * Converges the local edit state from a finished request's query results.
+     *
+     * Proven admission completes the edit. A backend that confirms the revert
+     * is gone releases the lock. Anything else keeps a retained revert whose
+     * owner is the edit being edited, so the user can retry the query or give
+     * the edit up while keeping the files.
+     */
+    private fun applyEditRequestFinishedSettlement(
+        messageId: String?,
+        accepted: Boolean?,
+        hasRevert: Boolean?,
+        onlyWhenUncertain: Boolean,
+    ) {
+        if (disposed || expectedEditMessageId != messageId) return
+        if (accepted == true) {
+            val admitted = messageId ?: return
+            editAdmission?.complete(admitted)
+            if (editUncertain) {
+                completeUncertainEditNow(admitted, "edit-admission-finished")
+            } else {
+                clearRetainedEditRevert("edit-reconcile-accepted")
+            }
+            return
+        }
+        if (onlyWhenUncertain && !editUncertain) return
+        editSubmitting = false
+        editUncertain = false
+        val settlement = editRequestFinishedSettlement(accepted, hasRevert)
+        if (settlement == EditRequestFinishedSettlement.RELEASE) {
+            clearRetainedEditRevert("edit-request-finished")
+            appendMessageActionError("session.action.error.edit.requestFinished")
+            return
+        }
+        val owner = retainedEditRevert
+            ?: editingPrompt?.let { edit ->
+                RetainedEditRevert(
+                    sourceServerId = edit.sourceServerId,
+                    fileGuards = emptyList(),
+                    restorePlan = EditRestorePlan.KEEP_REVERT,
+                )
+            }
+        if (owner == null) {
+            // A pending revert without an owner can never be retried or
+            // abandoned, so it is never written.
+            log.error(
+                "Edit request finished without an owner for the pending revert: " +
+                    "sessionId=$sessionId, messageId=$messageId",
+            )
+            appendMessageActionError("session.action.error.edit.revertOwnerMissing")
+            DevEcoSessionActions.forProject(project).refreshUi()
+            return
+        }
+        expectedEditMessageId = messageId
+        editAdmission = null
+        editRequestFinishedFor = null
+        retainedEditRevert = owner
+        revertPending = true
+        conversationLoader.invalidateSnapshots()
+        conversationLoader.refreshSnapshot("edit-request-finished")
+        appendMessageActionError(
+            if (settlement == EditRequestFinishedSettlement.KEEP_REVERT) {
+                "session.action.error.edit.keepRevert"
+            } else {
+                "session.action.error.edit.reconcileUnknown"
+            },
+        )
+        DevEcoSessionActions.forProject(project).refreshUi()
+    }
+
+    /** The backend confirmed the revert is gone; local state may unlock. */
+    private fun clearRetainedEditRevert(refreshReason: String) {
+        editingPrompt = null
+        revertPending = false
+        editUncertain = false
+        retainedEditRevert = null
+        expectedEditMessageId = null
+        editAdmission = null
+        editRequestFinishedFor = null
+        conversationLoader.invalidateSnapshots()
+        conversationLoader.refreshSnapshot(refreshReason)
+        DevEcoSessionActions.forProject(project).refreshUi()
     }
 
     private fun completeUncertainEdit(messageId: String, refreshReason: String) {
@@ -1353,7 +1568,7 @@ internal class SessionController(
         revertPending = false
         conversationLoader.invalidateSnapshots()
         conversationLoader.refreshSnapshot(refreshReason)
-        DevEcoSessionActions.forProject(project).uiOnRefresh?.invoke()
+        DevEcoSessionActions.forProject(project).refreshUi()
     }
 
     private fun appendEditSubmitFailure(failure: Throwable) {
@@ -1432,7 +1647,13 @@ internal class SessionController(
                 ?: throw EditPromptException("session.action.error.turnChangesData", displayPath)
             val path = resolveTurnChangePath(project.basePath, displayPath)
                 ?: throw EditPromptException("session.action.error.turnChangesPath", displayPath)
-            targets += TurnChangeTarget(displayPath, path, leave, target)
+            targets += TurnChangeTarget(
+                displayPath = displayPath,
+                path = path,
+                leave = leave,
+                target = target,
+                pruneEmptyParents = !target.exists,
+            )
         }
         return when (val plan = planTurnChangeWrites(targets, ::readTurnChangeFile)) {
             is TurnChangeWritePlan.Apply -> {
@@ -1515,6 +1736,9 @@ internal class SessionController(
         project.runInEdt {
             if (disposed) return@runInEdt
             when {
+                rejection.ownerMissing -> appendMessageActionError(
+                    "session.action.error.edit.revertOwnerMissing",
+                )
                 rejection.fileConflicts.isNotEmpty() -> appendMessageActionError(
                     "session.action.error.turnChangesConflict",
                     rejection.fileConflicts.joinToString(", "),
@@ -1547,6 +1771,34 @@ internal class SessionController(
         fileGuards: List<EditFileGuard>,
         restorePlan: EditRestorePlan,
     ): EditRejectionResult {
+        // Every path below may keep a backend revert. That revert is only
+        // usable by the edit that created it, so an owner must exist before any
+        // pending state is written.
+        val owner = editingPrompt?.let { edit ->
+            RetainedEditRevert(
+                sourceServerId = edit.sourceServerId,
+                fileGuards = fileGuards,
+                restorePlan = restorePlan,
+            )
+        }
+        if (owner == null) {
+            log.error(
+                "Rejected edit has no owner for a pending revert: sessionId=$sessionId",
+            )
+            restoreLocalEditState(
+                cards = cards,
+                artifacts = artifacts,
+                uncertain = false,
+                keepRevert = false,
+                refresh = true,
+            )
+            return EditRejectionResult(
+                failedFiles = emptyList(),
+                unrevertFailure = null,
+                ownerMissing = true,
+            )
+        }
+        retainedEditRevert = owner
         // The user may edit a file between the backend revert and the local
         // submit failure. Never run unrevert or write the old text over that
         // state; keep the current files and the backend revert. The prompt was
@@ -1691,6 +1943,32 @@ internal class SessionController(
         }
         project.runInEdt {
             if (disposed) return@runInEdt
+            // Guard at the single EDT write point: a pending revert without the
+            // edit that owns it can never be retried, resumed or abandoned, so
+            // it must not be written in the first place.
+            val owner = retainedEditRevert
+            if (keepRevert && owner?.sourceServerId != editingPrompt?.sourceServerId) {
+                log.error(
+                    "Refusing to write an unowned pending revert: sessionId=$sessionId, " +
+                        "owner=${owner?.sourceServerId}, editing=${editingPrompt?.sourceServerId}",
+                )
+                conversationThread.restore(cards)
+                artifacts?.let { backup ->
+                    runCatching { restoreEditPromptArtifacts(backup) }
+                        .onFailure { log.warn("Failed to restore edit artifacts for $sessionId", it) }
+                }
+                conversationLoader.invalidateSnapshots()
+                conversationLoader.refreshSnapshot("edit-local-rejected")
+                editSubmitting = false
+                revertPending = false
+                editUncertain = false
+                expectedEditMessageId = null
+                editAdmission = null
+                editRequestFinishedFor = null
+                appendMessageActionError("session.action.error.edit.revertOwnerMissing")
+                DevEcoSessionActions.forProject(project).refreshUi()
+                return@runInEdt
+            }
             conversationThread.restore(cards)
             artifacts?.let { backup ->
                 runCatching { restoreEditPromptArtifacts(backup) }
@@ -1707,7 +1985,7 @@ internal class SessionController(
                 retainedEditRevert = null
                 editRequestFinishedFor = null
             }
-            DevEcoSessionActions.forProject(project).uiOnRefresh?.invoke()
+            DevEcoSessionActions.forProject(project).refreshUi()
         }
     }
 
@@ -1876,7 +2154,7 @@ internal class SessionController(
                 SessionStorage.setCustomTitle(project, forked, title)
                 project.runInEdt {
                     DevEcoSessionActions.forProject(project).ops.openSession(forked, title)
-                    DevEcoSessionActions.forProject(project).uiOnRefresh?.invoke()
+                    DevEcoSessionActions.forProject(project).refreshUi()
                 }
             }.onFailure { failure ->
                 log.warn("Failed to fork session $sessionId", failure)
@@ -1938,7 +2216,19 @@ internal class SessionController(
                     finishTurnUndo(prompt.id, succeeded = false)
                     return@executeOnPooledThread
                 }
-                val resolvedChanges = completeTurnChangesForUndo(sourceChanges, cards, ordinal)
+                val resolved = resolveCardTurnChanges(sourceChanges, cards, ordinal)
+                if (resolved is TurnChangeUndoResolution.Rejected) {
+                    // Nothing is written and the card is not marked undone: a
+                    // partial revert must never look like a successful one.
+                    log.warn(
+                        "Turn change rejected before write: session=$sessionId ordinal=$ordinal " +
+                            "key=${resolved.key} detail=${resolved.detail}",
+                    )
+                    showTurnChangeError(prompt, resolved.key, resolved.detail)
+                    finishTurnUndo(prompt.id, succeeded = false)
+                    return@executeOnPooledThread
+                }
+                val resolvedChanges = (resolved as TurnChangeUndoResolution.Ready).changes
                 val direction = stored?.undone ?: requestedUndone
                 log.info(
                     "Turn change request: session=$sessionId ordinal=$ordinal " +
@@ -1973,7 +2263,13 @@ internal class SessionController(
                         finishTurnUndo(prompt.id, succeeded = false)
                         return@executeOnPooledThread
                     }
-                    targets += TurnChangeTarget(change.path, path, leave, target)
+                    targets += TurnChangeTarget(
+                        displayPath = change.path,
+                        path = path,
+                        leave = leave,
+                        target = target,
+                        pruneEmptyParents = !target.exists && change.resolvedBeforeExists() == false,
+                    )
                 }
                 when (val plan = planTurnChangeWrites(targets, ::readTurnChangeFile)) {
                     is TurnChangeWritePlan.Apply -> {
@@ -2053,52 +2349,43 @@ internal class SessionController(
     }
 
     /**
-     * Cards persisted by older builds may only carry hunk text. Rebuild this
-     * turn from the transcript before touching disk; a partial hunk is never
-     * allowed to become a whole-file write.
+     * Resolves the turn's full change group before anything touches disk.
+     *
+     * Cards persisted by older builds may only carry hunk text, and a card can
+     * also miss a path the transcript reports for the same turn. The turn is
+     * always rebuilt so an extra path joins the group, and a path that cannot
+     * be completed safely rejects the whole turn: reverting fewer files than
+     * the turn changed must never be reported as success.
      */
-    private fun completeTurnChangesForUndo(
+    private fun resolveCardTurnChanges(
         changes: List<ChangeEntry>,
         cards: List<ConversationItem>,
         ordinal: Int,
-    ): List<ChangeEntry> {
-        if (ordinal < 0) return changes
-        if (changes.all { it.hasReversibleSides() && !it.hasIdenticalSides() }) return changes
+    ): TurnChangeUndoResolution {
+        if (ordinal < 0) return TurnChangeUndoResolution.Ready(changes)
         val rebuilt = reconstructTurnChangeSnapshots(cards, project.basePath)[ordinal].orEmpty()
-        if (rebuilt.isEmpty()) return changes
-        val byPath = rebuilt.associateBy { it.path }
-        return changes.map { change ->
-            val replacement = byPath[panelPath(project.basePath, change.path)]
-            when {
-                change.hasIdenticalSides() &&
-                    replacement != null &&
-                    replacement.hasReversibleSides() &&
-                    !replacement.hasIdenticalSides() ->
-                    replacement.copy(path = change.path, isMove = change.isMove || replacement.isMove)
-                change.hasReversibleSides() -> change
-                replacement?.hasReversibleSides() == true -> replacement.copy(path = change.path)
-                replacement != null -> change.copy(
-                    additions = replacement.additions,
-                    deletions = replacement.deletions,
-                    beforeText = change.beforeText ?: replacement.beforeText,
-                    afterText = change.afterText ?: replacement.afterText,
-                    beforeExists = change.beforeExists ?: replacement.beforeExists,
-                    afterExists = change.afterExists ?: replacement.afterExists,
-                    hasFullSnapshot = replacement.hasFullSnapshot,
-                    isMove = change.isMove || replacement.isMove,
-                )
-                else -> change
-            }
-        }
+        return resolveTurnChangesForUndo(
+            stored = changes,
+            rebuilt = rebuilt,
+            basePath = project.basePath,
+        )
     }
 
     private fun runFileWriteAction(action: () -> Unit) {
         val application = ApplicationManager.getApplication()
-        val runnable = Runnable {
-            if (disposed || project.isDisposed) return@Runnable
-            application.runWriteAction { action() }
+        if (application.isDispatchThread) {
+            if (disposed || project.isDisposed) return
+            application.runWriteAction(action)
+        } else {
+            // ModalityState.any() is write-unsafe on platform 261: VFS writes and
+            // deletions fire PSI events that must run in a write-safe context.
+            WriteAction.computeAndWait<Unit, Exception>(
+                {
+                    if (!disposed && !project.isDisposed) action()
+                },
+                ModalityState.nonModal(),
+            )
         }
-        if (application.isDispatchThread) runnable.run() else application.invokeAndWait(runnable, ModalityState.any())
     }
 
     /**
@@ -2138,7 +2425,7 @@ internal class SessionController(
                         applied += write
                         document?.let { FileDocumentManager.getInstance().reloadFromDisk(it) }
                     } else {
-                        deleteTurnFile(write.path)
+                        deleteTurnFile(write.path, write.pruneEmptyParents)
                         applied += write
                     }
                 }
@@ -2170,7 +2457,7 @@ internal class SessionController(
                                 ?: throw IllegalStateException("Missing backup text: ${write.displayPath}")
                             writeTurnFileText(write.path, text)
                         } else {
-                            deleteTurnFile(write.path)
+                            deleteTurnFile(write.path, pruneEmptyParents = true)
                         }
                     }.onFailure { failure ->
                         log.warn("Failed to restore ${write.displayPath}", failure)
@@ -2187,7 +2474,7 @@ internal class SessionController(
         return failed
     }
 
-    private fun deleteTurnFile(path: Path) {
+    private fun deleteTurnFile(path: Path, pruneEmptyParents: Boolean) {
         val fileSystem = LocalFileSystem.getInstance()
         val file = fileSystem.refreshAndFindFileByIoFile(path.toFile())
         if (file == null) {
@@ -2200,7 +2487,41 @@ internal class SessionController(
         if (file.isDirectory) throw IllegalStateException("Cannot delete a directory: $path")
         file.delete(this)
         if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) throw IllegalStateException("Cannot delete file: $path")
-        path.parent?.let { fileSystem.refreshAndFindFileByIoFile(it.toFile()) }
+        if (pruneEmptyParents) {
+            pruneEmptyTurnChangeParents(path.parent)
+        } else {
+            path.parent?.let { fileSystem.refreshAndFindFileByIoFile(it.toFile()) }
+        }
+    }
+
+    /**
+     * Removes the directories an added file lived in once they are empty.
+     * Never touches the project root, and stops at the first non-empty or
+     * unreadable ancestor.
+     */
+    private fun pruneEmptyTurnChangeParents(start: Path?) {
+        val root = project.basePath
+            ?.let { runCatching { Path.of(it).toAbsolutePath().normalize() }.getOrNull() }
+            ?: return
+        var directory = start?.toAbsolutePath()?.normalize() ?: return
+        val fileSystem = LocalFileSystem.getInstance()
+        var lastRemoved: Path? = null
+        while (directory != root && directory.startsWith(root)) {
+            val virtual = runCatching {
+                fileSystem.refreshAndFindFileByIoFile(directory.toFile())
+            }.getOrNull() ?: break
+            if (!virtual.isDirectory || virtual.children.isNotEmpty()) break
+            virtual.delete(this)
+            if (Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) break
+            lastRemoved = directory
+            directory = directory.parent ?: break
+        }
+        val removed = lastRemoved
+        if (removed != null) {
+            runCatching {
+                fileSystem.refreshAndFindFileByIoFile((removed.parent ?: root).toFile())
+            }
+        }
     }
 
     private fun writeTurnFileText(path: Path, text: String) {
@@ -2505,6 +2826,16 @@ internal class SessionController(
         }
     }
 
+    private fun persistSessionConfiguration(effortId: String? = null, permissionModeId: String? = null) {
+        project.getService(SessionViewStateStore::class.java)?.update(sessionId) { existing ->
+            val current = existing ?: SessionViewState.initial()
+            current.copy(
+                selectedEffortId = effortId ?: current.selectedEffortId,
+                permissionModeId = permissionModeId ?: current.permissionModeId,
+            )
+        }
+    }
+
     private fun dispatchNextQueuedPrompt() {
         if (disposed || dispatchingQueuedPrompt ||
             !ready || responding || serverTurn || memoryLimitReached
@@ -2530,6 +2861,7 @@ internal class SessionController(
     fun clearConversation() {
         enqueueSessionUiUpdate {
             conversationReset.clear()
+            unownedTerminalErrors.clear()
             expandedThoughts.clear()
             expandedTools.clear()
             conversationStream.resetActiveStreamIds()
@@ -2574,7 +2906,9 @@ internal class SessionController(
     }
 
     fun selectPermissionMode(mode: PermissionMode) {
+        if (permissionMode == mode) return
         permissionMode = mode
+        persistSessionConfiguration(permissionModeId = mode.id)
     }
 
     fun selectPermissionModeById(id: String) {
@@ -2606,6 +2940,7 @@ internal class SessionController(
             store.releaseOwner(sessionId)
         }
         sessionLifecycle.dispose()
+        unownedTerminalErrors.clear()
         messageBusConnection.disconnect()
         service.removeSessionListener(listener)
         service.removePermissionHandler(permissionHandler)
@@ -2693,7 +3028,6 @@ internal class SessionController(
                     if (event.dispatched && event.submittedFromComposer && event.userMessageId == null) {
                         chatSession.markSnapshotDirty()
                     }
-                    sessionOptions.flushDeferredRefresh()
                     sessionOptions.applyGlobalModelPreference()
                     if (event.result == ActivityResult.Completed) {
                         if (chatSession.lifecycle.isHeadless) {
@@ -2720,7 +3054,6 @@ internal class SessionController(
         context = sessionContext,
         connection = turnEventConnection,
         selectedModelId = { selectedModel?.id },
-        selectedProviderId = { selectedModel?.providerId },
         appendError = { message ->
             conversationThread.appendSystemMessage(
                 MyMessageBundle.message("session.message.system"),
@@ -2736,9 +3069,36 @@ internal class SessionController(
             )
         },
     )
+    private val unownedTerminalErrors = UnownedTerminalErrorHandler(
+        sessionId = { sessionId },
+        activityIdForMessage = { messageId ->
+            conversationThread.activities.firstOrNull { activity ->
+                activity.items.any { item ->
+                    item is ConversationItem.Assistant.Text &&
+                        (item.id == messageId || conversationThread.sourceMessageId(item) == messageId)
+                }
+            }?.id
+        },
+        applyCanonicalTurnResult = { activityId, messageId, error ->
+            conversationThread.applyCanonicalTurnResult(
+                activityId = activityId,
+                result = ActivityResult.Failed(error),
+                completedAt = null,
+                serverMessageId = messageId,
+            )
+        },
+        refreshSnapshot = conversationLoader::refreshSnapshot,
+        addSystemMessage = { message ->
+            addSystemMessage(MyMessageBundle.message("session.message.system"), message)
+        },
+        log = log,
+    )
     private val canonicalResultHandler = CanonicalResultHandler(
         context = sessionContext,
         connection = turnEventConnection,
+        onCanonicalUnavailable = { activityId, userMessageId ->
+            unownedTerminalErrors.showCanonicalUnavailable(activityId, userMessageId)
+        },
         log = log,
     )
     private val sessionUpdateRouter = SessionUpdateRouter(
@@ -2752,7 +3112,8 @@ internal class SessionController(
         finishThought = conversationStream::finishThought,
         resetAnonymousUserReplay = conversationLoader::resetAnonymousUserReplay,
         onAgentMessage = conversationStream::onAgentMessage,
-        onTerminalTurnError = promptTurn::failActiveTurn,
+        onTerminalTurnError = { terminal -> promptTurn.failActiveTurn(terminal.error) },
+        onUnownedTerminalError = unownedTerminalErrors::handle,
         onUserMessage = conversationLoader::handleUserMessage,
         onThought = conversationStream::onThought,
         onToolCall = toolCallProjection::apply,
@@ -2844,7 +3205,9 @@ internal class SessionController(
             if (model != null) conversationThread.subagentModels[item.id] = model
         }
         if (previous == null) {
-            expandedTools[item.id] = item.status() == ToolCallStatus.FAILED
+            // Replay can project a restored tool with no in-memory predecessor.
+            // Keep the restored user choice instead of resetting it to the default.
+            expandedTools.putIfAbsent(item.id, item.status() == ToolCallStatus.FAILED)
         } else if (item.status() == ToolCallStatus.FAILED &&
             previous.status() != ToolCallStatus.FAILED
         ) {

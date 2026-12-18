@@ -76,7 +76,7 @@ export function toRequestError(error: Error) {
     case "ACPInvalidModelError":
       return RequestError.invalidParams(
         { providerId: error.providerId, modelId: error.modelId },
-        `model not found: ${error.modelId}`,
+        `model not found: ${error.providerId ? `${error.providerId}/` : ""}${error.modelId}`,
       )
     case "ACPInvalidEffortError":
       return RequestError.invalidParams({ effort: error.effort }, `effort not found: ${error.effort}`)

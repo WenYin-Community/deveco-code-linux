@@ -8,11 +8,16 @@ import type { PermissionEffect } from "./decision"
 
 // Product policy version (for audit/telemetry, consumed by SEC1 via HdcGuardTrustedContext)
 // Increment when strategy matrix (hard deny / ceiling / canAlwaysAllow) changes.
+// 1.3.0: top-level `hdc bm uninstall -n <bundle>` lifted to the uninstall kind
+// (system-bundle hard deny + projectBundles check, matching the official hdc
+// uninstall / hdc shell bm uninstall paths); `hdc shell hidumper` reclassified —
+// lightweight queries (-ls / -s <service>) are device_readonly, all other forms
+// are diagnostic (ask/allow).
 // 1.2.0: install_start and app_lifecycle changed to allow/allow (install, aa start,
 // force-stop, stop, uninstall, bm uninstall no longer prompt for approval).
 // 1.1.0: aa start reclassified install_start (ceiling allow, Always-allow
 // eligible per SR2 §2.3 / FR-APPROVAL-101); force-stop/stop remain ask-ceiling.
-export const PRODUCT_POLICY_VERSION = "1.2.0"
+export const PRODUCT_POLICY_VERSION = "1.3.0"
 
 // ─── Hard deny commands ────────────────────────────────────
 // These are matched first and produce an irreversible hard deny.
@@ -53,10 +58,12 @@ export const HARD_DENY_SHELL_PREFIXES: readonly string[] = [
 ]
 
 // System bundle prefixes — uninstall of these is product hard deny (SR2 §2.1).
-// Devices ship system apps under both the OpenHarmony namespace (`ohos.*`)
-// and the legacy `com.android.*` / `com.ohos.*` namespaces; all three are
-// system applications, so uninstalling any of them is a product hard deny.
-const SYSTEM_BUNDLE_PREFIXES: readonly string[] = ["ohos.", "com.android.", "com.ohos."]
+// Devices ship system apps under several namespaces: the OpenHarmony
+// namespace (`ohos.*`), legacy `com.android.*` / `com.ohos.*`, Huawei
+// commercial preinstalled apps (`com.huawei.*`), and the USB right manager
+// (`com.usb.*`, e.g. com.usb.right). All are system applications, so
+// uninstalling any of them is a product hard deny.
+const SYSTEM_BUNDLE_PREFIXES: readonly string[] = ["ohos.", "com.android.", "com.ohos.", "com.huawei.", "com.usb."]
 
 export function isSystemBundle(bundleName: string): boolean {
   return SYSTEM_BUNDLE_PREFIXES.some((prefix) => bundleName.startsWith(prefix))

@@ -9,7 +9,7 @@ Decide by intent, not by convenience:
 | Kind                | Source you edit                                                            | Runtime location                                                             | Use for                                                                         |
 | ------------------- | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | **Built-in (repo)** | `packages/opencode/resources/skills/<name>/SKILL.md` — the project owns it | `~/.local/share/deveco/skills/<name>/`, extracted from the binary at startup | Skills that must evolve with releases, be reviewed in a PR, or reach every user |
-| **Harness**         | The Harness repository, or its pinned CLI package                          | Global configuration `skills/`, installed by the plugin config hook          | CLI, ArkUI, DFX and DeepLink verification Skills                                |
+| **Harness**         | The Harness repository, or its pinned CLI package                          | `<harness-package>/dist/skill/<name>/`, registered by the plugin config hook  | CLI, ArkUI, DFX, One SDK and DeepLink verification Skills                       |
 | **User (global)**   | `~/.config/deveco/skills/<name>/SKILL.md` — you own it                     | The same directory                                                           | Personal skills for one machine                                                 |
 | **User (project)**  | `<repo>/.deveco/skills/<name>/SKILL.md` — you own it                       | The same directory                                                           | Skills that travel with a repository                                            |
 
@@ -35,6 +35,7 @@ more than the directories named in the table:
 | Location                                                     | Scope            | Default                                                          |
 | ------------------------------------------------------------ | ---------------- | ---------------------------------------------------------------- |
 | The built-in data directory (see above)                      | builtin          | on                                                               |
+| `<harness-package>/dist/skill/*/SKILL.md`                     | global           | on when Harness and default Skills are enabled                    |
 | `<repo>/.deveco/{skill,skills}/`, walking up to the worktree | project          | on                                                               |
 | `~/.config/deveco/skills/`, `~/.deveco/skills/`              | global           | on                                                               |
 | `<repo>/.agents/skills/` and `~/.agents/skills/`, walking up | project / global | on                                                               |
@@ -50,7 +51,7 @@ never loads.
 ## How built-in skills are delivered
 
 Host-owned Skills are embedded from `packages/opencode/resources/skills/`.
-Harness independently builds and installs `deveco-cli`, `hmos-arkui-develop-skill`,
+Harness independently packages `deveco-cli`, `hmos-arkui-develop-skill`,
 `hmos-dfx-analyzer`, `hmos-one-sdk-skill` and `ui-verification-with-deeplink`. Do not duplicate these
 resources or add a CLI dependency to the host build.
 
@@ -62,7 +63,44 @@ The hash covers the host-owned content, so the runtime marker is
 `${version}+${hash}`: a same-version rebuild whose skill content changed still
 re-extracts. Under `bun dev` there is no injected hash, the marker stays `local`,
 and native extraction reads only `resources/skills/`. The installed Harness
-dependency supplies its four Skills through the normal plugin configuration flow.
+dependency registers its `dist/skill/` directory in `skills.paths`. The host reads
+each top-level manifest there in place. The user can toggle these global Skills.
+
+For duplicate frontmatter names, the host's native Skills take precedence over
+Harness. Both take precedence over copies in the standard global Skill roots:
+the configured `config/skills/` directories (`~/.config/deveco/skills/`),
+`~/.deveco/skills/`, `~/.agents/skills/`, and `~/.claude/skills/`, including
+locally edited ones; a shadowed directory is skipped with its nested Skills.
+Only successfully loaded names shadow configuration entries. When the built-in
+`hmos-design-to-arkts` loads, the alias names `hmos-design2arkts` and
+`hmos-d2a` are superseded in those same standard global roots; if the built-in
+Skill does not load, the aliases stay available. Global sources configured
+explicitly through `skills.paths` (including `~/` paths) and `skills.urls`
+keep overriding the defaults and are not shadowed. Shadowed copies and
+superseded aliases are logged.
+The loader leaves legacy files in place and retains project overrides.
+
+## Host-specific skills
+
+A few skills should read differently in the CLI/TUI and in the DevEco Studio
+plugin. Keep the shared version in `packages/opencode/resources/skills/` and put
+a complete replacement (its own `SKILL.md`) in
+`packages/opencode/resources/plugin-skills/<name>/`.
+
+The plugin build (`integrations/intellij-plugin` `bundleLocalCli`) sets
+`DEVECO_SKILL_VARIANT=plugin`; `packages/opencode/script/build.ts` then overlays
+`resources/plugin-skills/` on the base skills and validates the combined set.
+Same-named overlay skills replace the base skill; other skills are untouched.
+The CLI/TUI build leaves the variable unset, so it keeps the base skill and the
+overlay directory is never embedded.
+
+`customize-deveco` uses this to ship plugin paths in the IDE and CLI paths in
+the terminal without growing the TUI skill.
+
+Any prebuilt CLI bundled by the plugin must also be built with
+`DEVECO_SKILL_VARIANT=plugin`; reusing a CLI built without it silently ships the
+CLI skill. The build now fails when the overlay is empty, adds an unknown
+skill name, or omits the required `customize-deveco` override.
 
 ## Adding a built-in skill
 
@@ -73,10 +111,12 @@ all of them:
 1. **`packages/opencode/resources/skills/<name>/SKILL.md`** — the skill itself
    (see format below). For a CLI-sourced skill, add its name to
    the Harness CLI Skill whitelist instead and update its pinned CLI version.
+   If the skill needs a plugin-only version, add the replacement under
+   `packages/opencode/resources/plugin-skills/<name>/` as described above.
 2. **`packages/opencode/src/tool/skill.ts`** — `DevEcoRequiredSkills`. Add the
    skill **only if** it needs the HarmonyOS SDK; membership makes the skill fail
    to load when `DEVECO_HOME` is unset.
-3. **`integrations/intellij-plugin/src/main/kotlin/org/deveco/code/session/model/ChatModels.kt`**
+3. **`CommandKind.kt` in the IntelliJ plugin's session model**
    — `DEVECO_DEFAULT_SKILLS` (command-kind fallback).
 4. **`integrations/intellij-plugin/src/main/kotlin/org/deveco/code/session/ui/composer/SlashCommandPopup.kt`**
    — `KNOWN_COMMANDS` (slash-command description key).
@@ -91,10 +131,11 @@ Verify:
 cd packages/opencode && bun run build
 ```
 
-The log must print `Loaded N default skills (L local + C @<scope>/deveco-cli-common@<version> + O overlay, hash=…)`
-with N unchanged — the two bundled skills moved from the repository to the CLI
-package, so the total stays the same — plus a per-skill digest. `O` counts the
-overlay directories; it must not inflate `L`.
+The log must print `Loaded N host skills (hash=…) [name=digest …]`. A plugin
+build also prints `Applied plugin skill overlay: …`; the overlay replaces
+same-named skills, so N stays the same while the combined hash changes. The
+build fails if the overlay is empty, adds an unknown skill name, or omits a
+required override.
 
 > **These lists have drifted before.** The runtime handles a rename by rebuilding
 > the directory wholesale, but the lists above are not rebuilt — a rename or a
@@ -110,8 +151,10 @@ Frontmatter:
   by the _directory_ name and joins it against the backend's _frontmatter_ names,
   so a mismatch makes the skill disappear from the IDE's `/` popup and its
   enable/disable toggle stop working. Keep the two identical.
-- `description` — **required in practice**. A skill without one is silently
-  filtered out and never reaches the model.
+- `description` — **required for embedded skills**. Without one the skill is
+  omitted from the automatic `<available_skills>` list, but it is still loaded
+  and callable as a `/` command or by name. `validateSkills` fails the build for
+  an embedded skill with no description.
 - `license`, `compatibility`, `metadata` — optional.
 
 `packages/opencode/resources/skills/customize-deveco/SKILL.md` is a worked example.

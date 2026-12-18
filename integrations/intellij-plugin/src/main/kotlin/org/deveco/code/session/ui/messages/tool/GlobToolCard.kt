@@ -15,6 +15,10 @@ import org.deveco.code.session.model.conversation.outputText
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.ui.messages.tool.output.ToolFileListOutput
 import org.deveco.code.session.ui.messages.tool.output.ToolTextOutput
+import org.deveco.code.session.ui.findHighlightedText
+import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.ui.rememberFindHitLayout
+import org.deveco.code.session.model.SESSION_FIND_TOOL_BODY_RUN
 import org.jetbrains.jewel.ui.component.Text
 
 internal class GlobToolModel(private val item: ToolItem) {
@@ -34,6 +38,7 @@ internal class GlobToolModel(private val item: ToolItem) {
             .filterNot { it == "No files found" || it.startsWith("(Results are truncated:") }
             .distinct()
             .toList()
+    val presentation: ToolCallPresentation get() = item.toolCallPresentation()
 }
 
 @Composable
@@ -44,6 +49,7 @@ internal fun GlobToolCard(
     onOpenFile: (ToolFileLocation) -> Unit,
 ) {
     ToolCallCard(
+        icon = model.presentation.icon,
         expanded = expanded,
         onToggle = onToggle,
         header = { GlobToolHeader(model, it) },
@@ -53,10 +59,16 @@ internal fun GlobToolCard(
                 ToolFileListOutput(model.paths, onOpenFile)
             } else {
                 ToolTextOutput {
+                    val hitLayout = rememberFindHitLayout()
                     Text(
-                        model.text.ifBlank { MyMessageBundle.message("message.noOutput") },
+                        findHighlightedText(
+                            model.text.ifBlank { MyMessageBundle.message("message.noOutput") },
+                            SESSION_FIND_TOOL_BODY_RUN,
+                        ),
                         color = if (model.text.isBlank()) DevEcoTheme.muted else DevEcoTheme.foreground,
                         fontSize = 12.sp,
+                        onTextLayout = { hitLayout.value = it },
+                        modifier = Modifier.findHitReveal(SESSION_FIND_TOOL_BODY_RUN, hitLayout),
                     )
                 }
             }
@@ -66,13 +78,5 @@ internal fun GlobToolCard(
 
 @Composable
 private fun GlobToolHeader(model: GlobToolModel, modifier: Modifier) {
-    ToolCallStatusLabel(
-        itemId = model.callId,
-        state = model.state,
-        runningLabel = { MyMessageBundle.message("search.files.running", it) },
-        completedLabel = MyMessageBundle.message("search.files.ran"),
-        failedLabel = MyMessageBundle.message("search.files.failed"),
-        detail = model.pattern,
-        modifier = modifier,
-    )
+    ToolCallPresentationLabel(model.presentation, modifier)
 }

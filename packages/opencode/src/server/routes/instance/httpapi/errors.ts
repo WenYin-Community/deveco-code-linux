@@ -134,6 +134,27 @@ export class SessionBusyError extends Schema.TaggedErrorClass<SessionBusyError>(
   { httpApiStatus: 409 },
 ) {}
 
+// A prompt or command referenced a provider/model that no longer exists in
+// config (typically deleted between turns). Client-correctable: the data
+// carries the IDs plus suggested alternatives. This follows the NamedError
+// {name, data} wire convention the session routes already emit — the app's
+// error parser and the IDE plugin read that shape — so declaring it here
+// only promotes the hand-built 400 body into the formal error model.
+export class ApiProviderModelNotFoundError extends Schema.ErrorClass<ApiProviderModelNotFoundError>(
+  "ProviderModelNotFoundError",
+)(
+  {
+    name: Schema.Literal("ProviderModelNotFoundError"),
+    data: Schema.Struct({
+      message: Schema.String,
+      providerID: Schema.String,
+      modelID: Schema.String,
+      suggestions: Schema.optional(Schema.mutable(Schema.Array(Schema.String))),
+    }),
+  },
+  { httpApiStatus: 400 },
+) {}
+
 export class QuestionNotFoundError extends Schema.TaggedErrorClass<QuestionNotFoundError>()(
   "QuestionNotFoundError",
   {

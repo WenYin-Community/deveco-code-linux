@@ -54,6 +54,9 @@ internal fun SideChatView(
     onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
     onOpenUrl: (String) -> Unit,
     onOpenPanelView: (PanelTabType, String?) -> Unit = { _, _ -> },
+    // File rows in this side chat open the panel's per-file tabs through the
+    // shared path-resolving route (see openFilePanelTab).
+    onOpenFileTab: (ToolFileLocation) -> Unit = {},
     // Whether an OS file drag is over the panel host; the composer shows the
     // same drop affordance as the main chat.
     dragOverHighlight: Boolean = false,
@@ -120,7 +123,7 @@ internal fun SideChatView(
         SideChatInMain()
         return
     }
-    SideChatSession(project, owner, controllers, sessionId, tabState, onTabState, onOpenUrl, onOpenPanelView, dragOverHighlight)
+    SideChatSession(project, owner, controllers, sessionId, tabState, onTabState, onOpenUrl, onOpenPanelView, onOpenFileTab, dragOverHighlight)
 }
 
 @Composable
@@ -149,6 +152,7 @@ private fun SideChatSession(
     onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
     onOpenUrl: (String) -> Unit,
     onOpenPanelView: (PanelTabType, String?) -> Unit = { _, _ -> },
+    onOpenFileTab: (ToolFileLocation) -> Unit = {},
     dragOverHighlight: Boolean = false,
 ) {
     val controller = remember(sessionId) {
@@ -179,9 +183,10 @@ private fun SideChatSession(
                 )
             },
             currentDraft = tabState.draft,
-            onOpenFile = { item: ToolFileLocation ->
-                if (item.path.isNotBlank()) owner.openFileAtLine(item.path, item.line ?: 0)
-            },
+            // Side-chat file rows open per-file panel tabs exactly like the
+            // main chat's, through the caller's path-resolving route; the
+            // IDE editor stays one hop away via the tab's open-in-IDE action.
+            onOpenFile = onOpenFileTab,
             onOpenPanelView = onOpenPanelView,
             onOpenUrl = onOpenUrl,
             onViewportChanged = { viewport ->
@@ -202,6 +207,7 @@ private fun SideChatSession(
             // Side chat keeps the composer at the bottom even on its welcome
             // page; only the main chat centers the composer with the hero.
             centerComposerOnWelcome = false,
+            allowMessageFork = false,
         )
     }
 }

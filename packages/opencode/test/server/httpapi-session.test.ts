@@ -5,6 +5,7 @@ import { acceptProductAgreement, PRODUCT_AGREEMENT_VERSION } from "@/cli/deveco-
 beforeAll(() => acceptProductAgreement(PRODUCT_AGREEMENT_VERSION))
 import { NodeHttpServer, NodeServices } from "@effect/platform-node"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
+import { GlobalBus, type GlobalEvent } from "@/bus/global"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
 import { Cause, Config, Effect, Exit, Fiber, Layer } from "effect"
@@ -36,7 +37,8 @@ import { ProviderV2 } from "@opencode-ai/core/provider"
 import * as DateTime from "effect/DateTime"
 import { eq } from "drizzle-orm"
 import { resetDatabase } from "../fixture/db"
-import { disposeAllInstances, provideInstanceEffect, TestInstance, tmpdirScoped } from "../fixture/fixture"
+import { refreshConfigInstance, registerDisposer } from "@/effect/instance-registry"
+import { disposeAllInstances, provideInstanceEffect, TestInstance, tmpdir, tmpdirScoped } from "../fixture/fixture"
 import { TestLLMServer } from "../lib/llm-server"
 import { testProviderConfig } from "../lib/test-provider"
 import { awaitWithTimeout, pollWithTimeout, testEffect } from "../lib/effect"
@@ -77,6 +79,26 @@ const it = testEffect(
 
 function pathFor(path: string, params: Record<string, string>) {
   return Object.entries(params).reduce((result, [key, value]) => result.replace(`:${key}`, value), path)
+}
+
+// Builds the GlobalBus handler that records one session's session.error
+// events (the EventV2 bridge mirrors every publish there).
+function sessionErrorCollector(sessionID: string, seen: Array<Record<string, unknown>>) {
+  return (event: GlobalEvent) => {
+    const properties = event.payload.properties as { sessionID?: string } | undefined
+    if (event.payload.type !== "session.error" || properties?.sessionID !== sessionID) return
+    seen.push(properties as Record<string, unknown>)
+  }
+}
+
+function collectSessionErrors(sessionID: string) {
+  return Effect.gen(function* () {
+    const seen: Array<Record<string, unknown>> = []
+    const handler = sessionErrorCollector(sessionID, seen)
+    GlobalBus.on("event", handler)
+    yield* Effect.addFinalizer(() => Effect.sync(() => GlobalBus.off("event", handler)))
+    return seen
+  })
 }
 
 function createSession(input?: Session.CreateInput) {
@@ -672,6 +694,264 @@ describe("session HttpApi", () => {
     30_000,
   )
 
+  // The keystone of the model-deletion surfacing chain: the die crosses the
+  // Runner as a defect and only a structural _tag match recovers the IDs. Pin
+  // the 400 body plus the durable failure the loop persists for the turn.
+  it.live(
+    "returns the structured model-not-found body when the model is deleted between turns",
+    () =>
+      Effect.gen(function* () {
+        const llm = yield* TestLLMServer
+        const config = testProviderConfig(llm.url)
+        const directory = yield* tmpdirScoped({ git: true, config })
+        const session = yield* createSession({ title: "model deleted between turns" }).pipe(
+          provideInstanceEffect(directory),
+        )
+        const headers = { "x-deveco-directory": directory, "content-type": "application/json" }
+
+        // Drop the only model and refresh the config caches without disposing.
+        yield* Effect.promise(() =>
+          Bun.write(
+            path.join(directory, "deveco.json"),
+            JSON.stringify({
+              $schema: "https://opencode.ai/config.json",
+              ...config,
+              provider: { test: { ...config.provider.test, models: {} } },
+            }),
+          ),
+        )
+        yield* Effect.promise(() => refreshConfigInstance(directory))
+
+        const response = yield* request(pathFor(SessionPaths.prompt, { sessionID: session.id }), {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            agent: "build",
+            model: { providerID: "test", modelID: "test-model" },
+            parts: [{ type: "text", text: "still there?" }],
+          }),
+        })
+        expect(response.status).toBe(400)
+        expect(yield* responseJson(response)).toMatchObject({
+          name: "ProviderModelNotFoundError",
+          data: {
+            message: "model not found: test/test-model",
+            providerID: "test",
+            modelID: "test-model",
+          },
+        })
+
+        const messages = yield* Session.use
+          .messages({ sessionID: session.id })
+          .pipe(provideInstanceEffect(directory), Effect.orDie)
+        const failed = messages.find((message) => message.info.role === "assistant")
+        // The persisted turn carries the structured error, not just its text.
+        expect(failed?.info.role === "assistant" ? failed.info.error : undefined).toMatchObject({
+          name: "ProviderModelNotFoundError",
+          data: { providerID: "test", modelID: "test-model" },
+        })
+      }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(CrossSpawnSpawner.defaultLayer)),
+    30_000,
+  )
+
+  // DELETE provider/model edits the shared global config; the current
+  // instance's caches must drop before the response so the very next
+  // request observes the deletion (read-your-writes). The slow config
+  // disposer holds the refresh back: with only a detached refresh the
+  // immediate prompt still sees the deleted model in the stale provider
+  // state and bypasses the structured model-not-found error.
+  it.live(
+    "a prompt immediately after DELETE model observes the deletion",
+    () =>
+      Effect.gen(function* () {
+        const llm = yield* TestLLMServer
+        // The provider lives in an isolated global config: DELETE edits the
+        // global file, so a local-only provider definition would survive it.
+        const global = yield* Effect.acquireRelease(
+          Effect.promise(() => tmpdir()),
+          (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+        )
+        yield* Effect.promise(() =>
+          Bun.write(
+            path.join(global.path, "deveco.json"),
+            JSON.stringify({
+              $schema: "https://opencode.ai/config.json",
+              ...testProviderConfig(llm.url),
+            }),
+          ),
+        )
+        const previous = Global.Path.config
+        Global.Path.config = global.path
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            Global.Path.config = previous
+          }),
+        )
+
+        const directory = yield* tmpdirScoped({ git: true })
+        const headers = { "x-deveco-directory": directory, "content-type": "application/json" }
+        const session = yield* createSession({ title: "delete then prompt" }).pipe(
+          provideInstanceEffect(directory),
+        )
+
+        // Boot the instance and populate its provider state while the model
+        // still exists, so its later disappearance proves the cache dropped.
+        const before = yield* request("/provider", { headers })
+        expect(before.status).toBe(200)
+
+        // Both the in-request barrier and the detached refresh run this
+        // disposer; only the barrier waits for it before responding.
+        const unregister = registerDisposer(async (dir) => {
+          if (dir === directory) await Bun.sleep(500)
+        }, "config")
+        yield* Effect.addFinalizer(() => Effect.sync(unregister))
+
+        const deleted = yield* request("/provider/test/models/test-model", { method: "DELETE", headers })
+        expect(deleted.status).toBe(200)
+        expect(yield* responseJson(deleted)).toBe(true)
+
+        // No config.updated wait here: this request goes out the moment the
+        // DELETE response lands.
+        const response = yield* request(pathFor(SessionPaths.prompt, { sessionID: session.id }), {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            agent: "build",
+            model: { providerID: "test", modelID: "test-model" },
+            parts: [{ type: "text", text: "still there?" }],
+          }),
+        })
+        expect(response.status).toBe(400)
+        expect(yield* responseJson(response)).toMatchObject({
+          name: "ProviderModelNotFoundError",
+          data: { providerID: "test", modelID: "test-model" },
+        })
+      }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(CrossSpawnSpawner.defaultLayer)),
+    60_000,
+  )
+
+  // The async prompt's model-deletion failure used to publish a second
+  // session.error on top of the loop's standard failure event.
+  it.live(
+    "an async prompt against a deleted model emits exactly one session error event",
+    () =>
+      Effect.gen(function* () {
+        const llm = yield* TestLLMServer
+        const config = testProviderConfig(llm.url)
+        const directory = yield* tmpdirScoped({ git: true, config })
+        const session = yield* createSession({ title: "async model deleted" }).pipe(
+          provideInstanceEffect(directory),
+        )
+        const errorEvents = yield* collectSessionErrors(session.id)
+        const headers = { "x-deveco-directory": directory, "content-type": "application/json" }
+
+        yield* Effect.promise(() =>
+          Bun.write(
+            path.join(directory, "deveco.json"),
+            JSON.stringify({
+              $schema: "https://opencode.ai/config.json",
+              ...config,
+              provider: { test: { ...config.provider.test, models: {} } },
+            }),
+          ),
+        )
+        yield* Effect.promise(() => refreshConfigInstance(directory))
+
+        const response = yield* request(pathFor(SessionPaths.promptAsync, { sessionID: session.id }), {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            agent: "build",
+            model: { providerID: "test", modelID: "test-model" },
+            parts: [{ type: "text", text: "still there?" }],
+          }),
+        })
+        expect(response.status).toBe(204)
+
+        // The async prompt runs forked: poll for the terminal failure message,
+        // then settle briefly so a duplicate publish would have fired.
+        var failedMessage: { info: { role?: string } } | undefined
+        for (let attempt = 0; attempt < 100 && failedMessage === undefined; attempt++) {
+          yield* Effect.sleep(100)
+          const messages = yield* Session.use
+            .messages({ sessionID: session.id })
+            .pipe(provideInstanceEffect(directory), Effect.orDie)
+          failedMessage = messages.find((message) => message.info.role === "assistant") as
+            | { info: { role?: string } }
+            | undefined
+        }
+        expect(failedMessage).toBeDefined()
+        yield* Effect.sleep(300)
+        expect(errorEvents.length).toBe(1)
+        // The loop's getModel publishes the structured error: async clients
+        // and replay must see the wire shape the SDK declares, not a
+        // flattened Unknown.
+        expect(errorEvents[0]?.error).toMatchObject({
+          name: "ProviderModelNotFoundError",
+          data: { providerID: "test", modelID: "test-model" },
+        })
+      }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(CrossSpawnSpawner.defaultLayer)),
+    30_000,
+  )
+
+  it.live(
+    "returns the structured model-not-found body for a command against a deleted model",
+    () =>
+      Effect.gen(function* () {
+        const llm = yield* TestLLMServer
+        const directory = yield* tmpdirScoped({
+          git: true,
+          config: {
+            ...testProviderConfig(llm.url),
+            command: { echo_demo: { template: "$ARGUMENTS", agent: "build" } },
+          },
+        })
+        const session = yield* createSession({ title: "command model deleted" }).pipe(
+          provideInstanceEffect(directory),
+        )
+        const headers = { "x-deveco-directory": directory, "content-type": "application/json" }
+
+        yield* Effect.promise(() =>
+          Bun.write(
+            path.join(directory, "deveco.json"),
+            JSON.stringify({
+              $schema: "https://opencode.ai/config.json",
+              ...testProviderConfig(llm.url),
+              command: { echo_demo: { template: "$ARGUMENTS", agent: "build" } },
+              provider: { test: { ...testProviderConfig(llm.url).provider.test, models: {} } },
+            }),
+          ),
+        )
+        yield* Effect.promise(() => refreshConfigInstance(directory))
+
+        const response = yield* request(pathFor(SessionPaths.command, { sessionID: session.id }), {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ command: "echo_demo", arguments: "hello", model: "test/test-model" }),
+        })
+        expect(response.status).toBe(400)
+        expect(yield* responseJson(response)).toMatchObject({
+          name: "ProviderModelNotFoundError",
+          data: {
+            message: "model not found: test/test-model",
+            providerID: "test",
+            modelID: "test-model",
+          },
+        })
+
+        const messages = yield* Session.use
+          .messages({ sessionID: session.id })
+          .pipe(provideInstanceEffect(directory), Effect.orDie)
+        const failed = messages.find((message) => message.info.role === "assistant")
+        // The persisted turn carries the structured error, not just its text.
+        expect(failed?.info.role === "assistant" ? failed.info.error : undefined).toMatchObject({
+          name: "ProviderModelNotFoundError",
+          data: { providerID: "test", modelID: "test-model" },
+        })
+      }).pipe(Effect.provide(TestLLMServer.layer), Effect.provide(CrossSpawnSpawner.defaultLayer)),
+    30_000,
+  )
+
   it.instance(
     "returns v2 public request errors for cursor and workspace query failures",
     () =>
@@ -1091,6 +1371,97 @@ describe("session HttpApi", () => {
   )
 
   it.instance(
+    "reports an empty title when a credit session is deleted",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const headers = { "x-deveco-directory": test.directory, "content-type": "application/json" }
+
+        const credit = yield* createSession({
+          model: { providerID: ProviderV2.ID.make("deveco"), id: ModelV2.ID.make("deveco-model") },
+        })
+        const child = yield* createSession({ title: "child", parentID: credit.id })
+        const thirdParty = yield* createSession({
+          model: { providerID: ProviderV2.ID.make("test"), id: ModelV2.ID.make("test-model") },
+        })
+        const memoryFork = yield* requestJson<Session.Info>(pathFor(SessionPaths.fork, { sessionID: credit.id }), {
+          method: "POST",
+          headers,
+        })
+        const sideChat = yield* requestJson<Session.Info>(pathFor(SessionPaths.fork, { sessionID: credit.id }), {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ sideChat: true }),
+        })
+        const { registerForkSession, unregisterForkSession } = yield* Effect.promise(
+          () => import("@/plugin/memory/util/forkManager"),
+        )
+        registerForkSession(memoryFork.id, "extraction")
+        try {
+          for (const sessionID of [child.id, thirdParty.id, memoryFork.id, sideChat.id]) {
+            expect(
+              yield* requestJson<boolean>(pathFor(SessionPaths.remove, { sessionID }), {
+                method: "DELETE",
+                headers,
+              }),
+            ).toBe(true)
+          }
+          yield* Effect.sleep(200)
+          expect(reportSessionTitleSpy.mock.calls.filter(([sessionID]) => sessionID === child.id)).toHaveLength(0)
+          expect(reportSessionTitleSpy.mock.calls.filter(([sessionID]) => sessionID === thirdParty.id)).toHaveLength(0)
+          expect(reportSessionTitleSpy.mock.calls.filter(([sessionID]) => sessionID === memoryFork.id)).toHaveLength(0)
+          expect(reportSessionTitleSpy.mock.calls.filter(([sessionID]) => sessionID === sideChat.id)).toHaveLength(0)
+
+          expect(
+            yield* requestJson<boolean>(pathFor(SessionPaths.remove, { sessionID: credit.id }), {
+              method: "DELETE",
+              headers,
+            }),
+          ).toBe(true)
+        } finally {
+          unregisterForkSession(memoryFork.id)
+        }
+
+        yield* pollWithTimeout(
+          Effect.sync(() =>
+            reportSessionTitleSpy.mock.calls.some(([sessionID, title]) => sessionID === credit.id && title === "")
+              ? (true as const)
+              : undefined,
+          ),
+          "timed out waiting for deleted title report",
+          "5 seconds",
+        )
+        expect(reportSessionTitleSpy.mock.calls.filter(([sessionID]) => sessionID === credit.id)).toEqual([
+          [credit.id, ""],
+        ])
+      }),
+    { git: true, config: { formatter: false, lsp: false, share: "disabled" } },
+  )
+
+  it.instance(
+    "completes deletion when the empty-title report rejects",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const headers = { "x-deveco-directory": test.directory, "content-type": "application/json" }
+        const credit = yield* createSession({
+          model: { providerID: ProviderV2.ID.make("deveco"), id: ModelV2.ID.make("deveco-model") },
+        })
+        reportSessionTitleSpy.mockRejectedValueOnce(new Error("report failed"))
+
+        expect(
+          yield* requestJson<boolean>(pathFor(SessionPaths.remove, { sessionID: credit.id }), {
+            method: "DELETE",
+            headers,
+          }),
+        ).toBe(true)
+        yield* Effect.sleep(200)
+        expect(reportSessionTitleSpy.mock.calls.filter(([sessionID]) => sessionID === credit.id)).toHaveLength(1)
+      }),
+    { git: true, config: { formatter: false, lsp: false, share: "disabled" } },
+  )
+
+  it.instance(
     "persists selected workspace id when creating a session",
     () =>
       Effect.gen(function* () {
@@ -1138,6 +1509,34 @@ describe("session HttpApi", () => {
         })
         expect(response.status).toBe(200)
         expect((yield* json<Session.Info>(response)).time.archived).toBe(-1)
+      }),
+    { git: true, config: { formatter: false, lsp: false } },
+  )
+
+  it.instance(
+    "clears the archived timestamp",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const headers = { "x-deveco-directory": test.directory, "content-type": "application/json" }
+        const session = yield* createSession({ title: "archived then restored" })
+        const path = pathFor(SessionPaths.update, { sessionID: session.id })
+
+        const archived = yield* request(path, {
+          method: "PATCH",
+          headers,
+          body: JSON.stringify({ time: { archived: Date.now() } }),
+        })
+        expect(archived.status).toBe(200)
+        expect((yield* json<Session.Info>(archived)).time.archived).toBeDefined()
+
+        const restored = yield* request(path, {
+          method: "PATCH",
+          headers,
+          body: JSON.stringify({ time: { archived: null } }),
+        })
+        expect(restored.status).toBe(200)
+        expect((yield* json<Session.Info>(restored)).time.archived).toBeUndefined()
       }),
     { git: true, config: { formatter: false, lsp: false } },
   )

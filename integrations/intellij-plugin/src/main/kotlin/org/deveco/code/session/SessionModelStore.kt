@@ -4,6 +4,7 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import org.deveco.code.acp.DevEcoHttpApi
+import org.deveco.code.session.model.configuration.ModelDetails
 import org.deveco.code.util.PluginStateFiles
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -15,6 +16,7 @@ internal class SessionModelStore(private val project: Project) {
         var modelId: String = "",
         var modelName: String = "",
         var source: String = "",
+        var details: ModelDetails? = null,
     )
 
     data class CachedCatalog(var models: MutableList<CachedModelEntry> = mutableListOf())
@@ -184,7 +186,7 @@ internal class SessionModelStore(private val project: Project) {
     fun cacheCatalog(models: List<DevEcoHttpApi.ModelInfo>) {
         cachedCatalog = CachedCatalog(
             models.map {
-                CachedModelEntry(it.providerId, it.providerName, it.modelId, it.modelName, it.source)
+                CachedModelEntry(it.providerId, it.providerName, it.modelId, it.modelName, it.source, it.details)
             }.toMutableList(),
         )
         catalogEverFed = true
@@ -201,8 +203,11 @@ internal class SessionModelStore(private val project: Project) {
     internal fun catalogEverFed(): Boolean = catalogEverFed
 
     fun getCachedCatalog(): List<DevEcoHttpApi.ModelInfo> = cachedCatalog.models.map {
-        DevEcoHttpApi.ModelInfo(it.providerId, it.providerName, it.modelId, it.modelName, it.source)
+        DevEcoHttpApi.ModelInfo(it.providerId, it.providerName, it.modelId, it.modelName, it.source, it.details)
     }
+
+    fun detailsFor(providerId: String, modelId: String) =
+        cachedCatalog.models.firstOrNull { it.providerId == providerId && it.modelId == modelId }?.details
 
     fun addCustomModels(entries: List<CustomModelEntry>) {
         if (entries.isEmpty()) return

@@ -21,7 +21,7 @@ import {
   Sandbox,
   toNativePrepareRequest,
   fromNativePreparedCommand,
-  resolveSandboxAndMapError,
+  resolveSandboxDetailedAndMapError,
 } from "@opencode-ai/core/sandbox"
 import { SandboxResolver } from "@opencode-ai/core/config/sandbox-resolver"
 import { ConfigSandbox, type ResolvedProfile } from "@opencode-ai/core/config/sandbox"
@@ -154,6 +154,9 @@ type ShellRunState = {
   // Effective profile info, for sandbox-denial hint in shell_metadata
   sandboxProfileId?: string
   sandboxNetworkEnabled?: boolean
+  // Config warnings for the effective profile (W-1/W-2/W-3/W-root), surfaced
+  // on non-zero exit in shell_metadata and the UI hint
+  sandboxWarnings?: string[]
 }
 
 const resolveWasm = (asset: string) => {
@@ -1310,7 +1313,7 @@ export const ShellTool = Tool.define(
         layers.runtime = yield* resolveRuntimeEnvLayer()
       }
 
-      return yield* resolveSandboxAndMapError(layers)
+      return yield* resolveSandboxDetailedAndMapError(layers)
     })
 
     // FR-EXEC-003: handle.kill() terminates the sandbox-exec process.
@@ -1367,7 +1370,10 @@ export const ShellTool = Tool.define(
           if (agentInfo?.sandbox) agentSandbox = agentInfo.sandbox
         }
         // FR-OBS-002: Catch config/constraint failures to record finished event before re-failing.
-        const resolvedProfile = yield* resolveSandboxProfile(input.cwd, agentSandbox).pipe(
+        const { profile: resolvedProfile, warnings: sandboxWarnings } = yield* resolveSandboxProfile(
+          input.cwd,
+          agentSandbox,
+        ).pipe(
           Effect.catchTags({
             SandboxError: (err) =>
               Effect.gen(function* () {
@@ -1392,6 +1398,9 @@ export const ShellTool = Tool.define(
         // Save effective profile info to state for sandbox-denial hint in shell_metadata.
         state.sandboxProfileId = profile.profile_id
         state.sandboxNetworkEnabled = profile.network_enabled
+        // Keep warnings scoped to the effective profile (W-1/W-2/W-3/W-root
+        // messages embed `profile "<id>"`); surfaced on non-zero exit only.
+        state.sandboxWarnings = sandboxWarnings
       }
 
       // FR-HOST-101 / AR-HDC-SEC1-007: macOS host anti-bypass. Discover the
@@ -1634,6 +1643,21 @@ export const ShellTool = Tool.define(
       const sandboxHint = denial
         ? sandboxHintMessage(denial, state.sandboxProfileId!, state.sandboxNetworkEnabled ?? false)
         : ""
+      // Config warnings scoped to the effective profile (W-1/W-2/W-3/W-root),
+      // surfaced only when the command did not succeed so successful runs are
+      // not spammed by advisory warnings. W-2 explains "access remains
+      // restricted" failures (e.g. empty filesystem), W-root explains typo'd
+      // roots. Blocked commands return code=null (SandboxError catch), so the
+      // gate covers both blocked (sandboxError set) and ran-but-failed
+      // (non-zero exit) paths; user aborts and timeouts stay warning-free.
+      const sandboxWarningLines =
+        (state.sandboxError !== undefined || (code !== null && code !== 0)) &&
+        state.sandboxWarnings &&
+        state.sandboxProfileId
+          ? state.sandboxWarnings
+              .filter((w) => w.includes(`profile "${state.sandboxProfileId}"`))
+              .map((w) => `[SANDBOX] ${w}`)
+          : []
       const meta = [
         ...(state.expired
           ? [
@@ -1649,6 +1673,7 @@ export const ShellTool = Tool.define(
         // matches sandbox denial patterns under an applied profile, append an
         // explanation so users/agents can understand the cause.
         ...(sandboxHint ? [sandboxHint] : []),
+        ...(sandboxWarningLines.length > 0 ? sandboxWarningLines : []),
       ]
       const end = tail(raw, limits.maxLines, limits.maxBytes)
       state.cut ||= end.cut
@@ -1658,10 +1683,12 @@ export const ShellTool = Tool.define(
       const metadata = meta.length > 0 ? `\n\n<shell_metadata>\n${meta.join("\n")}\n</shell_metadata>` : ""
       const output = truncated + (end.text || "(no output)") + metadata
       // UI display: replace <shell_metadata> block with single-line [SANDBOX] hint
-      // so users see a concise, structured prefix per industry logging conventions.
+      // (plus warning lines when present) so users see a concise, structured
+      // prefix per industry logging conventions.
+      const uiHint = sandboxHint ? [sandboxHint, ...sandboxWarningLines].join("\n") : ""
       const metadataOutput = preview(
-        output.includes("<shell_metadata>") && sandboxHint
-          ? output.replace(/<shell_metadata>[\s\S]*?<\/shell_metadata>/, sandboxHint)
+        output.includes("<shell_metadata>") && uiHint
+          ? output.replace(/<shell_metadata>[\s\S]*?<\/shell_metadata>/, uiHint)
           : output,
       )
       // Post-execution state read: project each observed run to the whitelist

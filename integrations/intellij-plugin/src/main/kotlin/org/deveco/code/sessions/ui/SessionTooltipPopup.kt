@@ -29,6 +29,7 @@ import com.intellij.openapi.application.ApplicationActivationListener
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.ui.ScreenUtil
 import com.intellij.ui.awt.RelativePoint
 import com.intellij.util.ui.JBUI
 import kotlinx.coroutines.delay
@@ -39,6 +40,7 @@ import org.jetbrains.jewel.foundation.LocalComponent
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Dimension
+import java.awt.Insets
 import java.awt.Point
 import java.awt.Window
 import java.awt.event.WindowAdapter
@@ -67,19 +69,15 @@ internal fun SessionHoverTooltip(
     visible: Boolean,
     anchorX: Int?,
     rowTop: Int?,
+    size: Dimension,
     title: String,
     updatedAt: String?,
 ) {
     val host = LocalComponent.current
-    val textMeasurer = rememberTextMeasurer()
-    val density = LocalDensity.current
     var popup by remember { mutableStateOf<JBPopup?>(null) }
     val dismiss = {
         popup?.cancel()
         popup = null
-    }
-    val popupSize = remember(title, updatedAt, density, textMeasurer) {
-        sessionTooltipPopupSize(textMeasurer, density, title, updatedAt)
     }
 
     DisposableEffect(Unit) {
@@ -127,7 +125,7 @@ internal fun SessionHoverTooltip(
         popup = showSessionTooltipPopup(
             host = host,
             anchor = Point(anchorX + JBUI.scale(TOOLTIP_GAP), rowTop),
-            size = popupSize,
+            size = size,
             title = title,
             updatedAt = updatedAt,
         )
@@ -169,7 +167,40 @@ private fun showSessionTooltipPopup(
     popup.setSize(size)
     popup.content.makeTransparent()
     popup.show(RelativePoint(host, anchor))
+    // AbstractPopup.show() shifts a popup that would cross the screen bottom up over the
+    // hovered row (anchor.y is the row's top edge). The popup window then sits under the
+    // pointer, the row loses hover, the tooltip dismisses, hover returns, and the cycle
+    // flickers. Override with a location that already fits: unchanged when there is room
+    // below, otherwise flipped fully above the row so it never covers the row.
+    popup.setLocation(sessionTooltipLocation(host, anchor, size))
     return popup
+}
+
+internal fun sessionTipFlipsAbove(host: JComponent, anchor: Point, size: Dimension): Boolean {
+    val screenPoint = RelativePoint(host, anchor).getScreenPoint()
+    val screen = ScreenUtil.getScreenRectangle(screenPoint)
+    val insets = SwingUtilities.getWindowAncestor(host)?.graphicsConfiguration
+        ?.let { ScreenUtil.getScreenInsets(it) }
+        ?: Insets(0, 0, 0, 0)
+    return screenPoint.y + size.height > screen.y + screen.height - insets.bottom
+}
+
+private fun sessionTooltipLocation(host: JComponent, anchor: Point, size: Dimension): Point {
+    val screenPoint = RelativePoint(host, anchor).getScreenPoint()
+    val screen = ScreenUtil.getScreenRectangle(screenPoint)
+    val insets = SwingUtilities.getWindowAncestor(host)?.graphicsConfiguration
+        ?.let { ScreenUtil.getScreenInsets(it) }
+        ?: Insets(0, 0, 0, 0)
+    val minX = screen.x + insets.left
+    val minY = screen.y + insets.top
+    val maxX = (screen.x + screen.width - insets.right - size.width).coerceAtLeast(minX)
+    val x = screenPoint.x.coerceIn(minX, maxX)
+    val y = if (sessionTipFlipsAbove(host, anchor, size)) {
+        screenPoint.y - size.height
+    } else {
+        screenPoint.y
+    }
+    return Point(x, y.coerceAtLeast(minY))
 }
 
 internal fun sessionTooltipPopupSize(
