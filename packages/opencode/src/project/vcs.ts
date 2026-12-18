@@ -185,6 +185,45 @@ const patchForItem = Effect.fnUntraced(function* (
   return yield* nativePatch(git, cwd, ref, item, prefix, options)
 })
 
+const filePrefix = Effect.fnUntraced(function* (
+  git: Git.Interface,
+  cwd: string,
+  ref: string | undefined,
+  list: Git.Item[],
+  metadata: boolean,
+) {
+  if (metadata) return ""
+  if (!list.some((item) => item.code === "??" || (!ref && item.status === "added"))) return ""
+  return yield* git.prefix(cwd)
+})
+
+const fileStat = Effect.fnUntraced(function* (
+  git: Git.Interface,
+  cwd: string,
+  prefix: string,
+  item: Git.Item,
+  map: Map<string, { additions: number; deletions: number; binary?: boolean }>,
+  metadata: boolean,
+) {
+  if (metadata) return undefined
+  const stat = map.get(item.file)
+  if (stat) return stat
+  if (item.status !== "added") return undefined
+  return yield* git.statUntracked(cwd, cwdRelative(prefix, item.file))
+})
+
+const summaryFile = (
+  item: Git.Item,
+  stat: { additions: number; deletions: number; binary?: boolean } | undefined,
+  metadata: boolean,
+) => ({
+  file: item.file,
+  additions: stat?.additions ?? (metadata ? -1 : 0),
+  deletions: stat?.deletions ?? (metadata ? -1 : 0),
+  status: item.status,
+  ...(stat?.binary === true ? { binary: true } : {}),
+})
+
 const files = Effect.fnUntraced(function* (
   git: Git.Interface,
   cwd: string,
@@ -199,24 +238,14 @@ const files = Effect.fnUntraced(function* (
   let capped = false
   // With no HEAD every added file is rendered from its full contents. Those
   // paths need to be cwd-relative before `--no-index` reaches the filesystem.
-  const needsUntrackedPath =
-    !options?.metadata && list.some((item) => item.code === "??" || (!ref && item.status === "added"))
-  const prefix = needsUntrackedPath ? yield* git.prefix(cwd) : ""
+  const metadata = options?.metadata === true
+  const prefix = yield* filePrefix(git, cwd, ref, list, metadata)
 
   for (const item of list.toSorted((a, b) => a.file.localeCompare(b.file))) {
-    const stat = options?.metadata
-      ? undefined
-      : (map.get(item.file) ??
-        (item.status === "added" ? yield* git.statUntracked(cwd, cwdRelative(prefix, item.file)) : undefined))
+    const stat = yield* fileStat(git, cwd, prefix, item, map, metadata)
     const binary = stat?.binary === true
     if (options?.summary || options?.metadata) {
-      next.push({
-        file: item.file,
-        additions: stat?.additions ?? (options.metadata ? -1 : 0),
-        deletions: stat?.deletions ?? (options.metadata ? -1 : 0),
-        status: item.status,
-        ...(binary ? { binary: true } : {}),
-      })
+      next.push(summaryFile(item, stat, metadata))
       continue
     }
     if (binary) {
