@@ -237,6 +237,9 @@ abstract class BuildLocalCliTask : DefaultTask() {
             // Plugin packages must contain the repository's model catalog even
             // when the caller's shell disables model fetching for local tests.
             environment("DEVECO_DISABLE_MODELS_FETCH", "false")
+            // Ship the plugin-specific customize-deveco without changing the
+            // CLI/TUI build, which leaves this variable unset.
+            environment("DEVECO_SKILL_VARIANT", "plugin")
             commandLine(
                 bun,
                 "run",

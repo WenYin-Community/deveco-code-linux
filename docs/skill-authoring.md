@@ -80,6 +80,28 @@ keep overriding the defaults and are not shadowed. Shadowed copies and
 superseded aliases are logged.
 The loader leaves legacy files in place and retains project overrides.
 
+## Host-specific skills
+
+A few skills should read differently in the CLI/TUI and in the DevEco Studio
+plugin. Keep the shared version in `packages/opencode/resources/skills/` and put
+a complete replacement (its own `SKILL.md`) in
+`packages/opencode/resources/plugin-skills/<name>/`.
+
+The plugin build (`integrations/intellij-plugin` `bundleLocalCli`) sets
+`DEVECO_SKILL_VARIANT=plugin`; `packages/opencode/script/build.ts` then overlays
+`resources/plugin-skills/` on the base skills and validates the combined set.
+Same-named overlay skills replace the base skill; other skills are untouched.
+The CLI/TUI build leaves the variable unset, so it keeps the base skill and the
+overlay directory is never embedded.
+
+`customize-deveco` uses this to ship plugin paths in the IDE and CLI paths in
+the terminal without growing the TUI skill.
+
+Any prebuilt CLI bundled by the plugin must also be built with
+`DEVECO_SKILL_VARIANT=plugin`; reusing a CLI built without it silently ships the
+CLI skill. The build now fails when the overlay is empty, adds an unknown
+skill name, or omits the required `customize-deveco` override.
+
 ## Adding a built-in skill
 
 Creating the directory is not enough. The build and extraction pipeline discovers
@@ -89,10 +111,12 @@ all of them:
 1. **`packages/opencode/resources/skills/<name>/SKILL.md`** — the skill itself
    (see format below). For a CLI-sourced skill, add its name to
    the Harness CLI Skill whitelist instead and update its pinned CLI version.
+   If the skill needs a plugin-only version, add the replacement under
+   `packages/opencode/resources/plugin-skills/<name>/` as described above.
 2. **`packages/opencode/src/tool/skill.ts`** — `DevEcoRequiredSkills`. Add the
    skill **only if** it needs the HarmonyOS SDK; membership makes the skill fail
    to load when `DEVECO_HOME` is unset.
-3. **`integrations/intellij-plugin/src/main/kotlin/org/deveco/code/session/model/ChatModels.kt`**
+3. **`CommandKind.kt` in the IntelliJ plugin's session model**
    — `DEVECO_DEFAULT_SKILLS` (command-kind fallback).
 4. **`integrations/intellij-plugin/src/main/kotlin/org/deveco/code/session/ui/composer/SlashCommandPopup.kt`**
    — `KNOWN_COMMANDS` (slash-command description key).
@@ -107,10 +131,11 @@ Verify:
 cd packages/opencode && bun run build
 ```
 
-The log must print `Loaded N default skills (L local + C @<scope>/deveco-cli-common@<version> + O overlay, hash=…)`
-with N unchanged — the two bundled skills moved from the repository to the CLI
-package, so the total stays the same — plus a per-skill digest. `O` counts the
-overlay directories; it must not inflate `L`.
+The log must print `Loaded N host skills (hash=…) [name=digest …]`. A plugin
+build also prints `Applied plugin skill overlay: …`; the overlay replaces
+same-named skills, so N stays the same while the combined hash changes. The
+build fails if the overlay is empty, adds an unknown skill name, or omits a
+required override.
 
 > **These lists have drifted before.** The runtime handles a rename by rebuilding
 > the directory wholesale, but the lists above are not rebuilt — a rename or a
@@ -126,8 +151,10 @@ Frontmatter:
   by the _directory_ name and joins it against the backend's _frontmatter_ names,
   so a mismatch makes the skill disappear from the IDE's `/` popup and its
   enable/disable toggle stop working. Keep the two identical.
-- `description` — **required in practice**. A skill without one is silently
-  filtered out and never reaches the model.
+- `description` — **required for embedded skills**. Without one the skill is
+  omitted from the automatic `<available_skills>` list, but it is still loaded
+  and callable as a `/` command or by name. `validateSkills` fails the build for
+  an embedded skill with no description.
 - `license`, `compatibility`, `metadata` — optional.
 
 `packages/opencode/resources/skills/customize-deveco/SKILL.md` is a worked example.

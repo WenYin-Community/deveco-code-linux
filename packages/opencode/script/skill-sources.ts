@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
+import matter from "gray-matter"
 
 export type EmbeddedSkillFile = string | { encoding: "base64"; content: string }
 export type SkillFileMap = Record<string, EmbeddedSkillFile>
@@ -57,6 +58,37 @@ export async function loadResourceSkills(resourcesDir: string): Promise<SkillsDa
 }
 
 /**
+ * Load host-owned skills and replace same-named skills with a host overlay.
+ * The plugin build uses this to ship a plugin-specific `customize-deveco`
+ * without changing the CLI/TUI build.
+ */
+export async function loadBuildSkills(
+  resourcesDir: string,
+  overlayDir?: string,
+  requiredOverrides: readonly string[] = [],
+): Promise<SkillsData> {
+  const skills = await loadResourceSkills(resourcesDir)
+  if (!overlayDir) {
+    if (requiredOverrides.length > 0) {
+      throw new Error(`skill overlay is required for: ${requiredOverrides.join(", ")}`)
+    }
+    return skills
+  }
+  const overlay = await loadResourceSkills(overlayDir)
+  const names = Object.keys(overlay)
+  if (names.length === 0) throw new Error(`skill overlay is empty: ${overlayDir}`)
+  const unknown = names.filter((name) => !Object.hasOwn(skills, name))
+  if (unknown.length > 0) {
+    throw new Error(`skill overlay replaces unknown skills: ${unknown.join(", ")}`)
+  }
+  const missing = requiredOverrides.filter((name) => !Object.hasOwn(overlay, name))
+  if (missing.length > 0) {
+    throw new Error(`skill overlay is missing required skills: ${missing.join(", ")}`)
+  }
+  return { ...skills, ...overlay }
+}
+
+/**
  * Stable content fingerprint. Keys and file names are sorted so the digest does
  * not depend on filesystem iteration order; it changes whenever any embedded
  * skill file changes, which is what re-triggers runtime extraction.
@@ -91,9 +123,22 @@ function skillMdPaths(files: SkillFileMap): string[] {
   return Object.keys(files).filter((file) => file === "SKILL.md" || file.endsWith("/SKILL.md"))
 }
 
+function hasDescription(frontmatter: string): boolean {
+  try {
+    const data = matter(`---\n${frontmatter}\n---\n`).data as Record<string, unknown>
+    return typeof data.description === "string" && data.description.trim() !== ""
+  } catch {
+    return false
+  }
+}
+
 /**
  * Structural checks for embedded skills. Runs at build time so a malformed
  * package fails the build instead of silently disappearing at runtime.
+ *
+ * `overlays` are companion files (for example FILES.md) layered onto an
+ * existing skill; full-skill replacement for another host is handled by
+ * `loadBuildSkills` and must carry its own SKILL.md.
  */
 export function validateSkills(
   data: SkillsData,
@@ -102,7 +147,7 @@ export function validateSkills(
 ): string[] {
   const problems: string[] = []
   for (const name of required) {
-    if (!data[name]) problems.push(`missing required skill "${name}"`)
+    if (!Object.hasOwn(data, name)) problems.push(`missing required skill "${name}"`)
   }
   for (const [name, files] of Object.entries(data)) {
     const skill = files["SKILL.md"]
@@ -122,12 +167,18 @@ export function validateSkills(
     if (declared !== name) {
       problems.push(`skill "${name}" declares frontmatter name "${declared ?? "<none>"}"`)
     }
+    if (!hasDescription(match[1])) {
+      problems.push(`skill "${name}" has no description`)
+    }
+    if (skillMdPaths(files).some((file) => file !== "SKILL.md")) {
+      problems.push(`skill "${name}" contains a nested SKILL.md`)
+    }
     for (const file of unsafePaths(files)) {
       problems.push(`skill "${name}" contains unsafe path "${file}"`)
     }
   }
   for (const [name, files] of Object.entries(overlays)) {
-    if (!data[name]) {
+    if (!Object.hasOwn(data, name)) {
       problems.push(`overlay "${name}" matches no built-in skill`)
       continue
     }

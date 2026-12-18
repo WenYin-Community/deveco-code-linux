@@ -4,6 +4,7 @@ import path from "node:path"
 import {
   digestSkill,
   digestSkills,
+  loadBuildSkills,
   loadResourceSkills,
   readSkillFile,
   validateSkills,
@@ -96,11 +97,44 @@ describe("validateSkills", () => {
 
   test("reports missing required skills", () => {
     expect(validateSkills({}, ["demo"])).toEqual(['missing required skill "demo"'])
+    expect(validateSkills({}, ["constructor"])).toEqual(['missing required skill "constructor"'])
   })
 
   test("reports a frontmatter name mismatch", () => {
     const data: SkillsData = { demo: { "SKILL.md": "---\nname: other\ndescription: x\n---\n" } }
     expect(validateSkills(data).join("\n")).toContain('declares frontmatter name "other"')
+  })
+
+  test("reports a missing description", () => {
+    const data: SkillsData = { demo: { "SKILL.md": "---\nname: demo\n---\nbody\n" } }
+    expect(validateSkills(data).join("\n")).toContain('skill "demo" has no description')
+  })
+
+  test("reports an empty description followed by another key", () => {
+    const data: SkillsData = {
+      demo: { "SKILL.md": "---\nname: demo\ndescription:\nmetadata:\n  x: y\n---\nbody\n" },
+    }
+    expect(validateSkills(data).join("\n")).toContain('skill "demo" has no description')
+  })
+
+  test("reports a non-string description", () => {
+    const data: SkillsData = { demo: { "SKILL.md": "---\nname: demo\ndescription: 123\n---\nbody\n" } }
+    expect(validateSkills(data).join("\n")).toContain('skill "demo" has no description')
+  })
+
+  test("accepts a block-scalar description", () => {
+    const data: SkillsData = { demo: { "SKILL.md": "---\nname: demo\ndescription: |\n  useful\n---\nbody\n" } }
+    expect(validateSkills(data)).toEqual([])
+  })
+
+  test("reports a nested SKILL.md", () => {
+    const data: SkillsData = {
+      demo: {
+        "SKILL.md": "---\nname: demo\ndescription: x\n---\n",
+        "references/SKILL.md": "---\nname: hijack\ndescription: x\n---\n",
+      },
+    }
+    expect(validateSkills(data).join("\n")).toContain('skill "demo" contains a nested SKILL.md')
   })
 
   test("reports a missing SKILL.md", () => {
@@ -160,5 +194,123 @@ describe("loadResourceSkills", () => {
 
   test("returns an empty map when the directory is absent", async () => {
     expect(await loadResourceSkills(path.join(packageDir, "resources/does-not-exist"))).toEqual({})
+  })
+})
+
+describe("loadBuildSkills", () => {
+  test("replaces a same-named skill with the host overlay", async () => {
+    const root = await tempRoot("skill-sources-overlay-")
+    try {
+      const base = path.join(root, "skills")
+      const overlay = path.join(root, "plugin-skills")
+      await writeSkill(base, "customize-deveco", {
+        "SKILL.md": "---\nname: customize-deveco\ndescription: cli\n---\ncli\n",
+      })
+      await writeSkill(base, "other", { "SKILL.md": "---\nname: other\ndescription: x\n---\n" })
+      await writeSkill(overlay, "customize-deveco", {
+        "SKILL.md": "---\nname: customize-deveco\ndescription: plugin\n---\nplugin\n",
+      })
+
+      const skills = await loadBuildSkills(base, overlay)
+      expect(skills["customize-deveco"]["SKILL.md"]).toContain("plugin")
+      expect(skills["other"]["SKILL.md"]).toContain("name: other")
+      expect(validateSkills(skills)).toEqual([])
+    } finally {
+      await fs.promises.rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test("loads the repository plugin overlay", async () => {
+    const skills = await loadBuildSkills(
+      path.join(packageDir, "resources/skills"),
+      path.join(packageDir, "resources/plugin-skills"),
+      ["customize-deveco"],
+    )
+    expect(validateSkills(skills, ["customize-deveco"])).toEqual([])
+    expect(skills["customize-deveco"]?.["SKILL.md"]).toContain("DevEco Studio plugin")
+  })
+
+  test("rejects an empty overlay", async () => {
+    const root = await tempRoot("skill-sources-empty-overlay-")
+    try {
+      const base = path.join(root, "skills")
+      const overlay = path.join(root, "plugin-skills")
+      await writeSkill(base, "demo", { "SKILL.md": "---\nname: demo\ndescription: x\n---\n" })
+      await fs.promises.mkdir(overlay, { recursive: true })
+      await expect(loadBuildSkills(base, overlay)).rejects.toThrow("skill overlay is empty")
+    } finally {
+      await fs.promises.rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test("rejects an overlay key that only exists on Object.prototype", async () => {
+    const root = await tempRoot("skill-sources-prototype-overlay-")
+    try {
+      const base = path.join(root, "skills")
+      const overlay = path.join(root, "plugin-skills")
+      await writeSkill(base, "demo", { "SKILL.md": "---\nname: demo\ndescription: x\n---\n" })
+      await writeSkill(overlay, "constructor", {
+        "SKILL.md": "---\nname: constructor\ndescription: x\n---\n",
+      })
+      await expect(loadBuildSkills(base, overlay)).rejects.toThrow("replaces unknown skills: constructor")
+    } finally {
+      await fs.promises.rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test("rejects an overlay that adds unknown skills", async () => {
+    const root = await tempRoot("skill-sources-unknown-overlay-")
+    try {
+      const base = path.join(root, "skills")
+      const overlay = path.join(root, "plugin-skills")
+      await writeSkill(base, "demo", { "SKILL.md": "---\nname: demo\ndescription: x\n---\n" })
+      await writeSkill(overlay, "ghost", { "SKILL.md": "---\nname: ghost\ndescription: x\n---\n" })
+      await expect(loadBuildSkills(base, overlay)).rejects.toThrow("replaces unknown skills: ghost")
+    } finally {
+      await fs.promises.rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test("requires an overlay when an override is required", async () => {
+    const root = await tempRoot("skill-sources-overlay-required-")
+    try {
+      const base = path.join(root, "skills")
+      await writeSkill(base, "demo", { "SKILL.md": "---\nname: demo\ndescription: x\n---\n" })
+      await expect(loadBuildSkills(base, undefined, ["demo"])).rejects.toThrow(
+        "skill overlay is required for: demo",
+      )
+    } finally {
+      await fs.promises.rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test("rejects a missing required override", async () => {
+    const root = await tempRoot("skill-sources-required-overlay-")
+    try {
+      const base = path.join(root, "skills")
+      const overlay = path.join(root, "plugin-skills")
+      await writeSkill(base, "demo", { "SKILL.md": "---\nname: demo\ndescription: x\n---\n" })
+      await writeSkill(base, "other", { "SKILL.md": "---\nname: other\ndescription: x\n---\n" })
+      await writeSkill(overlay, "other", { "SKILL.md": "---\nname: other\ndescription: y\n---\n" })
+      await expect(loadBuildSkills(base, overlay, ["demo"])).rejects.toThrow(
+        "skill overlay is missing required skills: demo",
+      )
+      await expect(loadBuildSkills(base, overlay, ["constructor"])).rejects.toThrow(
+        "skill overlay is missing required skills: constructor",
+      )
+    } finally {
+      await fs.promises.rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test("returns the base skills when no overlay is configured", async () => {
+    const root = await tempRoot("skill-sources-no-overlay-")
+    try {
+      const base = path.join(root, "skills")
+      await writeSkill(base, "demo", { "SKILL.md": "---\nname: demo\ndescription: x\n---\n" })
+      expect(await loadBuildSkills(base)).toEqual(await loadResourceSkills(base))
+    } finally {
+      await fs.promises.rm(root, { recursive: true, force: true })
+    }
   })
 })
