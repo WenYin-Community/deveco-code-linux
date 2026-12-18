@@ -613,19 +613,6 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         // Keep the workaround scoped to that platform; Windows uses buffered
         // painting during regular session updates.
         override fun paint(g: Graphics) {
-            val deviceConfiguration = (g as? java.awt.Graphics2D)?.deviceConfiguration
-            if (deviceConfiguration?.javaClass?.name == "sun.awt.image.BufferedImageGraphicsConfig") {
-                val callers = Throwable().stackTrace
-                    .drop(1)
-                    .take(6)
-                    .joinToString(" <- ") {
-                        "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}"
-                    }
-                log.info(
-                    "chat-paint: offscreen BufferedImage session=$boundSessionId " +
-                        "size=${width}x$height callers=$callers",
-                )
-            }
             if (shouldUseOffscreenPaintFallback(g)) {
                 g.color = background
                 g.fillRect(0, 0, width, height)
@@ -815,9 +802,6 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
     fun switchTo(sessionId: String) {
         if (!SessionTabPolicy.requiresRebind(boundSessionId, sessionId)) return
         val registry = SessionControllerRegistry.getInstance(project)
-        val cached = registry.find(sessionId) != null
-        val startedAt = System.nanoTime()
-        log.info("chat-switch: start from=$boundSessionId to=$sessionId cached=$cached")
         viewStateAlarm.cancelAllRequests()
         persistViewState()
         registry.release(controller)
@@ -849,10 +833,6 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         restoreFilePreview()
         // Set last: the key change rebuilds SessionScreen against the new controller.
         currentSession.value = sessionId
-        log.info(
-            "chat-switch: shown session=$sessionId cached=$cached " +
-                "elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}",
-        )
     }
 
     private fun createController(sessionId: String, restored: SessionViewState?): SessionController =
