@@ -58,10 +58,12 @@ export const HARD_DENY_SHELL_PREFIXES: readonly string[] = [
 ]
 
 // System bundle prefixes — uninstall of these is product hard deny (SR2 §2.1).
-// Devices ship system apps under both the OpenHarmony namespace (`ohos.*`)
-// and the legacy `com.android.*` / `com.ohos.*` namespaces; all three are
-// system applications, so uninstalling any of them is a product hard deny.
-const SYSTEM_BUNDLE_PREFIXES: readonly string[] = ["ohos.", "com.android.", "com.ohos."]
+// Devices ship system apps under several namespaces: the OpenHarmony
+// namespace (`ohos.*`), legacy `com.android.*` / `com.ohos.*`, Huawei
+// commercial preinstalled apps (`com.huawei.*`), and the USB right manager
+// (`com.usb.*`, e.g. com.usb.right). All are system applications, so
+// uninstalling any of them is a product hard deny.
+const SYSTEM_BUNDLE_PREFIXES: readonly string[] = ["ohos.", "com.android.", "com.ohos.", "com.huawei.", "com.usb."]
 
 export function isSystemBundle(bundleName: string): boolean {
   return SYSTEM_BUNDLE_PREFIXES.some((prefix) => bundleName.startsWith(prefix))
