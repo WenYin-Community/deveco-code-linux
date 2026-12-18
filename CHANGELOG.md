@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-18 (Linux x64)
+
+### DevEco Code Linux
+
+#### 新特性
+
+- 内置 Harness 升级至 `0.4.0-test.rc2`，新增 `customize-deveco` 插件技能
+- 新增模型详情浮层、可折叠的代理活动面板与工具文件面板页签
+- 支持粘贴文件和文件夹作为附件
+- 插件设置页新增 MCP 服务风险提示，沙箱校验警告可在界面展示
+
+#### 缺陷修复
+
+- 修复 HDC shim 在部分响应帧上空转，细化 `bm uninstall` 与 `hidumper` 策略
+- 修复会话页签无法拖出为独立窗口、侧栏滚动与悬浮 tooltip 定位
+- 保留已配置的 DeepSeek V4 思考档位，模型删除失败改为可纠正的错误提示
+- 完善 VCS 变更与快照查询、全局搜索分类切换与中文输入
+
 ## 2026-12-12 (Linux x64)
 
 ### DevEco Code Linux
