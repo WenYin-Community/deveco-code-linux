@@ -19,6 +19,7 @@ import { Shell, PS_ENCODING_PREAMBLE } from "@opencode-ai/core/shell"
 import { ShellID } from "./shell/id"
 import {
   Sandbox,
+  SandboxError,
   toNativePrepareRequest,
   fromNativePreparedCommand,
   resolveSandboxDetailedAndMapError,
@@ -1190,23 +1191,27 @@ export const ShellTool = Tool.define(
     // S23: filename order aligned with opencode Config service
     const configFilenames = ["deveco.jsonc", "deveco.json", "config.json"]
 
-    function extractSandbox(jsonText: string): ConfigSandbox.SandboxConfig | undefined {
+    function extractSandbox(jsonText: string): ConfigSandbox.SandboxConfig | ConfigSandbox.SandboxConfigError | undefined {
       const errors: ParseError[] = []
       const parsed = parseJsonc(jsonText, errors, { allowTrailingComma: true })
-      // S11: log parse errors so malformed config isn't silently dropped.
-      // console.warn is acceptable here: this runs at config-load time (not
-      // per-command), so it won't pollute the TUI input window repeatedly.
+      // S11: parse errors are also fail-closed (FR-FAIL-001) — a malformed
+      // config must not silently drop the layer and fail open.
       if (errors.length) {
         console.warn(`[sandbox] JSONC parse errors in config: ${JSON.stringify(errors)}`)
-        return undefined
+        return new ConfigSandbox.SandboxConfigError({
+          rule: "S-MERGE-5",
+          message: "config file contains JSONC syntax errors",
+        })
       }
       const sandbox = (parsed as Record<string, unknown>)?.sandbox
-      if (!sandbox || typeof sandbox !== "object") return undefined
-      // S-MERGE-5: strict shape validation — reject type mismatches before casting
+      if (sandbox === undefined) return undefined
+      // S-MERGE-5: strict shape validation — unknown keys are hard errors
       return ConfigSandbox.validateSandboxShape(sandbox)
     }
 
-    async function readSandboxConfig(filepath: string): Promise<ConfigSandbox.SandboxConfig | undefined> {
+    async function readSandboxConfig(
+      filepath: string,
+    ): Promise<ConfigSandbox.SandboxConfig | ConfigSandbox.SandboxConfigError | undefined> {
       let text: string | undefined
       try {
         text = await readFile(filepath, "utf-8")
@@ -1216,11 +1221,26 @@ export const ShellTool = Tool.define(
           `[sandbox] Failed to read config file ${filepath}:`,
           err instanceof Error ? err.message : String(err),
         )
-        return undefined
+        return new ConfigSandbox.SandboxConfigError({
+          rule: "S-MERGE-5",
+          // No file path or OS error detail in the message — surfaced surfaces
+          // must stay free of user-specific paths.
+          message: "config file could not be read",
+        })
       }
       if (!text) return undefined
       return extractSandbox(text)
     }
+
+    // S-MERGE-5/FR-FAIL-001: any layer failing validation fails the whole
+    // resolution — a layer is never silently dropped, which would fail open
+    // to full-access. Message carries layer + file name only, never values.
+    const layerConfigError = (err: ConfigSandbox.SandboxConfigError, layer: string, file: string) =>
+      new SandboxError({
+        code: "InvalidConfiguration",
+        phase: "Configuration",
+        message: `${err.message} (${layer} layer, ${file})`,
+      })
 
     // S-AGENT-1: per-agent sandbox override "视同声明它的配置层的选择"，
     // 优先级高于同层顶层 sandbox.profile。所以 agent override 的所有字段
@@ -1269,11 +1289,16 @@ export const ShellTool = Tool.define(
       const envContent = process.env.DEVECO_CONFIG_CONTENT
       if (envContent) {
         const parsed = extractSandbox(envContent)
+        if (parsed instanceof ConfigSandbox.SandboxConfigError)
+          return yield* layerConfigError(parsed, "runtime", "DEVECO_CONFIG_CONTENT")
         if (parsed) return parsed
       }
       const envConfigPath = process.env.DEVECO_CONFIG
       if (envConfigPath) {
-        return yield* Effect.promise(() => readSandboxConfig(envConfigPath))
+        const parsed = yield* Effect.promise(() => readSandboxConfig(envConfigPath))
+        if (parsed instanceof ConfigSandbox.SandboxConfigError)
+          return yield* layerConfigError(parsed, "runtime", path.basename(envConfigPath))
+        return parsed
       }
       return undefined
     })
@@ -1287,12 +1312,16 @@ export const ShellTool = Tool.define(
       const globalPath = findGlobalConfig()
       if (globalPath) {
         const globalSandbox = yield* Effect.promise(() => readSandboxConfig(globalPath))
+        if (globalSandbox instanceof ConfigSandbox.SandboxConfigError)
+          return yield* layerConfigError(globalSandbox, "global", path.basename(globalPath))
         if (globalSandbox) layers.global = globalSandbox
       }
 
       const projectPath = findProjectConfig(cwd)
       if (projectPath && path.dirname(projectPath) !== Global.Path.config) {
         const projectSandbox = yield* Effect.promise(() => readSandboxConfig(projectPath))
+        if (projectSandbox instanceof ConfigSandbox.SandboxConfigError)
+          return yield* layerConfigError(projectSandbox, "project", path.basename(projectPath))
         if (projectSandbox) layers.project = projectSandbox
       }
 
@@ -1384,16 +1413,14 @@ export const ShellTool = Tool.define(
               }),
           }),
         )
+        // S-WR-1/§3.3.2: runtime cwd is always the first workspace root, declared
+        // roots are additional — materialized identically on every sandbox platform.
         profile =
           resolvedProfile.profile_id === "full-access"
             ? resolvedProfile
             : {
                 ...resolvedProfile,
-                workspace_roots: isWindows
-                  ? resolveSandboxWorkspaceRoots(input.cwd, resolvedProfile.workspace_roots)
-                  : resolvedProfile.workspace_roots.length === 0
-                    ? [input.cwd]
-                    : resolvedProfile.workspace_roots,
+                workspace_roots: resolveSandboxWorkspaceRoots(input.cwd, resolvedProfile.workspace_roots),
               }
         // Save effective profile info to state for sandbox-denial hint in shell_metadata.
         state.sandboxProfileId = profile.profile_id

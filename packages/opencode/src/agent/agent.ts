@@ -427,9 +427,15 @@ export const layer = Layer.effect(
           item.permission = Permission.merge(item.permission, Permission.fromConfig(value.permission ?? {}))
           // S28: validate shape before assigning; cast needed because
           // validateSandboxShape returns readonly type, item.sandbox is mutable.
+          // S-MERGE-5: a rejected override is skipped with a warning — the agent
+          // falls back to the normal layer selection, never to an unrestricted run.
           if (value.sandbox) {
             const validated = ConfigSandbox.validateSandboxShape(value.sandbox)
-            if (validated) item.sandbox = validated as typeof item.sandbox
+            if (validated instanceof ConfigSandbox.SandboxConfigError) {
+              yield* Effect.logWarning(`agent "${key}" sandbox override rejected: ${validated.message}`)
+            } else {
+              item.sandbox = validated as typeof item.sandbox
+            }
           }
         }
 
