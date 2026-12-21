@@ -24,12 +24,17 @@ type SelectionKeyEvent = {
   stopPropagation: () => void
 }
 
-export function copy(
+export function copyOnSelectRelease(
+  event: { isDragging?: boolean },
   renderer: Renderer,
   toast: Toast,
   clipboard: ClipboardService,
-  options?: { clearSelection?: boolean },
 ): boolean {
+  if (!event.isDragging) return false
+  return copy(renderer, toast, clipboard)
+}
+
+export function copy(renderer: Renderer, toast: Toast, clipboard: ClipboardService): boolean {
   const selection = renderer.getSelection()
   if (!selection) return false
 
@@ -45,9 +50,7 @@ export function copy(
     .then(() => toast.show({ message: i18next.t("toast.copied_chars_to_clipboard", { count: clipboardText.length }), variant: "info" }))
     .catch(toast.error)
 
-  if (options?.clearSelection !== false) {
-    renderer.clearSelection()
-  }
+  // Copy never clears the selection; clearing resets multi-click history and breaks drag selection.
   return true
 }
 

@@ -42,6 +42,7 @@ import type {
 import { SessionError } from "./session-error"
 import { useLocal } from "../../context/local"
 import { Locale } from "../../util/locale"
+import { stringWidth } from "../../util/string-width"
 import { webSearchProviderLabel } from "../../util/tool-display"
 import { matchSkillExpansion } from "../../util/skill-match"
 import { useData } from "../../context/data"
@@ -1908,10 +1909,10 @@ function TokenUsage(props: {
   t: ReturnType<typeof useI18n>["t"]
   theme: ReturnType<typeof useTheme>["theme"]
 }) {
-  const INDENT = " ".repeat(1 + Bun.stringWidth("◈ "))
+  const INDENT = " ".repeat(1 + stringWidth("◈ "))
   const fmt = (n: number) => n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",")
-  const padEnd = (s: string, w: number) => s + " ".repeat(Math.max(0, w - Bun.stringWidth(s)))
-  const padStart = (s: string, w: number) => " ".repeat(Math.max(0, w - Bun.stringWidth(s))) + s
+  const padEnd = (s: string, w: number) => s + " ".repeat(Math.max(0, w - stringWidth(s)))
+  const padStart = (s: string, w: number) => " ".repeat(Math.max(0, w - stringWidth(s))) + s
   const formatRow = (cells: string[]) => INDENT + cells.join("  ")
 
   const stepH = createMemo(() => props.t("session.token_usage_step"))
@@ -1927,13 +1928,13 @@ function TokenUsage(props: {
   })))
 
   const stepW = createMemo(() => Math.max(
-    Bun.stringWidth(stepH()),
-    ...rows().map((r) => Bun.stringWidth(r.step)),
+    stringWidth(stepH()),
+    ...rows().map((r) => stringWidth(r.step)),
   ))
   const numW = createMemo(() => Math.max(
-    Bun.stringWidth(newH()),
-    Bun.stringWidth(cachedH()),
-    Bun.stringWidth(totalH()),
+    stringWidth(newH()),
+    stringWidth(cachedH()),
+    stringWidth(totalH()),
     ...rows().flatMap((r) => [fmt(r.newTokens).length, fmt(r.cached).length, fmt(r.total).length]),
   ))
   const dataRow = (r: ReturnType<typeof rows>[number]) =>
@@ -1947,7 +1948,7 @@ function TokenUsage(props: {
   )
   const globalMaxToolW = createMemo(() =>
     props.isVerbose
-      ? Math.max(0, ...toolsByStep().flatMap((tcs) => tcs.map((tc) => Bun.stringWidth(tc.tool))))
+      ? Math.max(0, ...toolsByStep().flatMap((tcs) => tcs.map((tc) => stringWidth(tc.tool))))
       : 0,
   )
 

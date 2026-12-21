@@ -106,8 +106,29 @@ export function homePromptTextareaRows(
   return Math.min(HOME_PROMPT_MAX_TEXTAREA_ROWS, available);
 }
 
-export function Banner(props?: { contentInset?: number }) {
-  const { theme, mode } = useTheme();
+type BannerLine = { text: string; start: number };
+
+function wrapBannerText(text: string, width: number): BannerLine[] {
+  const limit = Math.max(1, Math.floor(width));
+  if (text.length <= limit) return [{ text, start: 0 }];
+  const lines: BannerLine[] = [];
+  let pos = 0;
+  while (pos < text.length) {
+    while (text[pos] === " ") pos += 1;
+    if (pos >= text.length) break;
+    const start = pos;
+    let end = Math.min(text.length, pos + limit);
+    if (end < text.length) {
+      const space = text.lastIndexOf(" ", end);
+      if (space > start) end = space;
+    }
+    lines.push({ text: text.slice(start, end).trimEnd(), start });
+    pos = end;
+  }
+  return lines.length > 0 ? lines : [{ text, start: 0 }];
+}
+
+export function Banner(props?: { contentInset?: number }) {  const { theme, mode } = useTheme();
   const kv = useKV();
   const renderer = useRenderer();
   const dimensions = useTerminalDimensions();
@@ -197,17 +218,18 @@ export function Banner(props?: { contentInset?: number }) {
     );
   };
 
-  // Tagline (layout): center by left-padding based on visible character length (reliable in TUI).
+  // Tagline (layout): wrap on narrow viewports and center each line by left-padding.
   const taglineA = "Collaborate with ";
   const taglineB = "DevEco Code.";
   const taglineC = " An open-source AI agent for HarmonyOS application development";
-  const taglineLen = taglineA.length + taglineB.length + taglineC.length;
-  const taglinePadLeft = createMemo(() => Math.max(0, Math.floor((width() - taglineLen) / 2)));
+  const taglineText = taglineA + taglineB + taglineC;
+  const taglineBStart = taglineA.length;
+  const taglineBEnd = taglineBStart + taglineB.length;
+  const taglineLines = createMemo(() => wrapBannerText(taglineText, width()));
 
-  // Secondary line (text): muted “Powered by …”, centered via left-padding.
+  // Secondary line (text): muted “Powered by …”, wrapped and centered via left-padding.
   const poweredBy = "Powered by BitFun & OpenCode";
-  const poweredByLen = poweredBy.length;
-  const poweredByPadLeft = createMemo(() => Math.max(0, Math.floor((width() - poweredByLen) / 2)));
+  const poweredByLines = createMemo(() => wrapBannerText(poweredBy, width()));
 
   const logoRowsWithBurst = createMemo(() => {
     const rows = logoRows();
@@ -252,7 +274,7 @@ export function Banner(props?: { contentInset?: number }) {
           top={0}
           left={0}
           width={width()}
-          height={LOGO_ROW_CAP + 1}
+          height={logoRows().length + 1}
           zIndex={1}
           onMouse={(evt: MouseEvent) => {
             if (!burst || !burstBox) return;
@@ -278,18 +300,37 @@ export function Banner(props?: { contentInset?: number }) {
         </For>
       </box>
       <box width={width()} paddingTop={1}>
-        <text bg={stripeTransparent} selectable={false} wrapMode="none">
-          <span style={{ fg: theme.textMuted }}>{`${" ".repeat(taglinePadLeft())}${taglineA}`}</span>
-          <For each={[...taglineB]}>
-            {(ch, i) => <span style={{ fg: gradientAt(i(), taglineB.length) }}>{ch}</span>}
-          </For>
-          <span style={{ fg: theme.textMuted }}>{taglineC}</span>
-        </text>
+        <For each={taglineLines()}>
+          {(line) => (
+            <text bg={stripeTransparent} selectable={false} wrapMode="none">
+              <span style={{ fg: theme.textMuted }}>
+                {" ".repeat(Math.max(0, Math.floor((width() - line.text.length) / 2)))}
+              </span>
+              <For each={Array.from(line.text)}>
+                {(ch, i) => {
+                  const absolute = line.start + i();
+                  const color =
+                    absolute >= taglineBStart && absolute < taglineBEnd
+                      ? gradientAt(absolute - taglineBStart, taglineB.length)
+                      : theme.textMuted;
+                  return <span style={{ fg: color }}>{ch}</span>;
+                }}
+              </For>
+            </text>
+          )}
+        </For>
       </box>
       <box width={width()}>
-        <text bg={stripeTransparent} selectable={false} wrapMode="none">
-          <span style={{ fg: theme.text }}>{`${" ".repeat(poweredByPadLeft())}${poweredBy}`}</span>
-        </text>
+        <For each={poweredByLines()}>
+          {(line) => (
+            <text bg={stripeTransparent} selectable={false} wrapMode="none">
+              <span style={{ fg: theme.text }}>
+                {" ".repeat(Math.max(0, Math.floor((width() - line.text.length) / 2)))}
+                {line.text}
+              </span>
+            </text>
+          )}
+        </For>
       </box>
     </box>
   );

@@ -1,3 +1,5 @@
+import { stringWidth } from "./string-width"
+
 // iTerm2 default "characters considered part of a word": /-+\~_.
 const WORD_CHAR = /[\p{L}\p{N}_/.\-+~\\]/u
 
@@ -68,7 +70,7 @@ function getTextAndSource(target: unknown): { text: string; source: SelectableRe
 }
 
 function displayWidth(line: string, from: number, to: number): number {
-  return Bun.stringWidth(line.slice(from, to))
+  return stringWidth(line.slice(from, to))
 }
 
 function colToCharIndex(line: string, col: number): number {

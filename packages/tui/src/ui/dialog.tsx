@@ -223,17 +223,9 @@ export function DialogProvider(props: ParentProps) {
   const renderer = useRenderer()
   const toast = useToast()
   const clipboard = useClipboard()
-  const { t } = useI18n()
 
   function copySelection() {
-    const text = renderer.getSelection()?.getSelectedText()
-    if (!text || !clipboard.write) return false
-    void clipboard.write(text).then(
-      () => toast.show({ message: t("toast.copied_to_clipboard"), variant: "info" }),
-      (error) => toast.error(error),
-    )
-    renderer.clearSelection()
-    return true
+    return Selection.copy(renderer, toast, clipboard)
   }
 
   return (
@@ -251,7 +243,9 @@ export function DialogProvider(props: ParentProps) {
           evt.stopPropagation()
         }}
         onMouseUp={
-          !Flag.DEVECO_EXPERIMENTAL_DISABLE_COPY_ON_SELECT ? () => Selection.copy(renderer, toast, clipboard) : undefined
+          !Flag.DEVECO_EXPERIMENTAL_DISABLE_COPY_ON_SELECT
+            ? (event) => Selection.copyOnSelectRelease(event, renderer, toast, clipboard)
+            : undefined
         }
       >
         <Show when={value.stack.length}>

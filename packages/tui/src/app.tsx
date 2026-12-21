@@ -1345,7 +1345,7 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
       onMouseDown={(evt) => {
         if (evt.button === MouseButton.LEFT && doubleClickDetector.isDoubleClick(evt.x, evt.y)) {
           if (selectWordAt(renderer, evt.target, evt.x, evt.y)) {
-            Selection.copy(renderer, toast, clipboard, { clearSelection: false })
+            Selection.copy(renderer, toast, clipboard)
             wordSelectActive = true
           }
           evt.preventDefault()
@@ -1363,8 +1363,8 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
       }}
       onMouseUp={
         !Flag.DEVECO_EXPERIMENTAL_DISABLE_COPY_ON_SELECT
-          ? () => {
-              if (!wordSelectActive) Selection.copy(renderer, toast, clipboard)
+          ? (event) => {
+              if (!wordSelectActive) Selection.copyOnSelectRelease(event, renderer, toast, clipboard)
             }
           : undefined
       }

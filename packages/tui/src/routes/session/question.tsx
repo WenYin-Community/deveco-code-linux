@@ -66,7 +66,7 @@ function QuestionDetails(props: { content: string }) {
         // The shared Dialog panel stops mouse-up propagation to prevent click-outside-close,
         // which also blocks the provider-level copy-on-select. Copy here, on the content box,
         // before the event bubbles up and is cut.
-        onMouseUp={() => Selection.copy(renderer, toast, clipboard)}
+        onMouseUp={(event) => Selection.copyOnSelectRelease(event, renderer, toast, clipboard)}
       >
         <box paddingLeft={1} paddingRight={1} gap={1}>
           <For each={sections()}>
@@ -556,6 +556,7 @@ export function QuestionPrompt(props: { request: QuestionRequest; directory?: st
                         textColor={theme.text}
                         focusedTextColor={theme.text}
                         cursorColor={theme.primary}
+                        cursorStyle={{ style: "line", blinking: true }}
                       />
                     </box>
                   </Show>

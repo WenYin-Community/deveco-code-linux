@@ -139,6 +139,9 @@ export const LOGO_WORD_FULL_MAX_COLS = maxRowWidth(wordFull)
 /** Widest row of {@link wordDeveco}. */
 export const LOGO_WORD_DEVECO_MAX_COLS = maxRowWidth(wordDeveco)
 
+/** Widest row of {@link wordDevecoSmall}. */
+export const LOGO_WORD_DEVECO_SMALL_MAX_COLS = maxRowWidth(wordDevecoSmall)
+
 /** Horizontal scroll offset when clipping an over-wide logo: left edge fixed (show start, hide right). */
 const LOGO_HEAD_CLIP_SCROLL_OFFSET = 0
 
@@ -148,8 +151,20 @@ export function useFullLettermark(viewportWidth: number): boolean {
   return Math.max(0, Math.floor(viewportWidth)) >= LOGO_WORD_FULL_MAX_COLS
 }
 
+export type LogoVariant = "full" | "deveco" | "devecoSmall"
+
+export function logoVariantForWidth(width: number): LogoVariant {
+  const w = Math.max(0, Math.floor(width))
+  if (w >= LOGO_WORD_FULL_MAX_COLS) return "full"
+  if (w >= LOGO_WORD_DEVECO_MAX_COLS) return "deveco"
+  return "devecoSmall"
+}
+
 export function logoRowsForWidth(width: number): readonly string[] {
-  return useFullLettermark(width) ? wordFull : wordDeveco
+  const variant = logoVariantForWidth(width)
+  if (variant === "full") return wordFull
+  if (variant === "deveco") return wordDeveco
+  return wordDevecoSmall
 }
 
 /** Scan-cover / thick-top glyphs: thick ▆, thin ▃ (上粗下细). */
@@ -581,9 +596,19 @@ function glyphLeftColumn(contentLeft: number, slice: string): number {
 const LETTERMARK_SEP = "  "
 const LETTERMARK_DEVECO_CODE_SEP = "       "
 
-function letterSegmentsForRow(rowIndex: number, fullMark: boolean): readonly string[] {
+function letterSegmentsForRow(rowIndex: number, variant: LogoVariant): readonly string[] {
   const i = rowIndex
-  if (fullMark) {
+  if (variant === "devecoSmall") {
+    return [
+      ansiSmallD[i] ?? "",
+      ansiSmallE[i] ?? "",
+      ansiSmallV[i] ?? "",
+      ansiSmallE[i] ?? "",
+      ansiSmallC[i] ?? "",
+      ansiSmallO[i] ?? "",
+    ]
+  }
+  if (variant === "full") {
     return [
       ansiD[i] ?? "",
       ansiE[i] ?? "",
@@ -600,8 +625,8 @@ function letterSegmentsForRow(rowIndex: number, fullMark: boolean): readonly str
   return [ansiD[i] ?? "", ansiE[i] ?? "", ansiV[i] ?? "", ansiE[i] ?? "", ansiC[i] ?? "", ansiO[i] ?? ""]
 }
 
-function letterSeparatorsForRow(fullMark: boolean): readonly string[] {
-  if (fullMark) {
+function letterSeparatorsForRow(variant: LogoVariant): readonly string[] {
+  if (variant === "full") {
     return [
       LETTERMARK_SEP,
       LETTERMARK_SEP,
@@ -637,13 +662,13 @@ function letterGlyphStartsInSlice(
 
 function letterVacateColumns(
   rowIndex: number,
-  fullMark: boolean,
+  variant: LogoVariant,
   slice: string,
   contentLeft: number,
   clipOffset: number,
 ): ReadonlySet<number> {
-  const segments = letterSegmentsForRow(rowIndex, fullMark)
-  const separators = letterSeparatorsForRow(fullMark)
+  const segments = letterSegmentsForRow(rowIndex, variant)
+  const separators = letterSeparatorsForRow(variant)
   const cols = new Set<number>()
   const w = Math.max(1, Math.floor(LOGO_SHIFT_VACATE_COLS))
   for (const s of letterGlyphStartsInSlice(segments, separators, slice, clipOffset)) {
@@ -655,14 +680,14 @@ function letterVacateColumns(
 /** Vacate {@link LOGO_SHIFT_VACATE_COLS} columns to the right of each letter after shift-left. */
 function letterVacateColumnsRight(
   rowIndex: number,
-  fullMark: boolean,
+  variant: LogoVariant,
   slice: string,
   contentLeft: number,
   clipOffset: number,
   shiftLeftCols: number,
 ): ReadonlySet<number> {
-  const segments = letterSegmentsForRow(rowIndex, fullMark)
-  const separators = letterSeparatorsForRow(fullMark)
+  const segments = letterSegmentsForRow(rowIndex, variant)
+  const separators = letterSeparatorsForRow(variant)
   const cols = new Set<number>()
   const w = Math.max(1, Math.floor(LOGO_SHIFT_VACATE_COLS))
   const shift = Math.max(0, Math.round(Math.abs(shiftLeftCols)))
@@ -858,9 +883,10 @@ export function bannerLogoScannedLineTones(
   while (chars.length < vw) chars.push({ ch: " ", fg: palette.base })
   chars = chars.slice(0, vw)
 
+  const variant = logoVariantForWidth(vw)
   if (shift > 0) {
     chars = shiftCharsVacateLeft(chars, shiftStart, shift, palette.base)
-    const vacateColumns = letterVacateColumns(rowIndex, useFullLettermark(vw), slice, contentLeft, clipOffset)
+    const vacateColumns = letterVacateColumns(rowIndex, variant, slice, contentLeft, clipOffset)
     return scanlineFromChars(chars, stripeLine, palette.base, vacateColumns)
   }
 
@@ -869,7 +895,7 @@ export function bannerLogoScannedLineTones(
     chars = shiftCharsShiftLeft(chars, shiftStart, left, palette.base)
     const vacateColumns = letterVacateColumnsRight(
       rowIndex,
-      useFullLettermark(vw),
+      variant,
       slice,
       contentLeft,
       clipOffset,
