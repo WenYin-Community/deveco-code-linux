@@ -22,6 +22,19 @@ function displayOffsetIndex(value: string, offset: number) {
   return value.length
 }
 
+export function snapPromptOffset(value: string, offset: number) {
+  if (offset <= 0) return offset
+
+  let width = 0
+  for (const part of graphemes.segment(value)) {
+    const next = width + promptOffsetWidth(part.segment)
+    if (offset === width) return width
+    if (offset < next) return next
+    width = next
+  }
+  return offset <= width ? width : offset
+}
+
 export function displaySlice(value: string, start = 0, end = promptOffsetWidth(value)) {
   return value.slice(displayOffsetIndex(value, start), displayOffsetIndex(value, end))
 }

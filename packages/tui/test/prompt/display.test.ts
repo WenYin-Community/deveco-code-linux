@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { displayCharAt, displaySlice, mentionTriggerIndex } from "../../src/prompt/display"
+import { displayCharAt, displaySlice, mentionTriggerIndex, snapPromptOffset } from "../../src/prompt/display"
 
 describe("prompt display", () => {
   test("uses display-width offsets for mentions", () => {
@@ -29,5 +29,19 @@ describe("prompt display", () => {
     expect(mentionTriggerIndex("hello@")).toBeUndefined()
     expect(mentionTriggerIndex("foo@bar.com")).toBeUndefined()
     expect(mentionTriggerIndex("中文 @src file")).toBeUndefined()
+  })
+
+  test("snapPromptOffset snaps offsets inside graphemes forward", () => {
+    expect(snapPromptOffset("中文ab", 0)).toBe(0)
+    expect(snapPromptOffset("中文ab", 1)).toBe(2)
+    expect(snapPromptOffset("中文ab", 2)).toBe(2)
+    expect(snapPromptOffset("中文ab", 3)).toBe(4)
+    expect(snapPromptOffset("中文ab", 4)).toBe(4)
+    expect(snapPromptOffset("中文ab", 6)).toBe(6)
+    expect(snapPromptOffset("中文ab", 8)).toBe(8)
+    expect(snapPromptOffset("a👨‍👩‍👧‍👦b", 1)).toBe(1)
+    expect(snapPromptOffset("a👨‍👩‍👧‍👦b", 2)).toBe(3)
+    expect(snapPromptOffset("ab\n中文", 3)).toBe(3)
+    expect(snapPromptOffset("ab\n中文", 4)).toBe(5)
   })
 })
