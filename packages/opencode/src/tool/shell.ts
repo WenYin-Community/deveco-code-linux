@@ -1431,10 +1431,10 @@ export const ShellTool = Tool.define(
       }
 
       // FR-HOST-101 / AR-HDC-SEC1-007: macOS host anti-bypass. Discover the
-      // real hdc binaries and inject direct-exec/direct-read deny plus the
-      // minimal guard UDS allowance into the profile, then run the four
-      // canaries before any protected command starts. Any canary failure
-      // fails closed — the command must not start (no degraded run).
+      // real hdc binaries and inject direct-exec deny plus the minimal guard
+      // UDS allowance into the profile, then run the canaries before any
+      // protected command starts. Any canary failure fails closed — the
+      // command must not start (no degraded run).
       if (isMac && profile && profile.profile_id !== "full-access") {
         const protectedBins = yield* Effect.promise(() => HdcHostEnforcement.protectedHdcBinaries()).pipe(
           Effect.catch(() => Effect.succeed([] as string[])),
@@ -1444,6 +1444,7 @@ export const ShellTool = Tool.define(
             profile,
             protectedBins,
             input.env.DEVECO_CODE_HDC_ENDPOINT,
+            Global.Path.bin,
           )
           profile = injectedProfile
           const canaries = yield* Effect.tryPromise({

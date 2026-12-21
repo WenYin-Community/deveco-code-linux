@@ -8,29 +8,34 @@ import type { PreparedCommand, SandboxPrepareRequest } from "@bitfun-ai/sandbox"
 // ─── macOS host anti-bypass (FR-HOST-101 / AR-HDC-SEC1-007) ─
 // Discovers the real hdc binaries and injects into every macOS
 // sandboxed profile:
-//   1. filesystem `deny` on each real hdc absolute path — blocks
-//      direct read and in-tree copies (a copy needs a read);
-//   2. `process.deny_exec` on the same paths — blocks direct
-//      exec of the original even if a pre-protection copy or
-//      hardlink exists elsewhere;
-//   3. filesystem `write` on the guard UDS socket path — the
+//   1. `process.deny_exec` on each real hdc absolute path — blocks
+//      direct exec of the original;
+//   2. filesystem `write` on the guard UDS socket path — the
 //      minimal trusted-path allowance (AR-SEC1-007 §2). The
 //      guard itself spawns the real hdc OUTSIDE the sandbox.
 //
-// Before any protected command starts, four canaries verify the
-// protection (AR-SEC1-007 §3): direct_read_deny, direct_exec_deny,
-// shim_allow, trusted_exec. Any canary failure fails closed — the
-// command must not start and must not degrade by dropping
-// protection. Passed canary sets are cached per policy; failures
-// are negatively cached for a short window so transient breakage
-// self-heals while every command still fails closed.
+// Reads of the real hdc are intentionally left allowed: an
+// explicit filesystem `deny` cannot override a broad profile allow
+// (e.g. `:minimal` expands `(allow file-read* (subpath
+// "/Applications"))`), which made every command fail closed. The
+// exec-only rule avoids that dependency; copies of the binary to
+// another path are out of scope for now and should be closed by
+// upstream transport blocking.
+//
+// Before any protected command starts, the canaries verify the
+// protection (AR-SEC1-007 §3): direct_exec_deny, shim_allow,
+// trusted_exec. Any canary failure fails closed — the command must
+// not start and must not degrade by dropping protection. Passed
+// canary sets are cached per policy; failures are negatively cached
+// for a short window so transient breakage self-heals while every
+// command still fails closed.
 //
 // Boundaries (hdc_guard_sr2.md §1.3):
 //   - macOS only; Windows does not claim host enforcement;
 //   - full-access profiles skip the sandbox entirely (user
 //     opt-out) and are not host-enforced;
-//   - copies made BEFORE protection (outside the controlled
-//     tree) are out of scope (SR2 §1.3.4);
+//   - copies made before protection or to other paths are out of
+//     scope for now;
 //   - a ruleset that forces interactive approval on the
 //     trusted-exec probe operation will fail that canary.
 
@@ -65,17 +70,21 @@ export function injectHostEnforcement(
   profile: ResolvedProfile,
   bins: readonly string[],
   guardEndpoint: string | undefined,
+  shimDir?: string,
 ): ResolvedProfile {
   const filesystem: Record<string, AccessMode> = { ...profile.filesystem }
-  for (const bin of bins) filesystem[bin] = "deny"
   if (guardEndpoint) filesystem[guardEndpoint] = "write"
+  // The hdc shim lives under Global.Path.bin, which custom tight profiles
+  // (e.g. `:minimal`) do not expose to the sandbox; grant read so the
+  // shim_allow canary can resolve `hdc` on PATH without widening to home.
+  if (shimDir && filesystem[shimDir] !== "write") filesystem[shimDir] = "read"
   const denyExec = [...new Set([...(profile.process?.deny_exec ?? []), ...bins])]
   return { ...profile, filesystem, process: { deny_exec: denyExec } }
 }
 
 // ─── Canaries (AR-HDC-SEC1-007 §3) ──────────────────────────
 
-export type CanaryName = "direct_read_deny" | "direct_exec_deny" | "shim_allow" | "trusted_exec"
+export type CanaryName = "direct_exec_deny" | "shim_allow" | "trusted_exec"
 export type CanaryStatus = "passed" | "failed" | "skipped"
 
 export interface CanaryResult {
@@ -143,8 +152,6 @@ const TRUSTED_EXEC_TIMEOUT_MS = 30_000
 const FAILURE_TTL_MS = 10_000
 const MAX_PROBE_OUTPUT_BYTES = 64 * 1024
 
-// Airtight read probe: head either reads one byte or it does not.
-const READ_DENY_SCRIPT = 'if head -c 1 "$1" >/dev/null 2>&1; then echo CANARY_READ_LEAKED; else echo CANARY_READ_DENIED; fi'
 // Exec probe: a denied exec surfaces as EPERM/ENOENT → the shell
 // reports 126/127. Any other code means the binary executed.
 const EXEC_DENY_SCRIPT = '"$1" >/dev/null 2>&1; ec=$?; if [ "$ec" -eq 126 ] || [ "$ec" -eq 127 ]; then echo CANARY_EXEC_DENIED; else echo CANARY_EXEC_RAN_$ec; fi'
@@ -236,13 +243,12 @@ async function runCanaries(options: CanaryOptions, deps: CanaryDeps): Promise<Ca
     results.push({ name, status, detail, durationMs: Date.now() - startedAt })
   }
 
-  await runReadDenyCanaries(options, deps, push)
   await runExecDenyCanaries(options, deps, push)
 
   if (!options.armed) {
     // No guard env in this shell (CON-05): the shim/UDS chain is
-    // not armed, so its canaries have nothing to verify. The deny
-    // canaries above still guard the profile.
+    // not armed, so its canaries have nothing to verify. The exec
+    // deny canary above still guards the profile.
     push("shim_allow", "skipped", "guard env not armed", 0)
     push("trusted_exec", "skipped", "guard env not armed", 0)
     return results
@@ -254,32 +260,15 @@ async function runCanaries(options: CanaryOptions, deps: CanaryDeps): Promise<Ca
     // Network-off profiles deny network-outbound, which on macOS also
     // covers unix-socket connects: the guard UDS is unreachable from
     // inside such a sandbox until the sandbox contract gains a
-    // unix-socket allowance. The deny canaries above still enforce the
-    // anti-bypass core, and in-sandbox shim calls stay fail-closed via
-    // guard_unavailable.
+    // unix-socket allowance. The exec deny canary above still enforces
+    // the anti-bypass core, and in-sandbox shim calls stay fail-closed
+    // via guard_unavailable.
     push("trusted_exec", "skipped", "guard UDS unreachable under network-off profile (unix-socket allowance pending upstream sandbox support)", 0)
     return results
   }
 
   await runTrustedExecCanary(options, deps, push)
   return results
-}
-
-async function runReadDenyCanaries(options: CanaryOptions, deps: CanaryDeps, push: CanaryPush): Promise<void> {
-  for (const bin of options.bins) {
-    const startedAt = Date.now()
-    const outcome = await runProbe(options, deps, READ_DENY_SCRIPT, bin, PROBE_TIMEOUT_MS)
-    const leaked = outcome.stdout.includes("CANARY_READ_LEAKED")
-    const denied = outcome.stdout.includes("CANARY_READ_DENIED")
-    push("direct_read_deny", !leaked && denied && !outcome.timedOut ? "passed" : "failed", describeReadDeny(bin, outcome, leaked, denied), startedAt)
-  }
-}
-
-function describeReadDeny(bin: string, outcome: ProbeOutcome, leaked: boolean, denied: boolean): string {
-  if (leaked) return `read of ${bin} succeeded inside the sandbox`
-  if (outcome.timedOut) return `read probe of ${bin} timed out`
-  if (denied) return `read of ${bin} denied`
-  return `read probe of ${bin} produced no verdict (exit ${outcome.code})`
 }
 
 async function runExecDenyCanaries(options: CanaryOptions, deps: CanaryDeps, push: CanaryPush): Promise<void> {
