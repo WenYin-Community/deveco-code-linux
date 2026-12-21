@@ -32,7 +32,7 @@ const TURN_TAG_SUFFIX_LEN = 7; // 6 base36 chars + ']'
 /**
  * Remove any `[turn_xxxxxx]` markers a model may have echoed back into its
  * own response. Markers are only ever meant for user messages in the model
- * projection; they must never surface in assistant output.
+ * projection; they must never appear in assistant output.
  */
 export function stripTurnTags(text: string): string {
   return text.replace(TURN_TAG_RE, '');

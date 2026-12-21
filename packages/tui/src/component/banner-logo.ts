@@ -596,33 +596,14 @@ function glyphLeftColumn(contentLeft: number, slice: string): number {
 const LETTERMARK_SEP = "  "
 const LETTERMARK_DEVECO_CODE_SEP = "       "
 
+const LETTERMARK_ROWS: Record<LogoVariant, readonly (readonly string[])[]> = {
+  full: [ansiD, ansiE, ansiV, ansiE, ansiC, ansiO, ansiC, ansiO, ansiD, ansiE],
+  deveco: [ansiD, ansiE, ansiV, ansiE, ansiC, ansiO],
+  devecoSmall: [ansiSmallD, ansiSmallE, ansiSmallV, ansiSmallE, ansiSmallC, ansiSmallO],
+}
+
 function letterSegmentsForRow(rowIndex: number, variant: LogoVariant): readonly string[] {
-  const i = rowIndex
-  if (variant === "devecoSmall") {
-    return [
-      ansiSmallD[i] ?? "",
-      ansiSmallE[i] ?? "",
-      ansiSmallV[i] ?? "",
-      ansiSmallE[i] ?? "",
-      ansiSmallC[i] ?? "",
-      ansiSmallO[i] ?? "",
-    ]
-  }
-  if (variant === "full") {
-    return [
-      ansiD[i] ?? "",
-      ansiE[i] ?? "",
-      ansiV[i] ?? "",
-      ansiE[i] ?? "",
-      ansiC[i] ?? "",
-      ansiO[i] ?? "",
-      ansiC[i] ?? "",
-      ansiO[i] ?? "",
-      ansiD[i] ?? "",
-      ansiE[i] ?? "",
-    ]
-  }
-  return [ansiD[i] ?? "", ansiE[i] ?? "", ansiV[i] ?? "", ansiE[i] ?? "", ansiC[i] ?? "", ansiO[i] ?? ""]
+  return LETTERMARK_ROWS[variant].map((rows) => rows[rowIndex] ?? "")
 }
 
 function letterSeparatorsForRow(variant: LogoVariant): readonly string[] {
