@@ -19,6 +19,11 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isShiftPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerMoveFilter
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -55,7 +60,7 @@ internal data class SessionCardActions(
     val onStop: (SessionInfo) -> Unit,
     val onDelete: (SessionInfo) -> Unit,
     val onTogglePinned: (SessionInfo) -> Unit,
-    val onToggleCheck: (SessionInfo) -> Unit = {},
+    val onToggleCheck: (SessionInfo, shift: Boolean) -> Unit = { _, _ -> },
 )
 
 internal data class SessionCardStatus(
@@ -130,6 +135,7 @@ internal fun SessionCard(
     var moreAnchor by remember { mutableStateOf(Point(0, 0)) }
     var lastPointerScreen by remember { mutableStateOf<Point?>(null) }
     val currentOnContextMenu by rememberUpdatedState(onContextMenu)
+    val currentActions by rememberUpdatedState(actions)
     val bg = when {
         state.hovered && state.selected -> DevEcoTheme.selectedHoveredSessionBg
         state.selected -> DevEcoTheme.selectedSessionBg
@@ -161,12 +167,31 @@ internal fun SessionCard(
         modifier = Modifier.fillMaxWidth().height(36.dp)
             .onGloballyPositioned { rowBounds = it.boundsInWindow() }
             .clip(RoundedCornerShape(8.dp)).background(bg)
+            // Shift-click extends the selection, so it must be handled before
+            // clickable sees the press; consuming the down keeps clickable from
+            // toggling the row a second time.
+            .pointerInput(state.selectMode, item.info.sessionId) {
+                if (!state.selectMode) return@pointerInput
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (
+                            event.type == PointerEventType.Press &&
+                            event.buttons.isPrimaryPressed &&
+                            event.keyboardModifiers.isShiftPressed
+                        ) {
+                            event.changes.forEach { it.consume() }
+                            currentActions.onToggleCheck(item.info, true)
+                        }
+                    }
+                }
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
             ) {
                 if (state.selectMode) {
-                    actions.onToggleCheck(item.info)
+                    actions.onToggleCheck(item.info, false)
                 } else {
                     actions.onOpen(item.info)
                 }
