@@ -60,12 +60,16 @@ internal fun ToolWindow.addDevEcoComposeTab(project: Project) {
         }
         ApplicationManager.getApplication().invokeLater {
             if (project.isDisposed || !content.isValid) return@invokeLater
+            val wasActive = isActive
             wrapper.removeAll()
             val panel = JewelComposePanel { DevEcoSessions(project) }
             installComposerPasteDispatcher(panel)
             wrapper.add(panel)
             wrapper.revalidate()
             wrapper.repaint()
+            // Removing the focused placeholder drops Swing focus, which deactivates the
+            // window and strips the stripe button's selected highlight; restore it.
+            if (wasActive && isVisible && !isActive) activate(null)
         }
     }
 }
