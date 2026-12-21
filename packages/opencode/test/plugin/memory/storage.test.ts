@@ -88,6 +88,13 @@ ${content}
     expect(await storage.read("../../secret.md")).toBeNull()
   })
 
+  it("list() treats a missing memory directory as empty", async () => {
+    const missing = new MemoryStorage("test-project", root, {
+      customMemoryDir: path.join(root, "missing-memory"),
+    })
+    expect(await missing.list()).toEqual([])
+  })
+
   it("read() no longer accepts raw filenames", async () => {
     await storage.write({ name: "deploy runbook", description: "d", type: "project", content: "body" })
     // Reading by the actual filename normalizes it to a different name and
