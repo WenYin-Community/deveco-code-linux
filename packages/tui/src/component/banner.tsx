@@ -128,7 +128,7 @@ function wrapBannerText(text: string, width: number): BannerLine[] {
   return lines.length > 0 ? lines : [{ text, start: 0 }];
 }
 
-export function Banner(props?: { contentInset?: number }) {  const { theme, mode } = useTheme();
+export function Banner(props?: { contentInset?: number }) { const { theme, mode } = useTheme();
   const kv = useKV();
   const renderer = useRenderer();
   const dimensions = useTerminalDimensions();
