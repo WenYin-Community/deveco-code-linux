@@ -56,6 +56,7 @@ export type Event =
   | EventHdcRequestStarted
   | EventHdcRequestFinished
   | EventModelsDevRefreshed
+  | EventSkillUpdated
   | EventReferenceUpdated
   | EventProjectDirectoriesUpdated
   | EventFileEdited
@@ -1430,6 +1431,15 @@ export type GlobalEvent = {
         type: "models-dev.refreshed"
         properties: {
           [key: string]: unknown
+        }
+      }
+    | {
+        id: string
+        type: "skill.updated"
+        properties: {
+          total: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+          added: Array<string>
+          removed: Array<string>
         }
       }
     | {
@@ -5473,6 +5483,16 @@ export type EventModelsDevRefreshed = {
   type: "models-dev.refreshed"
   properties: {
     [key: string]: unknown
+  }
+}
+
+export type EventSkillUpdated = {
+  id: string
+  type: "skill.updated"
+  properties: {
+    total: number | "NaN" | "Infinity" | "-Infinity"
+    added: Array<string>
+    removed: Array<string>
   }
 }
 

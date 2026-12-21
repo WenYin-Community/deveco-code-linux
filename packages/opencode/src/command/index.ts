@@ -71,6 +71,7 @@ export const Default = {
   DEBUG: "debug",
   INIT: "init",
   REVIEW: "review",
+  RELOAD_SKILLS: "reload-skills",
 } as const
 
 const SUBAGENT_COMMANDS = {
@@ -81,6 +82,7 @@ const SUBAGENT_COMMANDS = {
 export interface Interface {
   readonly get: (name: string) => Effect.Effect<Info | undefined>
   readonly list: () => Effect.Effect<Info[]>
+  readonly refresh: () => Effect.Effect<void>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Command") {}
@@ -127,6 +129,13 @@ export const layer = Layer.effect(
         },
         subtask: true,
         hints: hints(PROMPT_REVIEW),
+      }
+      commands[Default.RELOAD_SKILLS] = {
+        name: Default.RELOAD_SKILLS,
+        description: "re-scan skill directories so new or changed skills take effect without restarting",
+        source: "command",
+        template: "",
+        hints: [],
       }
       for (const [name, description] of Object.entries(SUBAGENT_COMMANDS)) {
         commands[name] = {
@@ -225,7 +234,11 @@ export const layer = Layer.effect(
       return result
     })
 
-    return Service.of({ get, list })
+    const refresh = Effect.fn("Command.refresh")(function* () {
+      yield* InstanceState.invalidate(state)
+    })
+
+    return Service.of({ get, list, refresh })
   }),
 )
 

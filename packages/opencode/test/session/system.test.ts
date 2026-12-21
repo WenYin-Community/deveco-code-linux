@@ -64,6 +64,7 @@ const it = testEffect(
           },
           dirs: () => Effect.succeed([]),
           available: () => Effect.succeed(skills),
+          refresh: () => Effect.succeed({ total: skills.length, added: [], removed: [] }),
         }),
       ),
     ),

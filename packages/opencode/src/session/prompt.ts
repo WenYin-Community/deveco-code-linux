@@ -28,6 +28,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import * as Stream from "effect/Stream"
 import { Command } from "../command"
+import { Skill } from "@/skill"
 import { pathToFileURL, fileURLToPath } from "url"
 import { Config } from "@/config/config"
 import { ConfigMarkdown } from "@/config/markdown"
@@ -112,6 +113,7 @@ export const layer = Layer.effect(
     const snip = yield* SessionSnip.Service
     const plugin = yield* Plugin.Service
     const commands = yield* Command.Service
+    const skills = yield* Skill.Service
     const config = yield* Config.Service
     const permission = yield* Permission.Service
     const fsys = yield* FSUtil.Service
@@ -1734,6 +1736,21 @@ export const layer = Layer.effect(
         return debug.result
       }
 
+      if (input.command === Command.Default.RELOAD_SKILLS) {
+        const result = yield* skills.refresh()
+        yield* commands.refresh()
+        yield* agents.refresh()
+        // 与 debug echo 分支保持一致：hook 失败不能拖垮命令本身
+        yield* plugin
+          .trigger(
+            "command.execute.before",
+            { command: input.command, sessionID: input.sessionID, arguments: input.arguments },
+            { parts: [] },
+          )
+          .pipe(Effect.ignoreCause)
+        return yield* echoReloadSkills(input, result)
+      }
+
       const requestedAgent = (yield* agentMode.resolveCommandAgent(input)) ?? input.agent
       // Dispatch commands run in the current session: the main agent decides
       // when to call the task tool, matching the TUI's @agent flow.
@@ -1878,6 +1895,36 @@ export const layer = Layer.effect(
       return result
     })
 
+    const echoReloadSkills = Effect.fnUntraced(function* (input: CommandInput, result: Skill.RefreshResult) {
+      const current = yield* status.get(input.sessionID)
+      // 运行中写入 marker 用户消息会阻止 run loop 退出（同 debug echo），仅空闲时持久化
+      if (current.type !== "idle") return yield* lastAssistant(input.sessionID)
+      const model = yield* currentModel(input.sessionID)
+      const marker: SessionV1.User = {
+        id: input.messageID ?? MessageID.ascending(),
+        sessionID: input.sessionID,
+        role: "user",
+        time: { created: Date.now() },
+        agent: input.agent ?? (yield* agents.defaultInfo()).name,
+        model: { providerID: model.providerID, modelID: model.modelID },
+      }
+      yield* sessions.updateMessage(marker)
+      const part = yield* sessions.updatePart({
+        id: PartID.ascending(),
+        messageID: marker.id,
+        sessionID: input.sessionID,
+        type: "text",
+        text: formatReloadSkillsSummary(result),
+      })
+      yield* events.publish(Command.Event.Executed, {
+        name: input.command,
+        sessionID: input.sessionID,
+        arguments: input.arguments,
+        messageID: marker.id,
+      })
+      return { info: marker, parts: [part] } satisfies SessionV1.WithParts
+    })
+
     return Service.of({
       cancel,
       prompt,
@@ -1915,6 +1962,7 @@ export const defaultLayer = Layer.suspend(() =>
       Layer.mergeAll(
         Agent.defaultLayer,
         Database.defaultLayer,
+        Skill.defaultLayer,
         SystemPrompt.defaultLayer,
         LLM.defaultLayer,
         CrossSpawnSpawner.defaultLayer,
@@ -2037,6 +2085,14 @@ export function createStructuredOutputTool(input: {
 }
 const bashRegex = /!`([^`]+)`/g
 
+/** @internal Exported for testing */
+export function formatReloadSkillsSummary(result: Skill.RefreshResult) {
+  const changes: string[] = []
+  if (result.added.length > 0) changes.push(`新增 ${result.added.length}: ${result.added.join(", ")}`)
+  if (result.removed.length > 0) changes.push(`移除 ${result.removed.length}: ${result.removed.join(", ")}`)
+  return `已重载 skills：共 ${result.total} 个（${changes.length > 0 ? changes.join("；") : "无变化"}）`
+}
+
 export const node = LayerNode.make(layer, [
   SessionStatus.node,
   SessionAgentMode.node,
@@ -2049,6 +2105,7 @@ export const node = LayerNode.make(layer, [
   SessionGoal.node,
   Plugin.node,
   Command.node,
+  Skill.node,
   Config.node,
   Permission.node,
   FSUtil.node,

@@ -5,6 +5,7 @@ import { Effect, Layer, Context, Schema } from "effect"
 import { NamedError } from "@opencode-ai/core/util/error"
 import type { Agent } from "@/agent/agent"
 import { EventV2Bridge } from "@/event-v2-bridge"
+import { EventV2 } from "@opencode-ai/core/event"
 import { InstanceState } from "@/effect/instance-state"
 import { Global } from "@opencode-ai/core/global"
 import { Permission } from "@/permission"
@@ -55,6 +56,24 @@ export const UpdateInput = Schema.Struct({
   enabled: Schema.Boolean,
 })
 export type UpdateInput = Schema.Schema.Type<typeof UpdateInput>
+
+export const Event = {
+  Updated: EventV2.define({
+    type: "skill.updated",
+    schema: {
+      total: Schema.Number,
+      added: Schema.Array(Schema.String),
+      removed: Schema.Array(Schema.String),
+    },
+  }),
+}
+
+export const RefreshResult = Schema.Struct({
+  total: Schema.Number,
+  added: Schema.Array(Schema.String),
+  removed: Schema.Array(Schema.String),
+})
+export type RefreshResult = Schema.Schema.Type<typeof RefreshResult>
 
 const Issue = Schema.StructWithRest(
   Schema.Struct({
@@ -108,6 +127,7 @@ export interface Interface {
   readonly setEnabled: (name: string, scope: Scope, enabled: boolean) => Effect.Effect<Status, NotFoundError>
   readonly dirs: () => Effect.Effect<string[]>
   readonly available: (agent?: Agent.Info) => Effect.Effect<Info[]>
+  readonly refresh: () => Effect.Effect<RefreshResult>
 }
 
 const read = Effect.fnUntraced(function* (
@@ -493,7 +513,28 @@ export const layer = Layer.effect(
       return list.filter((skill) => Permission.evaluate("skill", skill.name, agent.permission).action !== "deny")
     })
 
-    return Service.of({ get, require, all, statuses, setEnabled, dirs, available })
+    const refresh = Effect.fn("Skill.refresh")(function* () {
+      const before = yield* all()
+      yield* InstanceState.invalidate(state)
+      const after = yield* all()
+      const beforeNames = new Set(before.map((item) => item.name))
+      const afterNames = new Set(after.map((item) => item.name))
+      const result = {
+        total: after.length,
+        added: after
+          .filter((item) => !beforeNames.has(item.name))
+          .map((item) => item.name)
+          .toSorted(),
+        removed: before
+          .filter((item) => !afterNames.has(item.name))
+          .map((item) => item.name)
+          .toSorted(),
+      }
+      yield* events.publish(Event.Updated, result)
+      return result
+    })
+
+    return Service.of({ get, require, all, statuses, setEnabled, dirs, available, refresh })
   }),
 )
 

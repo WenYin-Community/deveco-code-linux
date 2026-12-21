@@ -129,6 +129,12 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
             result.location.provider.refresh({ directory: metadata.directory, workspaceID: metadata.workspace }),
           ])
           break
+        case "skill.updated":
+          void Promise.all([
+            result.location.skill.refresh({ directory: metadata.directory, workspaceID: metadata.workspace }),
+            result.location.command.refresh({ directory: metadata.directory, workspaceID: metadata.workspace }),
+          ])
+          break
         case "session.next.agent.switched":
           message.update(event.properties.sessionID, (draft) => {
             message.prepend(draft, {

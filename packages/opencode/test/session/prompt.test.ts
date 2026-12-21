@@ -2,7 +2,7 @@ import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { Database } from "@opencode-ai/core/database/database"
 import { eq } from "drizzle-orm"
 import { EventV2Bridge } from "@/event-v2-bridge"
-import { afterAll, expect, spyOn } from "bun:test"
+import { afterAll, describe, expect, it as bunIt, spyOn } from "bun:test"
 import { Cause, Deferred, Duration, Effect, Exit, Fiber } from "effect"
 import path from "path"
 import { symlink } from "node:fs/promises"
@@ -3227,6 +3227,47 @@ it.instance("deliverBackground wakes the session immediately when it was not can
 
     yield* sessions.remove(chat.id)
   }),
+)
+
+describe("formatReloadSkillsSummary", () => {
+  bunIt("formats added and removed counts", () => {
+    expect(SessionPrompt.formatReloadSkillsSummary({ total: 5, added: ["a", "b"], removed: ["c"] })).toBe(
+      "已重载 skills：共 5 个（新增 2: a, b；移除 1: c）",
+    )
+    expect(SessionPrompt.formatReloadSkillsSummary({ total: 5, added: ["a"], removed: [] })).toBe(
+      "已重载 skills：共 5 个（新增 1: a）",
+    )
+    expect(SessionPrompt.formatReloadSkillsSummary({ total: 5, added: [], removed: ["c"] })).toBe(
+      "已重载 skills：共 5 个（移除 1: c）",
+    )
+    expect(SessionPrompt.formatReloadSkillsSummary({ total: 5, added: [], removed: [] })).toBe(
+      "已重载 skills：共 5 个（无变化）",
+    )
+  })
+})
+
+it.instance(
+  "/reload-skills echoes a summary without invoking the model",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig((url) => ({ ...providerCfg(url) }))
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const session = yield* sessions.create({ title: "Reload skills" })
+
+      const result = yield* prompt.command({
+        sessionID: session.id,
+        command: "reload-skills",
+        arguments: "",
+      })
+
+      expect(result.info.role).toBe("user")
+      expect(
+        result.parts.some((part) => part.type === "text" && part.text.includes("已重载 skills")),
+      ).toBe(true)
+      expect(yield* llm.calls).toBe(0)
+    }),
+  30_000,
 )
 
 // Provider/model/skill config changes refresh the instance's config-derived

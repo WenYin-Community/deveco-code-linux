@@ -1,4 +1,5 @@
 import { describe, expect, it as bunIt } from "bun:test"
+import fs from "node:fs/promises"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { Effect, Layer } from "effect"
@@ -16,7 +17,7 @@ import { testEffect } from "../lib/effect"
 
 const node = CrossSpawnSpawner.defaultLayer
 
-const it = testEffect(Layer.mergeAll(Skill.defaultLayer, node, testInstanceStoreLayer))
+const it = testEffect(Layer.mergeAll(Skill.defaultLayer, EventV2Bridge.defaultLayer, node, testInstanceStoreLayer))
 const itNoExternal = testEffect(
   Layer.mergeAll(
     Skill.layer.pipe(
@@ -422,4 +423,135 @@ description: Valid description.
       { git: true },
     ),
   )
+})
+
+describe("refresh", () => {
+  it.live("picks up a skill added after initial load and reports the diff", () =>
+    provideTmpdirInstance((dir) =>
+      Effect.gen(function* () {
+        const skill = yield* Skill.Service
+        const before = yield* skill.all()
+        expect(before.find((item) => item.name === "late-skill")).toBeUndefined()
+
+        yield* Effect.promise(() =>
+          Bun.write(
+            path.join(dir, ".deveco", "skill", "late-skill", "SKILL.md"),
+            `---
+name: late-skill
+description: Added after initial load.
+---
+
+Instructions.
+`,
+          ),
+        )
+
+        const result = yield* skill.refresh()
+        expect(result.added).toEqual(["late-skill"])
+        expect(result.removed).toEqual([])
+        expect(result.total).toBe(before.length + 1)
+
+        const after = yield* skill.all()
+        expect(after.find((item) => item.name === "late-skill")).toBeDefined()
+      }),
+    ))
+
+  it.live("reports removed skills", () =>
+    provideTmpdirInstance((dir) =>
+      Effect.gen(function* () {
+        const skill = yield* Skill.Service
+        yield* Effect.promise(() =>
+          Bun.write(
+            path.join(dir, ".deveco", "skill", "gone-skill", "SKILL.md"),
+            `---
+name: gone-skill
+description: Will be deleted.
+---
+
+Instructions.
+`,
+          ),
+        )
+        yield* skill.all()
+        yield* Effect.promise(() =>
+          fs.rm(path.join(dir, ".deveco", "skill", "gone-skill"), { recursive: true, force: true }),
+        )
+
+        const result = yield* skill.refresh()
+        expect(result.removed).toEqual(["gone-skill"])
+        expect(result.added).toEqual([])
+        expect((yield* skill.all()).find((item) => item.name === "gone-skill")).toBeUndefined()
+      }),
+    ))
+
+  it.live("reports no changes when nothing changed", () =>
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const skill = yield* Skill.Service
+        const before = yield* skill.all()
+        const result = yield* skill.refresh()
+        expect(result.added).toEqual([])
+        expect(result.removed).toEqual([])
+        expect(result.total).toBe(before.length)
+      }),
+    ))
+
+  it.live("publishes skill.updated with the refresh diff", () =>
+    provideTmpdirInstance((dir) =>
+      Effect.gen(function* () {
+        const skill = yield* Skill.Service
+        const events = yield* EventV2Bridge.Service
+        const received: (typeof Skill.Event.Updated.data.Type)[] = []
+        const off = yield* events.listen((event) => {
+          if (event.type === Skill.Event.Updated.type)
+            received.push(event.data as typeof Skill.Event.Updated.data.Type)
+          return Effect.void
+        })
+        yield* Effect.addFinalizer(() => off)
+
+        // Prime discovery so the file below counts as added by the refresh.
+        yield* skill.all()
+        yield* Effect.promise(() =>
+          Bun.write(
+            path.join(dir, ".deveco", "skill", "evt-skill", "SKILL.md"),
+            `---
+name: evt-skill
+description: Event emission test.
+---
+
+Instructions.
+`,
+          ),
+        )
+
+        const result = yield* skill.refresh()
+        expect(received).toHaveLength(1)
+        expect(received[0]).toEqual({ total: result.total, added: ["evt-skill"], removed: [] })
+      }),
+    ))
+
+  it.live("preserves disabled preference across refresh", () =>
+    provideTmpdirInstance((dir) =>
+      Effect.gen(function* () {
+        const skill = yield* Skill.Service
+        yield* Effect.promise(() =>
+          Bun.write(
+            path.join(dir, ".deveco", "skill", "pref-skill", "SKILL.md"),
+            `---
+name: pref-skill
+description: Preference persistence.
+---
+
+Instructions.
+`,
+          ),
+        )
+        yield* skill.refresh()
+        yield* skill.setEnabled("pref-skill", "project", false)
+        yield* skill.refresh()
+        expect((yield* skill.all()).find((item) => item.name === "pref-skill")).toBeUndefined()
+        const statuses = yield* skill.statuses()
+        expect(statuses.find((item) => item.name === "pref-skill")?.enabled).toBe(false)
+      }),
+    ))
 })
