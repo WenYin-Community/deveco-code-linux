@@ -5,7 +5,7 @@ import { SessionID, MessageID, PartID } from "../../src/session/schema"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { shouldSnipImpl, collectEligible, SNIPPABLE_TOOLS } from "../../src/session/snip"
-import { deriveShortId, SNIP_PLACEHOLDER } from "../../src/session/snip-shared"
+import { deriveShortId, SNIP_PLACEHOLDER, stripTurnTags, createTurnTagFilter } from "../../src/session/snip-shared"
 import { turns } from "../../src/session/compaction"
 import { toModelMessages } from "../../src/session/message-v2"
 import type { Provider } from "@/provider/provider"
@@ -328,5 +328,28 @@ describe("session.snip.snip-part-content", () => {
     expect(part.tokensFreed).toBe(1234)
     expect(part.snippedTurnIds).toEqual(["abc123", "def456"])
     expect(part.auto).toBe(false)
+  })
+})
+
+
+describe("stripTurnTags", () => {
+  test("removes echoed turn markers", () => {
+    expect(stripTurnTags("answer\n[turn_a1b2c3]")).toBe("answer\n")
+    expect(stripTurnTags("a[turn_000000]b[turn_zzzzzz]c")).toBe("abc")
+  })
+  test("leaves non-marker text untouched", () => {
+    expect(stripTurnTags("cost [1] [turn_short] [turn_ABCDEF]")).toBe("cost [1] [turn_short] [turn_ABCDEF]")
+  })
+  test("streaming filter removes markers split across chunks", () => {
+    const f = createTurnTagFilter()
+    const chunks = ["Hello ", "world[turn_", "a1b2c3]", " done"]
+    const out = chunks.map((c) => f.push(c)).join("") + f.flush()
+    expect(out).toBe("Hello world done")
+  })
+  test("streaming filter flushes literal partial prefix", () => {
+    const f = createTurnTagFilter()
+    expect(f.push("cost [")).toBe("cost ")
+    expect(f.push("1]")).toBe("[1]")
+    expect(f.flush()).toBe("")
   })
 })

@@ -216,6 +216,8 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
 
     const remove = Effect.fn("SessionHttpApi.remove")(function* (ctx: { params: { sessionID: SessionID } }) {
       const sessionID = ctx.params.sessionID
+      const currentStatus = yield* statusSvc.get(sessionID)
+      if (currentStatus.type !== "idle") yield* runState.cancel(sessionID)
       // Deleting a conversation clears its cloud title. Keep the same gates as
       // title updates: third-party, subagent, side-chat and memory-fork sessions
       // never touch the credit gateway. Preparation is best-effort so a title

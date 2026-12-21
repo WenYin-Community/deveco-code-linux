@@ -36,7 +36,7 @@ import { ProviderError } from "@/provider/error"
 import { iife } from "@/util/iife"
 import { errorMessage } from "@/util/error"
 import { isMedia } from "@/util/media"
-import { SNIP_PLACEHOLDER, deriveShortId } from "./snip-shared"
+import { SNIP_PLACEHOLDER, deriveShortId, stripTurnTags } from "./snip-shared"
 import type { SystemError } from "bun"
 import type { Provider } from "@/provider/provider"
 import { Effect, Schema } from "effect"
@@ -106,11 +106,18 @@ const part = (row: typeof PartTable.$inferSelect) =>
     messageID: row.message_id,
   }) as Part
 
+const sanitizeAssistantPart = (value: Part): Part => {
+  if (value.type !== "text" && value.type !== "reasoning") return value
+  const text = stripTurnTags(value.text)
+  return text === value.text ? value : { ...value, text }
+}
+
 const older = (row: Cursor) =>
   or(lt(MessageTable.time_created, row.time), and(eq(MessageTable.time_created, row.time), lt(MessageTable.id, row.id)))
 
 function hydrate(db: Database.Interface["db"], rows: (typeof MessageTable.$inferSelect)[]) {
   const ids = rows.map((row) => row.id)
+  const roles = new Map(rows.map((row) => [row.id, info(row).role]))
   const partByMessage = new Map<string, Part[]>()
   return Effect.gen(function* () {
     if (ids.length > 0) {
@@ -122,7 +129,8 @@ function hydrate(db: Database.Interface["db"], rows: (typeof MessageTable.$infer
         .all()
         .pipe(Effect.orDie)
       for (const row of partRows) {
-        const next = part(row)
+        const mapped = part(row)
+        const next = roles.get(row.message_id) === "assistant" ? sanitizeAssistantPart(mapped) : mapped
         const list = partByMessage.get(row.message_id)
         if (list) list.push(next)
         else partByMessage.set(row.message_id, [next])
@@ -560,9 +568,11 @@ export const get = Effect.fn("MessageV2.get")(function* (input: { sessionID: Ses
     .get()
     .pipe(Effect.orDie)
   if (!row) return yield* new NotFoundError({ message: `Message not found: ${input.messageID}` })
+  const messageInfo = info(row)
+  const stored = yield* parts(input.messageID)
   return {
-    info: info(row),
-    parts: yield* parts(input.messageID),
+    info: messageInfo,
+    parts: messageInfo.role === "assistant" ? stored.map(sanitizeAssistantPart) : stored,
   }
 })
 
