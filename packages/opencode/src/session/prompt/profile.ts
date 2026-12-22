@@ -14,6 +14,7 @@ import DEFAULT_KIMI from "./kimi.txt"
 import DEFAULT_PLAN_MODE from "./plan-mode.txt"
 import DEFAULT_PLAN_REMINDER_ANTHROPIC from "./plan-reminder-anthropic.txt"
 import DEFAULT_PLAN from "./plan.txt"
+import DEFAULT_SUGGESTIONS from "./suggestions.txt"
 import DEFAULT_TRINITY from "./trinity.txt"
 
 import STUDIO_ANTHROPIC from "./deveco-studio/anthropic.txt"
@@ -48,6 +49,7 @@ export const profiles = {
     plan: DEFAULT_PLAN,
     planMode: DEFAULT_PLAN_MODE,
     planReminderAnthropic: DEFAULT_PLAN_REMINDER_ANTHROPIC,
+    suggestions: DEFAULT_SUGGESTIONS,
     trinity: DEFAULT_TRINITY,
   },
   "deveco-studio": {
@@ -65,6 +67,7 @@ export const profiles = {
     plan: STUDIO_PLAN,
     planMode: STUDIO_PLAN_MODE,
     planReminderAnthropic: STUDIO_PLAN_REMINDER_ANTHROPIC,
+    suggestions: DEFAULT_SUGGESTIONS,
     trinity: STUDIO_TRINITY,
   },
 } as const

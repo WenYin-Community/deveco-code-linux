@@ -623,6 +623,18 @@ class AcpClientService(val project: Project) : Disposable {
     internal fun lastAssistantCreditError(sessionId: String, expectedParentId: String? = null): Pair<String, String>? =
         shared.httpApi()?.lastAssistantCreditError(sessionId, workingDirectory(), expectedParentId)
 
+    internal fun sessionSuggestions(
+        sessionId: String,
+        model: String?,
+        userMessageId: String,
+        assistantMessageIds: List<String>,
+    ): List<String> {
+        val api = shared.httpApi() ?: return emptyList()
+        return runCatching { api.sessionSuggestions(sessionId, workingDirectory(), model, userMessageId, assistantMessageIds) }
+            .onFailure { log.warn("Failed to fetch next-turn suggestions for $sessionId, model=${model ?: "<default>"}", it) }
+            .getOrDefault(emptyList())
+    }
+
     internal fun deleteMessage(sessionId: String, messageId: String): Boolean =
         shared.httpApi()?.deleteMessage(sessionId, messageId, workingDirectory()) ?: false
 

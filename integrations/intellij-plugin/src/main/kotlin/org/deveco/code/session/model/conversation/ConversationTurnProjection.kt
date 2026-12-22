@@ -1,5 +1,34 @@
 package org.deveco.code.session.model.conversation
 
+internal data class SuggestionMessageIds(val userMessageId: String, val assistantMessageIds: List<String>)
+
+internal fun ConversationThread.suggestionMessageIds(anchor: String): SuggestionMessageIds? {
+    val items = activityForItem(anchor)?.items ?: return null
+    val userIndex = items.indexOfLast { it is ConversationItem.User && !it.internalOnly }
+    if (userIndex < 0) return null
+    val userId = sourceMessageId(items[userIndex])?.takeIf { it.startsWith("msg_") } ?: return null
+    val assistantIds = linkedSetOf<String>()
+    for (index in userIndex + 1 until items.size) {
+        val item = items[index]
+        if (item !is ConversationItem.Assistant.Text || item.text.isBlank()) continue
+        assistantIds += sourceMessageId(item)?.takeIf { it.startsWith("msg_") } ?: return null
+        if (item.id == anchor) return SuggestionMessageIds(userId, assistantIds.toList())
+    }
+    return null
+}
+
+internal fun ConversationThread.latestReplyAnchor(): String? {
+    val activity = activities.lastOrNull() ?: return null
+    var replyId: String? = null
+    for (item in activity.items.asReversed()) {
+        if (item is ConversationItem.User && !item.internalOnly) return replyId
+        if (replyId == null && item is ConversationItem.Assistant.Text && item.text.isNotBlank()) {
+            replyId = item.id
+        }
+    }
+    return null
+}
+
 /**
  * Rebuild replayed messages with boundaries before the first visible item of
  * each subtask turn. The server message parentID identifies the invisible USER

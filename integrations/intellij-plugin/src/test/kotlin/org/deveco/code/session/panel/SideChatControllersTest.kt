@@ -134,7 +134,7 @@ class SideChatControllersTest : LightPlatformTestCase() {
         markLoaded(side)
 
         val main = registry.acquire("side-1") {
-            SessionController("side-1", service, modelStore, null, getProject(), null, null)
+            SessionController("side-1", service, modelStore, null, getProject())
         }
 
         assertNotSame("side-chat ownership never transfers to the main registry", side, main)

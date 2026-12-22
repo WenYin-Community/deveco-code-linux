@@ -120,6 +120,7 @@ internal fun ComposerContent(
     input: String,
     onInputChanged: (String) -> Unit,
     placeholder: String,
+    suggestionPreview: String? = null,
     enabled: Boolean,
     onSend: () -> Unit,
     onStop: () -> Unit,
@@ -844,6 +845,25 @@ internal fun ComposerContent(
                             )
                         }
                         innerTextField()
+                        // Hover preview from a suggestion capsule: an opaque layer
+                        // covers the field (draft text, placeholder and caret), so the
+                        // ghosted suggestion reads as replacing the input while the
+                        // pointer stays over the capsule; the real draft is untouched.
+                        // Paint the composer card's own surface token (panel), not the
+                        // input-background token: themes that tint the two differently
+                        // would otherwise show a mismatched block over the field.
+                        val preview = suggestionPreview
+                        if (preview != null) {
+                            Box(Modifier.matchParentSize().background(DevEcoTheme.panel)) {
+                                Text(
+                                    preview,
+                                    color = muted,
+                                    fontSize = 15.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
             }

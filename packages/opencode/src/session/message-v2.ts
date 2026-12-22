@@ -31,6 +31,7 @@ import { eq } from "drizzle-orm"
 import { inArray } from "drizzle-orm"
 import { lt } from "drizzle-orm"
 import { or } from "drizzle-orm"
+import { sql } from "drizzle-orm"
 import { MessageTable, PartTable, SessionTable } from "@opencode-ai/core/session/sql"
 import { ProviderError } from "@/provider/error"
 import { iife } from "@/util/iife"
@@ -115,26 +116,37 @@ const sanitizeAssistantPart = (value: Part): Part => {
 const older = (row: Cursor) =>
   or(lt(MessageTable.time_created, row.time), and(eq(MessageTable.time_created, row.time), lt(MessageTable.id, row.id)))
 
-function hydrate(db: Database.Interface["db"], rows: (typeof MessageTable.$inferSelect)[]) {
+function hydrate(db: Database.Interface["db"], rows: (typeof MessageTable.$inferSelect)[], textOnly = false) {
   const ids = rows.map((row) => row.id)
   const roles = new Map(rows.map((row) => [row.id, info(row).role]))
   const partByMessage = new Map<string, Part[]>()
+  const partFilter = textOnly
+    ? and(
+        inArray(PartTable.message_id, ids),
+        sql`json_extract(${PartTable.data}, '$.type') = 'text'`,
+      )
+    : inArray(PartTable.message_id, ids)
   return Effect.gen(function* () {
-    if (ids.length > 0) {
-      const partRows = yield* db
-        .select()
-        .from(PartTable)
-        .where(inArray(PartTable.message_id, ids))
-        .orderBy(PartTable.message_id, PartTable.id)
-        .all()
-        .pipe(Effect.orDie)
-      for (const row of partRows) {
-        const mapped = part(row)
-        const next = roles.get(row.message_id) === "assistant" ? sanitizeAssistantPart(mapped) : mapped
-        const list = partByMessage.get(row.message_id)
-        if (list) list.push(next)
-        else partByMessage.set(row.message_id, [next])
-      }
+    if (ids.length === 0) {
+      return rows.map((row) => ({
+        info: info(row),
+        parts: [],
+      }))
+    }
+
+    const partRows = yield* db
+      .select()
+      .from(PartTable)
+      .where(partFilter)
+      .orderBy(PartTable.message_id, PartTable.id)
+      .all()
+      .pipe(Effect.orDie)
+    for (const row of partRows) {
+      const mapped = part(row)
+      const next = roles.get(row.message_id) === "assistant" ? sanitizeAssistantPart(mapped) : mapped
+      const list = partByMessage.get(row.message_id)
+      if (list) list.push(next)
+      else partByMessage.set(row.message_id, [next])
     }
 
     return rows.map((row) => ({
@@ -544,6 +556,25 @@ export function stream(sessionID: SessionID) {
     return result
   })
 }
+
+export const textByIDs = Effect.fn("MessageV2.textByIDs")(function* (input: {
+  sessionID: SessionID
+  messageIDs: readonly MessageID[]
+  beforeID?: MessageID
+}) {
+  const { db } = yield* Database.Service
+  const ids = input.beforeID ? [...input.messageIDs, input.beforeID] : input.messageIDs
+  const rows = yield* db
+    .select()
+    .from(MessageTable)
+    .where(and(eq(MessageTable.session_id, input.sessionID), inArray(MessageTable.id, ids)))
+    .orderBy(MessageTable.time_created, MessageTable.id)
+    .all()
+    .pipe(Effect.orDie)
+  const end = input.beforeID ? rows.findIndex((row) => row.id === input.beforeID) : rows.length
+  if (end !== input.messageIDs.length) return []
+  return yield* hydrate(db, rows.slice(0, end), true)
+})
 
 export function parts(messageID: MessageID) {
   return Effect.gen(function* () {

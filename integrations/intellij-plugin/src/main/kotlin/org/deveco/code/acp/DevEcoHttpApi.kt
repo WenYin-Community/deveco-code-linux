@@ -741,6 +741,27 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
      * the parent/child ACP link as soon as the task tool part completes, so this
      * cross-reference is the only remaining signal.
      */
+    fun sessionSuggestions(
+        sessionId: String,
+        directory: String,
+        model: String?,
+        userMessageId: String,
+        assistantMessageIds: List<String>,
+    ): List<String> {
+        val body = buildJsonObject {
+            model?.takeIf { it.isNotBlank() }?.let { put("model", it) }
+            put("userMessageID", userMessageId)
+            put("assistantMessageIDs", JsonArray(assistantMessageIds.map { JsonPrimitive(it) }))
+        }
+        val path = "session/${encode(sessionId)}/suggestions?directory=${encQuery(directory)}"
+        val response = sendJsonForResult(path, "POST", body, "session suggestions", timeoutSeconds = 60)
+        val parsed = Json.parseToJsonElement(response) as? JsonObject ?: return emptyList()
+        return (parsed["suggestions"] as? JsonArray)
+            .orEmpty()
+            .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
+            .take(3)
+    }
+
     fun sessionsWithBusySubagents(directory: String): SubagentProbe {
         val query = encQuery(directory)
         val status = Json.parseToJsonElement(get("session/status?directory=$query"))

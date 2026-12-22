@@ -59,8 +59,7 @@ class SessionPromptQueueTest : LightPlatformTestCase() {
         }
     }
 
-    private fun newController(): SessionController =
-        SessionController("s1", service, modelStore, null, getProject(), null, null)
+    private fun newController(): SessionController = SessionController("s1", service, modelStore, null, getProject())
 
     fun testEnqueuePersistsFifoWithAttachmentsAndReferences() {
         val attachment = PromptPart.Resource.Blob(
@@ -172,8 +171,6 @@ class SessionPromptQueueTest : LightPlatformTestCase() {
             modelStore,
             viewStateStore.get("s1"),
             getProject(),
-            null,
-            null,
         )
         try {
             assertEquals(listOf("first", "second"), restored.queuedPrompts.map { it.text })

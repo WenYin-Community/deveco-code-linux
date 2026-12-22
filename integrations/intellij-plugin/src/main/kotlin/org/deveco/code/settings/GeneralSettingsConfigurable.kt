@@ -43,6 +43,7 @@ class GeneralSettingsConfigurable : Configurable {
     private var runningModeButtons: List<JRadioButton>? = null
     private var analyticsCheckbox: JBCheckBox? = null
     private var improvementCheckbox: JBCheckBox? = null
+    private var suggestionsCheckbox: JBCheckBox? = null
     private var attentionModeButtons: List<JRadioButton>? = null
     private var panel: JPanel? = null
 
@@ -59,6 +60,7 @@ class GeneralSettingsConfigurable : Configurable {
         ButtonGroup().apply { runningMode.forEach(::add) }
         val analytics = JBCheckBox(MyMessageBundle.message("settings.privacy.stats.title"))
         val improvement = JBCheckBox(MyMessageBundle.message("settings.privacy.improvement.title"))
+        val suggestions = JBCheckBox(MyMessageBundle.message("settings.suggestions.enabled"))
         // Keep the pre-December layout: radio buttons read more naturally than a
         // dropdown for the three long notification labels.
         val attentionMode = AttentionMode.entries.map { mode ->
@@ -69,6 +71,7 @@ class GeneralSettingsConfigurable : Configurable {
         runningModeButtons = runningMode
         analyticsCheckbox = analytics
         improvementCheckbox = improvement
+        suggestionsCheckbox = suggestions
         attentionModeButtons = attentionMode
         panel = JPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
@@ -90,6 +93,11 @@ class GeneralSettingsConfigurable : Configurable {
             add(Box.createVerticalStrut(10))
             attentionMode.forEach(::add)
             add(descriptionLabel(MyMessageBundle.message("settings.attention.mode.description")))
+            add(Box.createVerticalStrut(16))
+            add(sectionTitle(MyMessageBundle.message("settings.suggestions.title")))
+            add(Box.createVerticalStrut(10))
+            add(suggestions.apply { alignmentX = JPanel.LEFT_ALIGNMENT })
+            add(descriptionLabel(MyMessageBundle.message("settings.suggestions.description")))
             add(Box.createVerticalGlue())
         }
         reset()
@@ -100,9 +108,11 @@ class GeneralSettingsConfigurable : Configurable {
         val runningMode = selectedRunningMode()
         val analytics = analyticsCheckbox ?: return false
         val improvement = improvementCheckbox ?: return false
+        val suggestions = suggestionsCheckbox ?: return false
         return runningMode != ComposerSettingsStore.readRunningPromptMode() ||
             analytics.isSelected != PrivacySettingsStore.readAnalyticsEnabled() ||
             improvement.isSelected != improvementBaseline ||
+            suggestions.isSelected != SuggestedPromptsSettingsStore.isEnabled() ||
             selectedAttentionMode() != attentionModeFor(AttentionSettings.getInstance())
     }
 
@@ -110,6 +120,16 @@ class GeneralSettingsConfigurable : Configurable {
         selectedRunningMode()?.let { ComposerSettingsStore.writeRunningPromptMode(it) }
         val analytics = analyticsCheckbox ?: return
         val improvement = improvementCheckbox ?: return
+        val suggestions = suggestionsCheckbox ?: return
+        val suggestionEnabled = suggestions.isSelected
+        if (suggestionEnabled != SuggestedPromptsSettingsStore.isEnabled()) {
+            SuggestedPromptsSettingsStore.writeEnabled(suggestionEnabled)
+            // Keep already-open sessions in sync: turning the switch off clears any
+            // capsule shown, turning it on requests a capsule for the current reply.
+            ApplicationManager.getApplication().messageBus
+                .syncPublisher(SUGGESTED_PROMPTS_SETTINGS_TOPIC)
+                .onSuggestedPromptsEnabledChanged(suggestionEnabled)
+        }
         try {
             PrivacySettingsStore.writeAnalyticsEnabled(analytics.isSelected)
         } catch (e: IOException) {
@@ -144,6 +164,7 @@ class GeneralSettingsConfigurable : Configurable {
         analyticsCheckbox?.isSelected = PrivacySettingsStore.readAnalyticsEnabled()
         improvementBaseline = effectiveImprovement(ImprovementConsentSync.cachedState())
         improvementCheckbox?.isSelected = improvementBaseline
+        suggestionsCheckbox?.isSelected = SuggestedPromptsSettingsStore.isEnabled()
         attentionModeButtons?.getOrNull(attentionModeFor(AttentionSettings.getInstance()).ordinal)?.isSelected = true
         refreshImprovementAsync()
     }
@@ -152,6 +173,7 @@ class GeneralSettingsConfigurable : Configurable {
         runningModeButtons = null
         analyticsCheckbox = null
         improvementCheckbox = null
+        suggestionsCheckbox = null
         attentionModeButtons = null
         panel = null
     }

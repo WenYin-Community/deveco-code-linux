@@ -110,6 +110,15 @@ private val settingsCatalog = listOf(
     SearchSettingDescriptor(
         id = "ai.coding.general",
         icon = GlobalSearchSettingIcon.GENERAL,
+        titleKey = "settings.suggestions.title",
+        descriptionKey = "settings.suggestions.description",
+        keywordsKey = "search.global.settings.suggestions.keywords",
+        order = 11,
+        pageTitleKey = "settings.general.displayName",
+    ),
+    SearchSettingDescriptor(
+        id = "ai.coding.general",
+        icon = GlobalSearchSettingIcon.GENERAL,
         titleKey = "settings.privacy.stats.title",
         descriptionKey = "settings.privacy.stats.description",
         keywordsKey = "search.global.settings.stats.keywords",
