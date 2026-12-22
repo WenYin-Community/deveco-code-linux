@@ -1,7 +1,7 @@
 import type { SandboxConfig } from "./sandbox"
 import { Global } from "../global"
 import path from "node:path"
-import { readFile, writeFile, unlink, rename, mkdir } from "node:fs/promises"
+import { readFile, writeFile, unlink, rename, mkdir, readdir } from "node:fs/promises"
 
 // Runtime sandbox override (S-SESS-1).
 // TUI and server run in separate processes, so globalThis/module-level state
@@ -55,11 +55,28 @@ export async function getRuntimeSandbox(): Promise<SandboxConfig | undefined> {
 
 // Clear any stale runtime override from a previous session (S-SESS-1, FR-UI-006):
 // runtime injection is session-scoped — restart must restore the layered merge result.
+// Skip clearing if another deveco instance is still alive (Bug 9: multi-instance clobber).
 export async function clearRuntimeSandbox() {
+  if (await hasAliveInstances()) {
+    console.warn(`[sandbox] Skipping runtime override clear: another deveco instance is alive`)
+    return undefined
+  }
   try {
     await unlink(filepath())
   } catch (err) {
     if (err instanceof Error && "code" in err && err.code === "ENOENT") return undefined
     console.warn(`[sandbox] Failed to clear runtime override on bootstrap:`, err instanceof Error ? err.message : String(err))
   }
+}
+
+/** Check sandbox-pids/ for any owner process that is still alive. */
+async function hasAliveInstances(): Promise<boolean> {
+  const pidsDir = path.join(Global.Path.data, "sandbox-pids")
+  const files = await readdir(pidsDir).catch(() => [] as string[])
+  return files.some((file) => {
+    if (!file.endsWith(".json")) return false
+    const owner = Number.parseInt(file.slice(0, -5), 10)
+    if (!Number.isFinite(owner) || owner === process.pid) return false
+    try { process.kill(owner, 0); return true } catch { return false }
+  })
 }

@@ -217,7 +217,7 @@ function collectValidationErrors(merged: SandboxConfig): { errors: SandboxConfig
     validateProfileName(id, errors)
     validateExtends(id, def, profiles, errors)
     if (def.filesystem) validateFilesystem(id, def.filesystem, errors, warnings)
-    if (!def.filesystem || Object.keys(def.filesystem).length === 0) {
+    if (!hasEffectiveFilesystem(id, profiles)) {
       warnings.push(`W-2: profile "${id}" has empty or missing filesystem — access remains restricted`)
     }
     if (def.network !== undefined && def.network.enabled === undefined) {
@@ -250,6 +250,22 @@ function validateProfileName(id: string, errors: SandboxConfigError[]) {
       path: `sandbox.profiles.${id}`,
     }))
   }
+}
+
+// W-2: check effective filesystem after extends inheritance.
+function hasEffectiveFilesystem(
+  id: string,
+  profiles: Record<string, MutableProfileDefinition>,
+  visited: Set<string> = new Set(),
+): boolean {
+  if (isBuiltinProfile(id)) return true
+  if (visited.has(id)) return false
+  visited.add(id)
+  const def = profiles[id]
+  if (!def) return false
+  if (def.filesystem && Object.keys(def.filesystem).length > 0) return true
+  if (def.extends) return hasEffectiveFilesystem(def.extends, profiles, visited)
+  return false
 }
 
 function validateExtends(
@@ -500,7 +516,7 @@ export function resolveProfileDetailed(
     return {
       profile: {
         profile_id: selection.profile_id,
-        filesystem: (flatDef.filesystem ?? {}) as Record<string, AccessMode>,
+        filesystem: filterUnknownSpecialPaths((flatDef.filesystem ?? {}) as Record<string, AccessMode>),
         network_enabled,
         workspace_roots,
         process: flatDef.process,
@@ -516,6 +532,16 @@ function logWarnings(warnings: string[]): Effect.Effect<void> {
   return Effect.gen(function* () {
     for (const w of warnings) yield* Effect.logWarning(`[sandbox] ${w}`)
   })
+}
+
+/** Drop unknown `:xxx` special paths so they never reach the native backend (W-1). */
+function filterUnknownSpecialPaths(filesystem: Record<string, AccessMode>): Record<string, AccessMode> {
+  return Object.fromEntries(
+    Object.entries(filesystem).filter(([key]) => {
+      const m = key.match(/^(:[a-z_]+)/)
+      return !m || KNOWN_SPECIAL_PATHS.has(m[1])
+    }),
+  )
 }
 
 // W-root: a declared absolute workspace root that does not exist is

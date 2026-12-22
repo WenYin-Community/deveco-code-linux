@@ -12,7 +12,7 @@ import { Effect, Layer } from "effect"
 import { Config } from "@/config/config"
 import { Service } from "./bootstrap-service"
 import { clearRuntimeSandbox } from "@opencode-ai/core/config/runtime-sandbox"
-import { clearStaleSandboxPids } from "@opencode-ai/core/config/sandbox-pids"
+import { clearStaleSandboxPids, registerInstancePid } from "@opencode-ai/core/config/sandbox-pids"
 import { execSync } from "node:child_process"
 
 // FR-EXEC-006: Collect descendant PIDs via pgrep -P for stale process cleanup.
@@ -65,6 +65,8 @@ export const layer = Layer.effect(
       yield* Effect.logInfo("bootstrapping", { directory: sanitizePath(ctx.directory) })
       // Clear stale runtime sandbox override from a previous session (S-SESS-1, FR-UI-006).
       yield* Effect.promise(() => clearRuntimeSandbox())
+      // Register this instance so other bootstraps can detect it as alive (Bug 9).
+      yield* Effect.promise(() => registerInstancePid())
       // FR-EXEC-006: Kill orphaned sandbox-exec processes from a crashed/killed host.
       if (process.platform === "darwin") {
         yield* Effect.promise(() => clearStaleSandboxPids(async (pid) => collectDescendants(pid)))
