@@ -1,0 +1,5 @@
+- Run a static ArkTS check on ONE complete .ets code block via `devecocli check arkts`, inside an isolated throwaway scratch project — the user's project is never touched or modified
+- Pass exactly ONE block in the `code` parameter: imports, decorators, and component code, exactly as planned for the answer. When the answer has several complete blocks, check only the primary one — never concatenate several blocks into a single `code` value
+- Only for complete, standalone, runnable ArkTS blocks — do NOT call it for non-complete fragments, illustrative snippets (structural demos, `...` omissions), pseudocode, or config-only blocks (module.json5, build-profile.json5, oh-package.json5 and other non-.ets configuration): they cannot compile standalone and the check would report spurious errors
+- Call it at most ONCE per question, during the knowledge-answer verification step; after fixing reported errors, do NOT call it again — a second call for the same question is refused
+- Returns "ArkTS check passed" when the block has no static errors; otherwise returns line/column diagnostics to fix in the final code block

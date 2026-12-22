@@ -55,6 +55,7 @@ import { RuntimeFlags } from "@/effect/runtime-flags"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { DebugExitTool } from "./debug-exit"
+import { ArktsStaticCheckTool } from "./arkts_static_check"
 import { SessionDebugState } from "@/session/debug-state"
 import { UpdateGoalTool } from "./goal"
 import { SessionGoal } from "@/session/goal"
@@ -114,6 +115,7 @@ export const layer = Layer.effect(
     const patchtool = yield* ApplyPatchTool
     const skilltool = yield* SkillTool
     const debugexit = yield* DebugExitTool
+    const arktsstaticcheck = yield* ArktsStaticCheckTool
     const compareimages = yield* CompareImagesTool
     const recognizeuicomponents = yield* RecognizeUIComponentsTool
     const uxtruncationcheck = yield* UxTruncationCheckTool
@@ -234,6 +236,7 @@ export const layer = Layer.effect(
           recognize_ui_components: Tool.init(recognizeuicomponents),
           ux_truncation_check: Tool.init(uxtruncationcheck),
           debugexit: Tool.init(debugexit),
+          arktsstaticcheck: Tool.init(arktsstaticcheck),
           updategoal: Tool.init(updategoal),
           list_chat_sessions: Tool.init(listchatsessions),
           read_chat_session: Tool.init(readchatsession),
@@ -261,6 +264,7 @@ export const layer = Layer.effect(
             tool.recognize_ui_components,
             tool.ux_truncation_check,
             tool.debugexit,
+            tool.arktsstaticcheck,
             tool.updategoal,
             tool.list_chat_sessions,
             tool.read_chat_session,
@@ -299,6 +303,8 @@ export const layer = Layer.effect(
     const tools: Interface["tools"] = Effect.fn("ToolRegistry.tools")(function* (input) {
       const filtered = (yield* all()).filter((tool) => {
         if (tool.id === DebugExitTool.id) return input.agent.name === "debug"
+        // The one-shot static check belongs to the ask knowledge-answer flow only.
+        if (tool.id === ArktsStaticCheckTool.id) return input.agent.name === "ask"
         // Only the agent running the session's goal loop may report its outcome.
         if (tool.id === UpdateGoalTool.id) return input.goal?.agent === input.agent.name
 

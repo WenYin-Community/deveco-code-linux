@@ -266,6 +266,21 @@ it.instance("explore agent asks for external directories and allows whitelisted 
   }),
 )
 
+it.instance("ask agent allows the code-verification scratch and check command only", () =>
+  Effect.gen(function* () {
+    const ask = yield* load((svc) => svc.get("ask"))
+    expect(ask).toBeDefined()
+    // the one-shot static check tool is allowed; write/bash stay locked
+    expect(evalPerm(ask, "arkts_static_check")).toBe("allow")
+    expect(Permission.evaluate("write", path.join(Global.Path.tmp, "ask-check", "snippet.ets"), ask!.permission).action).toBe("deny")
+    expect(Permission.evaluate("write", "/some/project/src/Foo.ets", ask!.permission).action).toBe("deny")
+    expect(Permission.evaluate("bash", "devecocli docs search @State", ask!.permission).action).toBe("allow")
+    expect(Permission.evaluate("bash", "devecocli check arkts snippet.ets --project dir", ask!.permission).action).toBe("deny")
+    expect(Permission.evaluate("bash", "rm snippet.ets", ask!.permission).action).toBe("deny")
+    expect(evalPerm(ask, "edit")).toBe("deny")
+  }),
+)
+
 withoutPlugins.instance("does not retain a native DFX agent when Harness is disabled", () =>
   Effect.gen(function* () {
     const agents = yield* load((svc) => svc.list())

@@ -360,6 +360,7 @@ export const layer = Layer.effect(
                   "devecocli.cmd docs *>*": "deny",
                 },
                 websearch: "allow",
+                arkts_static_check: "allow",
               }),
               user,
             ),
