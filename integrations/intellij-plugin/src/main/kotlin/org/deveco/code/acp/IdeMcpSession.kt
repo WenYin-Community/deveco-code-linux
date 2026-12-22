@@ -147,6 +147,7 @@ internal class IdeMcpSession(private val project: Project) : Disposable {
             "replace_text_in_file",
             "get_faultLog_dep_file_paths",
             "get_oaLog_dep_file_paths",
+            "get_profiler_sessions",
         )
     }
 }
