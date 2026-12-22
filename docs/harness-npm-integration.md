@@ -2,7 +2,21 @@
 
 npm、curl/irm、Studio 和源码开发均通过 Harness 提供 CLI、专用工具、ArkTS 规则和 SDD 工作流。宿主保留配置、会话、模型调用、权限执行和插件生命周期。
 
-## 版本和安装
+## Publish With Harness 同名分支联编
+
+手动运行 `.gitcode/workflows/publish-with-harness.yml` 时，选择的 DevEco Code 分支同时决定 `openharmony-sig/deveco_harness` 的源码分支。例如选择 `0.4.0` 时只拉取 `refs/heads/0.4.0`。同名分支缺失时构建失败，即使存在同名标签也不会使用。
+
+“Harness 提交号”（`harness_commit`）留空时构建同名分支的最新提交。填写完整 SHA 或至少 7 位的十六进制前缀时，只在该分支的提交历史中查找。格式错误、找不到提交或前缀不唯一都会中止构建。Harness 包版本始终与本次 DevEco Code 发布版本一致。构建摘要和主包的 `harness-source.json` 会记录两个仓库实际使用的完整提交号。
+
+“内置 DevEco CLI 版本”（`deveco_cli_version`）留空时使用所选 Harness 提交中固定的 CLI 版本。填写版本号（如 `1.4.0-28`）时，工作流通过 `DEVECO_CLI_VERSION` 将它传给 Harness 的 `release --pack`。构建摘要显示实际打入 Harness 的 CLI 版本。
+
+该工作流在临时目录运行 `script/prepare-harness.ts`，通过 Harness 的 `release --pack` 生成本地归档并安装生产依赖。随后仅在 CI 检出目录中移除宿主对旧 npm 版本的依赖，更新编译用的 `builtinPlugins`。`DEVECO_HARNESS_DIR` 指向准备好的依赖树，`script/build.ts` 从 npm 平台包清单中去掉 Harness，`script/publish.ts --pack` 将它作为 `bundleDependencies` 打入主包。该命令只打包和检查文件，独立发布步骤才会上传平台包和主包。
+
+仅在临时目录组装 Harness 生产依赖时使用 `--omit=optional`，避免把构建机专用的原生模块打入跨平台主包。`msgpackr` 使用 JavaScript 实现。打包检查发现主包内有 `.node` 文件时会中止发布。构建源码和用户安装主包时仍保留可选依赖，以便选择对应系统的二进制包。
+
+用户仍按原命令安装 DevEco Code。npm 展开主包时，Harness 位于 `<主包>/node_modules/@deveco-test/deveco-harness`，无需单独发布或下载插件。直接从同一 scope 下的平台包启动时，宿主会先检查相邻主包内的插件。构建所需的 CLI、MCP 等仍由构建环境获取。
+
+## 其他工作流的版本和安装
 
 `packages/opencode/package.json` 的 `builtinPlugins` 是产品构建清单，指定 `@deveco-test/deveco-harness` 的精确版本。`script/publish.ts` 和 `script/release.ts` 将这项依赖写入发布主包的标准 `dependencies`：
 

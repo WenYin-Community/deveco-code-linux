@@ -3,6 +3,7 @@ import { createRequire } from "node:module"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { resolveInstallRoot } from "@opencode-ai/core/installation/vendor-path"
+import { InstallationScope } from "@opencode-ai/core/installation/version"
 import type { ConfigPlugin } from "@/config/plugin"
 import pkg from "../../package.json"
 
@@ -20,7 +21,14 @@ export function origin(input: {
   // compiled binary's import.meta.url points into bunfs, not node_modules.
   // irm copies the launcher outside the version directory. Reuse the existing
   // resource root as a fallback while keeping the npm host's dependency first.
-  const roots = [input.root ?? path.resolve(path.dirname(process.execPath), ".."), resolveInstallRoot()]
+  const root = input.root ?? path.resolve(path.dirname(process.execPath), "..")
+  const roots = [root, resolveInstallRoot()]
+  // macOS and installs without postinstall may run the sibling platform binary.
+  // Its normal module lookup cannot see the main package's private node_modules.
+  if (path.basename(root).startsWith("deveco-code-") && path.basename(path.dirname(root)) === `@${InstallationScope}`) {
+    const host = path.resolve(root, "../deveco-code")
+    if (existsSync(path.join(host, "node_modules", PACKAGE, "package.json"))) roots.unshift(host)
+  }
   // Source checkouts install the same plugin spec as a normal package dependency.
   if (!input.root) roots.unshift(path.resolve(import.meta.dirname, "../.."))
   for (const root of roots) {

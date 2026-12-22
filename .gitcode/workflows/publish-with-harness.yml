@@ -1,9 +1,6 @@
 name: Publish With Harness
 
-# 与 publish.yml 相同，另外可以指定内置 Harness 的版本：
-# 先用 publish-harness.yml 发布 Harness，再在这里填同一个版本号发布 DevEco Code。
-# 版本只在本次构建中生效，不会回写仓库；需要长期生效仍要提 PR 更新 package.json。
-
+# 同一分支分别检出 DevEco Code 和 Harness。只发布 DevEco Code 及其平台包。
 on:
   workflow_dispatch:
     inputs:
@@ -21,8 +18,13 @@ on:
         required: false
         default: "deveco-test"
         type: string
-      harness_version:
-        description: "内置 Harness 版本 (e.g. 0.2.0-test.15)，留空则使用仓库中的版本"
+      harness_commit:
+        description: "Harness 提交号（同名分支的完整 SHA 或至少 7 位的唯一前缀，留空使用分支最新提交）"
+        required: false
+        default: ""
+        type: string
+      deveco_cli_version:
+        description: "内置 DevEco CLI 版本（如 1.4.0-28，留空使用所选 Harness 提交的默认版本）"
         required: false
         default: ""
         type: string
@@ -33,13 +35,12 @@ permissions:
 jobs:
   release:
     name: manual-build-and-publish-with-harness
-    runs-on: [self-hosted, slave=slave_0]
+    runs-on: ubuntu-latest
     env:
       DEVECO_SCOPE: ${{ inputs.scope }}
       DEVECO_CHANNEL: ${{ inputs.channel }}
-      GITCODE_OWNER: openharmony-sig
-      GITCODE_REPO: deveco-code
-      HARNESS_VERSION: ${{ inputs.harness_version }}
+      INPUT_VERSION: ${{ inputs.version }}
+      HARNESS_COMMIT: ${{ inputs.harness_commit }}
     steps:
       - name: 检出代码
         uses: checkout
@@ -54,69 +55,69 @@ jobs:
       - name: 安装 Bun
         run: NPM_CONFIG_REGISTRY=https://mirrors.huaweicloud.com/repository/npm/ npm install -g bun@1.4.2
 
-      - name: 配置 npm 认证
+      - name: 构建同名分支的 Harness
+        env:
+          DEVECO_CLI_VERSION: ${{ inputs.deveco_cli_version }}
         run: |
-          echo "@${DEVECO_SCOPE}:registry=https://registry.npmjs.org/" >> ~/.npmrc
-          echo "//registry.npmjs.org/:_authToken=${{ secrets.NPM_TOKEN }}" >> ~/.npmrc
+          set -eu
+          DEVECO_VERSION="${INPUT_VERSION#v}"
+          export DEVECO_VERSION
+          DEVECO_HARNESS_DIR=$(mktemp -d /tmp/deveco-harness.XXXXXXXXXX)
+          export DEVECO_HARNESS_DIR
+          echo "DEVECO_HARNESS_DIR=$DEVECO_HARNESS_DIR" >> "$ATOMGIT_ENV"
+          NPM_CONFIG_REGISTRY=https://registry.npmjs.org/ bun packages/opencode/script/prepare-harness.ts
+          echo "DEVECO_VERSION=$DEVECO_VERSION" >> "$ATOMGIT_ENV"
 
-      - name: 设置版本
-        run: |
-          VERSION="${{ inputs.version }}"
-          VERSION="${VERSION#v}"
-          echo "DEVECO_VERSION=${VERSION}" >> "$ATOMGIT_ENV"
-
-          COMMIT_SHA=$(git rev-parse HEAD)
-
-          echo "## 版本信息" >> "$ATOMGIT_STEP_SUMMARY"
-          echo "" >> "$ATOMGIT_STEP_SUMMARY"
-          echo "| 项目 | 值 |" >> "$ATOMGIT_STEP_SUMMARY"
-          echo "|------|------|" >> "$ATOMGIT_STEP_SUMMARY"
-          echo "| 版本 | \`$VERSION\` |" >> "$ATOMGIT_STEP_SUMMARY"
-          echo "| 分支 | \`$ATOMGIT_REF_NAME\` |" >> "$ATOMGIT_STEP_SUMMARY"
-          echo "| Commit | [\`${COMMIT_SHA:0:7}\`](https://atomgit.com/$GITCODE_OWNER/$GITCODE_REPO/commit/$COMMIT_SHA) |" >> "$ATOMGIT_STEP_SUMMARY"
-          echo "| Channel | \`$DEVECO_CHANNEL\` |" >> "$ATOMGIT_STEP_SUMMARY"
-          echo "| Scope | \`@$DEVECO_SCOPE\` |" >> "$ATOMGIT_STEP_SUMMARY"
-
-      - name: 设置 Harness 版本
-        # 必须在 bun install 之前：build.ts / publish.ts 从 package.json 的 builtinPlugins 读取版本
-        run: |
+          SOURCE="$DEVECO_HARNESS_DIR/harness-source.json"
+          CLI_MANIFEST="$DEVECO_HARNESS_DIR/node_modules/@deveco-test/deveco-harness/vendor/deveco-cli/node_modules/@deveco/deveco-cli/package.json"
+          CLI_VERSION=$(jq -er .version "$CLI_MANIFEST")
+          # 宿主只需编译版本信息。主包组装时会复制已离线准备好的插件和生产依赖。
           cd packages/opencode
-          PACKAGE=$(jq -r '.builtinPlugins | keys[0]' package.json)
-          if [ -n "$HARNESS_VERSION" ]; then
-            HARNESS_VERSION="${HARNESS_VERSION#v}"
-            if ! npm view "${PACKAGE}@${HARNESS_VERSION}" version --registry https://registry.npmjs.org >/dev/null 2>&1; then
-              echo "ERROR: ${PACKAGE}@${HARNESS_VERSION} is not published"
-              exit 1
-            fi
-            # builtinPlugins 和 dependencies 两处必须一致
-            jq --arg p "$PACKAGE" --arg v "$HARNESS_VERSION" \
-              '.builtinPlugins[$p] = $v | .dependencies[$p] = $v' package.json > package.json.tmp
-            mv package.json.tmp package.json
-            # 刚发布的版本镜像站可能还没同步，Harness 所在 scope 固定走 npm 官方源
-            echo "${PACKAGE%%/*}:registry=https://registry.npmjs.org/" >> ~/.npmrc
-          fi
-          echo "| Harness | \`${PACKAGE}@$(jq -r --arg p "$PACKAGE" '.builtinPlugins[$p]' package.json)\` |" >> "$ATOMGIT_STEP_SUMMARY"
+          jq --arg p '@deveco-test/deveco-harness' --arg v "$DEVECO_VERSION" \
+            '.builtinPlugins[$p] = $v | del(.dependencies[$p])' package.json > package.json.tmp
+          mv package.json.tmp package.json
+
+          {
+            echo "## 版本信息"
+            echo "| 组件 | 分支或来源 | 版本 | Commit |"
+            echo "|------|------|------|--------|"
+            echo "| deveco-code | $ATOMGIT_REF_NAME | $DEVECO_VERSION | $(jq -r .host "$SOURCE") |"
+            echo "| deveco_harness | $ATOMGIT_REF_NAME | $DEVECO_VERSION | $(jq -r .commit "$SOURCE") |"
+            echo "| deveco-cli | npm | $CLI_VERSION | — |"
+            echo "npm: @$DEVECO_SCOPE · $DEVECO_CHANNEL"
+          } >> "$ATOMGIT_STEP_SUMMARY"
 
       - name: 准备构建环境
         run: NODEJS_ORG_MIRROR=https://mirrors.huaweicloud.com/nodejs NPM_CONFIG_REGISTRY=https://mirrors.huaweicloud.com/repository/npm/ bun install
 
-      - name: 构建 CLI 二进制
+      - name: 构建 CLI 并验证内置 Harness 的 npm 包
         run: |
-          cd packages/opencode && bun run script/build.ts
-          echo "## 构建" >> "$ATOMGIT_STEP_SUMMARY"
-          echo "" >> "$ATOMGIT_STEP_SUMMARY"
-          echo "✅ CLI 二进制构建完成" >> "$ATOMGIT_STEP_SUMMARY"
+          set -eu
+          test -f "$DEVECO_HARNESS_DIR/harness-source.json"
+          cd packages/opencode
+          bun run script/build.ts
+          bun run script/publish.ts --pack
 
-      - name: 组装并发布到 npm
-        run: |
-          cd packages/opencode && bun run script/publish.ts
-          echo "## npm 发布" >> "$ATOMGIT_STEP_SUMMARY"
-          echo "" >> "$ATOMGIT_STEP_SUMMARY"
-          echo "| 包名 | 链接 |" >> "$ATOMGIT_STEP_SUMMARY"
-          echo "|------|------|" >> "$ATOMGIT_STEP_SUMMARY"
-          for pkgjson in dist/deveco-*/package.json; do
-            name=$(jq -r '.name' "$pkgjson")
-            echo "| \`$name\` | [npm](https://www.npmjs.com/package/$name) |" >> "$ATOMGIT_STEP_SUMMARY"
-          done
+      - name: 发布已验证的平台包和主包
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -eu
+          cd packages/opencode
+          # 只在此步骤提供发布凭据，主包最后发布。
+          NPM_CONFIG_USERCONFIG=$(mktemp)
+          export NPM_CONFIG_USERCONFIG
+          trap 'rm -f "$NPM_CONFIG_USERCONFIG"' EXIT
+          echo '//registry.npmjs.org/:_authToken=${NPM_TOKEN}' > "$NPM_CONFIG_USERCONFIG"
+          for archive in dist/deveco-*/package.tgz dist/deveco/package.tgz; do
+            npm publish "./$archive" --ignore-scripts --access public --registry https://registry.npmjs.org --tag "$DEVECO_CHANNEL"
+            name=$(jq -r .name "$(dirname "$archive")/package.json")
+            echo "- [${name}](https://www.npmjs.com/package/$name)" >> "$ATOMGIT_STEP_SUMMARY"
+          done
+
+      - name: 清理 Harness 临时目录
+        if: always()
+        run: |
+          if [[ "$DEVECO_HARNESS_DIR" =~ ^/tmp/deveco-harness\.[a-zA-Z0-9]{10}$ ]]; then
+            rm -rf -- "$DEVECO_HARNESS_DIR"
+          fi
