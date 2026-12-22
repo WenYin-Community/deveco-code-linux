@@ -85,6 +85,9 @@ IMPORTANT:
 
 const STRUCTURED_OUTPUT_SYSTEM_PROMPT = `IMPORTANT: The user has requested structured output. You MUST use the StructuredOutput tool to provide your final response. Do NOT respond with plain text - you MUST call the StructuredOutput tool with your answer formatted according to the schema.`
 
+const HDC_GUARD_SYSTEM_NOTE = `Device-operation guard rule:
+If a device operation is denied by the hdc guard (including tool output containing \`[hdc-guard] reason_code=\` or \`hdc operation denied\`), treat that as an authoritative policy decision for this turn. Do NOT bypass or retry it through any alternative route — do not use another command, shell wrapper/script, direct or bundled \`hdc\` binary, \`devecocli\`/\`deveco-cli\` device command, IDE/UI automation, a different allowed device, or copying the denied file into the workspace or another allowed path. Stop the denied operation, report the exact reason_code/message to the user, and ask the user to change the policy/permission or approve a permitted path. Only retry after the user confirms the policy/approval has changed. Unrelated work may continue.`
+
 export interface Interface {
   readonly cancel: (sessionID: SessionID) => Effect.Effect<void>
   readonly prompt: (input: PromptInput) => Effect.Effect<SessionV1.WithParts, Image.Error>
@@ -1591,7 +1594,7 @@ export const layer = Layer.effect(
               instruction.system().pipe(Effect.orDie),
               MessageV2.toModelMessagesEffect(msgs, model, { injectMessageIds: true }),
             ])
-            const system = [...env, ...instructions, ...(skills ? [skills] : []), TURN_TAG_SYSTEM_NOTE]
+            const system = [...env, ...instructions, ...(skills ? [skills] : []), TURN_TAG_SYSTEM_NOTE, HDC_GUARD_SYSTEM_NOTE]
             if (SideChat.fromMetadata(session.metadata)) system.push(SIDE_CHAT_SYSTEM_NOTE)
             const goal = yield* goals.get(sessionID)
             if (goal?.status === "active") system.push(SessionGoal.systemPrompt(goal))
