@@ -272,25 +272,34 @@ export function toNativeAccessMode(mode: AccessMode): NativeFileSystemAccessMode
   }
 }
 
+const FILESYSTEM_GLOB_CHARS = /[*?\[\]]/
+
 /** Map internal filesystem key to native FileSystemPath */
-export function toNativePath(key: string): NativeFileSystemPath {
+export function toNativePath(key: string, mode: AccessMode = "deny"): NativeFileSystemPath {
+  const expanded = key.startsWith("~/") ? path.join(Global.Path.home, key.slice(2)) : key
+
   // Special keys start with ":"
-  if (key === ":root") return { type: "Special", value: { type: "Root" } }
-  if (key === ":project" || key === ":project-root" || key === ":workspace_roots") return { type: "Special", value: { type: "ProjectRoots", subpath: null } }
-  if (key.startsWith(":workspace_roots/")) return { type: "Special", value: { type: "ProjectRoots", subpath: key.slice(":workspace_roots/".length) } }
-  if (key === ":tmpdir") return { type: "Special", value: { type: "Tmpdir" } }
-  if (key === ":slash_tmp") return { type: "Special", value: { type: "SlashTmp" } }
-  if (key === ":minimal") return { type: "Special", value: { type: "Minimal" } }
-  // Absolute path
-  if (path.isAbsolute(key)) return { type: "Path", path: key }
-  // Glob pattern (contains * or ?)
-  if (/[*?]/.test(key)) return { type: "GlobPattern", pattern: key }
+  if (expanded === ":root") return { type: "Special", value: { type: "Root" } }
+  if (expanded === ":project" || expanded === ":project-root" || expanded === ":workspace_roots") {
+    return { type: "Special", value: { type: "ProjectRoots", subpath: null } }
+  }
+  if (expanded.startsWith(":workspace_roots/")) {
+    return {
+      type: "Special",
+      value: { type: "ProjectRoots", subpath: expanded.slice(":workspace_roots/".length) },
+    }
+  }
+  if (expanded === ":tmpdir") return { type: "Special", value: { type: "Tmpdir" } }
+  if (expanded === ":slash_tmp") return { type: "Special", value: { type: "SlashTmp" } }
+  if (expanded === ":minimal") return { type: "Special", value: { type: "Minimal" } }
+  if (mode === "deny" && FILESYSTEM_GLOB_CHARS.test(expanded)) return { type: "GlobPattern", pattern: expanded }
+  if (path.isAbsolute(expanded)) return { type: "Path", path: expanded }
   // Default: treat as literal path
-  return { type: "Path", path: key }
+  return { type: "Path", path: expanded }
 }
 
 function toNativeFileSystemEntry(key: string, mode: AccessMode): NativeFileSystemSandboxEntry {
-  const nativePath = toNativePath(key)
+  const nativePath = toNativePath(key, mode)
   return {
     path: nativePath,
     access: toNativeAccessMode(mode),
@@ -304,9 +313,26 @@ function toNativeFileSystemEntry(key: string, mode: AccessMode): NativeFileSyste
   }
 }
 
+function toNativeFileSystemEntries(
+  key: string,
+  mode: AccessMode,
+  workspaceRoots: readonly string[],
+): NativeFileSystemSandboxEntry[] {
+  const prefix = ":workspace_roots/"
+  if (mode !== "deny" || !key.startsWith(prefix) || !FILESYSTEM_GLOB_CHARS.test(key.slice(prefix.length))) {
+    return [toNativeFileSystemEntry(key, mode)]
+  }
+  return workspaceRoots.map((root) => {
+    const expanded = root.startsWith("~/") ? path.join(Global.Path.home, root.slice(2)) : root
+    return toNativeFileSystemEntry(path.join(expanded, key.slice(prefix.length)), mode)
+  })
+}
+
 /** Convert internal ResolvedProfile to native PermissionProfile */
 function toNativePermissionProfile(resolved: ResolvedProfile): NativePermissionProfile {
-  const entries = Object.entries(resolved.filesystem).map(([key, mode]) => toNativeFileSystemEntry(key, mode))
+  const entries = Object.entries(resolved.filesystem).flatMap(([key, mode]) =>
+    toNativeFileSystemEntries(key, mode, resolved.workspace_roots),
+  )
 
   const isFullAccess = entries.length === 0
   const policy: NativeFileSystemSandboxPolicy = {
@@ -405,7 +431,9 @@ function toNativeFileSystemContext(request: SandboxPrepareRequest): NativeFileSy
 
 /** Build native PermissionProfile from internal permissions */
 function toNativePermissions(permissions: SandboxPrepareRequest["permissions"]): NativePermissionProfile {
-  const entries = Object.entries(permissions.filesystem).map(([key, mode]) => toNativeFileSystemEntry(key, mode))
+  const entries = Object.entries(permissions.filesystem).flatMap(([key, mode]) =>
+    toNativeFileSystemEntries(key, mode, permissions.workspace_roots),
+  )
   return {
     type: "Managed" as const,
     file_system: {
