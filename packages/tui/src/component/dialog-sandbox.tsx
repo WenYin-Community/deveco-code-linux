@@ -16,8 +16,9 @@ import { useTuiConfig } from "../config"
 import { useI18n } from "../i18n"
 import { SandboxResolver } from "@opencode-ai/core/config/sandbox-resolver"
 import { type SandboxConfig as CoreSandboxConfig, validateSandboxShape as validateSandboxConfigShape, BUILTIN_PROFILES, SandboxConfigError } from "@opencode-ai/core/config/sandbox"
-import { setRuntimeSandbox, getRuntimeSandbox } from "@opencode-ai/core/config/runtime-sandbox"
+import { getRuntimeSandbox } from "@opencode-ai/core/config/runtime-sandbox"
 import { useProject } from "../context/project"
+import { useSDK } from "../context/sdk"
 import { setCurrentSandboxProfile } from "../context/sandbox-profile"
 
 // /sandbox dialog — tabbed UI (Mode / Custom)
@@ -231,6 +232,7 @@ export function DialogSandbox() {
   const tuiConfig = useTuiConfig()
   const snapshot = useSandboxSnapshot()
   const project = useProject()
+  const sdk = useSDK()
 
   const [activeTab, setActiveTab] = createSignal<SandboxTab>("mode")
 
@@ -310,7 +312,7 @@ export function DialogSandbox() {
     }
     const cfg = sandboxConfig()
     if (!cfg || !cfg.profile) {
-      return { id: "workspace", isImplicit: true, sourceLabel: t("dialog.sandbox.config_source_default") }
+      return { id: "full-access", isImplicit: true, sourceLabel: t("dialog.sandbox.config_source_default") }
     }
     const source = configSource()
     return {
@@ -376,11 +378,20 @@ export function DialogSandbox() {
 
     try {
       const filepath = await writeSandboxProfile(profileId)
-      // FR-CFG-009 (S-SESS-1): inject runtime override so current session uses
-      // the new profile immediately, without requiring a restart (S-MERGE-6).
-      await setRuntimeSandbox({ profile: profileId })
+      // FR-CFG-009 (S-SESS-1): apply runtime override via the server so the current
+      // session switches immediately; in attach mode the server is a separate process
+      // and must write its own per-PID override file (S-MERGE-6).
+      const headers = new Headers(sdk.headers)
+      headers.set("Content-Type", "application/json")
+      if (sdk.directory) headers.set("x-deveco-directory", encodeURIComponent(sdk.directory))
+      const response = await sdk.fetch(new URL("/config/sandbox/runtime", sdk.url), {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ profile: profileId }),
+      })
+      if (!response.ok) throw new Error(`Failed to apply sandbox profile: ${response.status}`)
+      setRuntimeOverride({ profile: profileId })
       setCurrentSandboxProfile(profileId)
-      void refreshRuntimeOverride()
       void refreshConfigSource()
       // UI-12: if project layer declares a profile, show override hint
       const projectResult = await readProjectSandboxProfile(project.instance.directory())

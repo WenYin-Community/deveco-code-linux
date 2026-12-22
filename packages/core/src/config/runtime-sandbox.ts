@@ -4,14 +4,17 @@ import path from "node:path"
 import { readFile, writeFile, unlink, rename, mkdir, readdir } from "node:fs/promises"
 
 // Runtime sandbox override (S-SESS-1).
-// TUI and server run in separate processes, so globalThis/module-level state
-// cannot be shared. Instead we persist the override to a file that both sides
-// can access: <data_dir>/runtime-sandbox.json
+// Persisted per process at <data_dir>/runtime-sandbox/<pid>.json.
+// Local TUI shares the server PID; separate deveco instances use separate files.
 
-const FILENAME = "runtime-sandbox.json"
+const DIRNAME = "runtime-sandbox"
+
+function dir(): string {
+  return path.join(Global.Path.data, DIRNAME)
+}
 
 function filepath(): string {
-  return path.join(Global.Path.data, FILENAME)
+  return path.join(dir(), `${process.pid}.json`)
 }
 
 export async function setRuntimeSandbox(config: SandboxConfig | undefined) {
@@ -53,14 +56,11 @@ export async function getRuntimeSandbox(): Promise<SandboxConfig | undefined> {
   }
 }
 
-// Clear any stale runtime override from a previous session (S-SESS-1, FR-UI-006):
+// Clear stale runtime override from a previous session (S-SESS-1, FR-UI-006):
 // runtime injection is session-scoped — restart must restore the layered merge result.
-// Skip clearing if another deveco instance is still alive (Bug 9: multi-instance clobber).
+// Each instance only clears its own file + stale files from dead processes.
 export async function clearRuntimeSandbox() {
-  if (await hasAliveInstances()) {
-    console.warn(`[sandbox] Skipping runtime override clear: another deveco instance is alive`)
-    return undefined
-  }
+  await clearStaleRuntimeFiles()
   try {
     await unlink(filepath())
   } catch (err) {
@@ -69,14 +69,13 @@ export async function clearRuntimeSandbox() {
   }
 }
 
-/** Check sandbox-pids/ for any owner process that is still alive. */
-async function hasAliveInstances(): Promise<boolean> {
-  const pidsDir = path.join(Global.Path.data, "sandbox-pids")
-  const files = await readdir(pidsDir).catch(() => [] as string[])
-  return files.some((file) => {
-    if (!file.endsWith(".json")) return false
+/** Remove runtime-sandbox files owned by dead processes. */
+async function clearStaleRuntimeFiles() {
+  const files = await readdir(dir()).catch(() => [] as string[])
+  for (const file of files) {
+    if (!file.endsWith(".json")) continue
     const owner = Number.parseInt(file.slice(0, -5), 10)
-    if (!Number.isFinite(owner) || owner === process.pid) return false
-    try { process.kill(owner, 0); return true } catch { return false }
-  })
+    if (!Number.isFinite(owner) || owner === process.pid) continue
+    try { process.kill(owner, 0) } catch { await unlink(path.join(dir(), file)).catch(() => {}) }
+  }
 }

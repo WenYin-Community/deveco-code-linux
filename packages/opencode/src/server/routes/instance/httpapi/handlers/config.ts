@@ -2,6 +2,7 @@ import { Config } from "@/config/config"
 import { Provider } from "@/provider/provider"
 import { getTaskDefaultModelMap } from "@/plugin/deveco-models"
 import * as InstanceState from "@/effect/instance-state"
+import { setRuntimeSandbox } from "@opencode-ai/core/config/runtime-sandbox"
 import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
@@ -45,6 +46,15 @@ export const configHandlers = HttpApiBuilder.group(InstanceHttpApi, "config", (h
       }
     })
 
-    return handlers.handle("get", get).handle("update", update).handle("providers", providers)
+    const sandboxRuntime = Effect.fn("ConfigHttpApi.sandboxRuntime")(function* (ctx) {
+      yield* Effect.promise(() => setRuntimeSandbox({ profile: ctx.payload.profile }))
+      return true
+    })
+
+    return handlers
+      .handle("get", get)
+      .handle("update", update)
+      .handle("providers", providers)
+      .handle("sandboxRuntime", sandboxRuntime)
   }),
 )

@@ -11,6 +11,7 @@ import {
   type ResolvedProfile,
   type AccessMode,
 } from "./sandbox"
+import { sanitizePath } from "../sanitize-path"
 
 // ─── Layer identifiers ──────────────────────────────────────
 export type ConfigLayer = "global" | "project" | "runtime"
@@ -559,7 +560,7 @@ function collectRootWarnings(
       const exists = yield* Effect.promise(() => Bun.file(root).exists())
       if (!exists) {
         warnings.push(
-          `W-root: workspace root "${root}" in profile "${profileId}" does not exist — check sandbox.profiles.${profileId}.workspace_roots`,
+          `W-root: workspace root "${sanitizePath(root)}" in profile "${profileId}" does not exist — check sandbox.profiles.${profileId}.workspace_roots`,
         )
       }
     }

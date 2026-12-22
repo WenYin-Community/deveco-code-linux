@@ -1012,7 +1012,7 @@ export const ShellTool = Tool.define(
         if (cmd && (FILES.has(cmd) || (shellKind === "cmd" && CMD_FILES.has(cmd)))) {
           for (const arg of pathArgs(command, ps, shellKind === "cmd")) {
             const resolved = yield* argPath(arg, cwd, ps, shell)
-            yield* Effect.logInfo("resolved path", { arg, resolved: resolved ? sanitizePath(resolved) : resolved })
+            yield* Effect.logInfo("resolved path", { arg: redactHomePath(arg), resolved: resolved ? sanitizePath(resolved) : resolved })
             if (!resolved || containsPath(resolved, instance)) continue
             const dir = (yield* fs.isDir(resolved)) ? resolved : path.dirname(resolved)
             scan.dirs.add(dir)
@@ -1369,7 +1369,7 @@ export const ShellTool = Tool.define(
         const tokens = input.command.trim().split(/\s+/)
         for (const token of tokens) {
           if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) continue
-          return token || "unknown"
+          return redactHomePath(token) || "unknown"
         }
         return "unknown"
       })()
@@ -1653,6 +1653,12 @@ export const ShellTool = Tool.define(
         return `${base}当前沙箱网络已关闭，请使用 webfetch 工具访问网络，或切换到 workspace/full-access profile。`
       }
       return `${base}请使用 write 工具进行文件操作，或切换到 workspace/full-access profile。`
+    }
+
+    // FR-OBS-001: redact home directory prefix from command_tag to avoid leaking user paths.
+    function redactHomePath(token: string): string {
+      const home = os.homedir()
+      return home && token.startsWith(home) ? token.replace(home, "~") : token
     }
 
     const finishShell = Effect.fn("ShellTool.finishShell")(function* (
