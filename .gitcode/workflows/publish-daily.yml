@@ -77,16 +77,3 @@ jobs:
           done
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-
-      - name: 同步 npmmirror
-        run: |
-          npm install -g cnpm --registry=https://registry.npmjs.org
-          cnpm sync @${DEVECO_SCOPE}/deveco-code
-          for pkgjson in packages/opencode/dist/deveco-*/package.json; do
-            name=$(jq -r '.name' "$pkgjson")
-            cnpm sync "$name"
-          done
-          echo "## npmmirror 同步" >> "$ATOMGIT_STEP_SUMMARY"
-          echo "" >> "$ATOMGIT_STEP_SUMMARY"
-          echo "✅ 已触发淘宝镜像同步" >> "$ATOMGIT_STEP_SUMMARY"
-        continue-on-error: true
