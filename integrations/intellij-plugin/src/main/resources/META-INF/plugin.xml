@@ -51,9 +51,9 @@
     <applicationService serviceImplementation="org.deveco.code.skill.GlobalSkillStateService" />
     <applicationService serviceImplementation="org.deveco.code.skill.market.SkillMarketStateService" />
     <applicationService serviceImplementation="org.deveco.code.skill.market.SkillMarketSettings" />
+    <!-- One-shot legacy project-skill migration into <project-root>/.deveco/skills: the
+         per-project connect() trigger, gated at the first prompt. -->
     <projectService serviceImplementation="org.deveco.code.skill.market.ProjectSkillMigrationState" />
-    <!-- One-shot legacy project-skill migration into <project-root>/.deveco/skills. -->
-    <postStartupActivity implementation="org.deveco.code.skill.market.ProjectSkillMigrationActivity" />
     <applicationService serviceImplementation="org.deveco.code.acp.ConversationExitGuard" />
     <projectService serviceImplementation="org.deveco.code.acp.AcpClientService" />
     <projectService serviceImplementation="org.deveco.code.attention.SessionAttentionService" />

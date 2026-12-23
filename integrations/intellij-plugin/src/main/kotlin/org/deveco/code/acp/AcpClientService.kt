@@ -24,6 +24,7 @@ import org.deveco.code.session.replay.latestTerminalAssistantAfter
 import org.deveco.code.settings.ImprovementConsentSync
 import org.deveco.code.sidebar.SessionStatusTracker
 import org.deveco.code.skill.market.SkillMarketAutoUpdater
+import org.deveco.code.skill.market.ProjectSkillMigration
 import java.io.IOException
 import java.nio.file.Path
 import java.time.Duration
@@ -116,6 +117,13 @@ class AcpClientService(val project: Project) : Disposable {
     /** This project's claim on the shared backend; null while disconnected. */
     @Volatile
     private var attachment: SharedAcpBackend.Attachment? = null
+
+    /**
+     * Set once the one-shot project-skill migration gate has been passed
+     * (settled, failed or timed out); at most one prompt per project waits.
+     */
+    @Volatile
+    private var skillMigrationGatePassed = false
 
     fun isSessionRunning(sessionId: String): Boolean = sessionStatusTracker.isRunning(sessionId)
 
@@ -281,6 +289,9 @@ class AcpClientService(val project: Project) : Disposable {
             // Skill-market background chain (design §5): once per IDE session after
             // the first successful connect — pooled and throttled.
             SkillMarketAutoUpdater.onFirstBackendReady(project)
+            // One-shot project-skill migration starts when THIS project confirms the
+            // backend is usable (a global connection event would miss later projects).
+            ProjectSkillMigration.ensureStarted(project)
         }
         return connected
     }
@@ -895,22 +906,47 @@ class AcpClientService(val project: Project) : Disposable {
             trackPrompt(sessionId, onDone, notifyOutcome) { done -> done(e, null) }
             return
         }
-        trackPrompt(sessionId, onDone, notifyOutcome) { done ->
-            if (connection.isSessionLoaded(sessionId)) {
-                invoke(connection, done)
-                return@trackPrompt
-            }
-            // A backend restart (last project closed killed the shared process,
-            // or a reconnect) leaves the fresh connection's session map empty
-            // while the UI still holds the durable session. Re-load before
-            // prompting; loadSession is a blocking RPC, so keep it off the EDT.
-            ApplicationManager.getApplication().executeOnPooledThread {
-                try {
-                    loadSession(sessionId)
-                    invoke(requireClient(), done)
-                } catch (e: Throwable) {
-                    done(e, null)
+        // First conversation of this project: the one-shot legacy skill migration
+        // settles first (bounded, fail-open, off the caller thread — EDT callers).
+        if (!skillMigrationGatePassed) {
+            if (!ProjectSkillMigration.isSettled(project)) {
+                skillMigrationGatePassed = true
+                trackPrompt(sessionId, onDone, notifyOutcome) { done ->
+                    ApplicationManager.getApplication().executeOnPooledThread {
+                        ProjectSkillMigration.awaitBeforePrompt(project)
+                        dispatchPrompt(connection, sessionId, invoke, done)
+                    }
                 }
+                return
+            }
+            skillMigrationGatePassed = true
+        }
+        trackPrompt(sessionId, onDone, notifyOutcome) { done ->
+            dispatchPrompt(connection, sessionId, invoke, done)
+        }
+    }
+
+    /** Dispatches the prompt RPC; re-loads the session first when a backend restart emptied it. */
+    private fun dispatchPrompt(
+        connection: AcpClientConnection,
+        sessionId: String,
+        invoke: (AcpClientConnection, (Throwable?, StopReason?) -> Unit) -> Unit,
+        done: (Throwable?, StopReason?) -> Unit,
+    ) {
+        if (connection.isSessionLoaded(sessionId)) {
+            invoke(connection, done)
+            return
+        }
+        // A backend restart (last project closed killed the shared process,
+        // or a reconnect) leaves the fresh connection's session map empty
+        // while the UI still holds the durable session. Re-load before
+        // prompting; loadSession is a blocking RPC, so keep it off the EDT.
+        ApplicationManager.getApplication().executeOnPooledThread {
+            try {
+                loadSession(sessionId)
+                invoke(requireClient(), done)
+            } catch (e: Throwable) {
+                done(e, null)
             }
         }
     }
