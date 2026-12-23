@@ -90,16 +90,14 @@ class SkillStoreTest : LightPlatformTestCase() {
         assertTrue(SkillStore.isSkillEnabled("never-configured", SkillType.BUILTIN, getProject()))
     }
 
-    fun testProjectSkillEnabledStatePersistsInPropertiesFile() {
+    fun testProjectSkillEnabledStateIsNoLongerManaged() {
         val stateFile = Path.of(getProject().basePath!!, ".idea", "deveco-skill-state.properties")
 
+        // Project-level skills are retired from the UI: setEnabled is a no-op
+        // and the legacy properties file is neither created nor consulted.
         SkillStore.setEnabled("proj-persist", SkillType.PROJECT, false, getProject())
 
-        assertTrue(Files.isRegularFile(stateFile))
-        assertFalse(SkillStore.isSkillEnabled("proj-persist", SkillType.PROJECT, getProject()))
-
-        SkillStore.setEnabled("proj-persist", SkillType.PROJECT, true, getProject())
-
+        assertFalse(Files.exists(stateFile))
         assertTrue(SkillStore.isSkillEnabled("proj-persist", SkillType.PROJECT, getProject()))
     }
 
@@ -117,15 +115,16 @@ class SkillStoreTest : LightPlatformTestCase() {
 
     // --- delete ---
 
-    fun testDeleteRemovesProjectSkillDirectoryAndState() {
+    fun testDeleteIgnoresProjectSkills() {
         val skillMd = writeSkill("delete", "del-me", "---\nname: del-me\ndescription: x\n---\n\nbody\n")
-        SkillStore.setEnabled("del-me", SkillType.PROJECT, false, getProject())
         val doomed = SkillEntry("del-me", skillMd, SkillType.PROJECT, false, "x")
 
+        // Project-level skills are retired from the UI: deleting one from the
+        // (no longer reachable) project scope is a defensive no-op — the
+        // on-disk layout is owned by the legacy migration instead.
         SkillStore.delete(doomed, getProject(), refresh = false)
 
-        assertFalse(Files.exists(skillMd.parent))
-        assertTrue(SkillStore.isSkillEnabled("del-me", SkillType.PROJECT, getProject()))
+        assertTrue(Files.isRegularFile(skillMd))
     }
 
     fun testDeleteIgnoresBuiltinSkills() {
@@ -139,10 +138,13 @@ class SkillStoreTest : LightPlatformTestCase() {
 
     // --- targetExists / disk scan ---
 
-    fun testTargetExistsChecksTheProjectSkillDirectory() {
+    fun testTargetExistsOnlyResolvesTheGlobalScope() {
         writeSkill("target", "exists-on-disk", "body")
 
-        assertTrue(SkillStore.targetExists("exists-on-disk", SkillType.PROJECT, getProject()))
+        // Project scopes are retired from the UI, so only GLOBAL resolves to
+        // a real directory; a project-dir skill with the same name is not a
+        // duplicate for the (global-only) import flow.
+        assertFalse(SkillStore.targetExists("exists-on-disk", SkillType.PROJECT, getProject()))
         assertFalse(SkillStore.targetExists("missing-on-disk", SkillType.PROJECT, getProject()))
     }
 
@@ -187,14 +189,16 @@ class SkillStoreTest : LightPlatformTestCase() {
     }
 
     fun testFilterSlashSkillsDropsUnloadedOrDisabledUserSkills() {
-        val loadedButDisabled = entry("u-off", DevEcoHttpApi.SkillScope.PROJECT)
-        SkillStore.setEnabled("u-off", SkillType.PROJECT, false, getProject())
+        // GLOBAL keeps a managed enabled toggle; PROJECT entries only survive
+        // via the on-disk scan and their legacy preference file.
+        val loadedButDisabled = entry("u-off", DevEcoHttpApi.SkillScope.GLOBAL)
+        SkillStore.setEnabled("u-off", SkillType.GLOBAL, false, getProject())
         val notLoaded = entry("u-ghost", DevEcoHttpApi.SkillScope.PROJECT)
 
         val kept = SkillStore.filterSlashSkills(
             backend = listOf(loadedButDisabled),
             disk = listOf(
-                entry("u-off", DevEcoHttpApi.SkillScope.PROJECT, location = "disk://u-off"),
+                entry("u-off", DevEcoHttpApi.SkillScope.GLOBAL, location = "disk://u-off"),
                 notLoaded,
             ),
             project = getProject(),
