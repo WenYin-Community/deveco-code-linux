@@ -149,6 +149,7 @@ export const layer = Layer.effect(
           get_ui_verification_record: "deny",
           save_ui_screenshot: "deny",
           get_ui_verification_log: "deny",
+          ux_truncation_check: "deny",
           // mirrors github.com/github/gitignore Node.gitignore pattern for .env files
           read: {
             "*": "allow",
@@ -174,6 +175,7 @@ export const layer = Layer.effect(
               get_ui_verification_record: "allow",
               save_ui_screenshot: "allow",
               get_ui_verification_log: "allow",
+              ux_truncation_check: "allow",
             }),
             user,
           )

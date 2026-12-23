@@ -21,7 +21,8 @@ const Parameters = Schema.Struct({
   }),
 })
 
-const MIMES: Record<string, string> = {
+// MIME 映射与大小上限：导出给其他设计类工具(如 ux_truncation_check 的 allowlist 解析)复用,保持行为一致
+export const MIMES: Record<string, string> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",

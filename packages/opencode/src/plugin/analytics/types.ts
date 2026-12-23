@@ -464,6 +464,7 @@ export const BUILTIN_TOOLS = new Set([
   "save_ui_screenshot",
   "compare_images",
   "recognize_ui_components",
+  "ux_truncation_check",
   "debug_exit",
 ])
 

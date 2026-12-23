@@ -17,6 +17,7 @@ import { InvalidTool } from "./invalid"
 import { SkillTool } from "./skill"
 import { CompareImagesTool } from "./design-tools/image-compare/image-compare-tool"
 import { RecognizeUIComponentsTool } from "./design-tools/component-recognition/component-recognition-tool"
+import { UxTruncationCheckTool } from "./ux-truncation-check/ux-truncation-check-tool"
 import * as Tool from "./tool"
 import { Config } from "@/config/config"
 import { type ToolContext as PluginToolContext, type ToolDefinition } from "@opencode-ai/plugin"
@@ -115,6 +116,7 @@ export const layer = Layer.effect(
     const debugexit = yield* DebugExitTool
     const compareimages = yield* CompareImagesTool
     const recognizeuicomponents = yield* RecognizeUIComponentsTool
+    const uxtruncationcheck = yield* UxTruncationCheckTool
     const updategoal = yield* UpdateGoalTool
     const listchatsessions = yield* ListChatSessionsTool
     const readchatsession = yield* ReadChatSessionTool
@@ -230,6 +232,7 @@ export const layer = Layer.effect(
           lsp: Tool.init(lsptool),
           compare_images: Tool.init(compareimages),
           recognize_ui_components: Tool.init(recognizeuicomponents),
+          ux_truncation_check: Tool.init(uxtruncationcheck),
           debugexit: Tool.init(debugexit),
           updategoal: Tool.init(updategoal),
           list_chat_sessions: Tool.init(listchatsessions),
@@ -256,6 +259,7 @@ export const layer = Layer.effect(
             ...(flags.experimentalLspTool ? [tool.lsp] : []),
             tool.compare_images,
             tool.recognize_ui_components,
+            tool.ux_truncation_check,
             tool.debugexit,
             tool.updategoal,
             tool.list_chat_sessions,
