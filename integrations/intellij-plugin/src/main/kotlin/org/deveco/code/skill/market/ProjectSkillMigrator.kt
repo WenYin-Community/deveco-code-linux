@@ -97,12 +97,7 @@ object ProjectSkillMigrator {
         val destination = target.resolve(newName)
         return try {
             Files.createDirectories(target)
-            // Cross-volume moves fall back to copy+delete inside Files.move.
-            try {
-                Files.move(entry, destination, StandardCopyOption.ATOMIC_MOVE)
-            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
-                Files.move(entry, destination)
-            }
+            move(entry, destination)
             if (newName == name) {
                 MigrationItem(name, entry, destination, MigrationOutcome.MOVED, "")
             } else {
@@ -112,6 +107,47 @@ object ProjectSkillMigrator {
             log.warn("Skill migration failed for '$name'", e)
             MigrationItem(name, entry, destination, MigrationOutcome.FAILED, e.message ?: e.javaClass.simpleName)
         }
+    }
+
+    /**
+     * Move with a cross-volume fallback: Files.move is not recursive, so a
+     * non-empty directory across volumes falls back to copy-tree + delete.
+     */
+    internal fun move(source: Path, destination: Path) {
+        try {
+            Files.move(source, destination, StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+            try {
+                Files.move(source, destination)
+            } catch (_: java.nio.file.DirectoryNotEmptyException) {
+                moveRecursively(source, destination)
+            }
+        }
+    }
+
+    /** Fallback body: copy the tree, then delete the source. */
+    internal fun moveRecursively(source: Path, destination: Path) {
+        copyTree(source, destination)
+        deleteTree(source)
+    }
+
+    private fun copyTree(source: Path, destination: Path) {
+        Files.createDirectories(destination)
+        Files.list(source).use { stream ->
+            for (child in stream) {
+                val target = destination.resolve(child.fileName.toString())
+                if (Files.isDirectory(child)) copyTree(child, target) else Files.copy(child, target)
+            }
+        }
+    }
+
+    private fun deleteTree(root: Path) {
+        if (Files.isDirectory(root)) {
+            Files.list(root).use { stream ->
+                for (child in stream) deleteTree(child)
+            }
+        }
+        Files.deleteIfExists(root)
     }
 
     /** Conflict rule: rename the migrated item; never touch target contents. */

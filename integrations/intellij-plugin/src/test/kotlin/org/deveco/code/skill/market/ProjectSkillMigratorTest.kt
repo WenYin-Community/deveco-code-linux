@@ -116,6 +116,58 @@ class ProjectSkillMigratorTest {
     }
 
     @Test
+    fun `combined fixture pass mirrors the real-project verification data set`() {
+        // Mirrors the fixture staged on disk for the IDE-level verification
+        // (projectConfig source + pre-populated target), all in ONE migrate
+        // call: a plain dir skill, a zip, a no-manifest dir, a dot-staging
+        // dir, and a name conflict with protected target content.
+        writeSkill(legacySource, "hmos-old-dir-skill")
+        Files.createDirectories(legacySource.resolve("hmos-old-dir-skill").resolve("references"))
+        Files.write(legacySource.resolve("hmos-old-zip-skill.zip"), byteArrayOf(1))
+        Files.createDirectories(legacySource.resolve("no-skill-md-dir"))
+        Files.write(legacySource.resolve("no-skill-md-dir").resolve("readme.txt"), byteArrayOf(2))
+        writeSkill(legacySource, ".hmos-skill.import-abc123")
+        writeSkill(
+            target,
+            "hmos-conflict-skill",
+            "---\nname: hmos-conflict-skill\ndescription: protected\n---\npre-existing target file\n",
+        )
+        writeSkill(
+            legacySource,
+            "hmos-conflict-skill",
+            "---\nname: hmos-conflict-skill\ndescription: incoming\n---\nincoming source file\n",
+        )
+
+        val report = ProjectSkillMigrator.migrate(listOf(legacySource), target)
+
+        // Migrated: dir skill (with its references/) and the zip.
+        assertTrue(Files.isRegularFile(target.resolve("hmos-old-dir-skill").resolve("SKILL.md")))
+        assertTrue(Files.isDirectory(target.resolve("hmos-old-dir-skill").resolve("references")))
+        assertTrue(Files.isRegularFile(target.resolve("hmos-old-zip-skill.zip")))
+        // Skipped items stay in the source, untouched.
+        assertTrue(Files.isDirectory(legacySource.resolve("no-skill-md-dir")))
+        assertTrue(Files.isDirectory(legacySource.resolve(".hmos-skill.import-abc123")))
+        // Conflict: the incoming item lands renamed, target content intact.
+        assertTrue(Files.isRegularFile(target.resolve("hmos-conflict-skill.bak").resolve("SKILL.md")))
+        assertEquals(
+            "pre-existing target file",
+            Files.readString(target.resolve("hmos-conflict-skill").resolve("SKILL.md")).lines()[4],
+        )
+        // All five processed entries land in the report items (3 moved + 2 skipped).
+        assertEquals(5, report.items.size)
+        println("DRYRUN outcomes: " + report.items.joinToString { it.name + "=" + it.outcome })
+        println("DRYRUN report: " + Files.readString(report.reportFile!!))
+        // The notification counts MOVED + MOVED_RENAMED.
+        val notificationCount = report.items.count {
+            it.outcome == ProjectSkillMigrator.MigrationOutcome.MOVED ||
+                it.outcome == ProjectSkillMigrator.MigrationOutcome.MOVED_RENAMED
+        }
+        assertEquals(3, notificationCount)
+        assertTrue(report.allSucceeded)
+        assertTrue(Files.readString(report.reportFile!!).contains("迁移冲突提示"))
+    }
+
+    @Test
     fun `retry after a failed pass does not overwrite and reuses report`() {
         writeSkill(legacySource, "dup")
         writeSkill(target, "dup")
@@ -136,5 +188,27 @@ class ProjectSkillMigratorTest {
         assertTrue(second.allSucceeded)
         assertNull(second.reportFile)
         assertTrue(Files.exists(target.resolve("skill-migration-report.md")))
+    }
+
+    @Test
+    fun `recursive fallback moves nested trees intact - the cross-volume path`() {
+        // Files.move refuses non-empty directories across volumes
+        // (DirectoryNotEmptyException); the fallback body is copy-tree +
+        // delete-tree. Cross-volume cannot be reproduced on one temp root, so
+        // the fallback body itself is exercised directly.
+        writeSkill(legacySource, "deep-skill")
+        val nested = legacySource.resolve("deep-skill").resolve("references").resolve("capabilities")
+        Files.createDirectories(nested)
+        Files.write(nested.resolve("guide.md"), byteArrayOf(1, 2))
+        val source = legacySource.resolve("deep-skill")
+        val destination = target.resolve("deep-skill")
+
+        ProjectSkillMigrator.moveRecursively(source, destination)
+
+        assertTrue(Files.isRegularFile(destination.resolve("SKILL.md")))
+        val guide = destination.resolve("references").resolve("capabilities").resolve("guide.md")
+        assertTrue(Files.isRegularFile(guide))
+        assertEquals(2.toByte(), Files.readAllBytes(guide)[1])
+        assertFalse(Files.exists(source))
     }
 }
