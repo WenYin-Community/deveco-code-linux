@@ -140,6 +140,10 @@ class SharedAcpBackend : Disposable {
     /** facade → its [Attachment]; a non-empty map keeps the process alive. */
     private val attachments = LinkedHashMap<AcpClientService, Attachment>()
 
+    // The exit guard runs on the EDT while CLI extraction and startup can hold this monitor.
+    @Volatile
+    private var attachedSnapshot: List<AcpClientService> = emptyList()
+
     /** sessionId → owning facade; demultiplexes session updates and permission requests. */
     private val routes = ConcurrentHashMap<String, AcpClientService>()
 
@@ -172,7 +176,10 @@ class SharedAcpBackend : Disposable {
 
     /** Registers [facade] and returns its claim; idempotent. Pair with [ensureConnection]. */
     internal fun attach(facade: AcpClientService): Attachment = synchronized(this) {
-        attachments.getOrPut(facade) { Attachment(facade) }
+        attachments[facade] ?: Attachment(facade).also {
+            attachments[facade] = it
+            attachedSnapshot = attachments.keys.toList()
+        }
     }
 
     /**
@@ -180,7 +187,7 @@ class SharedAcpBackend : Disposable {
      * backend. Lets the exit guard count running conversations without creating
      * project services as a side effect.
      */
-    internal fun attachedFacades(): List<AcpClientService> = synchronized(this) { attachments.keys.toList() }
+    internal fun attachedFacades(): List<AcpClientService> = attachedSnapshot
 
     /** Whether [facade] still holds its attachment claim on this backend. */
     internal fun isAttached(facade: AcpClientService): Boolean = synchronized(this) { attachments.containsKey(facade) }
@@ -194,6 +201,7 @@ class SharedAcpBackend : Disposable {
         var retired: AcpClientConnection? = null
         synchronized(this) {
             if (attachments.remove(facade) == null) return@synchronized
+            attachedSnapshot = attachments.keys.toList()
             // Drop the routes first so late updates and permission requests can
             // never reach a disposed project.
             val sessionIds = routes.entries.filter { it.value === facade }.map { it.key }
