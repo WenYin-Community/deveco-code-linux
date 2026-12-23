@@ -1709,9 +1709,10 @@ export const ShellTool = Tool.define(
     function sandboxHintMessage(denial: "file" | "network", profileId: string, networkEnabled: boolean): string {
       const base = `[SANDBOX] profile=${profileId}, network=${networkEnabled ? "on" : "off"} — 此操作可能被沙箱策略阻止。`
       if (denial === "network") {
-        return `${base}当前沙箱网络已关闭，请使用 webfetch 工具访问网络，或切换到 workspace/full-access profile。`
+        return `${base}当前沙箱网络已关闭，请使用 webfetch 工具访问网络，或切换到 full-access profile。`
       }
-      return `${base}请使用 write 工具进行文件操作，或切换到 workspace/full-access profile。`
+      const upgrade = profileId === "read-only" ? "workspace/full-access" : "full-access"
+      return `${base}请使用 write 工具进行文件操作，或切换到 ${upgrade} profile。`
     }
 
     // FR-OBS-001: redact home directory prefix from command_tag to avoid leaking user paths.
