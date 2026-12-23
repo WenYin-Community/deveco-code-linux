@@ -1,4 +1,4 @@
-﻿package org.deveco.code.settings
+package org.deveco.code.settings
 
 import com.intellij.icons.AllIcons
 import com.intellij.ide.util.PropertiesComponent
@@ -17,14 +17,20 @@ import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.JBColor
+import com.intellij.ui.SearchTextField
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.table.JBTable
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.settings.skillmarket.MarketTabPanel
+import org.deveco.code.settings.skillmarket.MarketUiListener
 import org.deveco.code.skill.ImportOutcome
 import org.deveco.code.skill.SkillEntry
 import org.deveco.code.skill.SkillStore
 import org.deveco.code.skill.SkillType
+import org.deveco.code.skill.market.SkillMarketManager
+import org.deveco.code.ui.SegmentedTabHeader
 import java.awt.BorderLayout
+import java.awt.CardLayout
 import java.awt.Component
 import java.awt.Dimension
 import java.awt.Font
@@ -44,13 +50,36 @@ import javax.swing.JScrollPane
 import javax.swing.JTable
 import javax.swing.ListSelectionModel
 import javax.swing.border.EmptyBorder
+import javax.swing.event.DocumentEvent
+import javax.swing.event.DocumentListener
 import javax.swing.table.AbstractTableModel
 import javax.swing.table.TableCellRenderer
 
+/**
+ * "AI > Skill" settings page: segmented My / Skill Market shell; project-level skills are
+ * retired (legacy on-disk skills migrate on first startup after the upgrade).
+ */
 class SkillSettingsConfigurable(private val project: com.intellij.openapi.project.Project) : Configurable {
     private val log = Logger.getInstance(SkillSettingsConfigurable::class.java)
-    private var sections: List<SkillSectionPanel> = emptyList()
-    private val mainPanel: JPanel = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
+    private val mainPanel = JPanel(BorderLayout())
+
+    private var mineSection: SkillSectionPanel? = null
+    private var marketPanel: MarketTabPanel? = null
+
+    private val tabHeader by lazy { SegmentedTabHeader(listOf(mineLabel(), marketLabel())) { selectTab(it) } }
+    private val searchField: SearchTextField = SearchTextField(false).apply {
+        textEditor.emptyText.text = MyMessageBundle.message("skill.market.search.placeholder")
+        textEditor.preferredSize = Dimension(SEARCH_FIELD_WIDTH, SEARCH_FIELD_HEIGHT)
+        textEditor.maximumSize = Dimension(SEARCH_FIELD_WIDTH, SEARCH_FIELD_HEIGHT)
+        addDocumentListener(
+            object : com.intellij.ui.DocumentAdapter() {
+                override fun textChanged(e: DocumentEvent) = onMarketSearchChanged()
+            },
+        )
+    }
+    private val cards = CardLayout()
+    private val cardPanel = JPanel(cards)
+    private var marketCreated = false
 
     private var originalSkills: List<SkillEntry> = emptyList()
     private var currentSkills: MutableList<SkillEntry> = mutableListOf()
@@ -59,24 +88,65 @@ class SkillSettingsConfigurable(private val project: com.intellij.openapi.projec
 
     override fun createComponent(): JComponent {
         mainPanel.removeAll()
-        sections = listOf(SkillType.GLOBAL, SkillType.PROJECT).map { SkillSectionPanel(it) }
-        var first = true
-        for (section in sections) {
-            if (!first) mainPanel.add(Box.createVerticalStrut(14))
-            first = false
-            mainPanel.add(section.component)
+        mineSection = SkillSectionPanel(SkillType.GLOBAL)
+        cardPanel.add(mineSection!!.component, MINE_CARD)
+        // The market card is built lazily on first tab selection (no network
+        // traffic just because the Settings dialog opened).
+        cardPanel.add(JPanel(), MARKET_CARD)
+
+        val headerRow = JPanel(BorderLayout()).apply {
+            isOpaque = false
+            // 8px above and below the tab row (design: the tab strip and the
+            // content below are left-aligned and 8px apart vertically).
+            border = EmptyBorder(8, 0, 8, 0)
+            add(tabHeader, BorderLayout.WEST)
+            add(searchPanel(), BorderLayout.EAST)
         }
-        mainPanel.add(Box.createVerticalGlue())
+        mainPanel.add(headerRow, BorderLayout.NORTH)
+        mainPanel.add(cardPanel, BorderLayout.CENTER)
+        searchField.isVisible = false
         reload()
         return mainPanel
     }
 
+    private fun mineLabel(): String = MyMessageBundle.message("skill.tab.mine")
+    private fun marketLabel(): String = MyMessageBundle.message("skill.tab.market")
+
+    private fun searchPanel(): JComponent = JPanel().apply {
+        isOpaque = false
+        layout = BoxLayout(this, BoxLayout.X_AXIS)
+        border = EmptyBorder(0, 0, 0, 0)
+        add(Box.createHorizontalGlue())
+        add(searchField)
+    }
+
+    private fun selectTab(index: Int) {
+        if (index == MARKET_TAB) {
+            if (!marketCreated) {
+                marketCreated = true
+                marketPanel = MarketTabPanel(project, MarketUiListener { reload() })
+                cardPanel.add(marketPanel, MARKET_CARD)
+                // The search field outlives the market panel (page re-creation
+                // after disposeUIResources); re-apply any text left in it.
+                if (searchField.text.isNotBlank()) marketPanel?.onSearchChanged(searchField.text)
+            }
+            marketPanel?.onTabShown()
+            searchField.isVisible = true
+        } else {
+            searchField.isVisible = false
+        }
+        cards.show(cardPanel, if (index == MARKET_TAB) MARKET_CARD else MINE_CARD)
+    }
+
+    private fun onMarketSearchChanged() {
+        marketPanel?.onSearchChanged(searchField.text)
+    }
+
     override fun isModified(): Boolean {
         if (originalSkills.size != currentSkills.size) return true
-        val origMap = originalSkills.associateBy { "${it.type}.${it.name}" }
+        val origMap = originalSkills.associateBy { it.name }
         for (cur in currentSkills) {
-            val key = "${cur.type}.${cur.name}"
-            val orig = origMap[key]
+            val orig = origMap[cur.name]
             if (orig == null) return true
             if (orig.enabled != cur.enabled) return true
         }
@@ -86,101 +156,107 @@ class SkillSettingsConfigurable(private val project: com.intellij.openapi.projec
     override fun apply() {
         val errors = mutableListOf<Pair<String, String>>()
         val currentSnapshot = currentSkills.toList()
+        // The EDT waits on `.get()` (pre-existing behavior); the pooled block
+        // fills `errors`, whose visibility is guaranteed by that join.
         ApplicationManager.getApplication().executeOnPooledThread {
-            val currentKeys = currentSnapshot.map { "${it.type}.${it.name}" }.toSet()
-            val originalKeys = originalSkills.map { "${it.type}.${it.name}" }.toSet()
-            val appliedKeys = (originalKeys intersect currentKeys).toMutableSet()
-            var structuralChange = false
-            var structuralGlobal = false
-
-            // Delete removed rows (skip individual refresh — batch at the end).
-            for (entry in originalSkills) {
-                val key = "${entry.type}.${entry.name}"
-                if (key !in currentKeys) {
-                    SkillStore.delete(entry, project, refresh = false)
-                    appliedKeys.remove(key)
-                    structuralChange = true
-                    if (entry.type == SkillType.GLOBAL) structuralGlobal = true
-                }
-            }
-            // Import new rows (skip individual refresh).
-            for (entry in currentSnapshot) {
-                val key = "${entry.type}.${entry.name}"
-                if (key !in originalKeys) {
-                    val result = SkillStore.importSkill(entry.skillMdPath, entry.type, project, refresh = false)
-                    if (result.outcome == ImportOutcome.SUCCESS) {
-                        appliedKeys.add(key)
-                        structuralChange = true
-                        if (entry.type == SkillType.GLOBAL) structuralGlobal = true
-                    } else {
-                        errors.add(MyMessageBundle.message("skill.import.title", entry.name) to result.message)
-                    }
-                }
-            }
-            // Mirror SkillStore's refresh=true target rules (delete/importSkill):
-            // a GLOBAL skill change affects every open project, so refresh and
-            // broadcast each one — otherwise the other projects' / lists never
-            // see the change.
-            val targets = if (structuralGlobal) {
-                com.intellij.openapi.project.ProjectManager.getInstance().openProjects.toList()
-            } else {
-                listOf(project)
-            }
-            // Only refresh the config when skills were added/removed — the
-            // light refresh re-scans skills on the backend. Calling it for
-            // pure enabled-state changes would send the PATCH before the
-            // backend re-discovers the skill (HTTP 404).
-            val service = project.getService(org.deveco.code.acp.AcpClientService::class.java)
-            if (structuralChange) {
-                var currentRefreshed = false
-                for (p in targets) {
-                    val refreshed = runCatching {
-                        p.getService(org.deveco.code.acp.AcpClientService::class.java)?.refreshInstanceConfig()
-                    }
-                        .onFailure { log.warn("Instance refresh failed after apply in ${p.name}", it) }
-                        .isSuccess
-                    if (refreshed && p === project) currentRefreshed = true
-                }
-                if (currentRefreshed) {
-                    // refreshInstanceConfig rebuilds the backend's skill
-                    // caches before responding, so the set settles on the
-                    // first read in the common case. Keep the poll as a
-                    // belt-and-braces barrier: PATCH /skill/:name 404s
-                    // against a not-yet-rediscovered skill, and setEnabled
-                    // swallows that 404 — without this wait the backend
-                    // preference could diverge from local UI state whenever
-                    // a structural change coincided with an enabled toggle.
-                    runCatching { SkillStore.stableSkillEntries(service) }
-                        .onFailure { log.warn("Skill re-discovery poll failed after refresh", it) }
-                }
-            }
-            // Only PATCH rows whose enabled state actually changed. The local
-            // state write in setEnabled is instant and reliable; the backend
-            // PATCH now lands after re-discovery (above) so it no longer 404s.
-            for (entry in currentSnapshot) {
-                val key = "${entry.type}.${entry.name}"
-                if (key !in appliedKeys) continue
-                val orig = originalSkills.find { "${it.type}.${it.name}" == key }
-                val origEnabled = orig?.enabled ?: true
-                if (origEnabled != entry.enabled) {
-                    SkillStore.setEnabled(entry.name, entry.type, entry.enabled, project)
-                }
-            }
-            // Broadcast last, after the PATCHes, so the refreshed / lists
-            // reflect the final enabled state; structural GLOBAL changes
-            // reach every targeted project, everything else the current one.
-            for (p in targets) SkillStore.notifyChanged(p)
-            originalSkills = currentSnapshot.filter { "${it.type}.${it.name}" in appliedKeys }
+            applySkillChanges(currentSnapshot, errors)
         }.get()
 
-        for ((title, message) in errors) {
-            Messages.showMessageDialog(message, title, Messages.getErrorIcon())
+        for (error in errors) {
+            Messages.showMessageDialog(error.second, error.first, Messages.getErrorIcon())
         }
         reload()
+        marketPanel?.refreshStatusesOnly()
+    }
+
+    /** Pooled side of [apply]: deletes/imports, backend refresh, enabled PATCHes; fills [errors]. */
+    private fun applySkillChanges(currentSnapshot: List<SkillEntry>, errors: MutableList<Pair<String, String>>) {
+        val currentKeys = currentSnapshot.map { it.name }.toSet()
+        val originalKeys = originalSkills.map { it.name }.toSet()
+        val appliedKeys = (originalKeys intersect currentKeys).toMutableSet()
+        var structuralChange = applyDeletes(currentKeys, appliedKeys)
+        structuralChange = applyImports(currentSnapshot, originalKeys, appliedKeys, errors) || structuralChange
+        if (structuralChange) refreshBackendAfterStructuralChange()
+        applyEnabledChanges(currentSnapshot, appliedKeys)
+        for (p in com.intellij.openapi.project.ProjectManager.getInstance().openProjects) SkillStore.notifyChanged(p)
+        originalSkills = currentSnapshot.filter { it.name in appliedKeys }
+    }
+
+    /** Deletes rows the user removed; returns true when at least one was deleted. */
+    private fun applyDeletes(currentKeys: Set<String>, appliedKeys: MutableSet<String>): Boolean {
+        var deleted = false
+        for (entry in originalSkills) {
+            if (entry.name !in currentKeys) {
+                SkillStore.delete(entry, project, refresh = false)
+                SkillMarketManager.onLocalSkillDeleted(entry.name)
+                appliedKeys.remove(entry.name)
+                deleted = true
+            }
+        }
+        return deleted
+    }
+
+    /** Imports pending rows; returns true when at least one import succeeded. */
+    private fun applyImports(
+        currentSnapshot: List<SkillEntry>,
+        originalKeys: Set<String>,
+        appliedKeys: MutableSet<String>,
+        errors: MutableList<Pair<String, String>>,
+    ): Boolean {
+        var imported = false
+        for (entry in currentSnapshot) {
+            if (entry.name in originalKeys) continue
+            val result = SkillStore.importSkill(entry.skillMdPath, entry.type, project, refresh = false)
+            if (result.outcome == ImportOutcome.SUCCESS) {
+                appliedKeys.add(entry.name)
+                imported = true
+            } else {
+                errors.add(MyMessageBundle.message("skill.import.title", entry.name) to result.message)
+            }
+        }
+        return imported
+    }
+
+    /** GLOBAL changes affect every open project; wait for re-discovery before the enabled PATCHes. */
+    private fun refreshBackendAfterStructuralChange() {
+        val service = project.getService(org.deveco.code.acp.AcpClientService::class.java)
+        var currentRefreshed = false
+        for (p in com.intellij.openapi.project.ProjectManager.getInstance().openProjects) {
+            val refreshed = runCatching {
+                p.getService(org.deveco.code.acp.AcpClientService::class.java)?.refreshInstanceConfig()
+            }
+                .onFailure { log.warn("Instance refresh failed after apply in ${p.name}", it) }
+                .isSuccess
+            if (refreshed && p === project) currentRefreshed = true
+        }
+        if (currentRefreshed) {
+            // Belt-and-braces barrier: PATCH /skill/:name 404s against a not-yet-rediscovered skill.
+            runCatching { SkillStore.stableSkillEntries(service) }
+                .onFailure { log.warn("Skill re-discovery poll failed after refresh", it) }
+        }
+    }
+
+    /** PATCHes rows whose enabled state actually changed. */
+    private fun applyEnabledChanges(currentSnapshot: List<SkillEntry>, appliedKeys: Set<String>) {
+        for (entry in currentSnapshot) {
+            if (entry.name !in appliedKeys) continue
+            val orig = originalSkills.find { it.name == entry.name }
+            val origEnabled = orig?.enabled ?: true
+            if (origEnabled != entry.enabled) {
+                SkillStore.setEnabled(entry.name, entry.type, entry.enabled, project)
+            }
+        }
     }
 
     override fun reset() {
         reload()
+    }
+
+    override fun disposeUIResources() {
+        marketPanel?.dispose()
+        marketPanel = null
+        marketCreated = false
+        mineSection = null
     }
 
     private fun reload() {
@@ -188,28 +264,23 @@ class SkillSettingsConfigurable(private val project: com.intellij.openapi.projec
         // refresh the table on EDT to avoid freezing the Settings dialog.
         ApplicationManager.getApplication().executeOnPooledThread {
             val loaded = runCatching { SkillStore.listAll(project) }.getOrElse { emptyList() }
-            ApplicationManager.getApplication().invokeLater {
-                // Preserve rows that aren't on disk yet (e.g. a just-failed
-                // import) so the user can retry on the same row instead of
-                // re-picking the source via the file chooser. skillMdPath is
-                // the picked source for pending imports but the installed
-                // SKILL.md for rows loaded by an earlier reload — without the
-                // existence check a skill whose folder was deleted manually
-                // would resurrect as a "pending" row on every reset/apply.
-                val loadedKeys = loaded.map { "${it.type}.${it.name}" }.toSet()
-                val pending = currentSkills.filter {
-                    "${it.type}.${it.name}" !in loadedKeys && Files.exists(it.skillMdPath)
-                }
+            // ModalityState.any(): plain invokeLater from a pooled thread would
+            // queue non-modally and only run after the dialog closes.
+            ApplicationManager.getApplication().invokeLater({
+                // Preserve pending import rows so the user can retry without re-picking;
+                // the existence check keeps deleted skills from resurrecting.
+                val loadedKeys = loaded.map { it.name }.toSet()
+                val pending = currentSkills.filter { it.name !in loadedKeys && Files.exists(it.skillMdPath) }
                 val merged = loaded + pending
                 originalSkills = loaded
                 currentSkills = merged.toMutableList()
-                for (section in sections) section.refresh(currentSkills)
-            }
+                mineSection?.refresh(currentSkills)
+            }, com.intellij.openapi.application.ModalityState.any())
         }
     }
 
     private fun refreshSections() {
-        for (section in sections) section.refresh(currentSkills)
+        mineSection?.refresh(currentSkills)
     }
 
     private inner class SkillSectionPanel(val type: SkillType) {
@@ -389,11 +460,10 @@ class SkillSettingsConfigurable(private val project: com.intellij.openapi.projec
                 return
             }
             // Within-scope duplicate check at selection time: reject if a skill
-            // with this name already exists in the SAME scope — either a row
-            // already in the table, or one already on disk (checked
-            // synchronously so we don't miss it when the async reload hasn't
-            // finished). Cross-scope same-name is allowed.
-            if (currentSkills.any { it.type == type && it.name == preview.name } ||
+            // with this name already exists — either a row already in the
+            // table, or one already on disk (checked synchronously so we don't
+            // miss it when the async reload hasn't finished).
+            if (currentSkills.any { it.name == preview.name } ||
                 SkillStore.targetExists(preview.name, type, project)
             ) {
                 Messages.showMessageDialog(
@@ -471,8 +541,7 @@ class SkillSettingsConfigurable(private val project: com.intellij.openapi.projec
         override fun setValueAt(value: Any?, row: Int, col: Int) {
             if (col == 0 && value is Boolean) {
                 val entry = items[row]
-                val key = "${entry.type}.${entry.name}"
-                val idx = currentSkills.indexOfFirst { "${it.type}.${it.name}" == key }
+                val idx = currentSkills.indexOfFirst { it.name == entry.name }
                 if (idx >= 0) {
                     currentSkills[idx] = currentSkills[idx].copy(enabled = value)
                 }
@@ -593,6 +662,11 @@ class SkillSettingsConfigurable(private val project: com.intellij.openapi.projec
 
     companion object {
         private const val LAST_IMPORT_DIR_KEY = "deveco.code.skill.import.lastDir"
+        private const val MINE_CARD = "mine"
+        private const val MARKET_CARD = "market"
+        private const val MARKET_TAB = 1
+        private const val SEARCH_FIELD_WIDTH = 180
+        private const val SEARCH_FIELD_HEIGHT = 28
 
         private const val SKILL_TABLE_ROW_HEIGHT = 28
         private const val SKILL_TABLE_VISIBLE_ROWS = 5

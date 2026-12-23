@@ -1,0 +1,169 @@
+package org.deveco.code.skill.market
+
+import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.ProjectManager
+import org.deveco.code.acp.AcpClientService
+import org.deveco.code.skill.SkillEntry
+import org.deveco.code.skill.SkillInstaller
+import org.deveco.code.skill.SkillStore
+import org.deveco.code.skill.SkillType
+import java.io.IOException
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.UUID
+
+/**
+ * Install pipeline: download → checksum verify → validate → land on disk → record.
+ * Same disk layout as a local import; updates swap in two phases with rollback.
+ */
+internal object SkillMarketInstaller {
+    private val log = Logger.getInstance(SkillMarketInstaller::class.java)
+
+    class SkillMarketInstallException(val kind: SkillOpError, message: String) : Exception(message)
+
+    /** Full install flow; [replace] selects the two-phase swap, else a pre-existing target is a duplicate error. */
+    fun install(skill: MarketSkill, skillsRoot: Path, replace: Boolean): InstalledSkill {
+        val temp = Files.createTempFile("deveco-skill-market-", ".zip")
+        try {
+            try {
+                SkillMarketClient.downloadZip(skill.enName, temp)
+            } catch (e: Exception) {
+                throw SkillMarketInstallException(SkillOpError.NETWORK, downloadMessage(e))
+            }
+            val checksum = try {
+                SkillMarketClient.fetchChecksum(skill.enName)
+            } catch (e: Exception) {
+                throw SkillMarketInstallException(SkillOpError.NETWORK, downloadMessage(e))
+            }
+            verifyZip(temp, checksum)
+            // preview() validates the package; the name check stops installs under a different name.
+            val preview = try {
+                SkillInstaller.preview(temp)
+            } catch (e: SkillInstaller.SkillImportException) {
+                throw SkillMarketInstallException(SkillOpError.INVALID_PACKAGE, e.message ?: "Invalid skill package")
+            }
+            if (preview.name != skill.enName) {
+                throw SkillMarketInstallException(
+                    SkillOpError.NAME_MISMATCH,
+                    "Package name '${preview.name}' does not match marketplace '${skill.enName}'",
+                )
+            }
+            val destination = if (replace) {
+                replaceAndInstall(temp, skillsRoot.resolve(skill.enName), skillsRoot)
+            } else {
+                try {
+                    SkillInstaller.install(temp, skillsRoot).location
+                } catch (e: FileAlreadyExistsException) {
+                    throw SkillMarketInstallException(
+                        SkillOpError.DUPLICATE_UNMANAGED,
+                        e.message ?: "A skill with the same name already exists",
+                    )
+                }
+            }
+            SkillMarketStateService.getInstance().record(skill.enName, skill.latestVersion ?: "", checksum.sha256)
+            // SkillInstaller.install returns the SKILL.md path; the skill dir is its parent.
+            return InstalledSkill(skill.enName, skill.latestVersion ?: "", destination.parent ?: destination)
+        } finally {
+            runCatching { Files.deleteIfExists(temp) }
+                .onFailure { log.warn("Could not clean up the downloaded temp package", it) }
+        }
+    }
+
+    /** Deletes an installed marketplace skill from the global skills root. */
+    fun deleteInstalled(project: Project, enName: String, skillsRoot: Path) {
+        // Prefer the real list entry: it carries the bundled flag, so CLI-managed
+        // skills are protected exactly like the "My"-tab delete path.
+        val entry = SkillStore.listAll(project).firstOrNull { it.name == enName && it.type == SkillType.GLOBAL }
+        if (entry != null) {
+            if (entry.bundled) {
+                throw SkillMarketInstallException(
+                    SkillOpError.BUILTIN_CONFLICT,
+                    "Skill '$enName' is a CLI-managed built-in and cannot be deleted here",
+                )
+            }
+            // SkillStore.delete removes the directory tree, the enabled-state
+            // entry, and refreshs/broadcasts every open project.
+            SkillStore.delete(entry, project)
+            return
+        }
+        val dir = skillsRoot.resolve(enName)
+        val skillMd = dir.resolve("SKILL.md")
+        if (!Files.isRegularFile(skillMd, LinkOption.NOFOLLOW_LINKS)) {
+            throw SkillMarketInstallException(SkillOpError.DELETE_FAILED, "Skill '$enName' is not installed")
+        }
+        SkillStore.delete(SkillEntry(enName, skillMd, SkillType.GLOBAL, true, ""), project)
+    }
+
+    /** Exact size + timing-safe SHA256 comparison, mirroring deveco-cli's verify. */
+    internal fun verifyZip(zip: Path, checksum: MarketChecksum) {
+        val size = Files.size(zip)
+        if (size != checksum.size) {
+            throw SkillMarketInstallException(
+                SkillOpError.VERIFY_FAILED,
+                "Package size mismatch: expected ${checksum.size}, got $size",
+            )
+        }
+        val actual = sha256(zip)
+        val expected = checksum.sha256.lowercase().toByteArray(Charsets.US_ASCII)
+        if (!MessageDigest.isEqual(actual.toByteArray(Charsets.US_ASCII), expected)) {
+            throw SkillMarketInstallException(SkillOpError.VERIFY_FAILED, "Package SHA256 mismatch")
+        }
+    }
+
+    /** Old dir renamed aside → install new → delete backup; rollback on failure. */
+    private fun replaceAndInstall(zip: Path, targetDir: Path, skillsRoot: Path): Path {
+        val backup = targetDir.resolveSibling(".${targetDir.fileName}.update-${UUID.randomUUID()}")
+        Files.move(targetDir, backup)
+        try {
+            val destination = SkillInstaller.install(zip, skillsRoot).location
+            deleteTree(backup)
+            return destination
+        } catch (e: Exception) {
+            runCatching { if (Files.isDirectory(backup)) Files.move(backup, targetDir, StandardCopyOption.ATOMIC_MOVE) }
+                .recoverCatching { Files.move(backup, targetDir) }
+                .onFailure { log.warn("Could not roll back '${targetDir.fileName}' after a failed update", it) }
+            throw e
+        }
+    }
+
+    /** Refreshes every open project's backend so new/deleted skills load. */
+    internal fun refreshBackends() {
+        for (p in ProjectManager.getInstance().openProjects) {
+            runCatching { p.getService(AcpClientService::class.java)?.refreshInstanceConfig() }
+                .onFailure { log.warn("Skill instance refresh failed in ${p.name}", it) }
+            SkillStore.notifyChanged(p)
+        }
+    }
+
+    private fun sha256(file: Path): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        Files.newInputStream(file).use { input ->
+            val buffer = ByteArray(8192)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun deleteTree(root: Path) {
+        if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) return
+        Files.walk(root).use { paths ->
+            for (path in paths.sorted(Comparator.reverseOrder())) Files.deleteIfExists(path)
+        }
+    }
+
+    private fun downloadMessage(e: Exception): String = (e.message ?: e.javaClass.simpleName) + ". ${ioHint(e)}"
+
+    private fun ioHint(e: Exception): String = when (e) {
+        is IOException -> "Please check your network/proxy settings and retry"
+        else -> "Please retry"
+    }
+}

@@ -49,6 +49,7 @@
     <notificationGroup id="DevEco Code Sessions" displayType="BALLOON" />
     <notificationGroup id="DevEco Code Images" displayType="BALLOON" />
     <applicationService serviceImplementation="org.deveco.code.skill.GlobalSkillStateService" />
+    <applicationService serviceImplementation="org.deveco.code.skill.market.SkillMarketStateService" />
     <applicationService serviceImplementation="org.deveco.code.acp.ConversationExitGuard" />
     <projectService serviceImplementation="org.deveco.code.acp.AcpClientService" />
     <projectService serviceImplementation="org.deveco.code.attention.SessionAttentionService" />
