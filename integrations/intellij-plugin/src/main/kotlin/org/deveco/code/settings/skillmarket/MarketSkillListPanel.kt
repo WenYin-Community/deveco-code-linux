@@ -51,12 +51,9 @@ internal class MarketSkillListPanel(
 
     init {
         table = object : JBTable(model) {
-            // The new-UI scroll/table borders are re-installed on every
-            // updateUI (theme changes, addNotify) — force borderless forever.
-            override fun updateUI() {
-                super.updateUI()
-                border = null
-            }
+            // getBorder() override rather than set-to-null: the scroll pane re-installs a
+            // LaF border on addNotify and that 1px frame is what the design omits.
+            override fun getBorder(): javax.swing.border.Border? = null
         }.apply {
             rowHeight = CARD_ROW_HEIGHT
             autoResizeMode = JTable.AUTO_RESIZE_OFF
@@ -64,23 +61,20 @@ internal class MarketSkillListPanel(
             intercellSpacing = Dimension(0, 0)
             fillsViewportHeight = true
             setExpandableItemsEnabled(false)
-            border = null
             setSelectionMode(ListSelectionModel.SINGLE_SELECTION)
             tableHeader.isVisible = false
             columnModel.getColumn(0).cellRenderer = CardRenderer()
         }
-        // The viewport paints table.background over its full area; matching it
-        // to the page background removes the color-step "frame" around the list.
-        // Cards use MarketUi.CARD_BACKGROUND (the real table color) instead.
+        // The viewport paints table.background over its full area; matching it to
+        // the page background removes the color-step "frame" around the list.
         table.background = UIUtil.getPanelBackground()
         attachSelection()
         attachHover()
         attachIconClicks()
         val scroll = object : JScrollPane(table) {
-            override fun updateUI() {
-                super.updateUI()
-                border = null
-            }
+            // Same getBorder() override as the table: a set-once null does not
+            // survive the LAF/addNotify border re-install.
+            override fun getBorder(): javax.swing.border.Border? = null
         }.apply {
             verticalScrollBarPolicy = ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED
             horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
@@ -131,15 +125,16 @@ internal class MarketSkillListPanel(
         if (index >= 0) {
             table.selectionModel.setSelectionInterval(index, index)
         } else {
+            // No onSelect(null): a transient clear (render/restore) must not blank
+            // the detail; the panel renders the placeholder via recompute's empty branch.
             table.selectionModel.clearSelection()
-            onSelect(null)
         }
     }
 
     private fun attachSelection() {
         table.selectionModel.addListSelectionListener { e: ListSelectionEvent ->
-            if (!e.valueIsAdjusting) {
-                onSelect(table.selectedRow.takeIf { it >= 0 }?.let { model.items.getOrNull(it) })
+            if (!e.valueIsAdjusting && table.selectedRow >= 0) {
+                onSelect(model.items.getOrNull(table.selectedRow))
             }
         }
     }
@@ -196,8 +191,13 @@ internal class MarketSkillListPanel(
             set(value) {
                 val previous = table.selectedRow.takeIf { it >= 0 }?.let { model.items.getOrNull(it)?.skill?.enName }
                 field = value
+                // Suppress the transient clear-then-restore selection events: each
+                // clear fired onSelect(null), which reset the detail to the
+                // placeholder and back — the detail "flash" on every render pass.
+                table.selectionModel.setValueIsAdjusting(true)
                 fireTableDataChanged()
                 restoreSelection(previous)
+                table.selectionModel.setValueIsAdjusting(false)
             }
 
         override fun getRowCount(): Int = items.size
@@ -227,8 +227,10 @@ internal class MarketSkillListPanel(
             }
             val g2 = g as Graphics2D
             g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
-            g2.font = g2.font.deriveFont(Font.PLAIN, 11f)
-            g2.color = UIUtil.getContextHelpForeground()
+            // JBFont base so the footer follows DPI scale like every other
+            // text (the last self-painted string on this page).
+            g2.font = com.intellij.util.ui.JBUI.Fonts.label(11f)
+            g2.color = MarketUi.SECONDARY_TEXT
             g2.drawString(text, 4, 14)
         }
     }
@@ -237,9 +239,17 @@ internal class MarketSkillListPanel(
         JPanel(GridBagLayout()),
         TableCellRenderer {
         private val iconLabel = JLabel()
-        private val nameLabel = JBLabel()
-        private val tagPanel = JPanel(FlowLayout(FlowLayout.LEFT, CHIP_GAP, 0))
-        private val downloadLabel = JBLabel()
+
+        // The three text rows are fixed 24px slots (design §5.4): 8 top + 24×3 + 8 bottom.
+        private val nameLabel = object : JBLabel() {
+            override fun getPreferredSize(): Dimension = super.getPreferredSize().apply { height = ROW_SLOT }
+        }
+        private val tagPanel = object : JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)) {
+            override fun getPreferredSize(): Dimension = super.getPreferredSize().apply { height = ROW_SLOT }
+        }
+        private val downloadLabel = object : JBLabel() {
+            override fun getPreferredSize(): Dimension = super.getPreferredSize().apply { height = ROW_SLOT }
+        }
         private val statusLabel = JLabel()
 
         private val textPanel = JPanel().apply {
@@ -249,7 +259,6 @@ internal class MarketSkillListPanel(
             tagPanel.alignmentX = java.awt.Component.LEFT_ALIGNMENT
             downloadLabel.alignmentX = java.awt.Component.LEFT_ALIGNMENT
             add(nameLabel)
-            add(Box.createVerticalStrut(2))
             add(tagPanel)
             add(downloadLabel)
         }
@@ -258,9 +267,8 @@ internal class MarketSkillListPanel(
         private var isHovered = false
 
         init {
-            // Non-opaque: the rounded card shape is painted manually, corners
-            // fall through to the table background. Text lives in real Swing
-            // labels (the MCP-page pipeline) so it stays sharp at any scale.
+            // Non-opaque: the rounded card shape is painted manually; text lives in
+            // real Swing labels so it stays sharp at any scale.
             isOpaque = false
             iconLabel.border = EmptyBorder(2, 2, 2, 2)
             statusLabel.verticalAlignment = javax.swing.SwingConstants.TOP
@@ -269,17 +277,15 @@ internal class MarketSkillListPanel(
             downloadLabel.foreground = UIUtil.getContextHelpForeground()
             tagPanel.isOpaque = false
             val gbc = java.awt.GridBagConstraints()
-            // weighty pins the grid to the card top — without it GridBag
-            // vertically centers the 71px grid in the 88px cell and the icon
-            // drifts ~8px below its 8px top inset.
+            // weighty pins the grid to the card top — without it GridBag vertically
+            // centers the grid and the icon drifts below its 8px top inset.
             gbc.weighty = 1.0
             gbc.anchor = java.awt.GridBagConstraints.NORTHWEST
             gbc.gridx = 0
             gbc.gridy = 0
             gbc.insets = java.awt.Insets(ICON_Y, ICON_X, 0, 0)
             add(iconLabel, gbc)
-            // weightx=1 pins the text column: icon | 6px | text rows, and the
-            // status column lands 8px from the card right edge (design §5.4).
+            // weightx=1 pins the text column: icon | 6px | text rows (design §5.4).
             gbc.gridx = 1
             gbc.weightx = 1.0
             gbc.fill = java.awt.GridBagConstraints.HORIZONTAL
@@ -314,13 +320,16 @@ internal class MarketSkillListPanel(
             iconLabel.icon = SkillAvatarIcon(current.skill.name)
             val nameMaxWidth = table.columnModel.getColumn(0).width - ACTION_MARGIN - ACTION_SIZE - 12 - TEXT_X
             nameLabel.text = ellipsize(current.skill.name, nameLabel.getFontMetrics(nameLabel.font), nameMaxWidth)
-            nameLabel.foreground = if (isSelected) table.selectionForeground else JBColor.foreground()
+            nameLabel.foreground = if (isSelected) table.selectionForeground else MarketUi.PRIMARY_TEXT
 
             tagPanel.removeAll()
-            for (tag in current.skill.tags.take(MAX_CHIPS)) {
+            // Struts instead of FlowLayout hgap: this runtime adds the hgap
+            // before the first chip too, pushing the row off the name's edge.
+            current.skill.tags.take(MAX_CHIPS).forEachIndexed { index, tag ->
+                if (index > 0) tagPanel.add(Box.createHorizontalStrut(CHIP_GAP))
                 tagPanel.add(
                     TagChipLabel(tag).apply {
-                        foreground = if (isSelected) table.selectionForeground else MarketUi.CHIP_FOREGROUND
+                        foreground = if (isSelected) table.selectionForeground else MarketUi.PRIMARY_TEXT
                     },
                 )
             }
@@ -328,7 +337,7 @@ internal class MarketSkillListPanel(
                 "skill.market.download.count",
                 MarketUi.formatDownload(current.skill.download),
             )
-            downloadLabel.foreground = if (isSelected) table.selectionForeground else UIUtil.getContextHelpForeground()
+            downloadLabel.foreground = if (isSelected) table.selectionForeground else MarketUi.SECONDARY_TEXT
             // UCD: an installed skill shows nothing at the icon slot; busy
             // keeps the in-flight ring, install/update show their assets.
             statusLabel.icon = if (current.busy || current.status != SkillMarketStatus.INSTALLED) {
@@ -343,13 +352,16 @@ internal class MarketSkillListPanel(
             val g2 = g as Graphics2D
             g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
             g2.color = background
-            g2.fill(java.awt.geom.RoundRectangle2D.Float(0.5f, 0.5f, width - 1f, height - 1f, 8f, 8f))
+            // UCD: 8px corner RADIUS — RoundRectangle2D takes the full arc
+            // diameter, so the arc is 16.
+            g2.fill(java.awt.geom.RoundRectangle2D.Float(0.5f, 0.5f, width - 1f, height - 1f, 16f, 16f))
         }
     }
 
     companion object {
         private const val LIST_WIDTH = 262
         private const val CARD_ROW_HEIGHT = 88
+        private const val ROW_SLOT = 24
         private const val ICON_X = 8
         private const val ICON_Y = 8
         private const val TEXT_X = 50

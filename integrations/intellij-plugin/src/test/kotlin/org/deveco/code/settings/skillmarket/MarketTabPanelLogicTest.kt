@@ -1,0 +1,116 @@
+package org.deveco.code.settings.skillmarket
+
+import org.deveco.code.skill.market.MarketSkill
+import org.deveco.code.skill.market.MarketTagFilter
+import org.deveco.code.skill.market.SkillMarketSettings
+import org.deveco.code.skill.market.SkillMarketStatus
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Pure-logic tests for the market tab's companion functions (no UI): the
+ * empty-state verdict, footer rule, auto-update candidate and built-in filter.
+ */
+class MarketTabPanelLogicTest {
+
+    private fun skill(id: String = "id-1", enName: String = "test-skill"): MarketSkill = MarketSkill(
+        id = id,
+        enName = enName,
+        name = enName,
+        description = "description",
+        latestVersion = "1.0.0",
+        download = 19313,
+        tags = listOf("HMOS", "DevEco"),
+    )
+
+    @Test
+    fun `empty state waits for the catalog chain to settle`() {
+        // Null = keep "loading": the empty verdict only renders once the chain settles.
+        assertNull(MarketTabPanel.emptyStateMessageKey(MarketTagFilter.UPDATABLE, chainLoading = true))
+        assertNull(MarketTabPanel.emptyStateMessageKey(MarketTagFilter.HMOS, chainLoading = true))
+        assertNull(MarketTabPanel.emptyStateMessageKey(MarketTagFilter.DEVECO, chainLoading = true))
+        assertEquals(
+            "skill.market.list.updatableEmpty",
+            MarketTabPanel.emptyStateMessageKey(MarketTagFilter.UPDATABLE, chainLoading = false),
+        )
+        assertEquals(
+            "skill.market.list.empty",
+            MarketTabPanel.emptyStateMessageKey(MarketTagFilter.ALL, chainLoading = false),
+        )
+        assertEquals(
+            "skill.market.list.empty",
+            MarketTabPanel.emptyStateMessageKey(MarketTagFilter.DEVECO, chainLoading = false),
+        )
+    }
+
+    @Test
+    fun `append footer shows only for user-scrolled loads under existing cards`() {
+        // §5.9/§6.2.4: the footer belongs to a user scroll; the prefetch stays silent.
+        assertTrue(MarketTabPanel.footerLoadingVisible(userTriggered = true, itemsEmpty = false))
+        assertFalse(MarketTabPanel.footerLoadingVisible(userTriggered = true, itemsEmpty = true))
+        assertFalse(MarketTabPanel.footerLoadingVisible(userTriggered = false, itemsEmpty = false))
+        assertFalse(MarketTabPanel.footerLoadingVisible(userTriggered = false, itemsEmpty = true))
+    }
+
+    @Test
+    fun `auto update candidate skips tried, builtin and non-updatable skills`() {
+        val a = skill("a", "alpha")
+        val b = skill("b", "beta")
+        val updatable = { s: MarketSkill ->
+            if (s.enName == "beta") SkillMarketStatus.UPDATABLE else SkillMarketStatus.INSTALLABLE
+        }
+        // alpha comes first in order but is not updatable — the candidate is beta.
+        assertEquals(
+            "beta",
+            MarketTabPanel.autoUpdateCandidate(listOf(a, b), updatable, emptySet(), { false })?.enName,
+        )
+        // A tried skill is not retried until the next catalog load.
+        assertNull(MarketTabPanel.autoUpdateCandidate(listOf(a, b), updatable, setOf("beta"), { false }))
+        // Built-ins are skipped even when updatable.
+        assertNull(MarketTabPanel.autoUpdateCandidate(listOf(b), updatable, emptySet(), { it == "beta" }))
+    }
+
+    @Test
+    fun `builtin skills are filtered from every view`() {
+        // Both built-in categories (defaults/BUILTIN and harness/bundled) must vanish from every view.
+        val plain = skill("a", "alpha")
+        val updatable = skill("b", "beta")
+        val builtin = skill("c", "gamma")
+        val bundled = skill("d", "customize-deveco")
+        val catalog = listOf(plain, updatable, builtin, bundled)
+        val status = { s: MarketSkill ->
+            if (s.enName == "beta") SkillMarketStatus.UPDATABLE else SkillMarketStatus.INSTALLABLE
+        }
+        val isBuiltin = { name: String -> name == "gamma" || name == "customize-deveco" }
+        for (view in MarketTagFilter.values()) {
+            val visible = MarketTabPanel.visibleMarketSkills(catalog, view, status, isBuiltin).map { it.enName }
+            assertFalse("view $view must not render a built-in", visible.contains("gamma"))
+            assertFalse("view $view must not render a bundled skill", visible.contains("customize-deveco"))
+        }
+        // The updatable filter still applies within the survivors.
+        assertEquals(
+            listOf("beta"),
+            MarketTabPanel.visibleMarketSkills(catalog, MarketTagFilter.UPDATABLE, status, isBuiltin).map { it.enName },
+        )
+        // An empty deny-list (backend down) keeps the cards visible — the op guard is the net.
+        assertEquals(
+            catalog.size,
+            MarketTabPanel.visibleMarketSkills(catalog, MarketTagFilter.ALL, status) { false }.size,
+        )
+    }
+
+    @Test
+    fun `settings service is registered in the plugin descriptor, defaults on`() {
+        // The market tab constructor reads this service: an unregistered lookup blanks the tab.
+        val pluginXml = javaClass.classLoader.getResourceAsStream("META-INF/plugin.xml")!!
+            .bufferedReader().readText()
+        assertTrue(
+            "SkillMarketSettings must stay registered as an applicationService",
+            pluginXml.contains("org.deveco.code.skill.market.SkillMarketSettings"),
+        )
+        assertTrue("auto-update must default to on", SkillMarketSettings.MyState().autoUpdate)
+    }
+}

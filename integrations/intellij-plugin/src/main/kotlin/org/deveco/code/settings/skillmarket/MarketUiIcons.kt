@@ -20,27 +20,26 @@ internal object MarketUi {
     /** Link blue, same value as McpStatuses.LINK / the model settings page. */
     val LINK: JBColor = JBColor(Color(0x2476E0), Color(0x5893F5))
 
-    /** Filter-chip text + border color (UCD colors pending; theme-aware placeholders). */
-    val CHIP_BORDER: JBColor = JBColor(0x9AA0A6, 0x5A5F66)
-
     /** Tag-chip fill: UCD DFE1E5 light / 4E5157 dark. */
     val CHIP_BACKGROUND: JBColor = JBColor(Color(0xDFE1E5), Color(0x4E5157))
-    val CHIP_FOREGROUND: JBColor = JBColor(Color(0x4E5969), Color(0xA9AEB8))
 
     /** Action blue for install/update affordances (UCD pending). */
     val ACTION_BLUE: JBColor = JBColor(Color(0x2476E0), Color(0x5893F5))
+
+    /** Primary text (skill names, tag chips, install/update text, selected filter chip): UCD 000000 light / DFE1E6 dark. */
+    val PRIMARY_TEXT: JBColor = JBColor(Color(0x000000), Color(0xDFE1E6))
+
+    /** Detail action-button outline: UCD 1px solid, C9CCD6 light / 4E5157 dark. */
+    val BUTTON_BORDER: JBColor = JBColor(Color(0xC9CCD6), Color(0x4E5157))
+
+    /** Secondary text (description, download counts, unselected filter chips): UCD 6C707E light / 6F737A dark. */
+    val SECONDARY_TEXT: JBColor = JBColor(Color(0x6C707E), Color(0x6F737A))
 
     /** Delete-button red: UCD DB3B4B light / DB5C5C dark. */
     val DELETE_RED: JBColor = JBColor(Color(0xDB3B4B), Color(0xDB5C5C))
 
     /** Elevated card fill on the darker page background (the LAF table color). */
     val CARD_BACKGROUND: JBColor = JBColor.namedColor("Table.background", JBColor(Color(0xFFFFFF), Color(0x2B2D30)))
-
-    fun statusForeground(status: SkillMarketStatus): JBColor = when (status) {
-        SkillMarketStatus.INSTALLABLE -> ACTION_BLUE
-        SkillMarketStatus.UPDATABLE -> ACTION_BLUE
-        SkillMarketStatus.INSTALLED -> JBColor.namedColor("Label.disabledForeground", 0x999999)
-    }
 
     /** `9,313` below ten thousand, `193.13万` above; the 次下载 suffix comes from the bundle. */
     fun formatDownload(count: Long): String = if (count < 10000) {

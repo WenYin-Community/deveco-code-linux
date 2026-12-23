@@ -1,0 +1,448 @@
+package org.deveco.code.settings
+
+import com.intellij.icons.AllIcons
+import com.intellij.ide.util.PropertiesComponent
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.ActionToolbar
+import com.intellij.openapi.actionSystem.ActionUpdateThread
+import com.intellij.openapi.actionSystem.AnAction
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.DefaultActionGroup
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.fileChooser.FileChooser
+import com.intellij.openapi.fileChooser.FileChooserDescriptor
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.Messages
+import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.ui.JBColor
+import com.intellij.ui.components.JBLabel
+import com.intellij.ui.table.JBTable
+import org.deveco.code.MyMessageBundle
+import org.deveco.code.skill.SkillEntry
+import org.deveco.code.skill.SkillStore
+import org.deveco.code.skill.SkillType
+import java.awt.BorderLayout
+import java.awt.Component
+import java.awt.Dimension
+import java.awt.Font
+import java.awt.GridBagConstraints
+import java.awt.GridBagLayout
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
+import java.awt.event.MouseMotionAdapter
+import java.nio.file.Path
+import javax.swing.Box
+import javax.swing.BoxLayout
+import javax.swing.Icon
+import javax.swing.JCheckBox
+import javax.swing.JComponent
+import javax.swing.JPanel
+import javax.swing.JScrollPane
+import javax.swing.JTable
+import javax.swing.ListSelectionModel
+import javax.swing.SwingConstants
+import javax.swing.border.EmptyBorder
+import javax.swing.event.ListSelectionEvent
+import javax.swing.table.AbstractTableModel
+import javax.swing.table.TableCellRenderer
+
+/**
+ * The "Mine" tab of the Skill settings page: import/delete toolbar and the
+ * skill table with enable toggles; rows live in the shared list returned by
+ * [rows] (the owner reassigns its backing field — always resolve through the
+ * provider, never cache the list instance).
+ */
+internal class MineSkillSection(
+    private val project: Project,
+    private val rows: () -> MutableList<SkillEntry>,
+    private val onRowsChanged: () -> Unit,
+    private val type: SkillType = SkillType.GLOBAL,
+) {
+    private val model = SkillTableModel()
+    private val table: JTable
+    private lateinit var toolbar: ActionToolbar
+    val component: JComponent
+
+    init {
+        table = JBTable(model).apply {
+            rowHeight = SKILL_TABLE_ROW_HEIGHT
+            autoCreateRowSorter = true
+            setShowGrid(false)
+            intercellSpacing = Dimension(0, 0)
+            // Stretch over the viewport so the area below the last row paints with the table background.
+            fillsViewportHeight = true
+            // Empty state is painted inside the table (swapping the viewport view changed the height).
+            emptyText.setText(MyMessageBundle.message("skill.empty"))
+            setExpandableItemsEnabled(false)
+            columnModel.getColumn(0).cellRenderer = CheckboxRenderer()
+            columnModel.getColumn(0).preferredWidth = SKILL_ICON_COLUMN_PREF_WIDTH
+            columnModel.getColumn(0).minWidth = SKILL_ICON_COLUMN_MIN_WIDTH
+            columnModel.getColumn(0).maxWidth = SKILL_ICON_COLUMN_MAX_WIDTH
+            columnModel.getColumn(1).cellRenderer = SkillInfoRenderer()
+            columnModel.getColumn(1).preferredWidth = SKILL_NAME_COLUMN_WIDTH
+            setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION)
+            tableHeader.isVisible = false
+            preferredScrollableViewportSize =
+                Dimension(SKILL_TABLE_VIEWPORT_WIDTH, SKILL_TABLE_VISIBLE_ROWS * SKILL_TABLE_ROW_HEIGHT)
+        }
+
+        val importAction = makeAction(AllIcons.General.Add, "skill.tooltip.import", { true }) { importSkill() }
+        val deleteAction =
+            makeAction(AllIcons.General.Remove, "skill.tooltip.delete", {
+                table.selectedRowCount > 0 && selectedEntries().none { it.bundled }
+            }) { deleteSelected() }
+
+        val actionGroup = DefaultActionGroup().apply {
+            add(importAction)
+            add(deleteAction)
+        }
+        toolbar = ActionManager.getInstance().createActionToolbar(
+            "skillToolbar_${type.name}",
+            actionGroup,
+            true,
+        )
+
+        table.selectionModel.addListSelectionListener {
+            ApplicationManager.getApplication().invokeLater { toolbar.updateActionsImmediately() }
+        }
+
+        attachHoverTracking(table)
+
+        component = buildPanel()
+    }
+
+    fun refresh(all: List<SkillEntry>) {
+        model.items = all.filter { it.type == type }
+        ApplicationManager.getApplication().invokeLater { toolbar.updateActionsImmediately() }
+    }
+
+    private fun buildPanel(): JComponent {
+        val panel = JPanel(BorderLayout())
+        panel.add(buildNorth(), BorderLayout.NORTH)
+        toolbar.targetComponent = panel
+        panel.add(buildTablePanel(), BorderLayout.CENTER)
+        return panel
+    }
+
+    private fun buildNorth(): JComponent {
+        val titleLabel = JBLabel(MyMessageBundle.message(type.sectionKey)).apply {
+            font = font.deriveFont(Font.BOLD, 14f)
+            border = EmptyBorder(0, 0, 2, 0)
+            alignmentX = JPanel.LEFT_ALIGNMENT
+        }
+        val descLabel = JBLabel(MyMessageBundle.message(type.descriptionKey)).apply {
+            foreground = JBColor.namedColor("Label.infoForeground", 0x6C707E)
+            alignmentX = JPanel.LEFT_ALIGNMENT
+        }
+        val titleRow = JPanel(GridBagLayout()).apply {
+            isOpaque = false
+            alignmentX = JPanel.LEFT_ALIGNMENT
+            val gbc = GridBagConstraints().apply {
+                anchor = GridBagConstraints.CENTER
+                fill = GridBagConstraints.NONE
+                gridy = 0
+                weightx = 0.0
+                insets = java.awt.Insets(0, 0, 0, 8)
+            }
+            gbc.gridx = 0
+            add(titleLabel, gbc)
+            gbc.fill = GridBagConstraints.HORIZONTAL
+            gbc.weightx = 1.0
+            gbc.insets = java.awt.Insets(0, 0, 0, 0)
+            gbc.gridx = 1
+            add(javax.swing.JSeparator(), gbc)
+        }
+        return JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            add(titleRow)
+            add(descLabel)
+            add(Box.createVerticalStrut(4))
+        }
+    }
+
+    private fun buildTablePanel(): JComponent {
+        val tablePanel = JPanel(BorderLayout()).apply {
+            border = javax.swing.BorderFactory.createMatteBorder(1, 1, 1, 1, JBColor.border())
+        }
+        val toolbarPanel = JPanel(BorderLayout()).apply {
+            isOpaque = true
+            background = JBColor.namedColor("TableHeader.background", 0xF2F2F2)
+            border = javax.swing.BorderFactory.createMatteBorder(0, 0, 1, 0, JBColor.border())
+            // An opaque ActionToolbar paints its own Panel.background beside the buttons.
+            toolbar.component.isOpaque = false
+            add(toolbar.component, BorderLayout.WEST)
+        }
+        val scrollPane = JScrollPane(table).apply {
+            border = EmptyBorder(0, 0, 0, 0)
+        }
+        tablePanel.add(toolbarPanel, BorderLayout.NORTH)
+        tablePanel.add(scrollPane, BorderLayout.CENTER)
+        return tablePanel
+    }
+
+    private fun selectedEntries(): List<SkillEntry> = table.selectedRows.toList().mapNotNull { row ->
+        model.items.getOrNull(table.convertRowIndexToModel(row))
+    }
+
+    private fun importSkill() {
+        val typeName = MyMessageBundle.message(type.sectionKey)
+        // chooseJars/chooseJarsAsFiles keep .zip sources visible on IDE 243 (folded into chooseFiles on 261).
+        val descriptor = FileChooserDescriptor(true, true, true, true, false, false).apply {
+            title = MyMessageBundle.message("skill.import.title", typeName)
+            description = "Choose a Skill folder or .zip archive containing exactly one SKILL.md"
+        }
+        val initialFile = lastImportDir()
+            ?: project.basePath?.let { LocalFileSystem.getInstance().findFileByPath(it) }
+            ?: LocalFileSystem.getInstance().findFileByPath(System.getProperty("user.home"))
+        val virtualFile = FileChooser.chooseFile(descriptor, project, initialFile) ?: return
+        rememberImportDir(virtualFile)
+        val row = validatedRow(virtualFile, typeName) ?: return
+        rows().add(row)
+        onRowsChanged()
+    }
+
+    /** Validates the picked source (folder/zip, single SKILL.md, no duplicate); null = rejected with a dialog. */
+    private fun validatedRow(virtualFile: VirtualFile, typeName: String): SkillEntry? {
+        if (!virtualFile.isDirectory && !virtualFile.name.endsWith(".zip", ignoreCase = true)) {
+            showImportError(
+                "Please choose a Skill folder or .zip archive containing exactly one SKILL.md",
+                typeName,
+                Messages.getWarningIcon(),
+            )
+            return null
+        }
+        val sourcePath = Path.of(virtualFile.path)
+        // Validate at selection time so Apply enables the moment the chooser closes.
+        val preview = try {
+            org.deveco.code.skill.SkillInstaller.preview(sourcePath)
+        } catch (e: Exception) {
+            showImportError(e.message ?: e.javaClass.simpleName, typeName, Messages.getErrorIcon())
+            return null
+        }
+        // Duplicate check at selection time: a row in the table or already on disk.
+        if (rows().any { it.name == preview.name } || SkillStore.targetExists(preview.name, type, project)) {
+            showImportError(MyMessageBundle.message("skill.import.duplicate"), typeName, Messages.getWarningIcon())
+            return null
+        }
+        return SkillEntry(preview.name, sourcePath, type, true, preview.description)
+    }
+
+    private fun showImportError(message: String?, typeName: String, icon: Icon) {
+        Messages.showMessageDialog(message, MyMessageBundle.message("skill.import.title", typeName), icon)
+    }
+
+    /** Per-import memory (the platform store is shared and ignored by 261's native dialog). */
+    private fun lastImportDir(): VirtualFile? {
+        val path = PropertiesComponent.getInstance(project).getValue(LAST_IMPORT_DIR_KEY) ?: return null
+        return LocalFileSystem.getInstance().findFileByPath(path)
+    }
+
+    /** Record at selection time: after a rejected pick the user continues browsing the same directory. */
+    private fun rememberImportDir(file: VirtualFile) {
+        val dir = if (file.isDirectory) file else file.parent
+        if (dir != null && dir.isValid) {
+            PropertiesComponent.getInstance(project).setValue(LAST_IMPORT_DIR_KEY, dir.path)
+        }
+    }
+
+    private fun deleteSelected() {
+        val entries = selectedEntries()
+        if (entries.isEmpty() || entries.any { it.bundled }) return
+        val names = entries.joinToString(", ") { it.name }
+        val confirmed = Messages.showYesNoDialog(
+            MyMessageBundle.message("skill.delete.confirm", names),
+            MyMessageBundle.message("skill.delete.title"),
+            Messages.getQuestionIcon(),
+        )
+        if (confirmed == Messages.YES) {
+            rows().removeAll(entries)
+            onRowsChanged()
+        }
+    }
+
+    private fun attachHoverTracking(table: JTable) {
+        table.addMouseMotionListener(object : MouseMotionAdapter() {
+            override fun mouseMoved(e: MouseEvent) {
+                val row = table.rowAtPoint(e.point)
+                val prev = table.getClientProperty("hoveredRow") as? Int ?: -1
+                if (row != prev) {
+                    table.putClientProperty("hoveredRow", row)
+                    table.repaint()
+                }
+            }
+        })
+        table.addMouseListener(object : MouseAdapter() {
+            override fun mouseExited(e: MouseEvent) {
+                table.putClientProperty("hoveredRow", -1)
+                table.repaint()
+            }
+        })
+    }
+
+    private inner class SkillTableModel : AbstractTableModel() {
+        private var itemsBacking: List<SkillEntry> = emptyList()
+
+        var items: List<SkillEntry>
+            get() = itemsBacking
+            set(value) {
+                itemsBacking = value
+                fireTableDataChanged()
+            }
+
+        override fun getRowCount(): Int = items.size
+        override fun getColumnCount(): Int = 2
+        override fun getColumnName(column: Int): String = ""
+
+        override fun getValueAt(row: Int, col: Int): Any = when (col) {
+            0 -> items[row].enabled
+            1 -> items[row]
+            else -> ""
+        }
+
+        override fun getColumnClass(col: Int): Class<*> = when (col) {
+            0 -> java.lang.Boolean::class.java
+            else -> Any::class.java
+        }
+
+        override fun isCellEditable(row: Int, col: Int): Boolean = col == 0
+
+        override fun setValueAt(value: Any?, row: Int, col: Int) {
+            if (col == 0 && value is Boolean) {
+                val entry = items[row]
+                val list = rows()
+                val idx = list.indexOfFirst { it.name == entry.name }
+                if (idx >= 0) {
+                    list[idx] = list[idx].copy(enabled = value)
+                }
+                // Bypass the items setter: a full fireTableDataChanged clears the selection per toggle.
+                itemsBacking = itemsBacking.mapIndexed { i, e -> if (i == row) e.copy(enabled = value) else e }
+                fireTableRowsUpdated(row, row)
+            }
+        }
+    }
+}
+
+/** A plain centered JCheckBox renders pixel-identically to the default Boolean editor. */
+private class CheckboxRenderer :
+    JCheckBox(),
+    TableCellRenderer {
+    init {
+        isOpaque = true
+        horizontalAlignment = SwingConstants.CENTER
+    }
+
+    override fun getTableCellRendererComponent(
+        table: JTable,
+        value: Any?,
+        isSelected: Boolean,
+        hasFocus: Boolean,
+        row: Int,
+        column: Int,
+    ): Component {
+        // The isSelected parameter shadows the property; qualify explicitly.
+        this.isSelected = value as? Boolean ?: false
+        background = rowBackground(table, row, isSelected)
+        return this
+    }
+}
+
+private class SkillInfoRenderer :
+    JPanel(GridBagLayout()),
+    TableCellRenderer {
+    private val nameLabel = JBLabel()
+    private val descLabel = JBLabel()
+
+    init {
+        isOpaque = true
+        border = EmptyBorder(2, 6, 2, 8)
+        val gbc = GridBagConstraints().apply {
+            anchor = GridBagConstraints.WEST
+            fill = GridBagConstraints.NONE
+            gridy = 0
+            weightx = 0.0
+        }
+        gbc.gridx = 0
+        add(nameLabel, gbc)
+        gbc.gridx = 1
+        add(Box.createHorizontalStrut(8), gbc)
+        gbc.weightx = 1.0
+        gbc.gridx = 2
+        add(descLabel, gbc)
+    }
+
+    override fun getTableCellRendererComponent(
+        table: JTable,
+        value: Any?,
+        isSelected: Boolean,
+        hasFocus: Boolean,
+        row: Int,
+        column: Int,
+    ): Component {
+        val entry = value as? SkillEntry ?: return this
+        nameLabel.text = entry.name
+        // Tooltip shows the on-disk SKILL.md location so users can see where it was stored.
+        nameLabel.toolTipText = entry.skillMdPath.toString().ifBlank { entry.name }
+        nameLabel.font = nameLabel.font.deriveFont(Font.BOLD)
+        val desc = entry.description
+        descLabel.text = if (desc.length > MAX_DESC_PREVIEW_LEN) desc.take(MAX_DESC_PREVIEW_LEN) + "..." else desc
+        descLabel.toolTipText = desc
+        if (isSelected) {
+            background = table.selectionBackground
+            nameLabel.foreground = table.selectionForeground
+            descLabel.foreground = table.selectionForeground
+        } else {
+            background = rowBackground(table, row, isSelected)
+            val enabled = entry.enabled
+            nameLabel.foreground = if (enabled) {
+                JBColor.foreground()
+            } else {
+                JBColor.namedColor("Label.disabledForeground", 0x999999)
+            }
+            descLabel.foreground = if (enabled) {
+                JBColor.namedColor("Label.infoForeground", 0x6C707E)
+            } else {
+                JBColor.namedColor("Label.disabledForeground", 0x999999)
+            }
+        }
+        return this
+    }
+}
+
+/** Dark-aware hover fallback (classic dark themes define no Table.hoverBackground key). */
+private fun rowBackground(table: JTable, row: Int, isSelected: Boolean): java.awt.Color {
+    val hoveredRow = table.getClientProperty("hoveredRow") as? Int ?: -1
+    return when {
+        isSelected -> table.selectionBackground
+        row == hoveredRow -> JBColor.namedColor("Table.hoverBackground", JBColor(0xEDF5FC, 0x464A4D))
+        else -> table.background
+    }
+}
+
+private fun makeAction(
+    icon: Icon?,
+    tooltipKey: String,
+    enabledCheck: () -> Boolean,
+    action: () -> Unit,
+): AnAction = object : AnAction() {
+    init {
+        if (icon != null) templatePresentation.icon = icon
+        templatePresentation.text = MyMessageBundle.message(tooltipKey)
+        templatePresentation.description = MyMessageBundle.message(tooltipKey)
+    }
+    override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
+    override fun actionPerformed(e: AnActionEvent) = action()
+    override fun update(e: AnActionEvent) {
+        e.presentation.isEnabled = enabledCheck()
+    }
+}
+
+private const val LAST_IMPORT_DIR_KEY = "deveco.code.skill.import.lastDir"
+private const val SKILL_TABLE_ROW_HEIGHT = 28
+private const val SKILL_TABLE_VISIBLE_ROWS = 5
+private const val MAX_DESC_PREVIEW_LEN = 60
+private const val SKILL_ICON_COLUMN_PREF_WIDTH = 24
+private const val SKILL_ICON_COLUMN_MIN_WIDTH = 22
+private const val SKILL_ICON_COLUMN_MAX_WIDTH = 26
+private const val SKILL_NAME_COLUMN_WIDTH = 400
+private const val SKILL_TABLE_VIEWPORT_WIDTH = 600

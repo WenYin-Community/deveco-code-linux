@@ -6,29 +6,32 @@ import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.ui.JBColor
+import com.intellij.ui.components.JBCheckBox
 import com.intellij.util.Alarm
+import com.intellij.util.messages.MessageBusConnection
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.skill.market.MarketBusyOp
+import org.deveco.code.skill.market.MarketPage
 import org.deveco.code.skill.market.MarketQuery
 import org.deveco.code.skill.market.MarketSkill
 import org.deveco.code.skill.market.MarketSkillItem
 import org.deveco.code.skill.market.MarketTagFilter
+import org.deveco.code.skill.market.PendingMeta
+import org.deveco.code.skill.market.SKILL_MARKET_TOPIC
+import org.deveco.code.skill.market.SkillMarketAutoUpdater
 import org.deveco.code.skill.market.SkillMarketConfig
+import org.deveco.code.skill.market.SkillMarketListener
 import org.deveco.code.skill.market.SkillMarketManager
+import org.deveco.code.skill.market.SkillMarketPendingStore
+import org.deveco.code.skill.market.SkillMarketSettings
 import org.deveco.code.skill.market.SkillMarketStatus
-import org.deveco.code.skill.market.SkillOpError
-import org.deveco.code.skill.market.SkillOpResult
 import java.awt.BorderLayout
-import java.awt.Color
-import java.awt.Cursor
 import java.awt.Dimension
-import java.awt.FlowLayout
-import java.awt.Graphics2D
-import java.awt.RenderingHints
+import java.awt.GridBagLayout
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.swing.Box
 import javax.swing.BoxLayout
-import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JPanel
 
@@ -49,6 +52,9 @@ internal class MarketTabPanel(private val project: Project, private val listener
     private val epoch = AtomicInteger(0)
     private val chainBusy = AtomicBoolean(false)
     private val chainPending = AtomicBoolean(false)
+
+    /** Set when a parked request came from a user scroll: the re-fired request keeps its footer. */
+    private val chainPendingUser = AtomicBoolean(false)
     private val debounce = Alarm(Alarm.ThreadToUse.SWING_THREAD)
 
     /** Catalog cache keyed by skill id (insertion-ordered, session-lived per D8). */
@@ -59,8 +65,28 @@ internal class MarketTabPanel(private val project: Project, private val listener
     private var capReached = false
     private var nextPage = 2
 
-    private val inFlight = mutableSetOf<String>()
+    /** A catalog chain is in flight; the empty-state verdict waits for it to clear (EDT-only). */
+    private var chainLoading = false
+
     private var selectedEnName: String? = null
+
+    /** Skills already attempted by the silent auto-update during this catalog load (no retry until the next reload). */
+    private val autoUpdateTried = mutableSetOf<String>()
+
+    /**
+     * Pending packages as of the last off-EDT refresh; read on the EDT only.
+     * The store listing does disk IO and must never run on the EDT.
+     */
+    @Volatile
+    private var pendingSnapshot: List<PendingMeta> = emptyList()
+
+    /** Market-state subscription (a background download / silent apply changed the pending set). */
+    private val busConnection: MessageBusConnection = ApplicationManager.getApplication().messageBus.connect()
+
+    private val opRunner = MarketOpRunner(
+        { recompute() },
+        { listener.onMarketSkillsChanged() },
+    ) { pendingSnapshot = SkillMarketPendingStore.list() }
 
     private val listPanel = MarketSkillListPanel(
         onAction = { item -> requestOp(item) },
@@ -68,32 +94,35 @@ internal class MarketTabPanel(private val project: Project, private val listener
             selectedEnName = item?.skill?.enName
             if (item == null) detail.showNoSelection() else detail.show(item)
         },
-        onLoadNextPage = { requestPage(nextPage) },
+        onLoadNextPage = { requestPage(nextPage, userTriggered = true) },
         onRetry = { reload() },
     )
     private val detail = MarketSkillDetailPanel(
         onInstall = { item -> requestOp(item) },
         onDelete = { item -> requestDelete(item) },
     )
-    private val tagRow = TagRow()
+    private val tagRow = MarketTagRow(filter) { selectFilter(it) }
 
     init {
-        val north = JPanel().apply {
-            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+        val north = JPanel(BorderLayout()).apply {
             isOpaque = false
-            add(tagRow)
+            add(tagRow, BorderLayout.WEST)
+            add(autoUpdateToggle(), BorderLayout.EAST)
         }
-        // Left | 1px divider | right — nothing else between them (design §5.1).
+        // Left | 1px divider | flexible detail | 20px right margin (UCD).
         val split = JPanel().apply {
             layout = BoxLayout(this, BoxLayout.X_AXIS)
             add(listPanel)
             add(divider())
             add(detail)
-            add(Box.createHorizontalGlue())
+            add(Box.createHorizontalStrut(DETAIL_RIGHT_MARGIN))
         }
         add(north, BorderLayout.NORTH)
         add(split, BorderLayout.CENTER)
         listPanel.setEmptyState(null, retryable = false)
+        runCatching {
+            busConnection.subscribe(SKILL_MARKET_TOPIC, SkillMarketListener { refreshStatusesOnly() })
+        }.onFailure { log.warn("Skill market change subscription failed", it) }
     }
 
     /** First entry into the tab (session cache per D8: no reload on re-entry). */
@@ -113,6 +142,7 @@ internal class MarketTabPanel(private val project: Project, private val listener
     fun refreshStatusesOnly() {
         ApplicationManager.getApplication().executeOnPooledThread {
             SkillMarketManager.refreshLocalState(project)
+            pendingSnapshot = SkillMarketPendingStore.list()
             edtRender { recompute() }
         }
     }
@@ -121,6 +151,13 @@ internal class MarketTabPanel(private val project: Project, private val listener
         epoch.incrementAndGet()
         debounce.cancelAllRequests()
         debounce.dispose()
+        runCatching { busConnection.disconnect() }
+    }
+
+    private fun selectFilter(next: MarketTagFilter) {
+        if (filter == next) return
+        filter = next
+        reload()
     }
 
     // ---- catalog loading ----
@@ -133,61 +170,90 @@ internal class MarketTabPanel(private val project: Project, private val listener
         capReached = false
         nextPage = 2
         selectedEnName = null
+        autoUpdateTried.clear()
+        // Keep the detail's current content during the reload: when the new view
+        // still contains the selection, the signature guard makes re-showing it a
+        // no-op — no placeholder flash between content and content.
         listPanel.setEmptyState(null, retryable = false)
         listPanel.render(emptyList(), loadingMore = false, footerMessage = null)
-        detail.showNoSelection()
         requestPage(1)
     }
 
-    private fun requestPage(page: Int) {
+    private fun requestPage(page: Int, userTriggered: Boolean = false) {
         if (page < 1 || (page > 1 && !hasMore)) return
         if (!chainBusy.compareAndSet(false, true)) {
             chainPending.set(true)
+            if (userTriggered) chainPendingUser.set(true)
             return
         }
         chainPending.set(false)
+        chainPendingUser.set(false)
+        chainLoading = true
         val stamp = epoch.get()
         if (page > 1) {
-            // Appending pages show their in-flight footer (reachable only when the prefetch stopped early).
-            listPanel.render(buildItems(), loadingMore = true, footerMessage = null)
+            // §5.9: the footer belongs to a USER-scrolled append under existing cards.
+            val current = buildItems()
+            listPanel.render(
+                current,
+                loadingMore = footerLoadingVisible(userTriggered, current.isEmpty()),
+                footerMessage = null,
+            )
         }
         ApplicationManager.getApplication().executeOnPooledThread {
             try {
                 SkillMarketManager.refreshLocalState(project)
+                pendingSnapshot = SkillMarketPendingStore.list()
                 val result = SkillMarketManager.loadCatalog(MarketQuery(keyword, filter, page))
-                edtRender {
-                    if (stamp != epoch.get()) return@edtRender
-                    for (skill in result.skills) cache.putIfAbsent(skill.id, skill)
-                    hasMore = result.hasMore
-                    if (page >= nextPage) nextPage = page + 1
-                    // Hard per-tag page cap: the tail reports everything loadable has been loaded (§6.3).
-                    if (page >= SkillMarketConfig.MAX_PAGES_PER_TAG && result.hasMore) capReached = true
-                    recompute()
-                    // Bounded background prefetch: keeps walking pages so the
-                    // updatable badge converges without scrolling.
-                    if (result.hasMore) requestPage(page + 1)
-                }
+                edtRender { renderPage(stamp, page, result) }
             } catch (e: Exception) {
                 log.warn("Skill marketplace catalog load failed (page $page)", e)
-                edtRender {
-                    if (stamp != epoch.get()) return@edtRender
-                    if (cache.isEmpty()) {
-                        listPanel.setEmptyState(MyMessageBundle.message("skill.market.error.network"), retryable = true)
-                    } else {
-                        listPanel.render(
-                            buildItems(),
-                            loadingMore = false,
-                            footerMessage = MyMessageBundle.message("skill.market.list.loadMoreFailed"),
-                        )
-                    }
-                }
+                edtRender { renderPageFailure(stamp, e) }
             } finally {
                 chainBusy.set(false)
-                if (chainPending.compareAndSet(true, false)) {
-                    edtRender { if (stamp == epoch.get()) requestPage(page) }
-                }
+                refireParked()
             }
         }
+    }
+
+    /** Successful-page render (EDT): merge the cache, walk the chain, re-render. */
+    private fun renderPage(stamp: Int, page: Int, result: MarketPage) {
+        if (stamp != epoch.get()) return
+        for (skill in result.skills) cache.putIfAbsent(skill.id, skill)
+        hasMore = result.hasMore
+        chainLoading = result.hasMore
+        if (page >= nextPage) nextPage = page + 1
+        if (page >= SkillMarketConfig.MAX_PAGES_PER_TAG && result.hasMore) capReached = true
+        recompute()
+        if (result.hasMore) requestPage(page + 1)
+    }
+
+    /** Failed-page render (EDT); a single page failure keeps the already-loaded cards. */
+    private fun renderPageFailure(stamp: Int, error: Exception) {
+        if (stamp != epoch.get()) return
+        chainLoading = false
+        val errorKey = if (error is SkillMarketManager.SkillMarketTagUnavailableException) {
+            "skill.market.error.tagUnavailable"
+        } else {
+            "skill.market.error.network"
+        }
+        val current = buildItems()
+        if (current.isEmpty()) {
+            listPanel.setEmptyState(MyMessageBundle.message(errorKey), retryable = true)
+        } else {
+            listPanel.render(
+                current,
+                loadingMore = false,
+                footerMessage = MyMessageBundle.message("skill.market.list.loadMoreFailed"),
+            )
+        }
+    }
+
+    /** Re-fires a parked request against the CURRENT state; reads run on the EDT. */
+    private fun refireParked() {
+        if (!chainPending.compareAndSet(true, false)) return
+        val pendingUserTriggered = chainPendingUser.get()
+        chainPendingUser.set(false)
+        edtRender { requestPage(if (cache.isEmpty()) 1 else nextPage, pendingUserTriggered) }
     }
 
     // ---- rendering (EDT only) ----
@@ -195,25 +261,31 @@ internal class MarketTabPanel(private val project: Project, private val listener
     private fun recompute() {
         val items = buildItems()
         if (items.isEmpty()) {
-            val message = if (filter == MarketTagFilter.UPDATABLE) {
-                MyMessageBundle.message("skill.market.list.updatableEmpty")
-            } else {
-                MyMessageBundle.message("skill.market.list.empty")
-            }
-            listPanel.setEmptyState(message, retryable = false)
+            // Null message = keep "loading": the empty verdict waits for the chain to settle.
+            val messageKey = emptyStateMessageKey(filter, chainLoading)
+            listPanel.setEmptyState(messageKey?.let { MyMessageBundle.message(it) }, retryable = false)
+            // The selection path no longer emits onSelect(null): render the
+            // placeholder here, when the view genuinely has no rows.
+            detail.showNoSelection()
         }
         val footerMessage = if (capReached && !hasMore) MyMessageBundle.message("skill.market.list.loadedAll") else null
         listPanel.render(items, loadingMore = false, footerMessage = footerMessage)
+        // Default selection: the first card of the current view (render clears it).
+        if (selectedEnName == null && items.isNotEmpty()) selectedEnName = items.first().skill.enName
         listPanel.restoreSelection(selectedEnName)
-        tagRow.setUpdatable(cache.values.any { statusOf(it) == SkillMarketStatus.UPDATABLE })
+        tagRow.setUpdatable(visibleUpdatable())
+        maybeAutoUpdate()
     }
 
     private fun buildItems(): List<MarketSkillItem> {
-        val skills = when (filter) {
-            MarketTagFilter.UPDATABLE -> cache.values.filter { statusOf(it) == SkillMarketStatus.UPDATABLE }
-            else -> cache.values.toList()
-        }
-        return skills.map { MarketSkillItem(it, statusOf(it), inFlight.contains(it.enName)) }
+        // Built-ins never render in any view: a card whose only outcome is a denied click is a dead end.
+        val skills = visibleMarketSkills(cache.values, filter, ::statusOf, SkillMarketManager::isBuiltinSkill)
+        return skills.map { MarketSkillItem(it, statusOf(it), opRunner.busyOp(it.enName)) }
+    }
+
+    /** The badge answers "anything updatable in the VISIBLE catalog". */
+    private fun visibleUpdatable(): Boolean = cache.values.any {
+        !SkillMarketManager.isBuiltinSkill(it.enName) && statusOf(it) == SkillMarketStatus.UPDATABLE
     }
 
     private fun statusOf(skill: MarketSkill): SkillMarketStatus =
@@ -226,6 +298,47 @@ internal class MarketTabPanel(private val project: Project, private val listener
         preferredSize = Dimension(1, 8)
     }
 
+    /** The auto-update switch (default on): newer versions install silently in the background. */
+    private fun autoUpdateToggle(): JComponent = JPanel(GridBagLayout()).apply {
+        isOpaque = false
+        // Same 20px right margin as the search field: both right edges sit on one line.
+        border = javax.swing.BorderFactory.createEmptyBorder(0, 0, 0, DETAIL_RIGHT_MARGIN)
+        val toggle = JBCheckBox(MyMessageBundle.message("skill.market.auto.update")).apply {
+            isSelected = SkillMarketSettings.getInstance().autoUpdate
+            isOpaque = false
+            addActionListener {
+                SkillMarketSettings.getInstance().autoUpdate = isSelected
+                // Re-arming link E goes through the pooled refresh: the recompute
+                // walks the queue with a fresh pending snapshot, not an EDT read.
+                if (isSelected) refreshStatusesOnly()
+            }
+        }
+        add(toggle)
+    }
+
+    /**
+     * Link E (toggle on, catalog converged): pending packages first — installing
+     * them is local and instant — then the first updatable skill installs.
+     */
+    private fun maybeAutoUpdate() {
+        if (!SkillMarketSettings.getInstance().autoUpdate) return
+        if (chainLoading || opRunner.hasOps()) return
+        val pending = pendingSnapshot.firstOrNull()
+        if (pending != null) {
+            opRunner.run(pending.enName, MarketBusyOp.UPDATE, silent = true) {
+                SkillMarketManager.installPending(project, pending)
+            }
+            return
+        }
+        val next =
+            autoUpdateCandidate(cache.values, { statusOf(it) }, autoUpdateTried) {
+                SkillMarketManager.isBuiltinSkill(it)
+            }
+                ?: return
+        autoUpdateTried.add(next.enName)
+        opRunner.run(next.enName, MarketBusyOp.UPDATE, silent = true) { SkillMarketManager.installOrUpdate(project, next) }
+    }
+
     /** Pooled→EDT handoff with the modal-Settings ModalityState rule. */
     private fun edtRender(block: () -> Unit) {
         ApplicationManager.getApplication().invokeLater(block, ModalityState.any())
@@ -235,9 +348,17 @@ internal class MarketTabPanel(private val project: Project, private val listener
 
     private fun requestOp(item: MarketSkillItem) {
         if (item.busy) return
+        // A hidden background download holding the op must not surface as an "in progress" ERROR.
+        if (SkillMarketAutoUpdater.isDownloading(item.skill.enName)) {
+            Messages.showMessageDialog(
+                MyMessageBundle.message("skill.market.auto.download.hint"),
+                MyMessageBundle.message("skill.market.state.error.title"),
+                Messages.getInformationIcon(),
+            )
+            return
+        }
         if (SkillMarketManager.isBuiltinSkill(item.skill.enName)) {
-            // deveco-cli parity: built-ins are CLI-managed — never installed,
-            // overwritten, or deleted from the marketplace.
+            // deveco-cli parity: built-ins are CLI-managed — never touched from the marketplace.
             Messages.showErrorDialog(
                 MyMessageBundle.message("skill.market.error.builtin", item.skill.name),
                 MyMessageBundle.message("skill.market.state.error.title"),
@@ -253,190 +374,71 @@ internal class MarketTabPanel(private val project: Project, private val listener
             )
             if (confirmed != Messages.YES) return
         }
-        runOp(item.skill.enName) { SkillMarketManager.installOrUpdate(project, item.skill) }
+        val kind = if (item.status == SkillMarketStatus.UPDATABLE) MarketBusyOp.UPDATE else MarketBusyOp.INSTALL
+        opRunner.run(item.skill.enName, kind) { SkillMarketManager.installOrUpdate(project, item.skill) }
     }
 
     private fun requestDelete(item: MarketSkillItem) {
         if (item.busy) return
+        // A market op in flight (update or background download) re-creates the
+        // directory mid-delete; the delete must wait for it to finish.
+        if (SkillMarketManager.isRunningOp(item.skill.enName)) {
+            Messages.showMessageDialog(
+                MyMessageBundle.message("skill.market.delete.busy.hint"),
+                MyMessageBundle.message("skill.market.state.error.title"),
+                Messages.getInformationIcon(),
+            )
+            return
+        }
         val confirmed = Messages.showYesNoDialog(
             MyMessageBundle.message("skill.market.confirm.delete.message", item.skill.name),
             MyMessageBundle.message("skill.market.confirm.delete.title"),
             Messages.getQuestionIcon(),
         )
         if (confirmed != Messages.YES) return
-        runOp(item.skill.enName) { SkillMarketManager.removeSkill(project, item.skill.enName) }
-    }
-
-    private fun runOp(enName: String, action: () -> SkillOpResult) {
-        inFlight.add(enName)
-        // A render error here must never swallow the dispatch below — that
-        // would stick the busy state with nothing actually running.
-        runCatching { recompute() }.onFailure {
-            log.warn("Skill card render failed at op start for '$enName'", it)
-        }
-        ApplicationManager.getApplication().executeOnPooledThread {
-            // Watchdog: a stuck op (backend spawn, dead network) must never
-            // leave the card busy forever — release the UI after the budget.
-            // The manager's runningOps guard still rejects duplicate retries
-            // until the underlying thread actually finishes.
-            val settled = java.util.concurrent.atomic.AtomicBoolean(false)
-            ApplicationManager.getApplication().executeOnPooledThread {
-                try {
-                    java.util.concurrent.TimeUnit.SECONDS.sleep(SkillMarketConfig.OP_TIMEOUT_S)
-                } catch (_: InterruptedException) {
-                }
-                if (settled.compareAndSet(false, true)) {
-                    log.warn(
-                        "Skill marketplace operation timed out for '$enName' after ${SkillMarketConfig.OP_TIMEOUT_S}s",
-                    )
-                    edtRender {
-                        inFlight.remove(enName)
-                        recompute()
-                        Messages.showErrorDialog(
-                            MyMessageBundle.message("skill.market.error.timeout"),
-                            MyMessageBundle.message("skill.market.state.error.title"),
-                        )
-                    }
-                }
-            }
-            val result = try {
-                action()
-            } catch (e: Exception) {
-                log.warn("Skill marketplace operation failed for '$enName'", e)
-                SkillOpResult.Failure(enName, SkillOpError.IO, e.message ?: e.javaClass.simpleName)
-            }
-            if (settled.compareAndSet(false, true)) {
-                edtRender {
-                    inFlight.remove(enName)
-                    recompute()
-                    if (result is SkillOpResult.Failure) {
-                        Messages.showErrorDialog(
-                            opFailureText(result),
-                            MyMessageBundle.message("skill.market.state.error.title"),
-                        )
-                    } else {
-                        listener.onMarketSkillsChanged()
-                    }
-                }
-            } else {
-                // The watchdog already freed the UI; a late completion still
-                // refresh statuses so a slow success is not lost.
-                edtRender {
-                    recompute()
-                    if (result is SkillOpResult.Success) listener.onMarketSkillsChanged()
-                }
-            }
-        }
-    }
-
-    private fun opFailureText(failure: SkillOpResult.Failure): String = when (failure.kind) {
-        SkillOpError.NETWORK -> MyMessageBundle.message("skill.market.error.network")
-        SkillOpError.VERIFY_FAILED -> MyMessageBundle.message("skill.market.error.verify")
-        SkillOpError.NAME_MISMATCH -> MyMessageBundle.message("skill.market.error.nameMismatch")
-        SkillOpError.INVALID_PACKAGE -> MyMessageBundle.message("skill.market.error.invalidPackage", failure.message)
-        SkillOpError.NOT_CONNECTED -> MyMessageBundle.message("skill.market.error.notConnected")
-        SkillOpError.DUPLICATE_UNMANAGED -> MyMessageBundle.message("skill.market.error.duplicate")
-        SkillOpError.BUILTIN_CONFLICT -> MyMessageBundle.message("skill.market.error.builtin", failure.enName)
-        SkillOpError.DELETE_FAILED -> MyMessageBundle.message("skill.market.error.delete")
-        SkillOpError.IN_PROGRESS -> MyMessageBundle.message("skill.market.error.inProgress")
-        SkillOpError.IO -> MyMessageBundle.message("skill.market.error.io", failure.message)
-    }
-
-    // ---- tag filter row ----
-
-    /** Filter chips (single-select); Updatable paints a blue dot when any loaded skill has an update. */
-    private inner class TagRow : JPanel(FlowLayout(FlowLayout.LEFT, CHIP_GAP, 0)) {
-        private val plainChips = linkedMapOf(
-            MarketTagFilter.ALL to chip(MyMessageBundle.message("skill.market.tag.all")),
-            MarketTagFilter.HMOS to chip("HMOS"),
-            MarketTagFilter.DEVECO to chip("DevEco"),
-        )
-        private val updatableChip = chip(MyMessageBundle.message("skill.market.tag.updatable"), withBadge = true)
-
-        init {
-            isOpaque = false
-            border = javax.swing.border.EmptyBorder(0, 0, 8, 0)
-            plainChips.forEach { (chipFilter, chip) ->
-                add(chip)
-                chip.addActionListener { select(chipFilter) }
-            }
-            add(updatableChip)
-            updatableChip.addActionListener { select(MarketTagFilter.UPDATABLE) }
-            applySelection()
-        }
-
-        fun setUpdatable(hasUpdatable: Boolean) {
-            updatableChip.badgeOn = hasUpdatable
-            updatableChip.repaint()
-        }
-
-        private fun chip(text: String, withBadge: Boolean = false): Chip = Chip(text, withBadge)
-
-        private fun select(next: MarketTagFilter) {
-            if (filter == next) return
-            filter = next
-            applySelection()
-            reload()
-        }
-
-        private fun applySelection() {
-            plainChips.forEach { (chipFilter, chip) -> chip.setMarked(chipFilter == filter) }
-            updatableChip.setMarked(filter == MarketTagFilter.UPDATABLE)
-        }
-    }
-
-    /** Flat 24px toggle chip: 1px rounded border, optional top-right blue badge dot. */
-    private inner class Chip(text: String, private val withBadge: Boolean) : JButton(text) {
-        var badgeOn = false
-        private var markedState = false
-
-        init {
-            isOpaque = false
-            isFocusPainted = false
-            isContentAreaFilled = false
-            isBorderPainted = false
-            cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-            margin = java.awt.Insets(0, 0, 0, 0)
-            font = font.deriveFont(java.awt.Font.PLAIN, 12f)
-            updateVisual()
-        }
-
-        fun setMarked(selected: Boolean) {
-            markedState = selected
-            updateVisual()
-        }
-
-        private fun updateVisual() {
-            // UCD: text-to-frame padding 4px vertical / 8px horizontal.
-            border = TagChipBorder(
-                { if (markedState) MarketUi.ACTION_BLUE else MarketUi.CHIP_BORDER },
-                java.awt.Insets(4, 8, 4, 8),
-            )
-            foreground = if (markedState) MarketUi.ACTION_BLUE else MarketUi.CHIP_FOREGROUND
-        }
-
-        override fun getPreferredSize(): Dimension {
-            val base = super.getPreferredSize()
-            return Dimension(base.width, CHIP_HEIGHT)
-        }
-
-        override fun paintComponent(g: java.awt.Graphics) {
-            super.paintComponent(g)
-            if (withBadge && badgeOn) {
-                val g2 = g as Graphics2D
-                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-                g2.color = BADGE_COLOR
-                g2.fillOval(width - BADGE_INSET - BADGE_SIZE, 1, BADGE_SIZE, BADGE_SIZE)
-            }
-        }
+        opRunner.run(item.skill.enName, MarketBusyOp.DELETE) { SkillMarketManager.removeSkill(project, item.skill.enName) }
     }
 
     companion object {
         private const val SEARCH_DEBOUNCE_MS = 300
-        private const val CHIP_GAP = 5
-        private const val CHIP_HEIGHT = 24
-        private const val BADGE_SIZE = 6
-        private const val BADGE_INSET = 5
-        private val BADGE_COLOR = JBColor(Color(0x2476E0), Color(0x5893F5))
+        private const val DETAIL_RIGHT_MARGIN = 20
+
+        /** §5.9 footer rule: the "loading more" line shows only for a user-scrolled append under existing cards. */
+        internal fun footerLoadingVisible(userTriggered: Boolean, itemsEmpty: Boolean): Boolean =
+            userTriggered && !itemsEmpty
+
+        /** Auto-update candidate: the first updatable, non-builtin, untried skill of the converged cache. */
+        internal fun autoUpdateCandidate(
+            skills: Collection<MarketSkill>,
+            statusOf: (MarketSkill) -> SkillMarketStatus,
+            tried: Set<String>,
+            isBuiltin: (String) -> Boolean,
+        ): MarketSkill? = skills.firstOrNull {
+            it.enName !in tried && !isBuiltin(it.enName) && statusOf(it) == SkillMarketStatus.UPDATABLE
+        }
+
+        /**
+         * Visible skills for a view: built-ins are removed BEFORE the filter applies,
+         * so every visible card is actionable.
+         */
+        internal fun visibleMarketSkills(
+            skills: Collection<MarketSkill>,
+            filter: MarketTagFilter,
+            statusOf: (MarketSkill) -> SkillMarketStatus,
+            isBuiltin: (String) -> Boolean,
+        ): List<MarketSkill> {
+            val base = skills.filter { !isBuiltin(it.enName) }
+            return when (filter) {
+                MarketTagFilter.UPDATABLE -> base.filter { statusOf(it) == SkillMarketStatus.UPDATABLE }
+                else -> base
+            }
+        }
+
+        /** Empty-state verdict for a list with no rows: null = keep "loading" (the chain is converging). */
+        internal fun emptyStateMessageKey(filter: MarketTagFilter, chainLoading: Boolean): String? = when {
+            chainLoading -> null
+            filter == MarketTagFilter.UPDATABLE -> "skill.market.list.updatableEmpty"
+            else -> "skill.market.list.empty"
+        }
     }
 }
