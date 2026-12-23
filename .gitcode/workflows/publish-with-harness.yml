@@ -37,7 +37,7 @@ jobs:
     name: manual-build-and-publish-with-harness
     runs-on: ubuntu-latest
     env:
-      DEVECO_SCOPE: ${{ inputs.scope }}
+      DEVECO_SCOPE: ${{ inputs.scope || 'deveco-test' }}
       DEVECO_CHANNEL: ${{ inputs.channel }}
       INPUT_VERSION: ${{ inputs.version }}
       HARNESS_COMMIT: ${{ inputs.harness_commit }}
@@ -60,29 +60,24 @@ jobs:
           DEVECO_CLI_VERSION: ${{ inputs.deveco_cli_version }}
         run: |
           set -eu
-          DEVECO_VERSION="${INPUT_VERSION#v}"
+          DEVECO_VERSION=$(node -p 'process.env.INPUT_VERSION.trim().replace(/^v/, "")')
           export DEVECO_VERSION
           DEVECO_HARNESS_DIR=$(mktemp -d /tmp/deveco-harness.XXXXXXXXXX)
           export DEVECO_HARNESS_DIR
           echo "DEVECO_HARNESS_DIR=$DEVECO_HARNESS_DIR" >> "$ATOMGIT_ENV"
-          NPM_CONFIG_REGISTRY=https://registry.npmjs.org/ bun packages/opencode/script/prepare-harness.ts
+          NPM_CONFIG_REGISTRY=https://registry.npmjs.org/ bun packages/opencode/script/prepare-harness.ts --configure-host
           echo "DEVECO_VERSION=$DEVECO_VERSION" >> "$ATOMGIT_ENV"
 
           SOURCE="$DEVECO_HARNESS_DIR/harness-source.json"
-          CLI_MANIFEST="$DEVECO_HARNESS_DIR/node_modules/@deveco-test/deveco-harness/vendor/deveco-cli/node_modules/@deveco/deveco-cli/package.json"
+          CLI_MANIFEST="$DEVECO_HARNESS_DIR/node_modules/@$DEVECO_SCOPE/deveco-harness/vendor/deveco-cli/node_modules/@deveco/deveco-cli/package.json"
           CLI_VERSION=$(jq -er .version "$CLI_MANIFEST")
-          # 宿主只需编译版本信息。主包组装时会复制已离线准备好的插件和生产依赖。
-          cd packages/opencode
-          jq --arg p '@deveco-test/deveco-harness' --arg v "$DEVECO_VERSION" \
-            '.builtinPlugins[$p] = $v | del(.dependencies[$p])' package.json > package.json.tmp
-          mv package.json.tmp package.json
 
           {
             echo "## 版本信息"
             echo "| 组件 | 分支或来源 | 版本 | Commit |"
             echo "|------|------|------|--------|"
             echo "| deveco-code | $ATOMGIT_REF_NAME | $DEVECO_VERSION | $(jq -r .host "$SOURCE") |"
-            echo "| deveco_harness | $ATOMGIT_REF_NAME | $DEVECO_VERSION | $(jq -r .commit "$SOURCE") |"
+            echo "| @$DEVECO_SCOPE/deveco-harness | $ATOMGIT_REF_NAME | $DEVECO_VERSION | $(jq -r .commit "$SOURCE") |"
             echo "| deveco-cli | npm | $CLI_VERSION | — |"
             echo "npm: @$DEVECO_SCOPE · $DEVECO_CHANNEL"
           } >> "$ATOMGIT_STEP_SUMMARY"

@@ -1,10 +1,14 @@
 #!/usr/bin/env bun
 // Runs before the host workspace is installed. Use only Bun and Node built-ins.
 import { $ } from "bun"
+import { rename } from "node:fs/promises"
 import path from "node:path"
 import { createRequire } from "node:module"
 
-export const harnessPackage = "@deveco-test/deveco-harness"
+import { harnessName, legacyHarness, officialHarness } from "../src/plugin/harness-package"
+
+const scope = process.env.DEVECO_SCOPE || "deveco"
+export const harnessPackage = harnessName(scope)
 const repository = "https://gitcode.com/openharmony-sig/deveco_harness.git"
 
 export function releaseVersion(input: string) {
@@ -40,8 +44,18 @@ export async function checkoutHarness(dir: string, branch: string, remote = repo
   return (await $`git rev-parse HEAD`.cwd(dir).text()).trim()
 }
 
-export async function installHarness(dir: string, archive: string) {
-  const dependencies = { [harnessPackage]: `file:${archive.replaceAll("\\", "/")}` }
+export async function configureHost(file: string, name: string, version: string) {
+  const pkg = await Bun.file(file).json()
+  for (const key of [legacyHarness, officialHarness]) {
+    delete pkg.builtinPlugins[key]
+    delete pkg.dependencies[key]
+  }
+  pkg.builtinPlugins[name] = version
+  await Bun.write(file, JSON.stringify(pkg, null, 2) + "\n")
+}
+
+export async function installHarness(dir: string, archive: string, name = harnessPackage) {
+  const dependencies = { [name]: `file:${archive.replaceAll("\\", "/")}` }
   await Bun.write(path.join(dir, "package.json"), JSON.stringify({ private: true, dependencies }))
   // Only this staging tree is shared across platforms. Keep native optional
   // dependencies selected for the build runner out of the portable host.
@@ -50,13 +64,13 @@ export async function installHarness(dir: string, archive: string) {
   )
 }
 
-export async function checkHarness(dir: string, version: string) {
-  const root = path.join(dir, "node_modules", harnessPackage)
+export async function checkHarness(dir: string, version: string, name = harnessPackage) {
+  const root = path.join(dir, "node_modules", name)
   const manifest = await Bun.file(path.join(root, "package.json")).json()
-  if (manifest.name !== harnessPackage || manifest.version !== version) {
-    throw new Error(`Expected ${harnessPackage}@${version}, found ${manifest.name}@${manifest.version}`)
+  if (manifest.name !== name || manifest.version !== version) {
+    throw new Error(`Expected ${name}@${version}, found ${manifest.name}@${manifest.version}`)
   }
-  const entry = createRequire(path.join(dir, "package.json")).resolve(`${harnessPackage}/server`)
+  const entry = createRequire(path.join(dir, "package.json")).resolve(`${name}/server`)
   if (!entry.startsWith(root + path.sep) || !(await Bun.file(entry).exists())) {
     throw new Error(`Harness entry is not bundled: ${entry}`)
   }
@@ -74,11 +88,19 @@ if (import.meta.main) {
   const host = (await $`git rev-parse HEAD`.text()).trim()
   console.log(`Building ${harnessPackage}@${version} from ${branch} (${commit}) for DevEco Code ${version} (${host})`)
   await $`bun install --frozen-lockfile --backend=copyfile`.cwd(source)
-  await $`bun run release --pack --scope deveco-test --version ${version}`.cwd(source)
-  const archive = path.join(source, `deveco-test-deveco-harness-${version}.tgz`)
+  await $`bun run release --pack --scope ${scope} --version ${version}`.cwd(source)
+  const archive = path.join(source, `${scope}-deveco-harness-${version}.tgz`)
   if (!(await Bun.file(archive).exists())) throw new Error(`Missing Harness archive: ${archive}`)
-  await installHarness(dir, archive)
-  await checkHarness(dir, version)
-  const provenance = { branch, host, commit, version }
+  if (process.argv.includes("--archive-only")) {
+    // Studio installs the archive separately for each target OS and CPU.
+    await rename(archive, path.join(dir, "harness.tgz"))
+  } else {
+    await installHarness(dir, archive)
+    await checkHarness(dir, version)
+  }
+  if (process.argv.includes("--configure-host")) {
+    await configureHost(path.join(import.meta.dir, "../package.json"), harnessPackage, version)
+  }
+  const provenance = { branch, host, commit, version, scope }
   await Bun.write(path.join(dir, "harness-source.json"), JSON.stringify(provenance, null, 2))
 }

@@ -16,6 +16,8 @@ const registry = process.env.NPM_REGISTRY || "https://registry.npmjs.org"
 const token = process.env.NPM_TOKEN
 const packOnly = process.argv.includes("--pack")
 const harnessDir = process.env.DEVECO_HARNESS_DIR
+const plugins: Record<string, string> = pkg.builtinPlugins
+const harnessVersion = plugins[harnessPackage]
 // HarmonyOS arm64 is prebuilt and published from a separate repo, so it never lands in
 // ./dist and is never compiled here. It gates itself via its own os/cpu fields. That repo
 // must publish this exact version; npm silently skips an optional dependency whose version
@@ -96,9 +98,10 @@ await fs.copyFile("../../CHANGELOG.md", path.join(host, "CHANGELOG.md"))
 
 if (harnessDir) {
   if (!packOnly) throw new Error("Use --pack and verify the bundled Harness before publishing")
-  const harnessVersion = pkg.builtinPlugins[harnessPackage]
   const source = await Bun.file(path.join(harnessDir, "harness-source.json")).json()
   if (
+    source.scope !== scope ||
+    harnessVersion !== version ||
     source.version !== harnessVersion ||
     source.branch !== process.env.ATOMGIT_REF_NAME ||
     source.host !== (await $`git rev-parse HEAD`.text()).trim()
@@ -149,7 +152,7 @@ await Bun.file(`./dist/${pkg.name}/package.json`).write(
   ),
 )
 
-if (harnessDir) await checkHarness(host, pkg.builtinPlugins[harnessPackage])
+if (harnessDir) await checkHarness(host, harnessVersion)
 const tasks = Object.entries(binaries).map(async ([name, { version, dir }]) => {
   await publish(`./dist/${dir}`, name, version)
 })

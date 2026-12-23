@@ -6,10 +6,12 @@ import { resolveInstallRoot } from "@opencode-ai/core/installation/vendor-path"
 import { InstallationScope } from "@opencode-ai/core/installation/version"
 import type { ConfigPlugin } from "@/config/plugin"
 import pkg from "../../package.json"
+import { legacyHarness, officialHarness } from "./harness-package"
 
 export const ID = "deveco-harness"
-export const PACKAGE = "@deveco-test/deveco-harness"
-export const VERSION = pkg.builtinPlugins[PACKAGE]
+const plugins: Record<string, string> = pkg.builtinPlugins
+export const PACKAGE = plugins[officialHarness] ? officialHarness : legacyHarness
+export const VERSION = plugins[PACKAGE]
 
 export function origin(input: {
   root?: string
@@ -23,26 +25,29 @@ export function origin(input: {
   // resource root as a fallback while keeping the npm host's dependency first.
   const root = input.root ?? path.resolve(path.dirname(process.execPath), "..")
   const roots = [root, resolveInstallRoot()]
+  // Studio upgrades can leave the old test package next to the new production package.
+  const packages = InstallationScope === "deveco" ? [officialHarness, legacyHarness] : [legacyHarness]
   // macOS and installs without postinstall may run the sibling platform binary.
   // Its normal module lookup cannot see the main package's private node_modules.
   if (path.basename(root).startsWith("deveco-code-") && path.basename(path.dirname(root)) === `@${InstallationScope}`) {
     const host = path.resolve(root, "../deveco-code")
-    if (existsSync(path.join(host, "node_modules", PACKAGE, "package.json"))) roots.unshift(host)
+    if (packages.some((name) => existsSync(path.join(host, "node_modules", name, "package.json")))) roots.unshift(host)
   }
   // Source checkouts install the same plugin spec as a normal package dependency.
   if (!input.root) roots.unshift(path.resolve(import.meta.dirname, "../.."))
   for (const root of roots) {
     const resolve = createRequire(path.join(root, "package.json")).resolve
-    const spec = `${PACKAGE}/server`
-    // Bun can satisfy a missing dependency from its install cache. Only probe
-    // actual npm dependencies so a copied launcher can fall back to its version directory.
-    if (!resolve.paths(spec)?.some((dir) => existsSync(path.join(dir, PACKAGE, "package.json")))) continue
-    try {
-      const entry = resolve(spec)
-      return { spec: pathToFileURL(entry).href, source: "builtin:deveco-harness", scope: "global" }
-    } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "MODULE_NOT_FOUND") continue
-      throw error
+    for (const name of packages) {
+      const spec = `${name}/server`
+      // Ignore Bun's global cache when probing installed dependencies.
+      if (!resolve.paths(spec)?.some((dir) => existsSync(path.join(dir, name, "package.json")))) continue
+      try {
+        const entry = resolve(spec)
+        return { spec: pathToFileURL(entry).href, source: "builtin:deveco-harness", scope: "global" }
+      } catch (error) {
+        if (error instanceof Error && "code" in error && error.code === "MODULE_NOT_FOUND") continue
+        throw error
+      }
     }
   }
 }

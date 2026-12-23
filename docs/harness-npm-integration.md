@@ -14,7 +14,9 @@ npm、curl/irm、Studio 和源码开发均通过 Harness 提供 CLI、专用工�
 
 仅在临时目录组装 Harness 生产依赖时使用 `--omit=optional`，避免把构建机专用的原生模块打入跨平台主包。`msgpackr` 使用 JavaScript 实现。打包检查发现主包内有 `.node` 文件时会中止发布。构建源码和用户安装主包时仍保留可选依赖，以便选择对应系统的二进制包。
 
-用户仍按原命令安装 DevEco Code。npm 展开主包时，Harness 位于 `<主包>/node_modules/@deveco-test/deveco-harness`，无需单独发布或下载插件。直接从同一 scope 下的平台包启动时，宿主会先检查相邻主包内的插件。构建所需的 CLI、MCP 等仍由构建环境获取。
+联编时，Harness 使用与宿主相同的 npm scope 和版本。npm 工作流的 `scope` 默认是 `deveco-test`，Studio 默认是 `deveco`。例如 `@deveco/deveco-code@1.0.0` 内置 `@deveco/deveco-harness@1.0.0`。DevEco CLI 的包名仍由 Harness 的发布脚本决定。构建参数 `--configure-host` 仅在 CI 检出目录中替换清单里的 Harness 依赖，保留其他插件。
+
+用户仍按原命令安装 DevEco Code。npm 展开主包时，Harness 位于 `<主包>/node_modules/@<scope>/deveco-harness`，无需单独发布或下载插件。直接从同一 scope 下的平台包启动时，宿主会先检查相邻主包内的插件。构建所需的 CLI、MCP 等仍由构建环境获取。
 
 ## 其他工作流的版本和安装
 
@@ -59,7 +61,7 @@ node_modules/
 
 ## 启动加载
 
-`src/plugin/builtin-harness.ts` 从当前可执行文件对应的 npm 包目录创建 `createRequire`，解析 `@deveco-test/deveco-harness/server`。使用这个入口是因为编译后二进制的 `import.meta.url` 位于 bunfs，无法代表磁盘中的 npm 安装位置。
+`src/plugin/builtin-harness.ts` 从当前可执行文件对应的 npm 包目录创建 `createRequire`，解析 `@<scope>/deveco-harness/server`。正式版优先加载 `@deveco`，找不到时兼容旧版的 `@deveco-test` 路径。测试版仅加载 `@deveco-test`。使用这个入口是因为编译后二进制的 `import.meta.url` 位于 bunfs，无法代表磁盘中的 npm 安装位置。
 
 如果可执行文件旁没有该依赖，再通过宿主已有的 `resolveInstallRoot()` 定位当前版本目录。这覆盖 curl 的软链接及 irm 复制到 `.local/bin` 的启动器，同时保持 npm 安装依赖优先。
 
@@ -69,9 +71,13 @@ node_modules/
 
 ## Studio 交付
 
+手动运行 `.gitcode/workflows/publish-intellij-plugin.yml` 时，`harness_commit` 和 `deveco_cli_version` 的用法与 npm 联编相同。两项留空时使用同名分支的最新提交和该提交默认的 DevEco CLI。Harness 包版本与插件版本一致。工作流通过 `prepare-harness.ts --archive-only` 构建一次本地归档，供 Windows x64、macOS x64 和 macOS arm64 三个安装包使用。构建摘要记录完整提交号和实际 CLI 版本。
+
+工作流通过 `DEVECO_STUDIO_HARNESS_DIR` 传递归档目录。打包脚本只在安装依赖时使用本地 `harness.tgz`，随后恢复版本声明并检查插件入口。归档缺失或版本不匹配时构建失败。本地 Gradle 构建未指定该目录时仍按原清单安装。
+
 IntelliJ 插件的 `bundleLocalCli` 在复制 CLI 平台产物后，调用 `script/bundle-builtin-plugins.ts` 安装产物清单中的生产依赖，再生成资源提取清单。安装按 `cliTarget` 指定的操作系统和架构选择依赖，禁用安装脚本，并复制依赖文件，避免打包依赖外部缓存的链接。
 
-Studio 启动时从插件资源中解压完整的 `node_modules`，在 `<IDE-system>/@deveco/node_modules/@deveco-test/deveco-harness` 解析服务器入口，复用现有 PluginLoader。运行时不需要联网安装，也不需要用户添加 `plugin` 配置。
+Studio 启动时从插件资源中解压完整的 `node_modules`，在 `<IDE-system>/@deveco/node_modules/@<scope>/deveco-harness` 解析服务器入口，复用现有 PluginLoader。外层 `@deveco` 目录保持不变。切换 scope 时请递增插件版本，以便 Studio 重新解压。运行时不需要联网安装，也不需要用户添加 `plugin` 配置。
 
 Harness 在 `config` Hook 中把包内 `dist/skill/` 追加到 `skills.paths`，同时在内存中用 `Symbol.for("deveco.harness.skillRoot")` 标注来源。宿主仍从数据目录加载原生 Skill，直接从包内各一级子目录读取 Harness 的 `SKILL.md`。Studio 通过 `/skill/status` 的 `bundled` 字段识别包内 Skill，保留全局启用设置和斜杠菜单入口，禁止从设置页删除包内文件。
 

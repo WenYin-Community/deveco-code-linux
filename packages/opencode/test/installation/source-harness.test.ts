@@ -5,11 +5,13 @@ import { pathToFileURL } from "node:url"
 import {
   checkHarness,
   checkoutHarness,
+  configureHost,
   harnessPackage,
   installHarness,
   releaseVersion,
 } from "../../script/prepare-harness"
 import { BuiltinHarness } from "../../src/plugin/builtin-harness"
+import { harnessName } from "../../src/plugin/harness-package"
 import { tmpdir } from "../fixture/fixture"
 
 test("source release uses a branch and never substitutes the default branch or a tag", async () => {
@@ -54,7 +56,26 @@ test("source release accepts exact versions only", () => {
   }
 })
 
-test("Harness staging keeps the JS dependency and omits its optional native addon", async () => {
+test.each(["deveco", "deveco-test"])("prepares only the matching @%s Harness for the host", async (scope) => {
+  await using tmp = await tmpdir()
+  const file = path.join(tmp.path, "package.json")
+  const other = { example: "2.0.0" }
+  const before = { ...other, "@deveco-test/deveco-harness": "0.1.0", "@deveco/deveco-harness": "0.2.0" }
+  await Bun.write(file, JSON.stringify({ builtinPlugins: before, dependencies: before }))
+  const name = harnessName(scope)
+  await configureHost(file, name, "1.0.0")
+  expect(await Bun.file(file).json()).toEqual({
+    builtinPlugins: { ...other, [`@${scope}/deveco-harness`]: "1.0.0" },
+    dependencies: other,
+  })
+})
+
+test("rejects unknown scopes before constructing package paths", () => {
+  expect(() => harnessName("other")).toThrow("Invalid Harness scope")
+  expect(() => harnessName("deveco/../other")).toThrow("Invalid Harness scope")
+})
+
+test.each(["deveco", "deveco-test"])("@%s Harness staging keeps JS and omits optional native addons", async (scope) => {
   await using tmp = await tmpdir()
   const pack = async (name: string, fields: Record<string, unknown> = {}) => {
     const root = path.join(tmp.path, name)
@@ -65,9 +86,11 @@ test("Harness staging keeps the JS dependency and omits its optional native addo
   await Bun.write(path.join(tmp.path, "addon/binding.node"), "fixture")
   const addon = await pack("addon")
   const codec = await pack("codec", { optionalDependencies: { addon: `file:${addon}` } })
-  const archive = await pack(harnessPackage, { dependencies: { codec: `file:${codec}` } })
+  const name = harnessName(scope)
+  const archive = await pack(name, { dependencies: { codec: `file:${codec}` } })
   const dir = path.join(tmp.path, "staging")
-  await installHarness(dir, archive)
+  await installHarness(dir, archive, name)
+  expect((await Bun.file(path.join(dir, "node_modules", name, "package.json")).json()).name).toBe(name)
   expect(await Bun.file(path.join(dir, "node_modules/codec/package.json")).exists()).toBe(true)
   expect(await Bun.file(path.join(dir, "node_modules/addon/package.json")).exists()).toBe(false)
 })

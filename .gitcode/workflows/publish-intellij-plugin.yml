@@ -18,8 +18,19 @@ on:
         required: false
         default: "stable"
         type: string
-      harness_version:
-        description: "内置 Harness 版本 (e.g. 0.2.0-test.15)，留空则使用仓库中的版本"
+      scope:
+        description: "宿主和内置 Harness 的 npm scope"
+        required: false
+        default: "deveco"
+        type: choice
+        options: ["deveco", "deveco-test"]
+      harness_commit:
+        description: "Harness 提交号（同名分支的完整 SHA 或至少 7 位的唯一前缀，留空使用分支最新提交）"
+        required: false
+        default: ""
+        type: string
+      deveco_cli_version:
+        description: "内置 DevEco CLI 版本（如 1.4.0-28，留空使用所选 Harness 提交的默认版本）"
         required: false
         default: ""
         type: string
@@ -33,9 +44,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       DEVECO_CHANNEL: ${{ inputs.channel }}
+      DEVECO_SCOPE: ${{ inputs.scope || 'deveco' }}
       NODEJS_ORG_MIRROR: https://npmmirror.com/mirrors/node
       PLATFORM: ${{ inputs.platform }}
-      HARNESS_VERSION: ${{ inputs.harness_version }}
     steps:
       - name: 检出代码
         uses: checkout
@@ -60,14 +71,13 @@ jobs:
       - name: 安装许可证校验工具
         run: sudo apt-get update -qq && sudo apt-get install -y -qq python3
 
-      - name: 设置版本
+      - name: 构建同名分支的 Harness 并设置版本
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          HARNESS_COMMIT: ${{ inputs.harness_commit }}
+          DEVECO_CLI_VERSION: ${{ inputs.deveco_cli_version }}
         run: |
-          VERSION="${{ inputs.version }}"
-          VERSION="${VERSION#v}"
-          if [ -z "$VERSION" ]; then
-            echo "ERROR: Plugin version must not be empty"
-            exit 1
-          fi
+          set -euo pipefail
           if [ -z "$DEVECO_CHANNEL" ]; then
             echo "ERROR: Channel must not be empty"
             exit 1
@@ -76,8 +86,18 @@ jobs:
             echo "ERROR: Platform must be 243 or 261"
             exit 1
           fi
+          # 仅准备归档。Gradle 需要保留平台包中的 Harness 依赖，按目标系统和架构分别安装。
+          DIR=$(mktemp -d /tmp/deveco-studio-harness.XXXXXXXXXX)
+          echo "DEVECO_STUDIO_HARNESS_DIR=$DIR" >> "$ATOMGIT_ENV"
+          DEVECO_VERSION=$(node -p 'process.env.INPUT_VERSION.trim()') \
+          DEVECO_HARNESS_DIR="$DIR" NPM_CONFIG_REGISTRY=https://registry.npmjs.org/ \
+            bun packages/opencode/script/prepare-harness.ts --archive-only --configure-host
+          VERSION=$(jq -er .version "$DIR/harness-source.json")
+          COMMIT=$(jq -er .commit "$DIR/harness-source.json")
+          CLI_VERSION=$(tar -xOf "$DIR/harness.tgz" package/vendor/deveco-cli/node_modules/@deveco/deveco-cli/package.json | jq -er .version)
           echo "PLUGIN_VERSION=$VERSION" >> "$ATOMGIT_ENV"
           echo "DEVECO_VERSION=$VERSION" >> "$ATOMGIT_ENV"
+          echo "STUDIO_CLI_VERSION=$CLI_VERSION" >> "$ATOMGIT_ENV"
 
           echo "## IntelliJ 插件版本" >> "$ATOMGIT_STEP_SUMMARY"
           echo "" >> "$ATOMGIT_STEP_SUMMARY"
@@ -87,42 +107,14 @@ jobs:
           echo "| 版本 | \`$VERSION\` |" >> "$ATOMGIT_STEP_SUMMARY"
           echo "| 渠道 | \`$DEVECO_CHANNEL\` |" >> "$ATOMGIT_STEP_SUMMARY"
           echo "| 分支 | \`$ATOMGIT_REF_NAME\` |" >> "$ATOMGIT_STEP_SUMMARY"
-
-      - name: 设置 Harness 版本
-        # 必须在 bun install 之前：build.ts 从 package.json 的 builtinPlugins 读取版本并写进插件内置的运行时。
-        # 版本只在本次构建中生效，不会回写仓库
-        run: |
-          cd packages/opencode
-          PACKAGE=$(jq -r '.builtinPlugins | keys[0]' package.json)
-          if [ -n "$HARNESS_VERSION" ]; then
-            HARNESS_VERSION="${HARNESS_VERSION#v}"
-            if ! npm view "${PACKAGE}@${HARNESS_VERSION}" version --registry https://registry.npmjs.org >/dev/null 2>&1; then
-              echo "ERROR: ${PACKAGE}@${HARNESS_VERSION} is not published"
-              exit 1
-            fi
-            # builtinPlugins 和 dependencies 两处必须一致
-            jq --arg p "$PACKAGE" --arg v "$HARNESS_VERSION" \
-              '.builtinPlugins[$p] = $v | .dependencies[$p] = $v' package.json > package.json.tmp
-            mv package.json.tmp package.json
-            # 刚发布的版本镜像站可能还没同步，Harness 所在 scope 固定走 npm 官方源
-            echo "${PACKAGE%%/*}:registry=https://registry.npmjs.org/" >> ~/.npmrc
-          fi
-          echo "| Harness | \`${PACKAGE}@$(jq -r --arg p "$PACKAGE" '.builtinPlugins[$p]' package.json)\` |" >> "$ATOMGIT_STEP_SUMMARY"
+          echo "| Harness | @$DEVECO_SCOPE/deveco-harness@$VERSION ($COMMIT) |" >> "$ATOMGIT_STEP_SUMMARY"
+          echo "| DevEco CLI | $CLI_VERSION |" >> "$ATOMGIT_STEP_SUMMARY"
 
       - name: 准备构建环境
         run: |
-          # 指定了 Harness 版本时 package.json 已与 bun.lock 不一致，不能再锁定 lockfile
-          if [ -n "$HARNESS_VERSION" ]; then
-            NODEJS_ORG_MIRROR=https://npmmirror.com/mirrors/node \
-              NPM_CONFIG_REGISTRY=https://registry.npmmirror.com \
-              bun install
-          else
-            NODEJS_ORG_MIRROR=https://npmmirror.com/mirrors/node \
-              NPM_CONFIG_REGISTRY=https://registry.npmmirror.com \
-              bun install --frozen-lockfile
-          fi
-          NPM_CONFIG_REGISTRY=https://registry.npmmirror.com \
-            bun run --cwd packages/opencode postinstall
+          export NPM_CONFIG_REGISTRY=https://registry.npmmirror.com
+          bun install
+          bun run --cwd packages/opencode postinstall
 
       - name: 准备 Gradle Wrapper
         run: |
@@ -177,6 +169,7 @@ jobs:
         run: |
           set -euo pipefail
 
+          test -f "$DEVECO_STUDIO_HARNESS_DIR/harness.tgz"
           cd integrations/intellij-plugin
           ./gradlew --no-daemon --no-configuration-cache buildCompatibilityPackages \
             -Pversion="$PLUGIN_VERSION" \
@@ -194,6 +187,18 @@ jobs:
             fi
             unzip -p "$zipfile" "${plugin_jars[0]}" > "$CHECK_DIR/plugin.jar"
             plugin_entries=$(unzip -Z1 "$CHECK_DIR/plugin.jar")
+            harness_root="cli/node_modules/@$DEVECO_SCOPE/deveco-harness"
+            if ! grep -Fxq "$harness_root/dist/index.js" <<< "$plugin_entries" ||
+              ! unzip -p "$CHECK_DIR/plugin.jar" "$harness_root/package.json" | jq -e --arg v "$PLUGIN_VERSION" '.version == $v' >/dev/null; then
+              echo "ERROR: Missing or mismatched Harness in $(basename "$zipfile")"
+              exit 1
+            fi
+            cli_root="$harness_root/vendor/deveco-cli/node_modules/@deveco/deveco-cli"
+            if ! grep -Fxq "$cli_root/cli.js" <<< "$plugin_entries" ||
+              ! unzip -p "$CHECK_DIR/plugin.jar" "$cli_root/package.json" | jq -e --arg v "$STUDIO_CLI_VERSION" '.version == $v' >/dev/null; then
+              echo "ERROR: Missing or mismatched DevEco CLI in $(basename "$zipfile")"
+              exit 1
+            fi
             if ! grep -qx 'META-INF/plugin.xml' <<< "$plugin_entries"; then
               echo "ERROR: plugin.xml is missing from $(basename "$zipfile")"
               exit 1
@@ -266,6 +271,13 @@ jobs:
           name: deveco-code-core-plugin-${{ inputs.version }}
           path: integrations/intellij-plugin/build/compatibility-packages/*.zip
           retention-days: 1
+
+      - name: 清理 Harness 临时目录
+        if: always()
+        run: |
+          if [[ "${DEVECO_STUDIO_HARNESS_DIR:-}" =~ ^/tmp/deveco-studio-harness\.[a-zA-Z0-9]{10}$ ]]; then
+            rm -rf -- "$DEVECO_STUDIO_HARNESS_DIR"
+          fi
 
       - name: 步骤摘要
         if: always()
