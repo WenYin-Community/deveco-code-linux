@@ -8,6 +8,7 @@ package org.deveco.code.session.ui.markdown
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,23 +47,25 @@ import org.deveco.code.session.ui.findHitTap
 import org.deveco.code.session.ui.drawInlineChips
 import org.deveco.code.session.ui.localFileDisplayName
 import org.deveco.code.session.ui.localFileTarget
+import org.deveco.code.session.ui.selection.LocalConversationSelection
+import org.deveco.code.session.ui.selection.LocalSelectionDragActive
+import org.deveco.code.session.ui.selection.selectionTextBlock
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.Tooltip
 
 internal data class MarkdownInlineText(
     val text: AnnotatedString,
     val inlineContent: Map<String, InlineTextContent>,
+    val mathOutcomes: Map<String, Boolean>,
 )
 
-private const val CHIP_ICON_SLOT_TEXT = " "
 private const val ABBREVIATION_TITLE_TAG = "deveco.markdown.abbreviation.title"
 
 private val CHIP_GAP = AnnotatedString(" ", SpanStyle(letterSpacing = 4.sp))
 private val CHIP_HUG_GAP = AnnotatedString("\u2009", SpanStyle(letterSpacing = 1.sp))
 private val CHIP_ICON_SLOT_STYLE = SpanStyle(letterSpacing = 10.sp)
 
-private const val LEFT_HUG_NEIGHBOURS = "([{\"'（《「『【、。，,；;：:！!？?…"
-private const val RIGHT_HUG_NEIGHBOURS = ")]}\"'）》」』】、。，,；;：:！!？?…%"
+private data class InlinePart(val text: AnnotatedString, val kind: String?)
 
 @Composable
 internal fun MarkdownInlineContent(
@@ -70,11 +73,21 @@ internal fun MarkdownInlineContent(
     onUrlClick: ((String) -> Unit)?,
     chips: Boolean,
     findKey: String? = null,
+    blockKey: String? = null,
     modifier: Modifier = Modifier,
     style: TextStyle = LocalMarkdownTheme.current.textStyle,
     softWrap: Boolean = true,
 ) {
     val inline = buildMarkdownInline(inlines, onUrlClick, chips)
+    val controller = LocalConversationSelection.current
+    val dragActive = LocalSelectionDragActive.current
+    LaunchedEffect(controller, inline.mathOutcomes) {
+        if (controller != null) {
+            inline.mathOutcomes.forEach { (content, failed) ->
+                controller.updateInlineMathFailed(content, failed)
+            }
+        }
+    }
     val hasChips = chips && inline.text.getStringAnnotations(
         CHIP_ANNOTATION_TAG,
         0,
@@ -103,7 +116,7 @@ internal fun MarkdownInlineContent(
     if (!hasChips && !hasAbbreviations) {
         Text(
             text = inline.text,
-            modifier = modifier.then(findModifier),
+            modifier = modifier.selectionTextBlock(blockKey, layoutState).then(findModifier),
             style = style,
             softWrap = softWrap,
             inlineContent = inline.inlineContent,
@@ -113,13 +126,16 @@ internal fun MarkdownInlineContent(
     }
 
     var hoveredTooltip by remember { mutableStateOf<String?>(null) }
-    val hoverModifier = Modifier.pointerInput(inlines, chips) {
+    LaunchedEffect(dragActive) {
+        if (dragActive) hoveredTooltip = null
+    }
+    val hoverModifier = Modifier.pointerInput(inlines, chips, dragActive) {
         awaitPointerEventScope {
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
                 // A tooltip appearing while the button is held would recompose
                 // this selectable text and leave only the drag's anchor selected.
-                if (event.changes.any { it.pressed }) {
+                if (dragActive || event.changes.any { it.pressed }) {
                     hoveredTooltip = null
                     continue
                 }
@@ -147,16 +163,19 @@ internal fun MarkdownInlineContent(
             // The popup renders in a separate layout root but inherits the
             // message SelectionRegistrar. Keep its text out of that registrar
             // so selection sorting never sees nodes from two hierarchies.
-            DisableSelection {
-                hoveredTooltip?.let { Text(it, fontSize = 11.sp) }
+            if (!dragActive) {
+                DisableSelection {
+                    hoveredTooltip?.let { Text(it, fontSize = 11.sp) }
+                }
             }
         },
-        enabled = hoveredTooltip != null,
+        enabled = hoveredTooltip != null && !dragActive,
     ) {
         Text(
             text = inline.text,
             modifier = modifier
                 .then(if (hasChips) Modifier.drawInlineChips(layoutState) else Modifier)
+                .selectionTextBlock(blockKey, layoutState)
                 .then(findModifier)
                 .then(hoverModifier),
             style = chipStyle,
@@ -174,8 +193,9 @@ internal fun buildMarkdownInline(
     chips: Boolean,
 ): MarkdownInlineText {
     val inlineContent = mutableMapOf<String, InlineTextContent>()
-    val text = renderSequence(inlines, chips, onUrlClick, inlineContent)
-    return MarkdownInlineText(text, inlineContent)
+    val mathOutcomes = mutableMapOf<String, Boolean>()
+    val text = renderSequence(inlines, chips, onUrlClick, inlineContent, mathOutcomes)
+    return MarkdownInlineText(text, inlineContent, mathOutcomes.toMap())
 }
 
 @Composable
@@ -184,6 +204,7 @@ private fun renderSequence(
     chips: Boolean,
     onUrlClick: ((String) -> Unit)?,
     inlineContent: MutableMap<String, InlineTextContent>,
+    mathOutcomes: MutableMap<String, Boolean>,
 ): AnnotatedString {
     if (nodes.isEmpty()) return AnnotatedString("")
 
@@ -194,44 +215,28 @@ private fun renderSequence(
             if (link is LinkAnnotation.Clickable) currentOnUrlClick?.invoke(link.tag)
         }
     }
-    val trimmed = nodes.mapTo(ArrayList(nodes.size)) { node ->
-        renderNode(node, chips, onUrlClick, fileListener, inlineContent)
-    }
-    val gaps = arrayOfNulls<AnnotatedString>(nodes.size)
-    for (index in 0 until nodes.lastIndex) {
-        val leftChip = chips && nodes[index].isChip()
-        val rightChip = chips && nodes[index + 1].isChip()
-        if (!leftChip && !rightChip) continue
-
-        if (rightChip) {
-            when (val neighbour = trimmed[index].text.lastOrNull()) {
-                null, '\n' -> Unit
-                in LEFT_HUG_NEIGHBOURS -> gaps[index] = CHIP_HUG_GAP
-                ' ', '\t' -> {
-                    trimmed[index] = trimmed[index].trimTrailingSpaces()
-                    gaps[index] = CHIP_GAP
-                }
-                else -> gaps[index] = CHIP_GAP
-            }
-        }
-
-        if (leftChip) {
-            when (val neighbour = trimmed[index + 1].text.firstOrNull()) {
-                null, '\n' -> Unit
-                in RIGHT_HUG_NEIGHBOURS -> gaps[index] = CHIP_HUG_GAP
-                ' ', '\t' -> {
-                    trimmed[index + 1] = trimmed[index + 1].trimLeadingSpaces()
-                    gaps[index] = CHIP_GAP
-                }
-                else -> gaps[index] = CHIP_GAP
-            }
-        }
+    val parts = mutableListOf<InlinePart>()
+    nodes.forEach { node ->
+        parts.add(
+            InlinePart(
+                renderNode(node, chips, onUrlClick, fileListener, inlineContent, mathOutcomes),
+                if (chips) chipKind(node) else null,
+            ),
+        )
     }
 
+    val layout = layoutChipSequence(parts.map { it.text.text }, parts.map { it.kind })
     return buildAnnotatedString {
-        trimmed.forEachIndexed { index, part ->
-            append(part)
-            gaps[index]?.let { append(it) }
+        parts.forEachIndexed { index, part ->
+            val text = part.text
+            append(text.subSequence(layout.startTrim[index], text.length - layout.endTrim[index]))
+            if (index < parts.lastIndex) {
+                when (layout.gaps[index]) {
+                    ChipGap.NORMAL -> append(CHIP_GAP)
+                    ChipGap.HUG -> append(CHIP_HUG_GAP)
+                    null -> Unit
+                }
+            }
         }
     }
 }
@@ -243,16 +248,18 @@ private fun renderNode(
     onUrlClick: ((String) -> Unit)?,
     fileListener: LinkInteractionListener?,
     inlineContent: MutableMap<String, InlineTextContent>,
+    mathOutcomes: MutableMap<String, Boolean>,
 ): AnnotatedString = when (node) {
     is MarkdownInlineNode.Text -> AnnotatedString(node.text)
     is MarkdownInlineNode.Code -> buildInlineCode(node.content, chips, fileListener, LocalMarkdownTheme.current)
-    is MarkdownInlineNode.Math -> renderMathInline(node, inlineContent)
+    is MarkdownInlineNode.Math -> renderMathInline(node, inlineContent, mathOutcomes)
     is MarkdownInlineNode.Emphasis -> styleInline(
         node.children,
         fontStyle = FontStyle.Italic,
         chips = chips,
         onUrlClick = onUrlClick,
         inlineContent = inlineContent,
+        mathOutcomes = mathOutcomes,
     )
     is MarkdownInlineNode.Strong -> styleInline(
         node.children,
@@ -260,6 +267,7 @@ private fun renderNode(
         chips = chips,
         onUrlClick = onUrlClick,
         inlineContent = inlineContent,
+        mathOutcomes = mathOutcomes,
     )
 
     is MarkdownInlineNode.Strikethrough -> styleInline(
@@ -268,6 +276,7 @@ private fun renderNode(
         chips = chips,
         onUrlClick = onUrlClick,
         inlineContent = inlineContent,
+        mathOutcomes = mathOutcomes,
     )
 
     is MarkdownInlineNode.Highlight -> styleInline(
@@ -276,6 +285,7 @@ private fun renderNode(
         chips = chips,
         onUrlClick = onUrlClick,
         inlineContent = inlineContent,
+        mathOutcomes = mathOutcomes,
     )
 
     is MarkdownInlineNode.Subscript -> baselineInline(
@@ -284,6 +294,7 @@ private fun renderNode(
         chips,
         onUrlClick,
         inlineContent,
+        mathOutcomes,
     )
 
     is MarkdownInlineNode.Superscript -> baselineInline(
@@ -292,6 +303,7 @@ private fun renderNode(
         chips,
         onUrlClick,
         inlineContent,
+        mathOutcomes,
     )
 
     is MarkdownInlineNode.Inserted -> styleInline(
@@ -300,9 +312,10 @@ private fun renderNode(
         chips = chips,
         onUrlClick = onUrlClick,
         inlineContent = inlineContent,
+        mathOutcomes = mathOutcomes,
     )
 
-    is MarkdownInlineNode.Abbreviation -> renderAbbreviation(node, chips, onUrlClick, inlineContent)
+    is MarkdownInlineNode.Abbreviation -> renderAbbreviation(node, chips, onUrlClick, inlineContent, mathOutcomes)
 
     is MarkdownInlineNode.FootnoteRef -> buildAnnotatedString {
         pushStyle(
@@ -317,7 +330,7 @@ private fun renderNode(
         pop()
     }
 
-    is MarkdownInlineNode.Link -> renderLink(node, chips, onUrlClick, inlineContent)
+    is MarkdownInlineNode.Link -> renderLink(node, chips, onUrlClick, inlineContent, mathOutcomes)
     is MarkdownInlineNode.Image -> buildImageFallback(node, onUrlClick, LocalMarkdownTheme.current)
     MarkdownInlineNode.SoftBreak -> AnnotatedString(" ")
     MarkdownInlineNode.HardBreak -> AnnotatedString("\n")
@@ -330,8 +343,9 @@ private fun renderAbbreviation(
     chips: Boolean,
     onUrlClick: ((String) -> Unit)?,
     inlineContent: MutableMap<String, InlineTextContent>,
+    mathOutcomes: MutableMap<String, Boolean>,
 ): AnnotatedString {
-    val children = renderSequence(node.children, chips, onUrlClick, inlineContent)
+    val children = renderSequence(node.children, chips, onUrlClick, inlineContent, mathOutcomes)
     return buildAnnotatedString {
         pushStringAnnotation(ABBREVIATION_TITLE_TAG, node.title)
         pushStyle(SpanStyle(textDecoration = TextDecoration.Underline))
@@ -351,8 +365,9 @@ private fun styleInline(
     chips: Boolean,
     onUrlClick: ((String) -> Unit)?,
     inlineContent: MutableMap<String, InlineTextContent>,
+    mathOutcomes: MutableMap<String, Boolean>,
 ): AnnotatedString {
-    val inner = renderSequence(children, chips, onUrlClick, inlineContent)
+    val inner = renderSequence(children, chips, onUrlClick, inlineContent, mathOutcomes)
     return buildAnnotatedString {
         pushStyle(
             SpanStyle(
@@ -374,8 +389,9 @@ private fun baselineInline(
     chips: Boolean,
     onUrlClick: ((String) -> Unit)?,
     inlineContent: MutableMap<String, InlineTextContent>,
+    mathOutcomes: MutableMap<String, Boolean>,
 ): AnnotatedString {
-    val inner = renderSequence(children, chips, onUrlClick, inlineContent)
+    val inner = renderSequence(children, chips, onUrlClick, inlineContent, mathOutcomes)
     return buildAnnotatedString {
         pushStyle(SpanStyle(fontSize = 10.sp, baselineShift = baselineShift))
         append(inner)
@@ -436,13 +452,14 @@ private fun renderLink(
     chips: Boolean,
     onUrlClick: ((String) -> Unit)?,
     inlineContent: MutableMap<String, InlineTextContent>,
+    mathOutcomes: MutableMap<String, Boolean>,
 ): AnnotatedString {
     val theme = LocalMarkdownTheme.current
     val target = localFileTarget(node.destination)
     val children = if (target != null) {
         AnnotatedString(localFileDisplayName(target))
     } else {
-        renderSequence(node.children, false, onUrlClick, inlineContent)
+        renderSequence(node.children, false, onUrlClick, inlineContent, mathOutcomes)
     }
 
     return buildAnnotatedString {
@@ -481,12 +498,15 @@ private fun renderLink(
     }
 }
 
+internal fun markdownImageFallbackLabel(node: MarkdownInlineNode.Image): String =
+    plainText(node.alt).ifBlank { node.source }
+
 internal fun buildImageFallback(
     node: MarkdownInlineNode.Image,
     onUrlClick: ((String) -> Unit)?,
     theme: MarkdownTheme,
 ): AnnotatedString {
-    val label = plainText(node.alt).ifBlank { node.source }
+    val label = markdownImageFallbackLabel(node)
     return buildAnnotatedString {
         val link = if (onUrlClick != null) {
             pushLink(
@@ -504,16 +524,4 @@ internal fun buildImageFallback(
         pop()
         if (link >= 0) pop(link)
     }
-}
-
-private fun MarkdownInlineNode.isChip() = this is MarkdownInlineNode.Code || this is MarkdownInlineNode.Link
-
-private fun AnnotatedString.trimTrailingSpaces(): AnnotatedString {
-    val keep = text.length - text.takeLastWhile { it == ' ' || it == '\t' }.length
-    return if (keep == text.length) this else subSequence(0, keep)
-}
-
-private fun AnnotatedString.trimLeadingSpaces(): AnnotatedString {
-    val drop = text.takeWhile { it == ' ' || it == '\t' }.length
-    return if (drop == 0) this else subSequence(drop, text.length)
 }
