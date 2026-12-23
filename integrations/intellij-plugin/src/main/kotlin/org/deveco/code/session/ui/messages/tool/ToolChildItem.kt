@@ -27,6 +27,11 @@ import org.deveco.code.session.ui.messages.FileIcon
 import org.deveco.code.session.ui.messages.FileTreeParser
 import org.deveco.code.session.ui.findHighlightedText
 import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.ui.rememberFindHitLayout
+import org.deveco.code.session.ui.selection.LocalSelectionDragActive
+import org.deveco.code.session.ui.selection.childPathKey
+import org.deveco.code.session.ui.selection.childTextKey
+import org.deveco.code.session.ui.selection.selectionIdentityBlock
 import org.deveco.code.session.model.SESSION_FIND_CHILD_PATH_RUN
 import org.deveco.code.session.model.SESSION_FIND_CHILD_TEXT_RUN
 import org.deveco.code.util.hoverable
@@ -39,36 +44,45 @@ internal fun ToolChildItem(
 ) {
     val path = item.displayPath()
     if (path == null || (!FileTreeParser.isFilePath(path) && !FileTreeParser.isDirectoryPath(path))) {
+        val textLayout = rememberFindHitLayout()
         Text(
             findHighlightedText(item.text, SESSION_FIND_CHILD_TEXT_RUN),
             color = DevEcoTheme.foreground,
             fontFamily = FontFamily.Monospace,
             fontSize = 12.sp,
             lineHeight = 17.sp,
+            onTextLayout = { textLayout.value = it },
             modifier = Modifier.fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 2.dp)
+                .selectionIdentityBlock(childTextKey(item.id), textLayout, item.text)
                 .findHitReveal(SESSION_FIND_CHILD_TEXT_RUN),
         )
         return
     }
+    val pathLayout = rememberFindHitLayout()
+    val paintedPath = FileTreeParser.normalizePath(path)
+    val dragActive = LocalSelectionDragActive.current
     var hovered by remember { mutableStateOf(false) }
     Row(
         Modifier
             .fillMaxWidth()
             .clickable { onOpenFile(ToolFileLocation(path, line = item.displayLine())) }
             .hoverable { hovered = it }
-            .background(if (hovered) DevEcoTheme.muted.copy(alpha = 0.08f) else Color.Transparent)
+            .background(if (hovered && !dragActive) DevEcoTheme.muted.copy(alpha = 0.08f) else Color.Transparent)
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         FileIcon(filePath = path)
         Spacer(Modifier.width(8.dp))
         Text(
-            text = findHighlightedText(FileTreeParser.normalizePath(path), SESSION_FIND_CHILD_PATH_RUN),
+            text = findHighlightedText(paintedPath, SESSION_FIND_CHILD_PATH_RUN),
             color = DevEcoTheme.muted,
             fontSize = 12.sp,
             fontFamily = FontFamily.Monospace,
-            modifier = Modifier.findHitReveal(SESSION_FIND_CHILD_PATH_RUN),
+            onTextLayout = { pathLayout.value = it },
+            modifier = Modifier
+                .selectionIdentityBlock(childPathKey(item.id), pathLayout, paintedPath)
+                .findHitReveal(SESSION_FIND_CHILD_PATH_RUN),
         )
     }
 }

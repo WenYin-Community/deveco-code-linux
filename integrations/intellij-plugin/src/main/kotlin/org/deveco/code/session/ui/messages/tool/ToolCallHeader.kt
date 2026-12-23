@@ -40,6 +40,7 @@ import org.deveco.code.session.ui.findHitReveal
 import org.deveco.code.session.ui.LocalSessionFindState
 import org.deveco.code.session.ui.LocalSessionFindItemId
 import org.deveco.code.session.model.SESSION_FIND_TOOL_DETAIL_RUN
+import org.deveco.code.session.ui.selection.selectionExclusion
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
@@ -140,6 +141,7 @@ private fun ToolCallHeaderRow(
                 Modifier
                     .size(18.dp)
                     .clip(RoundedCornerShape(4.dp))
+                    .selectionExclusion()
                     .clickable(onClick = onOpenSubagentDetails)
                     .hoverable { detailsHovered = it }
                     .background(if (detailsHovered) DevEcoTheme.muted.copy(alpha = 0.12f) else Color.Transparent),

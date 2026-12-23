@@ -21,7 +21,7 @@ private fun toolString(rawInput: Any?, key: String): String? = (rawInput as? Jso
     ?.let { (it as? JsonPrimitive)?.contentOrNull }
     ?.takeIf { it.isNotBlank() }
 
-internal class WebFetchToolModel(private val item: ToolItem) {
+internal class WebFetchToolModel(val item: ToolItem) {
     val callId: String get() = item.callId()
     val state: ToolCallState get() = item.toolCallState()
     val running: Boolean get() = state == ToolCallState.RUNNING
@@ -42,7 +42,7 @@ internal fun WebFetchToolCard(
         onToggle = onToggle,
         header = { WebFetchToolHeader(model, it) },
         hasContent = model.text.isNotBlank() || !model.running,
-        content = { WebFetchContent(model.text) },
+        content = { WebFetchContent(model.item.id, model.text) },
     )
 }
 
@@ -52,8 +52,8 @@ private fun WebFetchToolHeader(model: WebFetchToolModel, modifier: Modifier) {
 }
 
 @Composable
-private fun WebFetchContent(text: String) {
-    ToolTextOutput {
+private fun WebFetchContent(itemId: String, text: String) {
+    ToolTextOutput(selectionItemId = itemId) {
         if (text.isBlank()) {
             Text(
                 MyMessageBundle.message("message.noOutput"),

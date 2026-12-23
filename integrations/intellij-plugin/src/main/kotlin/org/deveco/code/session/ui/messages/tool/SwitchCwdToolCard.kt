@@ -16,10 +16,12 @@ import org.deveco.code.session.ui.messages.tool.output.ToolTextOutput
 import org.deveco.code.session.ui.findHighlightedText
 import org.deveco.code.session.ui.findHitReveal
 import org.deveco.code.session.ui.rememberFindHitLayout
+import org.deveco.code.session.ui.selection.selectionIdentityBlock
+import org.deveco.code.session.ui.selection.toolOutputKey
 import org.deveco.code.session.model.SESSION_FIND_TOOL_BODY_RUN
 import org.jetbrains.jewel.ui.component.Text
 
-internal class SwitchCwdToolModel(private val item: ToolItem) {
+internal class SwitchCwdToolModel(val item: ToolItem) {
     val callId: String get() = item.callId()
     val state: ToolCallState get() = item.toolCallState()
     val running: Boolean get() = state == ToolCallState.RUNNING
@@ -44,7 +46,7 @@ internal fun SwitchCwdToolCard(
         onToggle = onToggle,
         header = { SwitchCwdToolHeader(model, it) },
         hasContent = model.text.isNotBlank() || !model.running,
-        content = { SwitchCwdContent(model.text) },
+        content = { SwitchCwdContent(model.item.id, model.text) },
     )
 }
 
@@ -54,8 +56,8 @@ private fun SwitchCwdToolHeader(model: SwitchCwdToolModel, modifier: Modifier) {
 }
 
 @Composable
-private fun SwitchCwdContent(text: String) {
-    ToolTextOutput {
+private fun SwitchCwdContent(itemId: String, text: String) {
+    ToolTextOutput(selectionItemId = itemId) {
         val hitLayout = rememberFindHitLayout()
         Text(
             findHighlightedText(text.ifBlank { MyMessageBundle.message("message.noOutput") }, SESSION_FIND_TOOL_BODY_RUN),
@@ -63,7 +65,9 @@ private fun SwitchCwdContent(text: String) {
             fontSize = 13.sp,
             lineHeight = 18.sp,
             onTextLayout = { hitLayout.value = it },
-            modifier = Modifier.findHitReveal(SESSION_FIND_TOOL_BODY_RUN, hitLayout),
+            modifier = Modifier
+                .selectionIdentityBlock(toolOutputKey(itemId), hitLayout, text, viewportKey = itemId)
+                .findHitReveal(SESSION_FIND_TOOL_BODY_RUN, hitLayout),
         )
     }
 }

@@ -80,6 +80,8 @@ import org.deveco.code.session.model.prompt.promptPath
 import org.deveco.code.session.model.prompt.toFileReferences
 import org.deveco.code.DevEcoIcons
 import org.deveco.code.session.ui.messages.StopIconKey
+import org.deveco.code.session.ui.selection.SelectionContainerKind
+import org.deveco.code.session.ui.selection.selectionScrollPort
 import org.deveco.code.util.handCursor
 import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.component.Icon
@@ -872,7 +874,7 @@ internal fun ComposerContent(
             // scrolls beyond that; chips and text share this one scroll area, so
             // the card height stays bounded either way. The outer cap+clip is a
             // defensive second bound so no child measure pass can stretch the card.
-            Box(Modifier.fillMaxWidth().heightIn(max = 200.dp).clipToBounds()) {
+            Box(Modifier.fillMaxWidth().heightIn(max = 200.dp).clipToBounds().selectionScrollPort(SelectionContainerKind.COMPOSER, composerScrollState)) {
                 Column(
                     Modifier.fillMaxWidth()
                         .heightIn(min = 88.dp, max = 200.dp)

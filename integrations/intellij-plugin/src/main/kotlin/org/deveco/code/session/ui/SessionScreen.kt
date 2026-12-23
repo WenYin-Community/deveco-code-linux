@@ -19,7 +19,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.runtime.*
 import androidx.compose.runtime.withFrameNanos
@@ -103,9 +102,18 @@ import org.deveco.code.session.ui.messages.SubagentSummaryRow
 import org.deveco.code.session.ui.messages.SubagentState
 import org.deveco.code.session.ui.messages.SuggestedPrompts
 import org.deveco.code.session.ui.messages.TurnFooter
-import org.deveco.code.session.ui.messages.allSubagentsSettled
 import org.deveco.code.session.ui.messages.completionBannerSlots
 import org.deveco.code.session.ui.markdown.LocalMarkdownDetailsExpansion
+import org.deveco.code.session.ui.messages.tool.chatSessionActionLabel
+import org.deveco.code.session.ui.messages.tool.chatSessionStatusLabel
+import org.deveco.code.session.ui.selection.ConversationSelectionHost
+import org.deveco.code.session.ui.selection.ConversationSelectionRegion
+import org.deveco.code.session.ui.selection.SelectionCardInputs
+import org.deveco.code.session.ui.selection.SelectionCardTexts
+import org.deveco.code.session.ui.selection.selectionExclusion
+import org.deveco.code.session.ui.selection.selectionOuterListViewport
+import org.deveco.code.session.ui.selection.selectionTurnFooters
+import org.deveco.code.session.ui.selection.turnSummarySlots
 import org.deveco.code.session.model.SessionViewState
 import org.deveco.code.session.model.SessionViewportState
 import org.deveco.code.session.model.subagentChildId
@@ -250,6 +258,7 @@ private fun SessionContent(
     // The capsule the user clicked: its text is dropped into the composer for
     // editing (never sent automatically), then this returns to null.
     var pendingSuggestion by remember { mutableStateOf<String?>(null) }
+    var selectionActive by remember { mutableStateOf(false) }
     // In-flight programmatic scroll count. Programmatic scrolls can overlap (e.g. the
     // send animation while a streaming chunk triggers tail auto-scroll); with a plain
     // boolean the first finisher's reset would unprotect the other's in-flight scroll,
@@ -421,6 +430,44 @@ private fun SessionContent(
                 null
             }
         },
+    )
+    val summarySlots = turnSummarySlots(
+        groups = groups,
+        anchors = anchors,
+        anchorItemsById = anchorItemsById,
+        stateOf = ownerThread::subagentDisplayState,
+    )
+    // Remembered so the copy-text callback identity stays stable across recompositions;
+    // the lambdas use the exact bundle keys/formats the renderers paint.
+    val cardTexts = remember(ownerThread) {
+        SelectionCardTexts(
+            summaryCountTextOf = { count ->
+                if (count == 1) {
+                    MyMessageBundle.message("subagents.coordinated.count.one")
+                } else {
+                    MyMessageBundle.message("subagents.coordinated.count", count)
+                }
+            },
+            changeCardTitleOf = { count -> MyMessageBundle.message("session.turn.changes.files", count) },
+            chatSessionActionOf = ::chatSessionActionLabel,
+            chatSessionStatusOf = ::chatSessionStatusLabel,
+        )
+    }
+    val cardInputs = SelectionCardInputs(
+        turnChangesExpanded = turnChangesExpanded.toMap(),
+        completionBanners = completionBanners,
+        turnSummarySlots = summarySlots,
+        turnFooters = selectionTurnFooters(
+            groups = groups,
+            anchors = anchors,
+            anchorItemsById = anchorItemsById,
+            promptByAnchor = promptByAnchor,
+            promptOrdinalById = promptOrdinalById,
+            turnChangesByPromptOrdinal = turnChangesByPromptOrdinal,
+            turnChangeErrorForPrompt = { id -> id?.let(controller.turnChangeErrors::get) },
+            basePath = project.basePath,
+        ),
+        texts = cardTexts,
     )
     // Row decorations (activity headers, completion banners, turn footers and
     // change cards) live outside MessageGroup, so their visible text is fed to
@@ -647,6 +694,7 @@ private fun SessionContent(
     SessionCanScrollForwardEffect(listState, autoScrolling, restoringPosition) { followTail = it }
     SessionTailAutoScrollEffect(
         listState, messages, rows, followTail, restoringPosition, contentLayoutVersion, autoScrolling,
+        selectionActive = selectionActive,
         isScrollbarInteracting = { scrollbarAdapter.scrollbarInteracting },
     )
     LaunchedEffect(suggestedPrompts) {
@@ -733,9 +781,11 @@ private fun SessionContent(
                 .consumeUnhandledWheel(),
         ) {
             Row(Modifier.fillMaxSize()) {
-                Box(
-                    Modifier.weight(1f).fillMaxHeight(),
-                    contentAlignment = Alignment.TopCenter,
+                ConversationSelectionRegion(
+                    sessionKey = controller.conversationThread,
+                    listState = listState,
+                    autoScrolling = autoScrolling,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
                 ) {
                     Box(
                         Modifier.widthIn(max = WIDE_WIDTH_THRESHOLD).fillMaxWidth()
@@ -813,43 +863,59 @@ private fun SessionContent(
                                 }).coerceAtLeast(0.001f),
                             ),
                     ) {
-                            MessageList(
-                                projectBasePath = project.basePath,
-                                groups = groups,
-                                suggestedPrompts = suggestedPrompts,
-                                onSuggestionHover = { hoveredSuggestion = it },
-                                onSuggestionSelect = { prompt ->
-                                    hoveredSuggestion = null
-                                    pendingSuggestion = prompt
-                                },
-                                rows = rows,
-                                activeActivityFallbacks = activeActivityFallbacks,
-                                activeTurnStartIndex = activeTurnStartIndex,
-                                anchors = anchors,
-                                anchorItemsById = anchorItemsById,
+                            ConversationSelectionHost(
+                                sessionKey = controller.conversationThread,
                                 listState = listState,
-                                card = card,
-                                muted = muted,
-                                accent = accent,
-                                conversationBackground = conversationBackground,
-                                controller = controller,
-                                onOpenFile = onOpenFile,
-                                onContentLayoutChanged = { contentLayoutVersion++ },
-                                onFollowTailChanged = { followTail = it },
+                                rows = rows,
+                                expandedTools = controller.expandedTools,
+                                expandedThoughts = controller.expandedThoughts,
+                                defaultExpandedProcesses = defaultExpandedProcesses,
+                                detailsExpanded = markdownDetailsExpansion,
+                                commands = controller.commands,
+                                subtaskCommandNames = controller.subtaskCommandNames,
+                                cardInputs = cardInputs,
                                 autoScrolling = autoScrolling,
-                                scope = scope,
-                                promptByAnchor = promptByAnchor,
-                                promptOrdinalById = promptOrdinalById,
-                                turnChangesByPromptOrdinal = turnChangesByPromptOrdinal,
-                                turnChangesExpanded = turnChangesExpanded,
-                                completionBanners = completionBanners,
-                                onOpenPanelView = onOpenPanelView,
-                                onOpenUrl = onOpenUrl,
-                                promptBookmarks = promptBookmarks,
-                                onTogglePromptBookmark = ::togglePromptBookmark,
-                                groupBringIntoViewRequesters = groupBringIntoViewRequesters,
-                                allowMessageFork = allowMessageFork,
-                            )
+                                onSelectionActiveChanged = { selectionActive = it },
+                            ) {
+                                MessageList(
+                                    projectBasePath = project.basePath,
+                                    groups = groups,
+                                    suggestedPrompts = suggestedPrompts,
+                                    onSuggestionHover = { hoveredSuggestion = it },
+                                    onSuggestionSelect = { prompt ->
+                                        hoveredSuggestion = null
+                                        pendingSuggestion = prompt
+                                    },
+                                    rows = rows,
+                                    activeActivityFallbacks = activeActivityFallbacks,
+                                    activeTurnStartIndex = activeTurnStartIndex,
+                                    anchors = anchors,
+                                    anchorItemsById = anchorItemsById,
+                                    listState = listState,
+                                    card = card,
+                                    muted = muted,
+                                    accent = accent,
+                                    conversationBackground = conversationBackground,
+                                    controller = controller,
+                                    onOpenFile = onOpenFile,
+                                    onContentLayoutChanged = { contentLayoutVersion++ },
+                                    onFollowTailChanged = { followTail = it },
+                                    autoScrolling = autoScrolling,
+                                    scope = scope,
+                                    promptByAnchor = promptByAnchor,
+                                    promptOrdinalById = promptOrdinalById,
+                                    turnChangesByPromptOrdinal = turnChangesByPromptOrdinal,
+                                    turnChangesExpanded = turnChangesExpanded,
+                                    completionBanners = completionBanners,
+                                    turnSummarySlots = summarySlots,
+                                    onOpenPanelView = onOpenPanelView,
+                                    onOpenUrl = onOpenUrl,
+                                    promptBookmarks = promptBookmarks,
+                                    onTogglePromptBookmark = ::togglePromptBookmark,
+                                    groupBringIntoViewRequesters = groupBringIntoViewRequesters,
+                                    allowMessageFork = allowMessageFork,
+                                )
+                            }
                             // Side chat keeps the composer anchored at the bottom and
                             // renders its identity hero as an overlay in the message
                             // area, so an empty conversation still has a welcome page
@@ -877,7 +943,7 @@ private fun SessionContent(
                                     onPrevious = { stepFind(-1) },
                                     onNext = { stepFind(1) },
                                     onClose = ::closeFind,
-                                    modifier = Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 12.dp),
+                                    modifier = Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 12.dp).selectionExclusion(),
                                 )
                             }
                             SessionVerticalScrollbar(
@@ -1105,16 +1171,20 @@ private fun SessionTailAutoScrollEffect(
     restoringPosition: Boolean,
     contentLayoutVersion: Int,
     autoScrolling: MutableState<Int>,
+    selectionActive: Boolean,
     isScrollbarInteracting: () -> Boolean,
 ) {
     val currentFollowTail by rememberUpdatedState(followTail)
     val currentRestoringPosition by rememberUpdatedState(restoringPosition)
     val currentLayoutVersion by rememberUpdatedState(contentLayoutVersion)
+    val currentSelectionActive by rememberUpdatedState(selectionActive)
     // Long-lived collector: keying the effect on streaming values cancels the pending scroll on every chunk.
     LaunchedEffect(listState, messages) {
         snapshotFlow { Triple(rows.size, messages.lastOrNull()?.text, currentLayoutVersion) }
             .collect {
-                if (currentRestoringPosition || !currentFollowTail || messages.isEmpty()) return@collect
+                if (currentRestoringPosition || !currentFollowTail || messages.isEmpty() || currentSelectionActive) {
+                    return@collect
+                }
                 // Never preempt an in-flight user scroll: taking over the scroll MutatorMutex
                 // cancels the user's drag and the list bounces back on their next move. The
                 // scrollbar-interaction flag covers the gaps between scrollbar drag events,
@@ -1218,6 +1288,7 @@ private fun MessageList(
     turnChangesByPromptOrdinal: Map<Int, TurnChangeSnapshot>,
     turnChangesExpanded: MutableMap<String, Boolean>,
     completionBanners: Map<Int, List<ConversationItem>>,
+    turnSummarySlots: Map<Int, List<ConversationItem>>,
     onOpenPanelView: (PanelTabType, String?) -> Unit,
     onOpenUrl: (String) -> Unit,
     promptBookmarks: Set<String>,
@@ -1229,37 +1300,6 @@ private fun MessageList(
     // that item above its neighbors so the overlay isn't covered by the next message.
     val liftedOverlayIds = remember { mutableStateMapOf<String, Boolean>() }
     val ownerThread = controller.conversationThread
-
-    // End-of-turn coordination summary: the subagents dispatched since the last
-    // user message, shown above the turn footer once all of them have settled.
-    // Subagents outliving their turn carry into the next one so their summary
-    // still appears once every result is back.
-    val turnSummarySlots = run {
-        val slots = mutableMapOf<Int, List<ConversationItem>>()
-        var current = mutableListOf<ConversationItem>()
-        groups.forEachIndexed { index, group ->
-            if (group.parent is ConversationItem.User) {
-                if (allSubagentsSettled(current.map(ownerThread::subagentDisplayState))) {
-                    current = mutableListOf()
-                }
-            } else if (group.parent.toolCall() is ConversationItem.Assistant.ToolItem.Subagent) {
-                current += group.parent
-                current += group.children.filter {
-                    it.toolCall() is ConversationItem.Assistant.ToolItem.Subagent
-                }
-            }
-            val footerAgent = anchors.agentByAnchorId[group.parent.id]?.let { agentId ->
-                anchorItemsById[agentId]
-            }
-            val isAnchor = anchors.terminalStatusByAnchorId.containsKey(group.parent.id) ||
-                (footerAgent as? ConversationItem.Assistant.Text)?.isComplete == true
-            if (isAnchor && allSubagentsSettled(current.map(ownerThread::subagentDisplayState))) {
-                slots[index] = current.toList()
-                current = mutableListOf()
-            }
-        }
-        slots
-    }
 
     val preserveScroll: ((() -> Unit) -> Unit) = { change ->
         val indexBefore = listState.firstVisibleItemIndex
@@ -1280,69 +1320,66 @@ private fun MessageList(
         }
     }
 
+    Box(Modifier.fillMaxSize().padding(bottom = 20.dp)) {
     LazyColumn(
         state = listState,
         // Reserve a 20dp empty band above the composer: the viewport clips
         // 20dp short so no message body ever renders into it; the list
         // scrollbar and the scroll-to-latest button inset by the same amount.
-        modifier = Modifier.fillMaxSize().padding(bottom = 20.dp),
+        modifier = Modifier.fillMaxSize().selectionOuterListViewport(),
         contentPadding = PaddingValues(bottom = 30.dp),
     ) {
         itemsIndexed(rows, key = { _, row -> row.id }) { rowIndex, row ->
             if (row is ConversationRow.Activity) {
-                SelectionContainer {
-                    AgentActivityMessageRow(
-                        row = row,
-                        isFirstRow = rowIndex == 0,
-                        ownerThread = ownerThread,
-                        card = card,
-                        muted = muted,
-                        accent = accent,
-                        conversationBackground = conversationBackground,
-                        controller = controller,
-                        onOpenFile = onOpenFile,
-                        preserveScroll = preserveScroll,
-                        onOpenUrl = onOpenUrl,
-                        onOpenPanelView = onOpenPanelView,
-                        completionBanners = completionBanners,
-                        turnSummarySlots = turnSummarySlots,
-                        groupBringIntoViewRequesters = groupBringIntoViewRequesters,
-                        onContentLayoutChanged = onContentLayoutChanged,
-                        inheritedExpanded = activeActivityFallbacks[row.id],
-                    )
-                }
+                AgentActivityMessageRow(
+                    row = row,
+                    isFirstRow = rowIndex == 0,
+                    ownerThread = ownerThread,
+                    card = card,
+                    muted = muted,
+                    accent = accent,
+                    conversationBackground = conversationBackground,
+                    controller = controller,
+                    onOpenFile = onOpenFile,
+                    preserveScroll = preserveScroll,
+                    onOpenUrl = onOpenUrl,
+                    onOpenPanelView = onOpenPanelView,
+                    completionBanners = completionBanners,
+                    turnSummarySlots = turnSummarySlots,
+                    groupBringIntoViewRequesters = groupBringIntoViewRequesters,
+                    onContentLayoutChanged = onContentLayoutChanged,
+                    inheritedExpanded = activeActivityFallbacks[row.id],
+                )
                 return@itemsIndexed
             }
             if (row is ConversationRow.Process) {
-                SelectionContainer {
-                    AgentProcessMessageRow(
-                        row = row,
-                        isFirstRow = rowIndex == 0,
-                        projectBasePath = projectBasePath,
-                        anchors = anchors,
-                        anchorItemsById = anchorItemsById,
-                        ownerThread = ownerThread,
-                        promptByAnchor = promptByAnchor,
-                        promptOrdinalById = promptOrdinalById,
-                        turnChangesByPromptOrdinal = turnChangesByPromptOrdinal,
-                        turnChangesExpanded = turnChangesExpanded,
-                        completionBanners = completionBanners,
-                        turnSummarySlots = turnSummarySlots,
-                        card = card,
-                        muted = muted,
-                        accent = accent,
-                        conversationBackground = conversationBackground,
-                        controller = controller,
-                        onOpenFile = onOpenFile,
-                        preserveScroll = preserveScroll,
-                        onOpenUrl = onOpenUrl,
-                        onOpenPanelView = onOpenPanelView,
-                        liftedOverlayIds = liftedOverlayIds,
-                        groupBringIntoViewRequesters = groupBringIntoViewRequesters,
-                        onContentLayoutChanged = onContentLayoutChanged,
-                        allowMessageFork = allowMessageFork,
-                    )
-                }
+                AgentProcessMessageRow(
+                    row = row,
+                    isFirstRow = rowIndex == 0,
+                    projectBasePath = projectBasePath,
+                    anchors = anchors,
+                    anchorItemsById = anchorItemsById,
+                    ownerThread = ownerThread,
+                    promptByAnchor = promptByAnchor,
+                    promptOrdinalById = promptOrdinalById,
+                    turnChangesByPromptOrdinal = turnChangesByPromptOrdinal,
+                    turnChangesExpanded = turnChangesExpanded,
+                    completionBanners = completionBanners,
+                    turnSummarySlots = turnSummarySlots,
+                    card = card,
+                    muted = muted,
+                    accent = accent,
+                    conversationBackground = conversationBackground,
+                    controller = controller,
+                    onOpenFile = onOpenFile,
+                    preserveScroll = preserveScroll,
+                    onOpenUrl = onOpenUrl,
+                    onOpenPanelView = onOpenPanelView,
+                    liftedOverlayIds = liftedOverlayIds,
+                    groupBringIntoViewRequesters = groupBringIntoViewRequesters,
+                    onContentLayoutChanged = onContentLayoutChanged,
+                    allowMessageFork = allowMessageFork,
+                )
                 return@itemsIndexed
             }
             val indexedGroup = row.groups.single()
@@ -1414,10 +1451,9 @@ private fun MessageList(
                         },
                     ),
             ) {
-                SelectionContainer {
-                    // Marks this row as the one the find bar sits on, so its
-                    // hits use the stronger "current hit" color.
-                    ProvideSessionFindItem(group.parent.id) {
+                // Marks this row as the one the find bar sits on, so its
+                // hits use the stronger "current hit" color.
+                ProvideSessionFindItem(group.parent.id) {
                         Column {
                         // Turn duration sits at the start of the reply (like Codex),
                         // not in the footer: it is a property of the whole turn, and
@@ -1499,6 +1535,7 @@ private fun MessageList(
                                     onOpenPanelView(PanelTabType.SUBAGENTS, null)
                                 },
                                 modifier = Modifier.padding(top = 20.dp),
+                                selectionAnchorId = group.parent.id,
                             )
                         }
                         if (showTurnFooter) {
@@ -1562,11 +1599,11 @@ private fun MessageList(
                                             turnChangesExpanded[id] != true
                                     }
                                 },
+                                selectionAnchorId = group.parent.id,
                             )
                         }
                     }
                     }
-                }
             }
         }
         if (controller.responding || controller.serverTurn) {
@@ -1611,6 +1648,7 @@ private fun MessageList(
         item(key = "conversation-bottom-anchor") {
             Spacer(Modifier.fillMaxWidth().height(1.dp))
         }
+    }
     }
 }
 
@@ -1670,6 +1708,7 @@ private fun ScrollToBottomButton(
 ) {
     Box(
         modifier.padding(bottom = 20.dp).size(28.dp)
+            .selectionExclusion()
             .clip(CircleShape).background(card)
             .border(1.dp, muted.copy(alpha = 0.35f), CircleShape)
             .clickable {

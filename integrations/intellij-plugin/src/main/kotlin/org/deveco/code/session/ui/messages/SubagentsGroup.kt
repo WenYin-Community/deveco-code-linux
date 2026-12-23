@@ -39,7 +39,13 @@ import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.ui.findHighlightedText
 import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.ui.rememberFindHitLayout
 import org.deveco.code.session.ui.ProvideSessionFindItem
+import org.deveco.code.session.ui.selection.LocalSelectionDragActive
+import org.deveco.code.session.ui.selection.completionTitleKey
+import org.deveco.code.session.ui.selection.selectionIdentityBlock
+import org.deveco.code.session.ui.selection.subagentTitleKey
+import org.deveco.code.session.ui.selection.turnSummaryKey
 import org.deveco.code.session.model.SESSION_FIND_SUBAGENT_RUN
 import org.deveco.code.session.model.SESSION_FIND_SUBAGENT_COMPLETION_RUN
 import org.deveco.code.session.model.sessionFindIndexedRun
@@ -280,7 +286,10 @@ internal fun SubagentRow(
 ) {
     val state = stateOf(item)
     var hovered by remember { mutableStateOf(false) }
-    val textColor = if (hovered) DevEcoTheme.foreground else DevEcoTheme.muted
+    val dragActive = LocalSelectionDragActive.current
+    val textColor = if (hovered && !dragActive) DevEcoTheme.foreground else DevEcoTheme.muted
+    val title = subagentCardTitle(item)
+    val titleLayout = rememberFindHitLayout()
     Row(
         Modifier.fillMaxWidth()
             .hoverable { hovered = it }
@@ -291,12 +300,16 @@ internal fun SubagentRow(
         SubagentAvatar(ordinal)
         Spacer(Modifier.width(8.dp))
         Text(
-            findHighlightedText(subagentCardTitle(item), runKey),
+            findHighlightedText(title, runKey),
             color = textColor,
             fontSize = DevEcoTheme.toolLabelSize.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false).findHitReveal(runKey),
+            onTextLayout = { titleLayout.value = it },
+            modifier = Modifier.weight(1f, fill = false)
+                // End-ellipsis label: identity over the full logical title, never the painted `…`.
+                .selectionIdentityBlock(subagentTitleKey(item.id), titleLayout, title)
+                .findHitReveal(runKey),
         )
         Spacer(Modifier.width(12.dp))
         SubagentStateTexts(
@@ -309,7 +322,7 @@ internal fun SubagentRow(
             color = textColor,
         )
         // Hover-only expand affordance: sits 4dp after the status, no background.
-        if (hovered) {
+        if (hovered && !dragActive) {
             Spacer(Modifier.width(4.dp))
             Icon(
                 key = AllIconsKeys.General.ChevronRight,
@@ -333,6 +346,9 @@ internal fun SubagentCompletionCard(
     modifier: Modifier = Modifier,
 ) {
     var hovered by remember { mutableStateOf(false) }
+    val dragActive = LocalSelectionDragActive.current
+    val title = subagentCardTitle(item)
+    val titleLayout = rememberFindHitLayout()
     ProvideSessionFindItem(item.id) {
         Row(
             modifier
@@ -343,7 +359,7 @@ internal fun SubagentCompletionCard(
             .background(DevEcoTheme.userBubbleBg)
             // Hover lift identical to the composer's running banner.
             .then(
-                if (hovered) Modifier.background(DevEcoTheme.muted.copy(alpha = 0.08f)) else Modifier,
+                if (hovered && !dragActive) Modifier.background(DevEcoTheme.muted.copy(alpha = 0.08f)) else Modifier,
             )
             .hoverable { hovered = it }
             .clickable { onClick(item) }
@@ -358,14 +374,16 @@ internal fun SubagentCompletionCard(
             // long title before it can squeeze the status out.
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    findHighlightedText(subagentCardTitle(item), SESSION_FIND_SUBAGENT_COMPLETION_RUN),
+                    findHighlightedText(title, SESSION_FIND_SUBAGENT_COMPLETION_RUN),
                     color = DevEcoTheme.foreground,
                     fontSize = DevEcoTheme.toolLabelSize.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { titleLayout.value = it },
                     modifier = Modifier
                         .weight(1f, fill = false)
+                        .selectionIdentityBlock(completionTitleKey(item.id), titleLayout, title)
                         .findHitReveal(SESSION_FIND_SUBAGENT_COMPLETION_RUN),
                 )
                 Spacer(Modifier.width(6.dp))
@@ -395,9 +413,18 @@ internal fun SubagentSummaryRow(
     ordinals: List<Int>,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    selectionAnchorId: String? = null,
 ) {
     val (chips, showsEllipsis) = summaryChips(ordinals)
     var hovered by remember { mutableStateOf(false) }
+    val dragActive = LocalSelectionDragActive.current
+    // Same bundle keys/formats the SessionScreen summaryCountTextOf glue feeds the projection.
+    val countText = if (ordinals.size == 1) {
+        MyMessageBundle.message("subagents.coordinated.count.one")
+    } else {
+        MyMessageBundle.message("subagents.coordinated.count", ordinals.size)
+    }
+    val countLayout = rememberFindHitLayout()
     Row(
         modifier
             .hoverable { hovered = it }
@@ -432,22 +459,20 @@ internal fun SubagentSummaryRow(
         }
         Spacer(Modifier.width(8.dp))
         Text(
-            if (ordinals.size == 1) {
-                MyMessageBundle.message("subagents.coordinated.count.one")
-            } else {
-                MyMessageBundle.message("subagents.coordinated.count", ordinals.size)
-            },
-            color = if (hovered) DevEcoTheme.foreground else DevEcoTheme.muted,
+            countText,
+            color = if (hovered && !dragActive) DevEcoTheme.foreground else DevEcoTheme.muted,
             fontSize = DevEcoTheme.toolLabelSize.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            onTextLayout = { countLayout.value = it },
+            modifier = Modifier.selectionIdentityBlock(selectionAnchorId?.let(::turnSummaryKey), countLayout, countText),
         )
         Spacer(Modifier.width(8.dp))
         Icon(
             key = AllIconsKeys.General.ChevronRight,
             contentDescription = MyMessageBundle.message("session.subagent.details.open"),
             modifier = Modifier.size(16.dp),
-            tint = if (hovered) DevEcoTheme.foreground else DevEcoTheme.muted,
+            tint = if (hovered && !dragActive) DevEcoTheme.foreground else DevEcoTheme.muted,
         )
     }
 }

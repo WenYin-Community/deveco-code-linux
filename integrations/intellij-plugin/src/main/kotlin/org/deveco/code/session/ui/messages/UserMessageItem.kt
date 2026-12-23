@@ -65,6 +65,14 @@ import org.deveco.code.session.ui.composer.isNavigableReference
 import org.deveco.code.session.ui.composer.mentionContextKind
 import org.deveco.code.session.ui.composer.mentionReference
 import org.deveco.code.session.ui.composer.resolveMentions
+import org.deveco.code.session.ui.selection.LocalSelectionDragActive
+import org.deveco.code.session.ui.selection.selectionAtomBlock
+import org.deveco.code.session.ui.selection.selectionExclusion
+import org.deveco.code.session.ui.selection.selectionIdentityBlock
+import org.deveco.code.session.ui.selection.userAttachKey
+import org.deveco.code.session.ui.selection.userBodyKey
+import org.deveco.code.session.ui.selection.userCommandKey
+import org.deveco.code.session.ui.selection.userFileKey
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.icon.PathIconKey
@@ -87,6 +95,7 @@ internal fun UserMessage(
     controller: SessionController?,
     onOverlayLift: ((Boolean) -> Unit)? = null,
 ) {
+    val dragActive = LocalSelectionDragActive.current
     // Server-side injections tagged audience=[assistant] are model-facing, not user-facing.
     val command = controller?.let { userCommandChip(item, it.commands) }
     if (item.internalOnly) {
@@ -144,7 +153,7 @@ internal fun UserMessage(
                 val hasBodyText = bodyText.isNotBlank()
                 val hasTextAfter = command != null || hasBodyText
                 if (item.attachments.isNotEmpty()) {
-                    UserAttachmentChips(item.attachments, controller)
+                    UserAttachmentChips(item.id, item.attachments, controller)
                     if (item.fileReferences.isNotEmpty() || hasTextAfter) {
                         Spacer(Modifier.height(6.dp))
                     }
@@ -159,6 +168,7 @@ internal fun UserMessage(
                         },
                         showRemove = false,
                         findRunKeyPrefix = SESSION_FIND_USER_FILE_RUN,
+                        blockKeyForIndex = { index -> userFileKey(item.id, index) },
                         modifier = Modifier.then(if (hasTextAfter) Modifier.padding(bottom = 6.dp) else Modifier),
                     )
                 }
@@ -168,6 +178,7 @@ internal fun UserMessage(
                     SlashCommandChip(
                         ComposerSlashCommand(command.name, command.name, command.icon),
                         findRunKey = SESSION_FIND_USER_COMMAND_RUN,
+                        blockKey = userCommandKey(item.id),
                     )
                     if (hasBodyText) Spacer(Modifier.height(6.dp))
                 }
@@ -182,6 +193,7 @@ internal fun UserMessage(
                         onTextLayout = { hitLayout.value = it },
                         modifier = Modifier
                             .wrapContentWidth()
+                            .selectionIdentityBlock(userBodyKey(item.id), hitLayout, bodyText)
                             .findHitTap(SESSION_FIND_USER_BODY_RUN, hitLayout)
                             .findHitReveal(SESSION_FIND_USER_BODY_RUN, hitLayout),
                     )
@@ -195,12 +207,12 @@ internal fun UserMessage(
                 // Debounce hover: 300ms delay before showing full timestamp so quick
                 // mouse passes don't flicker; exit is immediate.
                 var timestampDebounced by remember { mutableStateOf(false) }
-                LaunchedEffect(timestampHovered) {
-                    if (timestampHovered) {
+                LaunchedEffect(timestampHovered, dragActive) {
+                    if (dragActive || !timestampHovered) {
+                        timestampDebounced = false
+                    } else {
                         delay(300L)
                         timestampDebounced = true
-                    } else {
-                        timestampDebounced = false
                     }
                 }
                 val copyInteractionSource = remember { MutableInteractionSource() }
@@ -220,8 +232,11 @@ internal fun UserMessage(
                     copyFocused,
                     editHovered,
                     editFocused,
+                    dragActive,
                 ) {
-                    if (isBubbleHovered || timestampHovered || copyHovered || copyFocused || editHovered || editFocused) {
+                    if (dragActive) {
+                        overlayVisible = false
+                    } else if (isBubbleHovered || timestampHovered || copyHovered || copyFocused || editHovered || editFocused) {
                         overlayVisible = true
                     } else {
                         delay(500L)
@@ -240,7 +255,7 @@ internal fun UserMessage(
                 val now = remember(tick) { System.currentTimeMillis() }
 
                 val overlayAlpha by animateFloatAsState(
-                    targetValue = if (overlayVisible) 1f else 0f,
+                    targetValue = if (overlayVisible && !dragActive) 1f else 0f,
                     animationSpec = tween(durationMillis = 150),
                     label = "overlayAlpha",
                 )
@@ -256,7 +271,7 @@ internal fun UserMessage(
                     // timestamp. IntrinsicSize.Max reserves the wider of the two so
                     // the Row layout never shifts when the displayed text changes.
                     val hoverAlpha by animateFloatAsState(
-                        targetValue = if (timestampDebounced) 1f else 0f,
+                        targetValue = if (!dragActive && timestampDebounced) 1f else 0f,
                         animationSpec = tween(durationMillis = 150),
                         label = "timestampHoverAlpha",
                     )
@@ -300,7 +315,7 @@ internal fun UserMessage(
                             tint = DevEcoTheme.messageActionIcon,
                             hoverTint = DevEcoTheme.messageActionIcon,
                             hoverBackground = DevEcoTheme.copyActionHoverBackground,
-                            tooltipText = if (overlayVisible) MyMessageBundle.message("message.tooltip.copy") else null,
+                            tooltipText = if (overlayVisible && !dragActive) MyMessageBundle.message("message.tooltip.copy") else null,
                             contentDescription = MyMessageBundle.message("message.tooltip.copy"),
                             interactionSource = copyInteractionSource,
                         ) { color ->
@@ -331,7 +346,7 @@ internal fun UserMessage(
                                 hoverTint = DevEcoTheme.messageActionIcon,
                                 hoverBackground = DevEcoTheme.copyActionHoverBackground,
                                 enabled = editBlockedReason == null,
-                                tooltipText = if (overlayVisible) MyMessageBundle.message("message.tooltip.edit") else null,
+                                tooltipText = if (overlayVisible && !dragActive) MyMessageBundle.message("message.tooltip.edit") else null,
                                 disabledTooltipText = editBlockedReason?.let { MyMessageBundle.message(it) },
                                 contentDescription = MyMessageBundle.message("message.tooltip.edit"),
                                 interactionSource = editInteractionSource,
@@ -383,7 +398,7 @@ private fun InlineUserMessageEditor(
 
     val hasContent = edit.draft.hasContent
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().selectionExclusion(),
         horizontalArrangement = Arrangement.End,
         verticalAlignment = Alignment.Top,
     ) {
@@ -513,6 +528,7 @@ private fun InlineEditButton(
             .clip(RoundedCornerShape(5.dp))
             .background(background)
             .hoverable(interactionSource, enabled = enabled)
+            .selectionExclusion()
             .clickable(
                 enabled = enabled,
                 role = androidx.compose.ui.semantics.Role.Button,
@@ -533,9 +549,9 @@ private fun InlineEditButton(
 }
 
 @Composable
-private fun UserAttachmentChips(attachments: List<PromptPart>, controller: SessionController?) {
-    val images = attachments.filterIsInstance<PromptPart.Image>()
-    val files = attachments.filterNot { it is PromptPart.Image }
+private fun UserAttachmentChips(itemId: String, attachments: List<PromptPart>, controller: SessionController?) {
+    val images = attachments.withIndex().filter { it.value is PromptPart.Image }
+    val files = attachments.withIndex().filterNot { it.value is PromptPart.Image }
     val openMentionReference = LocalOpenMentionReference.current
 
     if (images.isNotEmpty()) {
@@ -544,8 +560,8 @@ private fun UserAttachmentChips(attachments: List<PromptPart>, controller: Sessi
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            images.forEach { att ->
-                UserImageThumbnail(att)
+            images.forEach { indexed ->
+                UserImageThumbnail(indexed.value as PromptPart.Image, userAttachKey(itemId, indexed.index))
             }
         }
     }
@@ -554,7 +570,8 @@ private fun UserAttachmentChips(attachments: List<PromptPart>, controller: Sessi
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            files.forEachIndexed { index, att ->
+            files.forEachIndexed { index, indexed ->
+                val att = indexed.value
                 val path = att.promptPath().orEmpty()
                 val contextKind = (att as? PromptPart.Resource.Text)
                     ?.takeIf { it.isMentionContext() }
@@ -585,6 +602,7 @@ private fun UserAttachmentChips(attachments: List<PromptPart>, controller: Sessi
                                     .pointerHoverIcon(PointerIcon.Hand, overrideDescendants = true)
                             } else Modifier
                         )
+                        .selectionAtomBlock(userAttachKey(itemId, indexed.index))
                         .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -617,7 +635,7 @@ private fun UserAttachmentChips(attachments: List<PromptPart>, controller: Sessi
 }
 
 @Composable
-private fun UserImageThumbnail(att: PromptPart.Image) {
+private fun UserImageThumbnail(att: PromptPart.Image, blockKey: String?) {
     val onPreviewImage = LocalImagePreview.current
     var imageBitmap by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     LaunchedEffect(att.path, att.cachedBase64Content) {
@@ -639,7 +657,8 @@ private fun UserImageThumbnail(att: PromptPart.Image) {
                     val bytes = imageSourceBytes(att) ?: return@executeOnPooledThread
                     ApplicationManager.getApplication().invokeLater { onPreviewImage(bytes) }
                 }
-            },
+            }
+            .selectionAtomBlock(blockKey),
     ) {
         if (imageBitmap != null) {
             Image(

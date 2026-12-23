@@ -22,6 +22,7 @@ import org.deveco.code.DevEcoIcon
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.session.ui.findHighlightedText
 import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.ui.selection.selectionAtomBlock
 import org.jetbrains.jewel.ui.component.Text
 
 /**
@@ -29,12 +30,13 @@ import org.jetbrains.jewel.ui.component.Text
  * transcript, so a sent command reads the same as the one the user selected.
  */
 @Composable
-internal fun SlashCommandChip(command: ComposerSlashCommand, findRunKey: String? = null) {
+internal fun SlashCommandChip(command: ComposerSlashCommand, findRunKey: String? = null, blockKey: String? = null) {
     Row(
         modifier = Modifier
             .height(20.dp)
             .clip(RoundedCornerShape(6.dp))
             .background(DevEcoTheme.accent.copy(alpha = 0.10f))
+            .selectionAtomBlock(blockKey)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

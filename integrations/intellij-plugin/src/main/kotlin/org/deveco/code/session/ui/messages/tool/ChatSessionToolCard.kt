@@ -17,10 +17,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.serialization.json.JsonObject
@@ -34,6 +35,11 @@ import org.deveco.code.session.model.conversation.name
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.rawOutput
 import org.deveco.code.session.ui.LocalOpenChatSession
+import org.deveco.code.session.ui.selection.ChatSessionTitleParts
+import org.deveco.code.session.ui.selection.chatSessionTitleKey
+import org.deveco.code.session.ui.selection.chatSessionTitleParts
+import org.deveco.code.session.ui.selection.selectionExclusion
+import org.deveco.code.session.ui.selection.selectionTextBlock
 import org.deveco.code.util.clickable
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Icon
@@ -53,12 +59,18 @@ internal fun ChatSessionReadRow(
         ?: item.native.title.takeIf {
             it.isNotBlank() && !it.equals("read_chat_session", ignoreCase = true)
         }
-    val sessionStatus = when (session.status) {
-        "interrupted" -> MyMessageBundle.message("todo.turnPaused")
-        "running" -> MyMessageBundle.message("session.status.running")
-        "completed" -> MyMessageBundle.message("session.status.completed")
-        "failed" -> MyMessageBundle.message("message.status.failed")
-        else -> null
+    val sessionStatus = chatSessionStatusLabel(session.status)
+    val parts = chatSessionTitleParts(
+        action = chatSessionActionLabel(running, failed),
+        title = title,
+        status = sessionStatus,
+    )
+    val titleLayout = remember { mutableStateOf<TextLayoutResult?>(null) }
+    // A null title projects no block; action/status stay zero-width decoration.
+    val titleSelectionModifier = if (title != null) {
+        Modifier.selectionTextBlock(chatSessionTitleKey(item.id), titleLayout)
+    } else {
+        Modifier
     }
     var hovered by remember { mutableStateOf(false) }
 
@@ -81,30 +93,13 @@ internal fun ChatSessionReadRow(
         }
         Spacer(Modifier.width(8.dp))
         Text(
-            text = buildAnnotatedString {
-                append(
-                    MyMessageBundle.message(
-                        when {
-                            running -> "session.tool.readChatSession.running"
-                            failed -> "session.tool.readChatSession.failed"
-                            else -> "session.tool.readChatSession.done"
-                        },
-                    ),
-                )
-                if (!title.isNullOrBlank()) {
-                    append(" · ")
-                    withStyle(SpanStyle(color = DevEcoTheme.foreground)) { append(title) }
-                }
-                if (!sessionStatus.isNullOrBlank()) {
-                    append(" · ")
-                    append(sessionStatus)
-                }
-            },
+            text = chatSessionTitleAnnotatedString(parts, titleColor = DevEcoTheme.foreground),
             color = if (failed) DevEcoTheme.danger else muted,
             fontSize = 12.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+            onTextLayout = { titleLayout.value = it },
+            modifier = Modifier.weight(1f).then(titleSelectionModifier),
         )
         Spacer(Modifier.width(12.dp))
         Text(
@@ -114,10 +109,40 @@ internal fun ChatSessionReadRow(
             maxLines = 1,
             modifier = Modifier
                 .clip(RoundedCornerShape(4.dp))
+                .selectionExclusion()
                 .clickable { openChatSession(session.sessionID, title.orEmpty()) }
                 .padding(horizontal = 4.dp, vertical = 2.dp),
         )
     }
+}
+
+/**
+ * Paints the shared title parts so the rendered text always equals [ChatSessionTitleParts.rendered]
+ * and the zero-width action/status offsets of [chatSessionTitleTextMap] stay aligned.
+ */
+internal fun chatSessionTitleAnnotatedString(parts: ChatSessionTitleParts, titleColor: Color): AnnotatedString =
+    buildAnnotatedString {
+        append(parts.rendered)
+        if (parts.title != null && parts.titleStart >= 0 && parts.titleEnd > parts.titleStart) {
+            addStyle(SpanStyle(color = titleColor), parts.titleStart, parts.titleEnd)
+        }
+    }
+
+/** Shared by the renderer and the selection copy glue so painted and copied labels match. */
+internal fun chatSessionActionLabel(running: Boolean, failed: Boolean): String = MyMessageBundle.message(
+    when {
+        running -> "session.tool.readChatSession.running"
+        failed -> "session.tool.readChatSession.failed"
+        else -> "session.tool.readChatSession.done"
+    },
+)
+
+internal fun chatSessionStatusLabel(status: String?): String? = when (status) {
+    "interrupted" -> MyMessageBundle.message("todo.turnPaused")
+    "running" -> MyMessageBundle.message("session.status.running")
+    "completed" -> MyMessageBundle.message("session.status.completed")
+    "failed" -> MyMessageBundle.message("message.status.failed")
+    else -> null
 }
 
 internal fun isListChatSessionsTool(item: ToolItem): Boolean {

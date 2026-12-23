@@ -33,6 +33,10 @@ import org.deveco.code.session.model.SESSION_FIND_SYSTEM_TITLE_RUN
 import org.deveco.code.session.ui.findHighlightedText
 import org.deveco.code.session.ui.findHitReveal
 import org.deveco.code.session.ui.rememberFindHitLayout
+import org.deveco.code.session.ui.selection.selectionExclusion
+import org.deveco.code.session.ui.selection.selectionIdentityBlock
+import org.deveco.code.session.ui.selection.systemTextKey
+import org.deveco.code.session.ui.selection.systemTitleKey
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.icon.PathIconKey
@@ -150,6 +154,7 @@ private fun Modifier.creditBannerBorder(color: Color): Modifier = drawBehind {
 private fun CreditActionLink(label: String, isLightTheme: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
+            .selectionExclusion()
             .clickable(onClick = onClick)
             .pointerHoverIcon(PointerIcon.Hand)
             .heightIn(min = 20.dp),
@@ -270,7 +275,9 @@ internal fun SystemItem(
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     onTextLayout = { titleHitLayout.value = it },
-                    modifier = Modifier.findHitReveal(SESSION_FIND_SYSTEM_TITLE_RUN, titleHitLayout),
+                    modifier = Modifier
+                        .selectionIdentityBlock(systemTitleKey(item.id), titleHitLayout, item.title)
+                        .findHitReveal(SESSION_FIND_SYSTEM_TITLE_RUN, titleHitLayout),
                 )
             }
         }
@@ -291,7 +298,9 @@ internal fun SystemItem(
                     FontFamily.Default
                 },
                 onTextLayout = { textHitLayout.value = it },
-                modifier = Modifier.findHitReveal(SESSION_FIND_SYSTEM_TEXT_RUN, textHitLayout),
+                modifier = Modifier
+                    .selectionIdentityBlock(systemTextKey(item.id), textHitLayout, item.text)
+                    .findHitReveal(SESSION_FIND_SYSTEM_TEXT_RUN, textHitLayout),
             )
         }
 
@@ -305,6 +314,7 @@ internal fun SystemItem(
                 pendingOptions.forEach { choice ->
                     Box(
                         modifier = Modifier
+                            .selectionExclusion()
                             .clickable { onPermissionSelected(choice.id) }
                             .pointerHoverIcon(PointerIcon.Hand),
                     ) {

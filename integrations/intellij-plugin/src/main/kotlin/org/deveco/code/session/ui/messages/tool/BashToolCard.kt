@@ -38,6 +38,10 @@ import org.deveco.code.session.ui.findHitReveal
 import org.deveco.code.session.ui.messages.ActionButton
 import org.deveco.code.session.ui.messages.tool.output.ToolTextOutput
 import org.deveco.code.session.ui.rememberFindHitLayout
+import org.deveco.code.session.ui.selection.selectionIdentityBlock
+import org.deveco.code.session.ui.selection.selectionTextBlock
+import org.deveco.code.session.ui.selection.toolCommandKey
+import org.deveco.code.session.ui.selection.toolOutputKey
 import org.deveco.code.session.model.SESSION_FIND_TOOL_BODY_RUN
 import org.deveco.code.session.model.SESSION_FIND_TOOL_DETAIL_RUN
 import org.jetbrains.jewel.bridge.theme.retrieveEditorTextStyle
@@ -62,7 +66,7 @@ private fun sanitizeToolOutput(text: String): String {
     }
 }
 
-internal class BashToolModel(private val item: ToolItem) {
+internal class BashToolModel(val item: ToolItem) {
     val callId: String get() = item.callId()
     val state: ToolCallState get() = item.toolCallState()
     val running: Boolean get() = state == ToolCallState.RUNNING
@@ -93,7 +97,7 @@ internal fun BashToolCard(
         onToggle = onToggle,
         header = { BashToolHeader(model, expanded, it) },
         hasContent = true,
-        content = { BashToolContent(model.command, model.output, model.exitCode) },
+        content = { BashToolContent(model.item.id, model.command, model.output, model.exitCode) },
     )
 }
 
@@ -111,11 +115,12 @@ private fun BashToolHeader(
 }
 
 @Composable
-private fun BashToolContent(command: String?, output: String, exitCode: Int?) {
+private fun BashToolContent(itemId: String, command: String?, output: String, exitCode: Int?) {
     val editorStyle = retrieveEditorTextStyle()
     ToolTextOutput(
         backgroundColor = DevEcoTheme.toolExecBg,
         borderColor = DevEcoTheme.toolExecBorder,
+        selectionItemId = itemId,
     ) {
         command?.let {
             Row(verticalAlignment = Alignment.Top) {
@@ -129,6 +134,7 @@ private fun BashToolContent(command: String?, output: String, exitCode: Int?) {
                     onTextLayout = { commandLayout.value = it },
                     modifier = Modifier
                         .weight(1f)
+                        .selectionTextBlock(toolCommandKey(itemId), commandLayout, viewportKey = itemId)
                         .findHitReveal(SESSION_FIND_TOOL_DETAIL_RUN, commandLayout),
                 )
                 Spacer(Modifier.width(4.dp))
@@ -160,6 +166,7 @@ private fun BashToolContent(command: String?, output: String, exitCode: Int?) {
                 onTextLayout = { hitLayout.value = it },
                 modifier = Modifier
                     .weight(1f)
+                    .selectionIdentityBlock(toolOutputKey(itemId), hitLayout, output, viewportKey = itemId)
                     .findHitReveal(SESSION_FIND_TOOL_BODY_RUN, hitLayout),
             )
             if (output.isNotBlank()) {

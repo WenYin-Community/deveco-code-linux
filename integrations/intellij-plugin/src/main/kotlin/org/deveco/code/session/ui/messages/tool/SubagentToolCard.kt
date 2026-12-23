@@ -17,7 +17,7 @@ import org.deveco.code.session.ui.messages.tool.output.ToolPlainTextOutput
 import org.deveco.code.session.ui.messages.tool.output.ToolTextOutput
 import org.jetbrains.jewel.ui.component.Text
 
-internal class SubagentToolModel(private val item: ToolItem) {
+internal class SubagentToolModel(val item: ToolItem) {
     val callId: String get() = item.callId()
     val state: ToolCallState get() = item.toolCallState()
     val running: Boolean get() = state == ToolCallState.RUNNING
@@ -55,7 +55,7 @@ internal fun SubagentToolCard(
         onToggle = onToggle,
         header = { SubagentToolHeader(model, it, onOpenSubagentDetails) },
         hasContent = model.body != null || !model.running,
-        content = { SubagentToolContent(model.body.orEmpty()) },
+        content = { SubagentToolContent(model.item.id, model.body.orEmpty()) },
     )
 }
 
@@ -74,8 +74,8 @@ private fun SubagentToolHeader(
 }
 
 @Composable
-private fun SubagentToolContent(body: String) {
-    ToolTextOutput {
+private fun SubagentToolContent(itemId: String, body: String) {
+    ToolTextOutput(selectionItemId = itemId) {
         if (body.isBlank()) {
             Text(
                 MyMessageBundle.message("message.noOutput"),

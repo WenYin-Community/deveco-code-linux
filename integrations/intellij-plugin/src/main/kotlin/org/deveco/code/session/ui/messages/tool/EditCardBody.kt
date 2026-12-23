@@ -36,9 +36,13 @@ import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.panel.toolChangeEntriesForItem
 import org.deveco.code.session.ui.findHighlightedText
 import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.ui.rememberFindHitLayout
 import org.deveco.code.session.model.SESSION_FIND_TOOL_ROW_RUN
 import org.deveco.code.session.model.sessionFindIndexedRun
 import org.deveco.code.session.ui.messages.ToolOutputViewport
+import org.deveco.code.session.ui.selection.LocalSelectionDragActive
+import org.deveco.code.session.ui.selection.selectionIdentityBlock
+import org.deveco.code.session.ui.selection.toolFileKey
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Text
 
@@ -50,7 +54,7 @@ internal data class EditRowData(
 )
 
 internal class EditToolModel(
-    private val item: ToolItem,
+    val item: ToolItem,
 ) {
     val callId: String get() = item.callId()
     val state: ToolCallState get() = item.toolCallState()
@@ -92,12 +96,13 @@ internal fun EditCardBody(
         onToggle = onToggle,
         header = { EditToolHeader(model, it) },
         hasContent = rows.isNotEmpty() || !model.running,
-        content = { EditToolContent(rows, onOpenFile) },
+        content = { EditToolContent(model.item.id, rows, onOpenFile) },
     )
 }
 
 @Composable
 private fun EditToolContent(
+    itemId: String,
     rows: List<EditRowData>,
     onOpenFile: (ToolFileLocation) -> Unit,
 ) {
@@ -106,7 +111,8 @@ private fun EditToolContent(
         return
     }
     var hoveredIndex by remember { mutableIntStateOf(-1) }
-    ToolOutputViewport {
+    val dragActive = LocalSelectionDragActive.current
+    ToolOutputViewport(viewportKey = itemId) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -121,7 +127,7 @@ private fun EditToolContent(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(4.dp))
-                        .background(if (hovered) Color(0x33FFFFFF) else Color.Transparent)
+                        .background(if (hovered && !dragActive) Color(0x33FFFFFF) else Color.Transparent)
                         .clickable {
                             onOpenFile(
                                 ToolFileLocation(
@@ -135,6 +141,7 @@ private fun EditToolContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val runKey = sessionFindIndexedRun(SESSION_FIND_TOOL_ROW_RUN, index)
+                    val pathLayout = rememberFindHitLayout()
                     Text(
                         text = findHighlightedText(row.path, runKey),
                         color = DevEcoTheme.muted,
@@ -142,7 +149,11 @@ private fun EditToolContent(
                         fontFamily = FontFamily.Monospace,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f).findHitReveal(runKey),
+                        onTextLayout = { pathLayout.value = it },
+                        modifier = Modifier
+                            .weight(1f)
+                            .selectionIdentityBlock(toolFileKey(itemId, index), pathLayout, row.path, viewportKey = itemId)
+                            .findHitReveal(runKey),
                     )
                     if (row.additions > 0) {
                         Spacer(Modifier.width(8.dp))

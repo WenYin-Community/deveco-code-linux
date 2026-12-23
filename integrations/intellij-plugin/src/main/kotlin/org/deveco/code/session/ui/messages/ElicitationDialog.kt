@@ -29,6 +29,8 @@ import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.model.interaction.ElicitationFieldItem
 import org.deveco.code.session.model.interaction.QuestionInteraction
+import org.deveco.code.session.ui.selection.SelectionContainerKind
+import org.deveco.code.session.ui.selection.selectionScrollPort
 
 // Roughly six option rows stay visible per step; anything longer scrolls inside the card
 // (design rule: 单步最多显示 6 项，过多滚动隐藏).
@@ -95,7 +97,8 @@ internal fun ElicitationDialog(
                     .fillMaxWidth()
                     .weight(1f, fill = false)
                     .heightIn(max = OPTION_AREA_MAX_HEIGHT)
-                    .clipToBounds(),
+                    .clipToBounds()
+                    .selectionScrollPort(SelectionContainerKind.ELICITATION, scrollState),
             ) {
                 Box(
                     modifier = Modifier
