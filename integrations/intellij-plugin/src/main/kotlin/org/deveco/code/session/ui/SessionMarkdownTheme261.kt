@@ -16,6 +16,7 @@ import org.deveco.code.session.ui.markdown.DefaultMarkdownImageRenderer
 import org.deveco.code.session.ui.markdown.LocalMarkdownImageRenderer
 import org.deveco.code.session.ui.markdown.LocalMarkdownTheme
 import org.deveco.code.session.ui.markdown.MarkdownTheme
+import org.deveco.code.session.ui.selection.LocalSelectionHighlightColor
 import org.jetbrains.jewel.bridge.theme.retrieveEditorTextStyle
 import org.jetbrains.jewel.bridge.toComposeColor
 
@@ -32,9 +33,11 @@ internal fun SessionMarkdownTheme(project: Project, content: @Composable () -> U
     val isLightTheme = JBColor.namedColor("Editor.background", 0xFFFFFF)
         .toComposeColor()
         .luminance() >= 0.5f
-    val selectionColors = remember(isLightTheme) {
-        val bg = if (isLightTheme) Color(0xFFA6D2FF) else Color(0xFF2F5FB0).copy(alpha = 0.85f)
-        TextSelectionColors(handleColor = bg, backgroundColor = bg)
+    val selectionHighlightColor = remember(isLightTheme) {
+        if (isLightTheme) Color(0xFFA6D2FF) else Color(0xFF2F5FB0).copy(alpha = 0.85f)
+    }
+    val selectionColors = remember(selectionHighlightColor) {
+        TextSelectionColors(handleColor = selectionHighlightColor, backgroundColor = selectionHighlightColor)
     }
     val markdownTheme = MarkdownTheme(
         textStyle = baseTextStyle,
@@ -53,6 +56,7 @@ internal fun SessionMarkdownTheme(project: Project, content: @Composable () -> U
     val imageRenderer = remember(project) { DefaultMarkdownImageRenderer(project) }
     CompositionLocalProvider(
         LocalTextSelectionColors provides selectionColors,
+        LocalSelectionHighlightColor provides selectionHighlightColor,
         LocalMarkdownProject provides project,
         LocalMarkdownTheme provides markdownTheme,
         LocalMarkdownImageRenderer provides imageRenderer,

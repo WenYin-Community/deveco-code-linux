@@ -47,6 +47,8 @@ import kotlinx.coroutines.delay
 import org.deveco.code.DevEcoIcons
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.session.ui.selection.LocalSelectionDragActive
+import org.deveco.code.session.ui.selection.selectionExclusion
 import org.deveco.code.util.handCursor
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
@@ -61,6 +63,7 @@ internal fun MarkdownTableView(
     table: MarkdownBlockNode.Table,
     onUrlClick: (String) -> Unit,
     runOrdinals: MarkdownRunOrdinals,
+    selectionKeys: MarkdownSelectionKeys? = null,
     modifier: Modifier = Modifier,
 ) {
     val theme = LocalMarkdownTheme.current
@@ -108,23 +111,29 @@ internal fun MarkdownTableView(
                 .border(1.dp, theme.tableBorder, shape),
         ) {
             MarkdownTableRow(
+                table = table,
                 cells = table.header,
+                rowIndex = 0,
                 alignments = table.alignments,
                 onUrlClick = onUrlClick,
                 background = theme.tableHeaderBg,
                 header = true,
                 drawBottomDivider = table.rows.isNotEmpty(),
                 runOrdinals = runOrdinals,
+                selectionKeys = selectionKeys,
             )
             table.rows.forEachIndexed { index, row ->
                 MarkdownTableRow(
+                    table = table,
                     cells = row,
+                    rowIndex = index + 1,
                     alignments = table.alignments,
                     onUrlClick = onUrlClick,
                     background = if (index % 2 == 0) theme.tableRowBg else theme.tableAltRowBg,
                     header = false,
                     drawBottomDivider = index < table.rows.lastIndex,
                     runOrdinals = runOrdinals,
+                    selectionKeys = selectionKeys,
                 )
             }
         }
@@ -142,20 +151,23 @@ private fun MarkdownTableCopyButton(
     )
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
+    val dragActive = LocalSelectionDragActive.current
     Tooltip(
         tooltip = {
             DisableSelection {
                 Text(label, fontSize = 11.sp)
             }
         },
+        enabled = !dragActive,
     ) {
         Box(
             modifier = Modifier
                 .size(22.dp)
                 .clip(RoundedCornerShape(4.dp))
-                .background(if (hovered) DevEcoTheme.copyActionHoverBackground else Color.Transparent)
+                .background(if (hovered && !dragActive) DevEcoTheme.copyActionHoverBackground else Color.Transparent)
                 .hoverable(interactionSource)
                 .handCursor()
+                .selectionExclusion()
                 .clickable(
                     interactionSource = interactionSource,
                     indication = null,
@@ -176,13 +188,16 @@ private fun MarkdownTableCopyButton(
 
 @Composable
 private fun MarkdownTableRow(
+    table: MarkdownBlockNode.Table,
     cells: List<List<MarkdownInlineNode>>,
+    rowIndex: Int,
     alignments: List<String>,
     onUrlClick: (String) -> Unit,
     background: androidx.compose.ui.graphics.Color,
     header: Boolean,
     drawBottomDivider: Boolean,
     runOrdinals: MarkdownRunOrdinals,
+    selectionKeys: MarkdownSelectionKeys?,
 ) {
     Row(
         Modifier
@@ -199,6 +214,7 @@ private fun MarkdownTableRow(
                 drawRightDivider = index < cells.lastIndex,
                 drawBottomDivider = drawBottomDivider,
                 runOrdinals = runOrdinals,
+                blockKey = selectionKeys?.cellKeyOf(table, rowIndex, index),
             )
         }
     }
@@ -213,6 +229,7 @@ private fun RowScope.MarkdownTableCell(
     drawRightDivider: Boolean,
     drawBottomDivider: Boolean,
     runOrdinals: MarkdownRunOrdinals,
+    blockKey: String?,
 ) {
     val theme = LocalMarkdownTheme.current
     val textAlign = when (alignment) {
@@ -244,6 +261,7 @@ private fun RowScope.MarkdownTableCell(
             onUrlClick = onUrlClick,
             chips = true,
             findKey = runOrdinals.keyOf(cell),
+            blockKey = blockKey,
             modifier = Modifier.fillMaxWidth(),
             style = theme.textStyle.copy(
                 textAlign = textAlign,

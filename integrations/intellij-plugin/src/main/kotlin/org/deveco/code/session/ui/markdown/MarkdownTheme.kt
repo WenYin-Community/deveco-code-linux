@@ -49,7 +49,7 @@ internal val LocalMarkdownTheme = staticCompositionLocalOf { MarkdownTheme.defau
 
 internal interface MarkdownImageRenderer {
     @Composable
-    fun RenderImage(image: MarkdownInlineNode.Image, modifier: Modifier)
+    fun RenderImage(image: MarkdownInlineNode.Image, modifier: Modifier, blockKey: String? = null)
 }
 
 internal val LocalMarkdownImageRenderer = staticCompositionLocalOf<MarkdownImageRenderer?> { null }

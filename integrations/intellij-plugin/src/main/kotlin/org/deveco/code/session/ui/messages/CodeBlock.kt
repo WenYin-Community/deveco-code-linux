@@ -2,6 +2,7 @@ package org.deveco.code.session.ui.messages
 
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
@@ -30,8 +31,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.intellij.openapi.project.Project
@@ -41,6 +44,12 @@ import org.deveco.code.DevEcoTheme
 import org.deveco.code.DevEcoIcons
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.ui.TooltipPopup
+import org.deveco.code.session.ui.selection.LocalConversationSelection
+import org.deveco.code.session.ui.selection.LocalSelectionDragActive
+import org.deveco.code.session.ui.selection.SelectionContainerKind
+import org.deveco.code.session.ui.selection.ViewportContentInset
+import org.deveco.code.session.ui.selection.selectionExclusion
+import org.deveco.code.session.ui.selection.selectionViewport
 import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
@@ -55,6 +64,38 @@ private val WrapIconKey = PathIconKey("/icons/wrap.svg", DevEcoTheme::class.java
 private const val DEFAULT_VISIBLE_LINES = 5
 private const val EXPANDED_VISIBLE_LINES = 20
 private const val CODE_BLOCK_PADDING_DP = 24f // 12dp top + 12dp bottom
+private val CODE_BLOCK_BORDER = 3.dp
+private val CODE_BLOCK_FALLBACK_LINE_HEIGHT = 19.5.dp
+internal const val CODE_BLOCK_TEXT_HORIZONTAL_PADDING_DP = 16f
+internal const val CODE_BLOCK_TEXT_VERTICAL_PADDING_DP = 12f
+
+internal data class CodeBlockHeights(val collapsed: Dp, val expanded: Dp)
+
+internal fun codeBlockHeights(contentHeight: Dp, lineCount: Int): CodeBlockHeights {
+    val padding = CODE_BLOCK_PADDING_DP.dp
+    val borderInset = CODE_BLOCK_BORDER * 2
+    val lineHeight = if (lineCount > 0 && contentHeight > padding) {
+        (contentHeight - padding) / lineCount
+    } else {
+        CODE_BLOCK_FALLBACK_LINE_HEIGHT
+    }
+    // Each max line count needs only one side of the top/bottom text padding inside
+    // the scroll viewport; including both sides reveals part of the next line.
+    val maxLinePadding = CODE_BLOCK_TEXT_VERTICAL_PADDING_DP.dp
+    val collapsedMax = lineHeight * DEFAULT_VISIBLE_LINES + maxLinePadding + borderInset
+    val expandedMax = lineHeight * EXPANDED_VISIBLE_LINES + maxLinePadding + borderInset
+    // The outer Box also holds the 3dp border and inset on both sides; include it so
+    // the inner scroll viewport exactly matches contentHeight for short blocks.
+    val collapsed = if (contentHeight > 0.dp) minOf(contentHeight + borderInset, collapsedMax) else collapsedMax
+    val expanded = if (contentHeight > 0.dp) minOf(contentHeight + borderInset, expandedMax) else expandedMax
+    return CodeBlockHeights(collapsed = collapsed, expanded = expanded)
+}
+
+internal class CodeBlockRenderScope(
+    val wrapped: Boolean,
+    val horizontalScrollState: ScrollState,
+    val layoutState: MutableState<TextLayoutResult?>,
+)
 
 /**
  * CodeBlock UI wrapper - provides border and action buttons around rendered code content
@@ -68,31 +109,41 @@ internal fun CodeBlockWrapper(
     onExpandToggle: () -> Unit,
     needsExpand: Boolean,
     project: Project?,
+    blockKey: String? = null,
     modifier: Modifier = Modifier,
-    content: @Composable (Boolean) -> Unit,
+    content: @Composable (CodeBlockRenderScope) -> Unit,
 ) {
     val clipboardManager = LocalClipboardManager.current
     var isCopied by remember { mutableStateOf(false) }
     var isWrapped by remember { mutableStateOf(false) }
     var contentHeightPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
+    val selectionController = LocalConversationSelection.current
+    val scrollState = rememberScrollState()
+    val horizontalScrollState = rememberScrollState()
+    val layoutState = remember { mutableStateOf<TextLayoutResult?>(null) }
+    val contentInset = with(density) {
+        val horizontal = CODE_BLOCK_TEXT_HORIZONTAL_PADDING_DP.dp.toPx()
+        val vertical = CODE_BLOCK_TEXT_VERTICAL_PADDING_DP.dp.toPx()
+        ViewportContentInset(left = horizontal, top = vertical, right = horizontal, bottom = vertical)
+    }
+    val notifySelectionLayoutChanging = {
+        selectionController?.takeIf { it.dragInProgress || it.dragPending }?.notifyLayoutChanging()
+    }
+    // Wrap toggle reflows the code layout; end an active drag safely (P0 wrap-toggle behavior).
+    val previousWrappedHolder = remember(blockKey) { arrayOfNulls<Boolean>(1) }
+    LaunchedEffect(selectionController, blockKey, isWrapped) {
+        val previous = previousWrappedHolder[0]
+        previousWrappedHolder[0] = isWrapped
+        if (previous != null && previous != isWrapped) notifySelectionLayoutChanging()
+    }
 
     // Measure actual line height from rendered content, then calculate collapsed/expanded heights.
     // This avoids hardcoded line-height constants that don't match the actual rendering.
-    val paddingDp = CODE_BLOCK_PADDING_DP.dp
     val contentHeightDp = with(density) { contentHeightPx.toDp() }
-    val lineCount = code.lines().size
-    val actualLineHeight = if (lineCount > 0 && contentHeightDp > paddingDp) {
-        (contentHeightDp - paddingDp) / lineCount
-    } else {
-        19.5.dp // fallback default
-    }
-    val collapsedMaxHeight = actualLineHeight * DEFAULT_VISIBLE_LINES + paddingDp
-    val expandedMaxHeight = actualLineHeight * EXPANDED_VISIBLE_LINES + paddingDp
-    // When content not yet measured (0dp), fall back to expandedMaxHeight
-    val collapsedHeight = if (contentHeightDp > 0.dp) minOf(contentHeightDp, collapsedMaxHeight) else collapsedMaxHeight
-    val expandedHeight = if (contentHeightDp > 0.dp) minOf(contentHeightDp, expandedMaxHeight) else expandedMaxHeight
-    val targetHeight = if (isExpanded) expandedHeight else collapsedHeight
+    val heights = codeBlockHeights(contentHeightDp, code.lines().size)
+    // When content not yet measured (0dp), fall back to max heights.
+    val targetHeight = if (isExpanded) heights.expanded else heights.collapsed
     val boxHeight by animateDpAsState(
         targetValue = targetHeight,
         animationSpec = tween(durationMillis = 200),
@@ -111,7 +162,6 @@ internal fun CodeBlockWrapper(
                 else -> languageLabel
             }
         }
-        val scrollState = rememberScrollState()
         LaunchedEffect(targetHeight) {
             scrollState.scrollTo(0)
         }
@@ -158,7 +208,10 @@ internal fun CodeBlockWrapper(
                 if (isWrapped) "codeblock.disableWrap" else "codeblock.enableWrap",
             )
             IconButton(
-                onClick = { isWrapped = !isWrapped },
+                onClick = {
+                    notifySelectionLayoutChanging()
+                    isWrapped = !isWrapped
+                },
                 tooltipText = wrapLabel,
                 active = isWrapped,
             ) {
@@ -202,7 +255,10 @@ internal fun CodeBlockWrapper(
                 else
                     MyMessageBundle.message("codeblock.expand")
                 IconButton(
-                    onClick = onExpandToggle,
+                    onClick = {
+                        notifySelectionLayoutChanging()
+                        onExpandToggle()
+                    },
                     tooltipText = expandText,
                 ) {
                     Icon(
@@ -226,21 +282,33 @@ internal fun CodeBlockWrapper(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .border(3.dp, DevEcoTheme.codeBlockBorder, RoundedCornerShape(8.dp))
+                    .border(CODE_BLOCK_BORDER, DevEcoTheme.codeBlockBorder, RoundedCornerShape(8.dp))
                     // Inset the scroll viewport inside the 3dp stroke: the border
                     // draws beneath the content, so without this inset scrolled code
                     // overlaps the semi-transparent stroke at the edges.
-                    .padding(3.dp)
-                    .verticalScroll(scrollState),
+                    .padding(CODE_BLOCK_BORDER),
             ) {
-                // Measure natural content height inside verticalScroll so it's not
-                // affected by the outer Box's heightIn(max) constraint.
                 Box(
-                    modifier = Modifier.onGloballyPositioned { coordinates ->
-                        contentHeightPx = coordinates.size.height
-                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .selectionViewport(blockKey, scrollState, horizontalScrollState, SelectionContainerKind.CODE_BLOCK, { contentInset }, { isWrapped })
+                        .verticalScroll(scrollState),
                 ) {
-                    content(isWrapped)
+                    // Measure natural content height inside verticalScroll so it's not
+                    // affected by the outer Box's heightIn(max) constraint.
+                    Box(
+                        modifier = Modifier.onGloballyPositioned { coordinates ->
+                            contentHeightPx = coordinates.size.height
+                        },
+                    ) {
+                        content(
+                            CodeBlockRenderScope(
+                                wrapped = isWrapped,
+                                horizontalScrollState = horizontalScrollState,
+                                layoutState = layoutState,
+                            ),
+                        )
+                    }
                 }
             }
 
@@ -253,7 +321,8 @@ internal fun CodeBlockWrapper(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .wrapContentHeight()
-                    .padding(end = 4.dp),
+                    .padding(end = 4.dp)
+                    .selectionExclusion(),
                 style = ScrollbarStyle(
                     minimalHeight = 16.dp,
                     thickness = 6.dp,
@@ -286,10 +355,11 @@ private fun IconButton(
     val focusManager = LocalFocusManager.current
     val hovered by interactionSource.collectIsHoveredAsState()
     val focused by interactionSource.collectIsFocusedAsState()
+    val dragActive = LocalSelectionDragActive.current
     val shape = RoundedCornerShape(4.dp)
     val bgColor = when {
         active -> DevEcoTheme.accent.copy(alpha = 0.14f)
-        hovered || focused -> DevEcoTheme.popupBorder.copy(alpha = 0.2f)
+        !dragActive && (hovered || focused) -> DevEcoTheme.popupBorder.copy(alpha = 0.2f)
         else -> Color.Transparent
     }
 
@@ -310,6 +380,7 @@ private fun IconButton(
                     )
                     .hoverable(interactionSource)
                     .pointerHoverIcon(PointerIcon.Hand)
+                    .selectionExclusion()
                     .clickable(
                         interactionSource = interactionSource,
                         indication = null,
@@ -325,7 +396,7 @@ private fun IconButton(
                 content()
             }
 
-            if (hovered || focused) {
+            if (!dragActive && (hovered || focused)) {
                 TooltipPopup(tooltipText)
             }
         }

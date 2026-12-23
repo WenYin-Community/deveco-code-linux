@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -24,7 +26,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -40,6 +46,10 @@ import org.deveco.code.session.ui.messages.CodeBlockWrapper
 import org.deveco.code.session.ui.messages.fenceFileHint
 import org.deveco.code.session.ui.messages.fenceLanguageToken
 import org.deveco.code.session.ui.rememberFindHitLayout
+import org.deveco.code.session.ui.selection.LocalConversationSelection
+import org.deveco.code.session.ui.selection.LocalSelectionDragActive
+import org.deveco.code.session.ui.selection.selectionIdentityBlock
+import org.deveco.code.session.ui.selection.selectionTextBlock
 import org.jetbrains.jewel.ui.component.Text
 
 @Composable
@@ -53,6 +63,10 @@ internal fun MarkdownDocumentView(
     val findState = LocalSessionFindState.current
     val searching = findState != null && findState.visible && findState.query.isNotBlank()
     val detailsScope = LocalSessionFindItemId.current
+    val selectionController = LocalConversationSelection.current
+    val selectionKeys = remember(selectionController, blocks, detailsScope) {
+        selectionController?.let { MarkdownSelectionKeys(blocks, messageId = detailsScope.orEmpty(), detailsScope = detailsScope) }
+    }
     val detailsExpansion = LocalMarkdownDetailsExpansion.current
     val expansionSnapshot = if (searching) detailsExpansion?.toMap() else null
     val runOrdinals = remember(blocks, detailsScope, searching, expansionSnapshot) {
@@ -73,6 +87,7 @@ internal fun MarkdownDocumentView(
         depth = 0,
         spacing = 8.dp,
         runOrdinals = runOrdinals,
+        selectionKeys = selectionKeys,
     )
 }
 
@@ -86,10 +101,11 @@ private fun MarkdownBlocks(
     depth: Int,
     spacing: Dp,
     runOrdinals: MarkdownRunOrdinals,
+    selectionKeys: MarkdownSelectionKeys?,
 ) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(spacing)) {
         blocks.forEach { block ->
-            MarkdownBlockView(block, onUrlClick, project, selectableCode, depth, runOrdinals)
+            MarkdownBlockView(block, onUrlClick, project, selectableCode, depth, runOrdinals, selectionKeys)
         }
     }
 }
@@ -102,6 +118,7 @@ private fun MarkdownBlockView(
     selectableCode: Boolean,
     depth: Int,
     runOrdinals: MarkdownRunOrdinals,
+    selectionKeys: MarkdownSelectionKeys?,
 ) {
     when (block) {
         is MarkdownBlockNode.Paragraph -> {
@@ -110,6 +127,7 @@ private fun MarkdownBlockView(
                 LocalMarkdownImageRenderer.current?.RenderImage(
                     image = image,
                     modifier = Modifier.fillMaxWidth(),
+                    blockKey = selectionKeys?.blockKeyOf(block),
                 )
             } else {
                 MarkdownInlineContent(
@@ -117,19 +135,20 @@ private fun MarkdownBlockView(
                     onUrlClick = onUrlClick,
                     chips = true,
                     findKey = runOrdinals.keyOf(block.inlines),
+                    blockKey = selectionKeys?.blockKeyOf(block),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
 
-        is MarkdownBlockNode.Heading -> MarkdownHeading(block, onUrlClick, runOrdinals)
-        is MarkdownBlockNode.CodeBlock -> MarkdownCodeBlockView(block, project, selectableCode, runOrdinals)
-        is MarkdownBlockNode.MathBlock -> MarkdownMathBlock(block)
+        is MarkdownBlockNode.Heading -> MarkdownHeading(block, onUrlClick, runOrdinals, selectionKeys)
+        is MarkdownBlockNode.CodeBlock -> MarkdownCodeBlockView(block, project, selectableCode, runOrdinals, selectionKeys)
+        is MarkdownBlockNode.MathBlock -> MarkdownMathBlock(block, blockKey = selectionKeys?.blockKeyOf(block))
         is MarkdownBlockNode.BlockQuote ->
-            MarkdownBlockQuote(block, onUrlClick, project, selectableCode, depth, runOrdinals)
+            MarkdownBlockQuote(block, onUrlClick, project, selectableCode, depth, runOrdinals, selectionKeys)
 
         is MarkdownBlockNode.BulletList -> MarkdownListView(
-            block.items,
+            block, block.items,
             start = null,
             tight = block.tight,
             onUrlClick = onUrlClick,
@@ -137,10 +156,11 @@ private fun MarkdownBlockView(
             selectableCode = selectableCode,
             depth = depth,
             runOrdinals = runOrdinals,
+            selectionKeys = selectionKeys,
         )
 
         is MarkdownBlockNode.OrderedList -> MarkdownListView(
-            block.items,
+            block, block.items,
             start = block.start,
             tight = block.tight,
             onUrlClick = onUrlClick,
@@ -148,9 +168,10 @@ private fun MarkdownBlockView(
             selectableCode = selectableCode,
             depth = depth,
             runOrdinals = runOrdinals,
+            selectionKeys = selectionKeys,
         )
 
-        is MarkdownBlockNode.Table -> MarkdownTableView(block, onUrlClick, runOrdinals)
+        is MarkdownBlockNode.Table -> MarkdownTableView(block, onUrlClick, runOrdinals, selectionKeys)
         is MarkdownBlockNode.DefinitionList -> MarkdownDefinitionListView(
             block,
             onUrlClick,
@@ -158,6 +179,7 @@ private fun MarkdownBlockView(
             selectableCode,
             depth,
             runOrdinals,
+            selectionKeys,
         )
 
         is MarkdownBlockNode.Details -> MarkdownDetailsView(
@@ -167,6 +189,7 @@ private fun MarkdownBlockView(
             selectableCode,
             depth,
             runOrdinals,
+            selectionKeys,
         )
 
         is MarkdownBlockNode.FootnoteSection -> MarkdownFootnoteSectionView(
@@ -176,9 +199,10 @@ private fun MarkdownBlockView(
             selectableCode,
             depth,
             runOrdinals,
+            selectionKeys,
         )
 
-        is MarkdownBlockNode.HtmlBlock -> MarkdownHtmlBlock(block, runOrdinals.htmlKeyOf(block))
+        is MarkdownBlockNode.HtmlBlock -> MarkdownHtmlBlock(block, runOrdinals.htmlKeyOf(block), selectionKeys?.blockKeyOf(block))
         MarkdownBlockNode.ThematicBreak -> Box(
             Modifier
                 .fillMaxWidth()
@@ -197,17 +221,19 @@ private fun MarkdownDefinitionListView(
     selectableCode: Boolean,
     depth: Int,
     runOrdinals: MarkdownRunOrdinals,
+    selectionKeys: MarkdownSelectionKeys?,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        block.items.forEach { item ->
+        block.items.forEachIndexed { itemIndex, item ->
             MarkdownInlineContent(
                 inlines = item.term,
                 onUrlClick = onUrlClick,
                 chips = false,
                 findKey = runOrdinals.keyOf(item.term),
+                blockKey = selectionKeys?.definitionTermKeyOf(block, itemIndex),
                 modifier = Modifier.fillMaxWidth(),
                 style = LocalMarkdownTheme.current.textStyle.copy(fontWeight = FontWeight.SemiBold),
             )
@@ -221,6 +247,7 @@ private fun MarkdownDefinitionListView(
                     depth = depth + 1,
                     spacing = 4.dp,
                     runOrdinals = runOrdinals,
+                    selectionKeys = selectionKeys,
                 )
             }
         }
@@ -235,8 +262,10 @@ private fun MarkdownDetailsView(
     selectableCode: Boolean,
     depth: Int,
     runOrdinals: MarkdownRunOrdinals,
+    selectionKeys: MarkdownSelectionKeys?,
 ) {
-    val detailsKey = runOrdinals.detailsKeyOf(block)
+    val detailsKey = selectionKeys?.detailsKeyOf(block) ?: runOrdinals.detailsKeyOf(block)
+    val dragActive = LocalSelectionDragActive.current
     val sharedExpansion = LocalMarkdownDetailsExpansion.current
     var localExpanded by remember(block) { mutableStateOf(block.initiallyOpen) }
     val expanded = sharedExpansion?.get(detailsKey) ?: localExpanded
@@ -247,6 +276,9 @@ private fun MarkdownDetailsView(
             localExpanded = !expanded
         }
     }
+    val summaryKey = selectionKeys?.summaryKeyOf(block)
+    val emptySummaryLabel = "Details"
+    val summaryLayout = rememberFindHitLayout()
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -257,7 +289,7 @@ private fun MarkdownDetailsView(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = toggleExpanded)
+                .clickable(enabled = !dragActive, onClick = toggleExpanded)
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -269,9 +301,11 @@ private fun MarkdownDetailsView(
             Spacer(Modifier.width(6.dp))
             if (block.summary.isEmpty()) {
                 Text(
-                    text = "Details",
+                    text = emptySummaryLabel,
                     color = LocalMarkdownTheme.current.textStyle.color,
                     fontSize = LocalMarkdownTheme.current.textStyle.fontSize,
+                    onTextLayout = { summaryLayout.value = it },
+                    modifier = Modifier.selectionIdentityBlock(summaryKey, summaryLayout, emptySummaryLabel),
                 )
             } else {
                 MarkdownInlineContent(
@@ -279,6 +313,7 @@ private fun MarkdownDetailsView(
                     onUrlClick = onUrlClick,
                     chips = false,
                     findKey = runOrdinals.keyOf(block.summary),
+                    blockKey = summaryKey,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -293,6 +328,7 @@ private fun MarkdownDetailsView(
                 depth = depth + 1,
                 spacing = 6.dp,
                 runOrdinals = runOrdinals,
+                selectionKeys = selectionKeys,
             )
         }
     }
@@ -306,6 +342,7 @@ private fun MarkdownFootnoteSectionView(
     selectableCode: Boolean,
     depth: Int,
     runOrdinals: MarkdownRunOrdinals,
+    selectionKeys: MarkdownSelectionKeys?,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -317,13 +354,18 @@ private fun MarkdownFootnoteSectionView(
                 .height(1.dp)
                 .background(LocalMarkdownTheme.current.tableBorder),
         )
-        block.items.forEach { item ->
+        block.items.forEachIndexed { itemIndex, item ->
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                 Box(Modifier.width(24.dp)) {
+                    val labelText = "${item.number}."
+                    val labelKey = selectionKeys?.footnoteLabelKeyOf(block, itemIndex)
+                    val layoutState = rememberFindHitLayout()
                     Text(
-                        text = "${item.number}.",
+                        text = labelText,
                         color = LocalMarkdownTheme.current.linkColor,
                         fontSize = 11.sp,
+                        onTextLayout = { layoutState.value = it },
+                        modifier = Modifier.selectionIdentityBlock(labelKey, layoutState, labelText),
                     )
                 }
                 MarkdownBlocks(
@@ -335,6 +377,7 @@ private fun MarkdownFootnoteSectionView(
                     depth = depth + 1,
                     spacing = 3.dp,
                     runOrdinals = runOrdinals,
+                    selectionKeys = selectionKeys,
                 )
             }
         }
@@ -354,6 +397,7 @@ private fun MarkdownHeading(
     block: MarkdownBlockNode.Heading,
     onUrlClick: (String) -> Unit,
     runOrdinals: MarkdownRunOrdinals,
+    selectionKeys: MarkdownSelectionKeys?,
 ) {
     val base = LocalMarkdownTheme.current.textStyle
     val (size, weight) = when (block.level) {
@@ -369,6 +413,7 @@ private fun MarkdownHeading(
         onUrlClick = onUrlClick,
         chips = false,
         findKey = runOrdinals.keyOf(block.inlines),
+        blockKey = selectionKeys?.blockKeyOf(block),
         modifier = Modifier.fillMaxWidth(),
         style = base.copy(fontSize = size, fontWeight = weight),
     )
@@ -380,10 +425,12 @@ private fun MarkdownCodeBlockView(
     project: Project?,
     selectableCode: Boolean,
     runOrdinals: MarkdownRunOrdinals,
+    selectionKeys: MarkdownSelectionKeys?,
 ) {
     val language = remember(block.info) { fenceLanguageToken(block.info) }
     val fileNameHint = remember(block.info) { fenceFileHint(block.info) }
     val findKey = runOrdinals.codeKeyOf(block)
+    val blockKey = selectionKeys?.blockKeyOf(block)
 
     if (selectableCode) {
         Box(
@@ -402,6 +449,7 @@ private fun MarkdownCodeBlockView(
                 modifier = Modifier.fillMaxWidth(),
                 project = project,
                 findKey = findKey,
+                blockKey = blockKey,
             )
         }
         return
@@ -419,17 +467,22 @@ private fun MarkdownCodeBlockView(
         onExpandToggle = { isExpanded = !isExpanded },
         needsExpand = needsExpand,
         project = project,
+        blockKey = blockKey,
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 8.dp),
-    ) { wrapped ->
+    ) { scope ->
         MarkdownCodeText(
             code = block.content.trimEnd(),
             language = language,
-            wrapped = wrapped,
+            wrapped = scope.wrapped,
             modifier = Modifier.fillMaxWidth(),
             project = project,
             findKey = findKey,
+            blockKey = blockKey,
+            layoutState = scope.layoutState,
+            horizontalScrollState = scope.horizontalScrollState,
+            viewportKey = blockKey,
         )
     }
 }
@@ -442,10 +495,12 @@ private fun MarkdownBlockQuote(
     selectableCode: Boolean,
     depth: Int,
     runOrdinals: MarkdownRunOrdinals,
+    selectionKeys: MarkdownSelectionKeys?,
 ) {
     val alert = block.alert
     if (alert != null) {
         val style = alertStyle(alert)
+        val alertKey = selectionKeys?.alertKeyOf(block)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -455,10 +510,38 @@ private fun MarkdownBlockQuote(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(style.symbol, color = style.color, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                Spacer(Modifier.width(6.dp))
-                Text(style.title, color = style.color, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            if (alertKey == null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(style.symbol, color = style.color, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Spacer(Modifier.width(6.dp))
+                    Text(style.title, color = style.color, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                }
+            } else {
+                val gapWidth = with(LocalDensity.current) { 6.dp.toSp() }
+                val alertText = remember(style.symbol, style.title, gapWidth) {
+                    buildAnnotatedString {
+                        append(style.symbol)
+                        appendInlineContent(ALERT_GAP_ID, " ")
+                        append(style.title)
+                    }
+                }
+                val alertInlineContent = remember(gapWidth) {
+                    mapOf(
+                        ALERT_GAP_ID to InlineTextContent(
+                            Placeholder(gapWidth, 13.sp, PlaceholderVerticalAlign.Center),
+                        ) {},
+                    )
+                }
+                val layoutState = rememberFindHitLayout()
+                Text(
+                    text = alertText,
+                    color = style.color,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    inlineContent = alertInlineContent,
+                    onTextLayout = { layoutState.value = it },
+                    modifier = Modifier.selectionTextBlock(alertKey, layoutState),
+                )
             }
             MarkdownBlocks(
                 blocks = block.children,
@@ -468,6 +551,7 @@ private fun MarkdownBlockQuote(
                 depth = depth + 1,
                 spacing = 4.dp,
                 runOrdinals = runOrdinals,
+                selectionKeys = selectionKeys,
             )
         }
         return
@@ -497,12 +581,14 @@ private fun MarkdownBlockQuote(
             depth = depth + 1,
             spacing = 4.dp,
             runOrdinals = runOrdinals,
+            selectionKeys = selectionKeys,
         )
     }
 }
 
 @Composable
 private fun MarkdownListView(
+    listBlock: MarkdownBlockNode,
     items: List<MarkdownListItem>,
     start: Int?,
     tight: Boolean,
@@ -511,6 +597,7 @@ private fun MarkdownListView(
     selectableCode: Boolean,
     depth: Int,
     runOrdinals: MarkdownRunOrdinals,
+    selectionKeys: MarkdownSelectionKeys?,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -525,13 +612,17 @@ private fun MarkdownListView(
                 depth % 3 == 2 -> "\u25AA"
                 else -> "\u2022"
             }
+            val markerText = "  ".repeat(depth.coerceAtLeast(0)) + marker
+            val markerKey = selectionKeys?.markerKeyOf(listBlock, index)
+            val layoutState = rememberFindHitLayout()
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                 Box(Modifier.width(24.dp)) {
                     Text(
                         text = marker,
                         color = LocalMarkdownTheme.current.mutedColor,
                         fontSize = LocalMarkdownTheme.current.textStyle.fontSize,
-                        modifier = Modifier.padding(top = 1.dp),
+                        onTextLayout = { layoutState.value = it },
+                        modifier = Modifier.padding(top = 1.dp).selectionTextBlock(markerKey, layoutState),
                     )
                 }
                 MarkdownBlocks(
@@ -543,6 +634,7 @@ private fun MarkdownListView(
                     depth = depth + 1,
                     spacing = if (tight) 2.dp else 6.dp,
                     runOrdinals = runOrdinals,
+                    selectionKeys = selectionKeys,
                 )
             }
         }
@@ -553,6 +645,7 @@ private fun MarkdownListView(
 private fun MarkdownHtmlBlock(
     block: MarkdownBlockNode.HtmlBlock,
     runKey: String,
+    blockKey: String?,
 ) {
     val text = remember(block.content) { markdownHtmlBlockText(block.content) }
     if (text.isEmpty()) return
@@ -563,12 +656,15 @@ private fun MarkdownHtmlBlock(
         style = LocalMarkdownTheme.current.textStyle,
         modifier = Modifier
             .fillMaxWidth()
+            .selectionTextBlock(blockKey, layoutState)
             .drawFindHighlights(layoutState, LocalSessionFindState.current, LocalSessionFindItemId.current, runKey)
             .findHitTap(runKey, layoutState)
             .findHitReveal(runKey, layoutState),
         onTextLayout = { layoutState.value = it },
     )
 }
+
+private const val ALERT_GAP_ID = "deveco.markdown.alert.gap"
 
 private data class AlertStyle(val color: Color, val symbol: String, val title: String)
 
