@@ -52,6 +52,7 @@ import { DialogLanguage } from "./component/dialog-language"
 import { DialogSandbox } from "./component/dialog-sandbox"
 import { DEVECO_FEEDBACK_URL, DEVECO_README_URL } from "./deveco-links"
 import { DialogHelp } from "./ui/dialog-help"
+import { planToastActivation, type ToastIntent } from "./toast-activation"
 import { DialogAgent } from "./component/dialog-agent"
 import { DialogSessionList } from "./component/dialog-session-list"
 import { DialogWorkspaceList } from "./component/dialog-workspace-list"
@@ -95,12 +96,15 @@ import { getDevEcoExtensions } from "./deveco-extensions"
 import type { EventSource } from "./context/sdk"
 import { DialogVariant } from "./component/dialog-variant"
 import { DialogTokenUsage } from "./component/dialog-token-usage"
-import { createTuiAttention } from "./attention"
+import { createTuiAttention, attentionNotificationsEnabled, createFailureHintGate } from "./attention"
+import { createFocusLog } from "./focus-log"
+import { raiseTerminalWindow } from "./focus"
+import { ensureAumidRegistration } from "./aumid"
 import * as TuiAudio from "./audio"
 import { DialogSoundSettings } from "./component/dialog-sound-settings"
 import { win32DisableProcessedInput, win32FlushInputBuffer } from "./terminal-win32"
 import { destroyRenderer } from "./util/renderer"
-import { cliErrorMessage, errorFormat } from "./util/error"
+import { cliErrorMessage, errorFormat, staleToastError } from "./util/error"
 import {
   ASYNC_PROMPT_FAILURE_KEY,
   decideSessionError,
@@ -381,7 +385,114 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
   const exit = useExit()
   const promptRef = usePromptRef()
   const pluginRuntime = usePluginRuntime()
-  const attention = createTuiAttention({ renderer, config: tuiConfig, kv })
+  // No explicit notifier: createTuiAttention builds one with the focus log as
+  // its delivery sink, so `attention delivery` lines reach deveco.log.
+  const focusLog = createFocusLog()
+  // OS delivery failures are otherwise only visible in deveco.log. Surface an
+  // actionable hint once per failure kind; a TUI toast is the only user-facing
+  // channel available when the OS notifier is the thing that is broken.
+  const shouldShowFailureHint = createFailureHintGate()
+  const attention = createTuiAttention({
+    renderer,
+    config: tuiConfig,
+    kv,
+    focusLog,
+    watchingSession: () => (route.data.type === "session" ? route.data.sessionID : undefined),
+    onNotificationFailure: (failure) => {
+      if (!shouldShowFailureHint(failure)) return
+      const message =
+        failure === "notifications-disabled" ? t("notify.notifications_disabled") : t("notify.toast_failed")
+      toast.show({
+        title: t("notify.toast_title"),
+        message,
+        variant: "warning",
+        duration: 15_000,
+      })
+    },
+    onToastActivated: (activation) => {
+      const focus = raiseTerminalWindow()
+      focusLog.diagnostic?.(
+        `activate kind=${activation.kind} session=${activation.sessionId ?? "none"} raised=${
+          focus ? focus.raised : "skipped"
+        } reason=${focus?.reason ?? "not-implemented"}`,
+      )
+      const sessionID = activation.sessionId
+      const plan = planToastActivation(activation, {
+        session: sessionID ? sync.session.get(sessionID) : undefined,
+        directory: sdk.directory,
+        workspace: project.workspace.current(),
+      })
+      if (plan.kind === "ignore") return
+      if (plan.kind === "navigate") {
+        route.navigate({ type: "session", sessionID: plan.sessionID })
+        return
+      }
+      answerFromToast(plan)
+    },
+  })
+  const showActivationFailure = (label: string, error: unknown) => {
+    // A stale toast (the request was already answered, or the session was
+    // removed) is expected; only a real failure should claim the action could
+    // not be completed. Never reuse the delivery-failure copy here: the toast
+    // itself was delivered successfully.
+    if (staleToastError(error)) {
+      console.debug(`${label} (stale)`, { error })
+      toast.show({
+        title: t("notify.toast_stale_title"),
+        message: t("notify.toast_stale"),
+        variant: "info",
+        duration: 5_000,
+      })
+      return
+    }
+    console.debug(label, { error })
+    toast.show({
+      title: t("notify.toast_title"),
+      message: t("notify.toast_action_failed"),
+      variant: "warning",
+      duration: 10_000,
+    })
+  }
+  const answerFromToast = (plan: Extract<ToastIntent, { kind: "answer" }>) => {
+    void sdk.client.permission
+      .reply(
+        {
+          reply: plan.optionId,
+          requestID: plan.requestId,
+          directory: plan.directory,
+          workspace: plan.workspace,
+        },
+        { throwOnError: true },
+      )
+      .then(() => route.navigate({ type: "session", sessionID: plan.sessionID }))
+      .catch((error) => {
+        showActivationFailure("toast permission reply failed", error)
+        // The permission was already resolved elsewhere; show the session it
+        // belonged to instead of leaving the click with no effect.
+        if (staleToastError(error) && sync.session.get(plan.sessionID)) {
+          route.navigate({ type: "session", sessionID: plan.sessionID })
+        }
+      })
+  }
+  // Fire-and-forget: publish the AUMID whenever notifications are on, and never
+  // let registry I/O delay the first frame. The effect also covers toggling
+  // notifications on mid-session, so registration no longer waits for the next
+  // launch. Rapid toggles share one in-flight registration.
+  let registeringAumid = false
+  createEffect(() => {
+    if (!kv.ready) return
+    if (!attentionNotificationsEnabled(kv, tuiConfig)) return
+    if (registeringAumid) return
+    registeringAumid = true
+    void ensureAumidRegistration({ log: (detail) => focusLog.note?.(detail) })
+      // Registration is best-effort and already swallows its own failures; this
+      // guard keeps a future throw from becoming an unhandled rejection at
+      // startup (or an unhandled one after a notification toggle).
+      .catch(() => {})
+      .finally(() => {
+        registeringAumid = false
+      })
+  })
   const clipboard = useClipboard()
 
   const api = createTuiApi(

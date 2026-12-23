@@ -342,6 +342,16 @@ describe("PowerShell install script", () => {
     await Bun.write(cli, "console.log('fixture runtime')\n")
     await Bun.write(path.join(artifact, "CHANGELOG.md"), "# Changes\n")
 
+    const shared = path.join(profile, ".local", "vendor")
+    const preserved = [
+      path.join(shared, "notifications", "unrelated.txt"),
+      path.join(shared, "snoretoast", "unrelated.txt"),
+      path.join(profile, ".local", "bin", "deveco-code.ico"),
+    ]
+    for (const file of preserved) await Bun.write(file, "unrelated")
+    const assets = ["notify_shim.dll", "deveco-code.ico"]
+    for (const file of assets) await Bun.write(path.join(artifact, "vendor", "notifications", file), file)
+
     const run = (source: string) =>
       Bun.spawn(
         [
@@ -381,6 +391,12 @@ describe("PowerShell install script", () => {
         .toUpperCase(),
     ).toBe(expectedHash)
     expect(await fs.stat(launcher).then((item) => item.isFile())).toBe(true)
-    expect(await fs.stat(path.join(data, "deveco", "versions", Bun.version, "CHANGELOG.md"))).toBeDefined()
+    for (const file of preserved) expect(await Bun.file(file).text()).toBe("unrelated")
+    const version = path.join(data, "deveco", "versions", Bun.version)
+    for (const file of assets) {
+      expect(await Bun.file(path.join(version, "vendor", "notifications", file)).text()).toBe(file)
+      expect(await Bun.file(path.join(shared, "notifications", file)).exists()).toBe(false)
+    }
+    expect(await fs.stat(path.join(version, "CHANGELOG.md"))).toBeDefined()
   })
 })

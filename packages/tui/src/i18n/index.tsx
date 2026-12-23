@@ -41,11 +41,6 @@ export function I18nProvider(props: { children: any }) {
   )
 }
 
-/** Translate outside the Solid context: TUI plugins and background callbacks. */
-export function translate(key: string): string {
-  return i18next.t(key)
-}
-
 export function useI18n() {
   const ctx = useContext(I18nContext)
   if (!ctx) throw new Error("I18n context must be used within I18nProvider")
@@ -58,6 +53,12 @@ export async function changeLanguage(language: string) {
 
 export function currentLanguage() {
   return i18next.language
+}
+
+// One-shot translation for non-reactive consumers such as event-driven OS
+// notification text; reads whatever language I18nProvider has applied.
+export function translate(key: string, options?: any): string {
+  return i18next.t(key, options) as string
 }
 
 export function onLanguageChange(callback: (language: string) => void) {

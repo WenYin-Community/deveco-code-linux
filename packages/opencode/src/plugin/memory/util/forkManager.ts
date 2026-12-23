@@ -44,6 +44,22 @@ const forkSessionAgentType = new Map<string, ForkedAgentType>()
 /** The three forked agent kinds tracked by this manager. */
 export type ForkedAgentType = 'extraction' | 'dream' | 'skill-review'
 
+/**
+ * Session metadata key marking a child session as internal background work.
+ * Forked agents are created with `session.fork`, which leaves `parentID` empty
+ * so they stay top-level sessions; without this marker the TUI would raise a
+ * "session done" toast and sound every time extraction finishes.
+ */
+export const BACKGROUND_AGENT_METADATA_KEY = "deveco_background_agent"
+
+/** Marker written into the session metadata of internal background sessions. */
+export function backgroundAgentMetadata(
+  agentKey: ForkedAgentType | "semantic-selection",
+  base: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return { ...base, [BACKGROUND_AGENT_METADATA_KEY]: agentKey }
+}
+
 // ── Forked Session Title Builder ──────────────────────────────────
 
 const AGENT_LABELS: Record<ForkedAgentType, { emoji: string; name: string }> = {
@@ -115,6 +131,11 @@ const CREATE_VERIFY_RETRY_SLEEP_MS = 1000
 // for cleanup's DB transactions to finish before starting our fork.
 const FORK_DELAY_MS = 3000
 
+type ForkedSessionUpdate = (args: {
+  path: { id: string }
+  body: { title?: string; metadata?: Record<string, unknown> }
+}) => Promise<{ error?: unknown; data?: unknown }>
+
 /**
  * Create a child session for a forked agent by forking the parent session.
  * Uses session.fork (not session.create) so the child inherits the parent's
@@ -184,11 +205,18 @@ export async function createForkedChildSession(
     }
 
     // session.fork generates a generic "Parent Title (fork #N)" title —
-    // override with our descriptive title (e.g. "🧠 记忆提取 — ...")
+    // override with our descriptive title (e.g. "🧠 记忆提取 — ...") and mark
+    // the session as background work so clients keep it silent.
+    //
+    // session.update's generated body type only carries `title`, while the
+    // route also accepts metadata (UpdatePayload); cast at this boundary
+    // instead of regenerating the SDK for one field. The marker is merged into
+    // the metadata fork() cloned from the parent so nothing else is dropped.
+    const parentMetadata = (parentResult.data as { metadata?: Record<string, unknown> }).metadata ?? {}
     try {
-      await client.session.update({
+      await (client.session.update as unknown as ForkedSessionUpdate)({
         path: { id: childID },
-        body: { title },
+        body: { title, metadata: backgroundAgentMetadata(agentKey, parentMetadata) },
       })
     } catch (e) {
       logger.warn('[ForkManager]', `Failed to set ${agentKey} title (non-fatal):`, e)

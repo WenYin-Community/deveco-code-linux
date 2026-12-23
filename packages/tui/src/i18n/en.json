@@ -1,4 +1,18 @@
 {
+  "notify": {
+    "task_done": "Task completed",
+    "task_error": "Task failed. Check your network connection or provider configuration and retry.",
+    "permission_required": "Permission required:",
+    "permission_review": "Open the session to review this permission request.",
+    "question_required": "Please answer the question:",
+    "toast_title": "Notifications unavailable",
+
+    "notifications_disabled": "Windows notifications are disabled. Enable them for DevEco Code in Settings > System > Notifications.",
+    "toast_failed": "Windows toast delivery failed. See deveco.log for details.",
+    "toast_action_failed": "Could not complete that action from the notification. Open the session to retry.",
+    "toast_stale_title": "Request already handled",
+    "toast_stale": "This notification was already handled, or the session is no longer available."
+  },
   "session": {
     "fresh_start": "✧ Fresh start!",
     "help_prompt": "What can I help you with?",
@@ -131,6 +145,10 @@
     "enable_session_directory_filter": "Enable session directory filtering",
     "enable_auto_approve": "Enable auto-approve permissions",
     "disable_auto_approve": "Disable auto-approve permissions",
+    "enable_notifications": "Enable desktop notifications",
+    "disable_notifications": "Disable desktop notifications",
+    "suppress_when_focused": "Disable alerts while viewing the session",
+    "notify_when_focused": "Enable alerts while viewing the session",
     "enable_notification_sounds": "Enable notification sounds",
     "disable_notification_sounds": "Disable notification sounds",
     "enable_attention_all": "Enable all alerts",
@@ -826,11 +844,14 @@
     "delegating": "Delegating..."
   },
   "category": {
+    "general": "General",
     "session": "Session",
     "workspace": "Workspace",
     "agent": "Agent",
     "provider": "Provider",
     "system": "System",
+    "notifications": "Desktop notifications",
+    "sound": "Sound",
     "dialog": "Dialog",
     "settings": "Settings",
     "question": "Question",

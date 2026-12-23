@@ -1,7 +1,7 @@
 import type { OpencodeClient } from '@opencode-ai/sdk'
 import { logger } from '../util/logger'
 import { isNotFoundError } from '../util/async'
-import { registerForkSession, unregisterForkSession } from '../util/forkManager'
+import { registerForkSession, unregisterForkSession, backgroundAgentMetadata } from '../util/forkManager'
 import type { SemanticSelectionConfig } from './types'
 import { DEFAULT_SEMANTIC_SELECTION_CONFIG } from './types'
 import { MEMORY_AGENT } from '@/agent/reserved'
@@ -15,6 +15,13 @@ function parentModelOf(data: unknown): { providerID: string; modelID: string } |
   if (typeof id !== 'string' || typeof providerID !== 'string') return undefined
   return { providerID, modelID: id }
 }
+
+// session.create's generated body type only carries `title`/`parentID`, while
+// the route also accepts metadata; cast at this boundary instead of
+// regenerating the SDK for one field.
+type CreateBackgroundSession = (args: {
+  body: { title?: string; metadata?: Record<string, unknown> }
+}) => Promise<{ error?: unknown; data?: { id?: string } }>
 
 export interface SelectionResult {
   name: string
@@ -152,8 +159,14 @@ export class SemanticSelectionExecutor {
       // the query and manifest (already in the prompt), not the parent's
       // conversation history. session.create avoids FK constraint races with
       // the parent session's ongoing DB writes (cleanup, streaming parts, etc).
-      const result = await this.client.session.create({
-        body: { title: 'semantic-selection' },
+      //
+      // The session is marked as background work so clients do not raise a
+      // "session done" notification when this internal prompt finishes.
+      const result = await (this.client.session.create as unknown as CreateBackgroundSession)({
+        body: {
+          title: 'semantic-selection',
+          metadata: backgroundAgentMetadata('semantic-selection'),
+        },
       })
 
       if (result.error) {

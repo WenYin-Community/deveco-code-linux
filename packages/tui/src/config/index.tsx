@@ -15,6 +15,9 @@ export const AttentionSoundName = Schema.Literals([
 ])
 export type AttentionSoundName = Schema.Schema.Type<typeof AttentionSoundName>
 
+export const NotificationSystem = Schema.Literals(["osascript", "ghostty", "winrt"])
+export type NotificationSystem = Schema.Schema.Type<typeof NotificationSystem>
+
 export const PluginOptions = Schema.Record(Schema.String, Schema.Unknown)
 export const PluginSpec = Schema.Union([Schema.String, Schema.mutable(Schema.Tuple([Schema.String, PluginOptions]))])
 
@@ -38,12 +41,39 @@ export const DiffStyle = Schema.Literals(["auto", "stacked"]).annotate({
 
 export const AttentionSounds = Schema.Record(AttentionSoundName, Schema.optionalKey(Schema.String))
 export type AttentionSoundPaths = Schema.Schema.Type<typeof AttentionSounds>
+export const AttentionScenario = Schema.Literals(["default", "reminder", "urgent", "alarm", "incomingCall"])
+export type AttentionScenario = Schema.Schema.Type<typeof AttentionScenario>
+export const AttentionScenarios = Schema.Record(AttentionSoundName, Schema.optionalKey(AttentionScenario))
+export type AttentionScenarioMap = Schema.Schema.Type<typeof AttentionScenarios>
 export const Attention = Schema.Struct({
   enabled: Schema.optional(Schema.Boolean),
-  sound: Schema.optional(Schema.Boolean),
+  notifications: Schema.optional(Schema.Boolean).annotate({
+    description: "Deliver OS notifications for attention events; independent of sounds (default: false)",
+  }),
+  suppress_when_focused: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Suppress notifications/sounds only while the session currently on screen is the one being notified (default: true). Other sessions still alert while the terminal is focused",
+  }),
+  sound: Schema.optional(Schema.Boolean).annotate({
+    description: "Play built-in attention sounds; independent of OS notifications (default: true)",
+  }),
   volume: Schema.optional(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(1))),
   sounds: Schema.optional(AttentionSounds),
-}).annotate({ description: "Attention sound settings" })
+  hero: Schema.optional(AttentionSounds).annotate({
+    description: "Per-event Windows toast hero image paths (364x180 recommended). Relative paths resolve against tui.json",
+  }),
+  scenario: Schema.optional(AttentionScenarios).annotate({
+    description: "Optional Windows toast scenario per event (default, reminder, urgent, alarm, incomingCall)",
+  }),
+  notification_system: Schema.optional(NotificationSystem).annotate({
+    description:
+      "OS notification backend: winrt (Windows toast), osascript (macOS), or ghostty (OSC 9, cross-platform). On Windows osascript is a legacy alias for winrt. Default: platform default",
+  }),
+  timeout: Schema.optional(Schema.Number.check(Schema.isGreaterThan(0))).annotate({
+    description:
+      "Notification lifetime in seconds: on Windows the in-process shim removes the toast from the notification center after this time; unset keeps it until the user clears it (default: unset)",
+  }),
+}).annotate({ description: "Attention notification and sound settings" })
 
 const PromptSize = Schema.Int.check(Schema.isGreaterThan(0))
 export const Prompt = Schema.Struct({
@@ -73,9 +103,15 @@ export type Info = Schema.Schema.Type<typeof Info>
 export type Resolved = Omit<Info, "attention" | "keybinds" | "leader_timeout" | "interrupt_timeout" | "mouse"> & {
   attention: {
     enabled: boolean
+    notifications: boolean
+    suppress_when_focused: boolean
     sound: boolean
     volume: number
     sounds: AttentionSoundPaths
+    hero: AttentionSoundPaths
+    scenario: AttentionScenarioMap
+    notification_system: NotificationSystem | undefined
+    timeout: number | undefined
   }
   keybinds: TuiKeybind.BindingLookupView
   leader_timeout: number
@@ -89,26 +125,10 @@ export const ResolveOptions = Schema.Struct({
 export type ResolveOptions = Schema.Schema.Type<typeof ResolveOptions>
 
 export function resolve(input: Info, options: ResolveOptions): Resolved {
-  const keybinds: TuiKeybind.KeybindOverrides = { ...input.keybinds }
-  if (!options.terminalSuspend) {
-    keybinds.terminal_suspend = "none"
-    if (keybinds.input_undo === undefined) {
-      const inputUndo = TuiKeybind.defaultValue("input_undo")
-      keybinds.input_undo = ["ctrl+z", ...(typeof inputUndo === "string" ? inputUndo.split(",") : [])]
-        .filter((value, index, values) => values.indexOf(value) === index)
-        .join(",")
-    }
-  }
-
   return {
     ...input,
-    attention: {
-      enabled: input.attention?.enabled ?? true,
-      sound: input.attention?.sound ?? true,
-      volume: input.attention?.volume ?? 0.4,
-      sounds: input.attention?.sounds ?? {},
-    },
-    keybinds: createBindingLookup(TuiKeybind.toBindingConfig(TuiKeybind.parse(keybinds)), {
+    attention: resolveAttention(input.attention),
+    keybinds: createBindingLookup(TuiKeybind.toBindingConfig(TuiKeybind.parse(resolveKeybinds(input.keybinds, options))), {
       commandMap: TuiKeybind.CommandMap,
       bindingDefaults: TuiKeybind.bindingDefaults(),
     }),
@@ -116,6 +136,37 @@ export function resolve(input: Info, options: ResolveOptions): Resolved {
     interrupt_timeout: input.interrupt_timeout ?? InterruptTimeoutDefault,
     mouse: input.mouse ?? true,
   }
+}
+
+function resolveAttention(input: Info["attention"]): Resolved["attention"] {
+  const defined = input ?? {}
+  return {
+    enabled: defined.enabled ?? true,
+    notifications: defined.notifications ?? false,
+    suppress_when_focused: defined.suppress_when_focused ?? true,
+    sound: defined.sound ?? true,
+    volume: defined.volume ?? 0.4,
+    sounds: defined.sounds ?? {},
+    hero: defined.hero ?? {},
+    scenario: defined.scenario ?? {},
+    notification_system: defined.notification_system,
+    timeout: defined.timeout,
+  }
+}
+
+function resolveKeybinds(input: Info["keybinds"], options: ResolveOptions): TuiKeybind.KeybindOverrides {
+  const keybinds: TuiKeybind.KeybindOverrides = { ...input }
+  if (options.terminalSuspend) return keybinds
+  keybinds.terminal_suspend = "none"
+  if (keybinds.input_undo !== undefined) return keybinds
+  keybinds.input_undo = defaultInputUndo()
+  return keybinds
+}
+
+function defaultInputUndo(): string {
+  const inputUndo = TuiKeybind.defaultValue("input_undo")
+  const parts = typeof inputUndo === "string" ? inputUndo.split(",") : []
+  return ["ctrl+z", ...parts].filter((value, index, values) => values.indexOf(value) === index).join(",")
 }
 
 const ConfigContext = createContext<Resolved>()

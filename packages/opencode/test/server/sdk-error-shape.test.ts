@@ -78,4 +78,25 @@ describe("v2 SDK error shape", () => {
     // Whatever the server put in data.message must be what the user sees.
     expect(err.message).toBe(cause.body.data.message)
   })
+
+  test("permission reply 404 keeps the typed PermissionNotFoundError body", async () => {
+    await using tmp = await tmpdir({ git: true, config: { formatter: false, lsp: false } })
+    const sdk = client(tmp.path)
+
+    let caught: unknown
+    try {
+      await sdk.permission.reply({ requestID: "per_no_such", reply: "once" }, { throwOnError: true })
+    } catch (e) {
+      caught = e
+    }
+
+    expect(caught).toBeInstanceOf(Error)
+    const cause = (caught as Error).cause as { body?: any; status?: number }
+    expect(cause.status).toBe(404)
+    // The TUI's stale-toast classifier reads this exact shape (and the status).
+    expect(cause.body).toMatchObject({
+      _tag: "PermissionNotFoundError",
+      requestID: "per_no_such",
+    })
+  })
 })

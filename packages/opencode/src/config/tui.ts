@@ -106,15 +106,21 @@ const loadState = Effect.fn("TuiConfig.loadState")(function* (ctx: { directory: 
       // (mirroring the old deveco.json shape) still get their settings applied.
       const normalized = dropUnknownKeybinds(normalize(data))
       const parsed = ConfigParse.schema(Info, normalized, configFilepath)
-      const validated = parsed.attention?.sounds
-        ? {
-            ...parsed,
-            attention: {
-              ...parsed.attention,
-              sounds: resolveHostAttentionSoundPaths(path.dirname(configFilepath), parsed.attention.sounds),
-            },
-          }
-        : parsed
+      const root = path.dirname(configFilepath)
+      const attention = parsed.attention
+      const validated =
+        attention && (attention.sounds || attention.hero)
+          ? {
+              ...parsed,
+              attention: {
+                ...attention,
+                // Relative path values resolve against the tui.json that
+                // declared them: sounds and hero images.
+                ...(attention.sounds ? { sounds: resolveHostAttentionSoundPaths(root, attention.sounds) } : {}),
+                ...(attention.hero ? { hero: resolveHostAttentionSoundPaths(root, attention.hero) } : {}),
+              },
+            }
+          : parsed
       return yield* resolvePlugins(validated, configFilepath)
     }).pipe(
       // catchCause (not tapErrorCause + orElseSucceed) because JSONC parsing and validation

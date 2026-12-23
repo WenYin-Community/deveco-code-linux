@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test"
+import { EventEmitter } from "node:events"
 import fs from "fs/promises"
 import path from "path"
 import { pathToFileURL } from "url"
@@ -7,6 +8,42 @@ import { createTuiPluginApi } from "../../fixture/tui-plugin"
 import { mockTuiRuntime } from "../../fixture/tui-runtime"
 
 const { TuiPluginRuntime } = await import("../../../src/plugin/tui/runtime")
+
+test("the built-in notification plugin can close a pending toast through the scoped API", async () => {
+  await using tmp = await tmpdir()
+  const runtime = mockTuiRuntime(tmp.path, [])
+  const events = new EventEmitter()
+  const shown: string[] = []
+  const closed: string[] = []
+  const api = createTuiPluginApi({
+    event: {
+      on(type, handler) {
+        events.on(type, handler)
+        return () => events.off(type, handler)
+      },
+    },
+    attention: {
+      async notify(input) {
+        if (input.requestId) shown.push(input.requestId)
+        return { ok: true, notification: true, sound: false }
+      },
+      closeNotification(id) {
+        closed.push(id)
+      },
+    },
+  })
+
+  try {
+    await TuiPluginRuntime.init({ api, config: runtime.config })
+    events.emit("question.asked", { properties: { id: "q1", sessionID: "s1", questions: [] } })
+    expect(shown).toEqual(["q1"])
+    events.emit("session.status", { properties: { sessionID: "s1", status: { type: "idle" } } })
+    expect(closed).toEqual(["q1"])
+  } finally {
+    await TuiPluginRuntime.dispose()
+    runtime.restore()
+  }
+})
 
 test("runs onDispose callbacks with aborted signal and is idempotent", async () => {
   await using tmp = await tmpdir({

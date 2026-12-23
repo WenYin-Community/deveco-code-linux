@@ -33,12 +33,14 @@ Example:
   "attention": {
     "enabled": true,
     "notifications": true,
+    "suppress_when_focused": true,
     "sound": true,
     "volume": 0.4,
-    "sound_pack": "opencode.default",
     "sounds": {
       "error": "/Users/me/sounds/error.mp3"
-    }
+    },
+    "notification_system": "ghostty",
+    "timeout": 5
   }
 }
 ```
@@ -55,11 +57,19 @@ Example:
 - Internal plugins can declare `enabled: false` to be registered but inactive by default; `plugin_enabled` and runtime KV can still enable them by id.
 - `plugin_enabled` is merged across config layers.
 - Runtime enable/disable state is also stored in KV under `plugin_enabled`; that KV state overrides config on startup.
-- `attention.enabled` defaults to `false`; when `false`, it disables all `api.attention.notify(...)` delivery.
-- `attention.notifications` and `attention.sound` independently control terminal-mediated desktop notifications and built-in sounds.
+- `attention.enabled` defaults to `true`; when `false`, it disables all `api.attention.notify(...)` delivery.
+- `attention.notifications` and `attention.sound` independently control OS notifications and built-in sounds. Sounds default to `true`; desktop notifications default to `false` and are opt-in.
 - `attention.volume` sets the default built-in sound volume from `0` to `1`.
-- `attention.sound_pack` selects the initial semantic sound pack. Persisted runtime selection in KV can override it.
-- `attention.sounds` overrides individual semantic sound slots such as `error`, `done`, or `subagent_done`.
+- `attention.suppress_when_focused` defaults to `true`: the built-in notifications and sounds are suppressed only for the session currently being viewed; focusing the terminal on another session, or moving it to the background, still delivers. Set it to `false` to deliver even while viewing the notified session. Requests without a `sessionId` and an unknown focus state fail open. Plugin calls that set `when` explicitly keep their own focus semantics.
+- `attention.sounds` overrides individual semantic sound slots such as `error`, `done`, or `subagent_done`. Runtime per-slot choices made in the sound picker are stored in KV and take precedence.
+- `attention.hero` adds a Windows toast hero image per event (364x180 recommended); relative paths resolve from `tui.json`.
+- `attention.scenario` selects the Windows toast scenario per event (`default`, `reminder`, `urgent`, `alarm`, `incomingCall`). All events use a short toast and omit the scenario unless explicitly configured.
+- `attention.notification_system` selects the OS notification backend: `"winrt"` (Windows in-process shim), `"osascript"` (macOS), or `"ghostty"` (OSC 9 escape sequence, works over SSH/tmux). Unset means the platform default: `osascript` on macOS and `winrt` on Windows. On Windows `osascript` is a legacy alias for `winrt`; new configs should use `winrt`. DevEco Code does not ship on Linux, so Linux has no default OS backend; select `ghostty` there explicitly.
+- `attention.timeout` is the notification lifetime in seconds. When set, the in-process shim (`dev_notify_show_ex`) removes the toast from the notification center after that time (`ToastNotification.ExpirationTime`); unset keeps it until the user clears it. The on-screen banner duration itself stays system-controlled. Defaults to unset.
+- The notification settings dialog persists `attention_enabled`, `attention_notifications_enabled`, `attention_suppress_when_focused`, `attention_sound_enabled`, and `attention_volume` in TUI KV state; those values override `tui.json` at startup and take effect immediately.
+- Focus decisions are appended to the shared `deveco.log` (under `<data>/log`) as structured lines shaped like the server logger's output: `timestamp="…" level=INFO run=tui pid=… message="attention focus" focus=… source=probe reason=… notify=… sound=…`. `run=tui` marks the writer and `pid` identifies the instance when several TUIs are open. Lines are written only when the focus state changes, capped at 20 per 10s and 2000 per process, with dropped transitions reported as `suppressed=N`; once the process cap is reached a single `attention log muted` line marks it.
+- Delivery outcomes share that log, format, and budget: one `message="attention delivery"` line per attempt, e.g. `backend=winrt-shim ok=true event=permission engine=shim`. A skipped app setting is logged as `backend=winrt-shim ok=false failure=notifications-disabled engine=shim setting=disabled`; an absent or failed shim as `backend=winrt-shim ok=false failure=toast-failed engine=shim unavailable`. Windows AUMID registration writes its own `message="attention aumid"` lines with one of `result=registered|skipped|failed`, e.g. `result=registered engine=registry icon=registered` or `result=skipped reason=deveco-studio`.
+- Delivery is per TUI process. By default each TUI owns its own embedded server, so a second window only alerts for its own sessions and duplicates cannot happen. Several TUIs attached to one shared server (`--port`, `--hostname`, `--mdns`, or `server.port`/`server.hostname`) all receive the same events and each delivers its own alert: there is no cross-window claim, so expect one sound per attached window and one desktop notification per unfocused window.
 - `leader_timeout` is a top-level TUI setting.
 - `keybinds` is a flat object keyed by command id; values are key binding values (`false`, `"none"`, a key string/object, a binding object, or an array of key strings/objects/binding objects).
 - `keybinds.leader` sets the key used by `<leader>` shortcuts.
@@ -327,20 +337,35 @@ Mode pushes are automatically tracked by the plugin runtime. If a plugin is disa
 
 ### Attention
 
-- `api.attention.notify({ title?, message, notification?, sound? })` requests user attention while keeping terminal focus, notifications, and audio owned by the host.
-- `message` is required; `title` defaults to `"opencode"`; `notification` defaults to enabled with `when: "blurred"`; `sound` defaults to enabled with `when: "always"`.
+- `api.attention.notify({ title?, message, notification?, sound?, sessionId?, requestId?, choices? })` requests user attention while keeping terminal focus, notifications, and audio owned by the host.
+- `message` is required; `title` is optional — built-in events pass the bare session title and fall back to `"DevEco Code"` for an untitled session; when `title` is absent the Windows toast omits the title line, while other backends fall back to `"DevEco Code"`; `notification` defaults to enabled with `when: "blurred"`; `sound` defaults to enabled with `when: "always"`.
+- `sessionId` identifies the session that opens when the user clicks a Windows toast. Completion and error toasts open the session without submitting a new message. `requestId` identifies a blocking prompt so `api.attention.closeNotification(requestId)` can cancel pending delivery and remove the toast after the prompt is resolved. The Windows shim renders up to five permission buttons from `choices` (`{ id, label }`).
+- Built-in permission previews show the permission target. Windows permission buttons submit the selected answer immediately. The `details` button opens the session without answering. Requests with multiple targets or rules, compound commands, common credential markers, or previews longer than 96 display columns use a generic message with only that button. Detection is best effort. Desktop notifications can expose command arguments.
+- `api.attention.closeNotification(requestId)` removes the toast and its Action Center entry after the request was answered or resolved elsewhere. It is optional and a no-op on backends without closable toasts.
 - `when: "always"` requests delivery regardless of terminal focus state.
-- `when: "focused"` only requests delivery after the terminal is known focused; `when: "blurred"` only requests delivery after the terminal is known blurred.
+- `when: "focused"` and `when: "blurred"` request delivery only when focus is known to match; while focus is still unknown the host skips with reason `focus_unknown`.
 - Example: `notification: { when: "blurred" }, sound: { name: "question", when: "always" }` plays sound while focused but only triggers system notifications when blurred.
 - Semantic sound names are `"default"`, `"question"`, `"permission"`, `"error"`, `"done"`, and `"subagent_done"`.
 - `sound: true` plays the `"default"` sound; `sound: { name: "question" }` plays a named semantic sound.
-- `sound: { volume }` overrides volume for that call; `sound: false` disables sound for that call; `notification: false` disables system notification for that call.
-- `api.attention.soundboard.registerPack({ id, name?, sounds })` registers a sound pack and returns a disposer. Relative paths resolve from the plugin root and are cleaned up on plugin deactivation.
-- `api.attention.soundboard.activate(id, { persist })` selects the active pack. `persist: true` writes the selected pack id to TUI KV state, not `tui.json`.
-- `api.attention.soundboard.current()` and `list()` expose the active/registered packs for plugin UX.
-- Config `attention.sounds` overrides active-pack sounds by slot. Failed loads fall back to the active pack and then `opencode.default`.
-- The host strips ANSI/control characters and collapses newlines before sending text to the terminal notification API.
+- `sound: { volume }` overrides volume for that call; `sound: false` disables sound for that call; `notification: false` disables the OS notification for that call.
+- `notify` resolves to `{ ok, notification, sound, skipped? }`. `ok` is true when either channel delivered, and `skipped` explains why nothing was delivered: `attention_disabled`, `empty_message`, `focus_unknown`, `focused`, `blurred`, or `renderer_destroyed`.
+- Notification and sound are gated independently: a blurred-only notification can be suppressed while an always-on sound still plays, and vice versa.
+- On Windows the terminal never reports focus events, so the host probes real Win32 window state: the console window, the terminal window that owns its ConPTY (GA_ROOTOWNER, so a multi-window Windows Terminal still resolves correctly), or the nearest ancestor process with a top-level window. A host with several windows is ambiguous and counts as blurred, and a failing probe fails open (delivers) — an extra popup beats a missing permission prompt.
+- A notification for the same `requestId` (when present) or the same session title + message, and a sound, are each debounced to once per second, so stacked events (permission plus completion for one moment) produce one popup and one ping while two distinct blocking prompts are both delivered. Skipped or muted requests do not consume the debounce window, and neither does a sound whose candidates all fail to resolve.
+- Sound resolution order is the KV custom sound for that slot, then config `attention.sounds`, then the built-in catalog default. A candidate that fails to decode falls through to the next one, and the debounce slot is claimed only once a playable handle exists.
+- Notification and sound are delivered concurrently, so a slow OS notification backend never delays the sound.
+- `api.attention.soundboard.available()` returns the built-in catalog as `{ id, name, category, path }` entries for sound-picker UI.
+- `api.attention.soundboard.preview(soundId)` plays one catalog entry at the configured volume and resolves to whether playback started.
+- `api.attention.soundboard.getCustomSound(event)` and `setCustomSound(event, soundId | undefined)` read and write the per-slot choice in TUI KV state, not `tui.json`; passing `undefined` clears it.
+- The host strips ANSI/control characters and normalizes newlines before sending text to the OS notifier: ordinary messages collapse newlines to spaces.
+- Notifier failures are logged and swallowed: they never throw into the plugin, and a failed OS notification does not prevent the sound from playing.
+- When the Windows toast cannot be delivered, the host classifies the failure and raises a one-time TUI warning toast: `notifications-disabled` (the per-app Windows notification setting) or `toast-failed` (the shim is missing, failed to load, or refused the toast). The delivery log line carries `failure=...`, and `deveco.log` keeps the detailed reason. The hint is best-effort because it is visible only in the TUI; a heavily blurred session may see it only after returning, and the log remains authoritative.
 - Terminal and OS settings decide whether a requested notification is visibly displayed.
+- On Windows the toast is built as `ToastGeneric` with text only: no `appLogoOverride` content image is embedded next to the message, because the header already shows the DevEco Code icon from the TUI's own AUMID identity. `attention.hero` can still add a hero image, and an unusable `png`/`jpg`/`jpeg`/`gif` path degrades to a text-only toast instead of failing the notification. The only Windows path is the in-process `notify_shim.dll` (shipped under `vendor/notifications/`); when it is missing or refuses a toast, the notification is dropped and the failure is logged. A `setting=Disabled*` result is reported as `notifications-disabled`. macOS keeps the existing `osascript` backend. Both backends silence their own audio (`<audio silent="true"/>`) because the TUI owns sounds; `attention.scenario` controls reminder/urgent behavior. The shim keys each toast by `requestId` (or session + event for DONE/ERROR), so `closeNotification(requestId)` can remove a resolved prompt and a repeated event replaces its own entry instead of stacking. Toast content imagery is limited to `attention.hero`; Windows builds ship no app-logo content image. When notifications are enabled, the TUI registers the `DevEcoCode.Tui` AUMID with the display name `DevEco Code TUI` through `HKCU\Software\Classes\AppUserModelId\DevEcoCode.Tui` (`DisplayName` + `IconUri`). The TUI leaves Start Menu shortcuts untouched. The DLL and icon are resolved from the versioned installation or package under `vendor/notifications/`. The launcher never falls back to the shared `~/.local/vendor` directory. At registration time the TUI refreshes `%LOCALAPPDATA%\deveco\tui-code.ico` from that directory and registers only that stable path: Windows resolves an AUMID's display name and icon once and caches them in the notification platform, so an `IconUri` inside a build output or version directory stops resolving as soon as that path is rebuilt or pruned, leaving the toast header without an icon until the session restarts. The TUI-specific file name keeps the IDE plugin's own icon (`deveco-code.ico`, same directory, its own AUMID) out of reach of `--purge-notifications`. The executable itself keeps Bun's default icon, so Explorer and the taskbar are not branded. This is idempotent, best-effort, skipped in `deveco-studio` mode and for source runs, and runs again when notifications are enabled mid-session.
+- The built-in notification plugin subscribes immediately and checks the synchronized server config at delivery without fetching it again. Idle, terminal error, and session deletion close pending permission and question notifications for that session, including deliveries still in flight.
+- The built-in `internal:notifications` plugin defers entirely to `@mohak34/opencode-notifier` when it is declared in the **server** config's `plugin` field (the OpenCode v1 install method, e.g. `deveco.json`/`opencode.json`). DevEco Code is based on OpenCode v1, so the package's `./tui` entry is a v2 terminal component whose work lives in a `setup` hook the v1 TUI plugin contract does not run (`tui()` is a no-op); a `tui.json` install therefore never suppresses the built-in, or both sides would stay silent. Server-config matching is by presence only, because the server exposes no loaded-plugin state yet, so a notifier declared there but failed to load also leaves both sides silent (tracked in issue 1305).
+- Built-in event messages ("Task completed", "Task failed. Check your network connection or provider configuration and retry.", "Permission required: <detail>", "Please answer the question: <detail>") go through the TUI i18n catalogs (en, zh); built-ins use the session title as the notification title and fall back to "DevEco Code" for an untitled session, so a toast reads session name plus state. A cancelled turn (`MessageAbortedError`) raises no notification, matching the IDE plugin.
+- Sessions the server runs on its own — memory extraction, dream consolidation, skill review, semantic selection — are forked without a `parentID`, so they would otherwise look exactly like a session the user opened. The memory plugin marks them in session metadata (`deveco_background_agent`), and the built-in plugin skips them entirely: no toast and no sound, for both completion and errors.
 - Prefer privacy-safe messages such as `"A question needs your input"`; avoid full commands, paths, prompts, errors, secrets, or file contents unless the plugin intentionally exposes them.
 
 ### Routes

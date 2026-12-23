@@ -206,6 +206,32 @@ export function missingDirectoryError(input: unknown): { sessionID?: string; dir
   return { sessionID: field(body, "sessionID"), directory: field(body, "directory") }
 }
 
+/**
+ * True when a `throwOnError` failure means the toast's request or session was
+ * already resolved/removed, so the click was merely stale. Callers must not
+ * report these as delivery failures.
+ */
+export function staleToastError(input: unknown): boolean {
+  if (!(input instanceof Error)) return false
+  const cause = input.cause
+  if (!isRecord(cause)) return false
+  if (cause.status === 404 || cause.status === 410) return true
+  const body = bodyRecord(cause.body)
+  if (!body) return false
+  // HttpApi failures carry `_tag`; the generic storage NotFoundError carries
+  // `name`/`data`. Both mean the request/session the toast pointed at is gone.
+  const tag = typeof body._tag === "string" ? body._tag : typeof body.name === "string" ? body.name : undefined
+  if (!tag) return false
+  return STALE_TOAST_TAGS.includes(tag)
+}
+
+const STALE_TOAST_TAGS: readonly string[] = [
+  "PermissionNotFoundError",
+  "QuestionNotFoundError",
+  "SessionNotFoundError",
+  "NotFoundError",
+]
+
 /** Decoded bodies are objects; a transport that kept the raw text needs one parse. */
 function bodyRecord(input: unknown): Record<string, unknown> | undefined {
   if (isRecord(input)) return input

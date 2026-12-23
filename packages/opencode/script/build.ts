@@ -13,6 +13,46 @@ const dir = path.resolve(__dirname, "..")
 
 process.chdir(dir)
 
+// native/notify/prebuilt is committed and shipped as-is. Verify the artifact a
+// target is about to ship, before the expensive bundle: a hand-replaced binary
+// or a rebuild whose SHA256SUMS was not refreshed must fail here instead of
+// shipping an unverified shim.
+//
+// Only the current target is checked (and only when this target ships the shim),
+// so building another platform does not depend on artifacts it never copies.
+function verifyNotifyShim(file: string) {
+  const root = path.dirname(path.dirname(file))
+  const relative = path.relative(root, file).split(path.sep).join("/")
+  const expected = readExpectedShimHash(root, relative)
+  if (!fs.existsSync(file)) throw new Error(`native notify shim missing: ${relative}`)
+  const actual = hashShimFile(file)
+  if (actual !== expected.toLowerCase()) throw new Error(shimOutOfDateMessage(relative, expected, actual))
+}
+
+function readExpectedShimHash(root: string, relative: string): string {
+  const sumsPath = path.join(root, "SHA256SUMS")
+  if (!fs.existsSync(sumsPath)) throw new Error(`Missing ${sumsPath}`)
+  const line = fs
+    .readFileSync(sumsPath, "utf8")
+    .split(/\r?\n/)
+    .find((entry) => entry.trim().split(/\s+/)[1] === relative)
+  const expected = line?.trim().split(/\s+/)[0]
+  if (!expected) throw new Error(`native notify shim is not listed in SHA256SUMS: ${relative}`)
+  return expected
+}
+
+function hashShimFile(file: string): string {
+  return new Bun.CryptoHasher("sha256").update(fs.readFileSync(file)).digest("hex")
+}
+
+function shimOutOfDateMessage(relative: string, expected: string, actual: string): string {
+  const script = relative.startsWith("darwin/") ? "native/notify/darwin/build.sh" : "native/notify/win32/build.cmd"
+  return (
+    `native notify shim out of date: ${relative}\n  expected ${expected}\n  actual   ${actual}\n` +
+    `  rebuild with ${script}`
+  )
+}
+
 const generated = await import("./generate.ts")
 
 import { Script } from "@opencode-ai/script"
@@ -160,7 +200,10 @@ if (targetFlag && targets.length === 0) {
   throw new Error(`Unsupported build target: ${targetFlag}`)
 }
 
-await $`rm -rf dist`
+// A running deveco keeps its working directory inside dist/<name>/bin. On
+// Windows that makes the delete fail part way through, so the error stops the
+// build before anything new is written on top of the leftovers.
+await fs.promises.rm(path.join(dir, "dist"), { recursive: true, force: true })
 
 // Vendored binaries cache (downloaded by postinstall.ts during bun install)
 const cacheDir = path.join(dir, ".build-cache")
@@ -191,6 +234,14 @@ for (const item of targets) {
     .filter(Boolean)
     .join("-")
   console.log(`building ${name}`)
+  // Resolve and verify the shim this target ships before the bundle runs, so a
+  // missing or stale artifact fails fast instead of silently producing a
+  // Windows package with no working notification backend.
+  const notifyShim =
+    item.os === "win32"
+      ? path.resolve(dir, "..", "..", "native", "notify", "prebuilt", `win32-${item.arch}`, "notify_shim.dll")
+      : undefined
+  if (notifyShim) verifyNotifyShim(notifyShim)
   await $`mkdir -p dist/${name}/bin`
 
   // Patch @bitfun-ai/sandbox dist/loader.js to support bun compiled binaries
@@ -252,6 +303,24 @@ for (const item of targets) {
       ...(item.os === "linux" ? { "process.env.OPENTUI_LIBC": JSON.stringify(item.abi ?? "glibc") } : {}),
     },
   })
+
+  // The AUMID identity icon for Windows notifications. aumid.ts mirrors it into
+  // %LOCALAPPDATA% and registers that stable path as IconUri, so the header of
+  // every toast shows the DevEco Code icon without embedding an image in the
+  // toast content. It lives under vendor/notifications/, a sibling of bin, like
+  // the other vendored runtimes. The executable itself deliberately keeps Bun's
+  // default icon — Explorer, the taskbar and the Start Menu entry are out of
+  // scope for notification branding.
+  if (item.os === "win32") {
+    const brandDir = path.resolve(dir, "..", "..", "assets", "brand")
+    const aumidIcon = path.join(brandDir, "deveco-code.ico")
+    if (fs.existsSync(aumidIcon)) {
+      const target = path.join(dir, "dist", name, "vendor", "notifications", "deveco-code.ico")
+      await fs.promises.mkdir(path.dirname(target), { recursive: true })
+      await fs.promises.copyFile(aumidIcon, target)
+      console.log("  Bundled AUMID icon (vendor/notifications/deveco-code.ico)")
+    }
+  }
 
   // Smoke test: only run if binary is for current platform
   if (item.os === process.platform && item.arch === process.arch && !item.abi) {
@@ -345,6 +414,17 @@ for (const item of targets) {
       }
       console.log(`  Bundled ripgrep for ${rgKey}`)
     }
+  }
+
+  // In-process toast shim for the Windows CLI (resolved and verified above,
+  // before the bundle). macOS uses osascript in the TUI and the IntelliJ plugin
+  // packages the same prebuilt dylib from native/notify/prebuilt into its own
+  // jar, so the CLI dist deliberately does not carry it.
+  if (notifyShim) {
+    const vendorDir = path.join(dir, "dist", name, "vendor", "notifications")
+    await fs.promises.mkdir(vendorDir, { recursive: true })
+    await fs.promises.copyFile(notifyShim, path.join(vendorDir, "notify_shim.dll"))
+    console.log("  Bundled notification shim (vendor/notifications/notify_shim.dll)")
   }
 
   await $`rm -rf ./dist/${name}/bin/tui`

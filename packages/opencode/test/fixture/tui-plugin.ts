@@ -192,8 +192,9 @@ export function createTuiPluginApi(opts: Opts = {}): HostPluginApi {
     },
     attention: {
       async notify(input) {
-        return opts.attention?.notify?.(input) ?? { ok: false, sound: false }
+        return opts.attention?.notify?.(input) ?? { ok: false, notification: false, sound: false }
       },
+      closeNotification: opts.attention?.closeNotification,
       soundboard: {
         available: () => opts.attention?.soundboard?.available?.() ?? [],
         preview: (id) => opts.attention?.soundboard?.preview?.(id) ?? Promise.resolve(false),

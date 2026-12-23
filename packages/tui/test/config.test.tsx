@@ -46,9 +46,15 @@ test("resolves host-neutral defaults", () => {
 
   expect(config.attention).toEqual({
     enabled: true,
+    notifications: false,
+    suppress_when_focused: true,
     sound: true,
     volume: 0.4,
     sounds: {},
+    hero: {},
+    scenario: {},
+    notification_system: undefined,
+    timeout: undefined,
   })
   expect(config.leader_timeout).toBe(LeaderTimeoutDefault)
   expect(config.mouse).toBe(true)
@@ -135,4 +141,33 @@ test("defines dialog.usage keybind defaults and gather wiring", () => {
       "dialog.usage.stats.copy",
     ]),
   ).toHaveLength(6)
+})
+
+test("resolves attention delivery fields with defaults", () => {
+  const resolved = resolve(decodeInfo({}), { terminalSuspend: true })
+  expect(resolved.attention).toMatchObject({
+    enabled: true,
+    notifications: false,
+    suppress_when_focused: true,
+    sound: true,
+    volume: 0.4,
+    sounds: {},
+    hero: {},
+    scenario: {},
+    notification_system: undefined,
+    timeout: undefined,
+  })
+})
+
+test("decodes attention delivery overrides", () => {
+  const decoded = decodeInfo({
+    attention: {
+      notification_system: "ghostty",
+      timeout: 8,
+    },
+  })
+  expect(decoded.attention).toMatchObject({
+    notification_system: "ghostty",
+    timeout: 8,
+  })
 })
