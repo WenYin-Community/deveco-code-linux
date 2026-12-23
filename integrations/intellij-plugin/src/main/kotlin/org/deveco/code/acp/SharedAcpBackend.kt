@@ -297,6 +297,10 @@ class SharedAcpBackend : Disposable {
             statusText = "DevEco Code data inheritance in progress"
             return null
         }
+        // Skill-market silent apply: pendings land on disk BEFORE the CLI reads the
+        // skills directory; pure disk + app-level services (lock order), 2s budget.
+        runCatching { org.deveco.code.skill.market.SkillMarketStartupApply.applyPendingBeforeSpawn() }
+            .onFailure { log.warn("Skill market pre-spawn apply failed", it) }
         val originalCl = Thread.currentThread().contextClassLoader
         connectionState = ConnectionState.CONNECTING
         statusText = "Connecting to DevEco Code…"
