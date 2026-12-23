@@ -1,24 +1,67 @@
 package org.deveco.code.skill.market
 
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.components.PersistentStateComponent
 import com.intellij.openapi.components.State
 import com.intellij.openapi.components.Storage
+import com.intellij.openapi.diagnostic.Logger
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Install registry (enName -> version/sha256/installedAt) persisted in XML; the zip
- * carries no version, so this is the only local source for the three-state.
+ * Install registry persisted in XML — the only local source for the three-state.
+ * An unparseable file is backed up as `<name>.corrupt`, never silently wiped.
  */
 @State(name = "DevEcoSkillMarketState", storages = [Storage("deveco-skill-market-state.xml")])
 internal class SkillMarketStateService : PersistentStateComponent<SkillMarketStateService.MyState> {
+    private val log = Logger.getInstance(SkillMarketStateService::class.java)
+
     private var state = MyState()
 
-    override fun getState(): MyState = state
+    /** Set by [loadState]; false after init when the file's XML failed to parse. */
+    private var loadAttempted = false
+    private var unreadableHandled = false
+
+    /** Test seam: overrides the on-disk "state file has entries" probe. */
+    internal var stateFileHasEntriesForTest: Boolean? = null
+
+    private fun stateFileHasEntries(): Boolean {
+        stateFileHasEntriesForTest?.let { return it }
+        return runCatching {
+            val file = stateFilePath()
+            Files.isRegularFile(file) && Files.readString(file).contains("<entry")
+        }.getOrDefault(false)
+    }
+
+    private fun stateFilePath(): Path =
+        Path.of(PathManager.getConfigDir().toString(), "options", "deveco-skill-market-state.xml")
+
+    /** True when the persisted file exists but never reached [loadState] (unparseable). */
+    internal fun hasUnreadableStateFile(): Boolean = !loadAttempted && !unreadableHandled && stateFileHasEntries()
+
+    override fun getState(): MyState {
+        if (hasUnreadableStateFile()) {
+            unreadableHandled = true
+            runCatching {
+                val file = stateFilePath()
+                val backup = file.resolveSibling(file.fileName.toString() + ".corrupt")
+                Files.move(file, backup, StandardCopyOption.REPLACE_EXISTING)
+                log.warn(
+                    "Skill market state file was unreadable and has been backed up to ${backup.fileName}; " +
+                        "market records restart empty — reinstall market skills to rebuild their records",
+                )
+            }.onFailure { log.warn("Could not back up the unreadable skill market state file", it) }
+        }
+        return state
+    }
 
     override fun loadState(loaded: MyState) {
+        loadAttempted = true
         state = loaded
     }
 

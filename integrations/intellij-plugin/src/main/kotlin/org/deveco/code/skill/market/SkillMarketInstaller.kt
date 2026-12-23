@@ -15,63 +15,83 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.time.OffsetDateTime
+import java.time.format.DateTimeFormatter
 import java.util.UUID
 
 /**
- * Install pipeline: download → checksum verify → validate → land on disk → record.
- * Same disk layout as a local import; updates swap in two phases with rollback.
+ * Install pipeline in two stages: [download] (network, background-safe) and
+ * [installFromPackage] (pure disk); updates swap in two phases with rollback.
  */
 internal object SkillMarketInstaller {
     private val log = Logger.getInstance(SkillMarketInstaller::class.java)
 
     class SkillMarketInstallException(val kind: SkillOpError, message: String) : Exception(message)
 
-    /** Full install flow; [replace] selects the two-phase swap, else a pre-existing target is a duplicate error. */
-    fun install(skill: MarketSkill, skillsRoot: Path, replace: Boolean): InstalledSkill {
-        val temp = Files.createTempFile("deveco-skill-market-", ".zip")
+    /**
+     * Download stage: checksum → zip → integrity verify, into [target] (temp
+     * file or pending slot). [maxBytes] skips oversized packages (null return).
+     */
+    fun download(skill: MarketSkill, skillsRoot: Path, target: Path, maxBytes: Long? = null): PendingMeta? {
+        val checksum = try {
+            SkillMarketClient.fetchChecksum(skill.enName)
+        } catch (e: Exception) {
+            throw SkillMarketInstallException(SkillOpError.NETWORK, downloadMessage(e))
+        }
+        if (maxBytes != null && checksum.size > maxBytes) {
+            log.info("Skill market auto-update skips '${skill.enName}': ${checksum.size} B exceeds the $maxBytes B cap")
+            return null
+        }
         try {
+            SkillMarketClient.downloadZip(skill.enName, target)
+        } catch (e: Exception) {
+            throw SkillMarketInstallException(SkillOpError.NETWORK, downloadMessage(e))
+        }
+        verifyZip(target, checksum)
+        return PendingMeta(
+            enName = skill.enName,
+            version = skill.latestVersion ?: "",
+            sha256 = checksum.sha256,
+            size = checksum.size,
+            skillsRoot = skillsRoot.toAbsolutePath().normalize().toString(),
+            downloadedAt = OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+        )
+    }
+
+    /**
+     * Install stage from an already-downloaded, checksum-verified package;
+     * re-verifies locally, then lands on disk (two-phase swap when replacing).
+     */
+    fun installFromPackage(meta: PendingMeta, packagePath: Path, skillsRoot: Path, replace: Boolean): InstalledSkill {
+        verifyZip(packagePath, MarketChecksum(meta.enName, meta.sha256, meta.size))
+        // preview() validates the package; the name check stops installs under a different name.
+        val preview = try {
+            SkillInstaller.preview(packagePath)
+        } catch (e: SkillInstaller.SkillImportException) {
+            throw SkillMarketInstallException(SkillOpError.INVALID_PACKAGE, e.message ?: "Invalid skill package")
+        }
+        if (preview.name != meta.enName) {
+            throw SkillMarketInstallException(
+                SkillOpError.NAME_MISMATCH,
+                "Package name '${preview.name}' does not match marketplace '${meta.enName}'",
+            )
+        }
+        val destination = if (replace) {
+            replaceAndInstall(packagePath, skillsRoot.resolve(meta.enName), skillsRoot)
+        } else {
             try {
-                SkillMarketClient.downloadZip(skill.enName, temp)
-            } catch (e: Exception) {
-                throw SkillMarketInstallException(SkillOpError.NETWORK, downloadMessage(e))
-            }
-            val checksum = try {
-                SkillMarketClient.fetchChecksum(skill.enName)
-            } catch (e: Exception) {
-                throw SkillMarketInstallException(SkillOpError.NETWORK, downloadMessage(e))
-            }
-            verifyZip(temp, checksum)
-            // preview() validates the package; the name check stops installs under a different name.
-            val preview = try {
-                SkillInstaller.preview(temp)
-            } catch (e: SkillInstaller.SkillImportException) {
-                throw SkillMarketInstallException(SkillOpError.INVALID_PACKAGE, e.message ?: "Invalid skill package")
-            }
-            if (preview.name != skill.enName) {
+                SkillInstaller.install(packagePath, skillsRoot).location
+            } catch (e: FileAlreadyExistsException) {
                 throw SkillMarketInstallException(
-                    SkillOpError.NAME_MISMATCH,
-                    "Package name '${preview.name}' does not match marketplace '${skill.enName}'",
+                    SkillOpError.DUPLICATE_UNMANAGED,
+                    e.message ?: "A skill with the same name already exists",
                 )
             }
-            val destination = if (replace) {
-                replaceAndInstall(temp, skillsRoot.resolve(skill.enName), skillsRoot)
-            } else {
-                try {
-                    SkillInstaller.install(temp, skillsRoot).location
-                } catch (e: FileAlreadyExistsException) {
-                    throw SkillMarketInstallException(
-                        SkillOpError.DUPLICATE_UNMANAGED,
-                        e.message ?: "A skill with the same name already exists",
-                    )
-                }
-            }
-            SkillMarketStateService.getInstance().record(skill.enName, skill.latestVersion ?: "", checksum.sha256)
-            // SkillInstaller.install returns the SKILL.md path; the skill dir is its parent.
-            return InstalledSkill(skill.enName, skill.latestVersion ?: "", destination.parent ?: destination)
-        } finally {
-            runCatching { Files.deleteIfExists(temp) }
-                .onFailure { log.warn("Could not clean up the downloaded temp package", it) }
         }
+        SkillMarketPendingStore.rememberRoot(skillsRoot)
+        // The registry record is written by the CALLER (it owns the state service);
+        // SkillInstaller.install returns the SKILL.md path, the skill dir is its parent.
+        return InstalledSkill(meta.enName, meta.version, destination.parent ?: destination)
     }
 
     /** Deletes an installed marketplace skill from the global skills root. */
@@ -115,13 +135,13 @@ internal object SkillMarketInstaller {
         }
     }
 
-    /** Old dir renamed aside → install new → delete backup; rollback on failure. */
+    /** Old dir renamed aside → install new → rotate the aside into the cache-side rollback; rollback on failure. */
     private fun replaceAndInstall(zip: Path, targetDir: Path, skillsRoot: Path): Path {
         val backup = targetDir.resolveSibling(".${targetDir.fileName}.update-${UUID.randomUUID()}")
         Files.move(targetDir, backup)
         try {
             val destination = SkillInstaller.install(zip, skillsRoot).location
-            deleteTree(backup)
+            rotateRollback(targetDir, backup)
             return destination
         } catch (e: Exception) {
             runCatching { if (Files.isDirectory(backup)) Files.move(backup, targetDir, StandardCopyOption.ATOMIC_MOVE) }
@@ -129,6 +149,25 @@ internal object SkillMarketInstaller {
                 .onFailure { log.warn("Could not roll back '${targetDir.fileName}' after a failed update", it) }
             throw e
         }
+    }
+
+    /**
+     * Keeps the pre-update version under the PENDING CACHE (`rollback/<enName>/`),
+     * never the skills root — the backend would discover it AS the skill.
+     */
+    private fun rotateRollback(targetDir: Path, backup: Path) {
+        val rollback = SkillMarketPendingStore.rollbackDir(targetDir.fileName.toString())
+        runCatching {
+            Files.createDirectories(rollback.parent)
+            if (Files.isDirectory(backup, LinkOption.NOFOLLOW_LINKS)) {
+                Files.move(backup, rollback, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            }
+        }
+            .recoverCatching { if (Files.isDirectory(backup)) Files.move(backup, rollback, StandardCopyOption.REPLACE_EXISTING) }
+            .onFailure {
+                log.warn("Could not rotate the rollback keepsake for '${targetDir.fileName}'", it)
+                runCatching { deleteTree(backup) }
+            }
     }
 
     /** Refreshes every open project's backend so new/deleted skills load. */

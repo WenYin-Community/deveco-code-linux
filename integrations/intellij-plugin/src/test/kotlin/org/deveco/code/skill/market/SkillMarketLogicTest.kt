@@ -1,5 +1,6 @@
 package org.deveco.code.skill.market
 
+import org.deveco.code.acp.DevEcoHttpApi
 import org.deveco.code.settings.skillmarket.MarketSkillDetailPanel
 import org.deveco.code.settings.skillmarket.MarketUi
 import org.junit.Assert.assertEquals
@@ -111,6 +112,40 @@ class SkillMarketLogicTest {
             assertTrue(!SkillMarketManager.isBuiltinSkill("other-skill"))
         } finally {
             SkillMarketManager.builtinNamesForTest = null
+        }
+    }
+
+    @Test
+    fun `empty deny-list is refetched after a successful reconnect`() {
+        SkillMarketManager.builtinNamesForTest = null
+        // Simulates the reconnect path: the snapshot was taken while the
+        // backend was down (empty deny-list); the entries fetch now succeeds.
+        SkillMarketManager.skillEntriesForTest = {
+            listOf(DevEcoHttpApi.SkillEntry("deveco-cli", "", "", DevEcoHttpApi.SkillScope.BUILTIN, enabled = true))
+        }
+        try {
+            val blocked = SkillMarketManager.builtinGuardAfterReconnect(null, "deveco-cli")
+            assertEquals(SkillOpError.BUILTIN_CONFLICT, blocked!!.kind)
+            assertTrue(SkillMarketManager.isBuiltinSkill("deveco-cli"))
+        } finally {
+            SkillMarketManager.skillEntriesForTest = null
+        }
+    }
+
+    @Test
+    fun `a failed entries fetch keeps the last deny-list snapshot`() {
+        SkillMarketManager.builtinNamesForTest = null
+        SkillMarketManager.skillEntriesForTest = {
+            listOf(DevEcoHttpApi.SkillEntry("deveco-cli", "", "", DevEcoHttpApi.SkillScope.BUILTIN, enabled = true))
+        }
+        try {
+            SkillMarketManager.refreshBuiltinNames(null)
+            // The backend goes down again: the fetch fails, the snapshot survives.
+            SkillMarketManager.skillEntriesForTest = { throw java.io.IOException("backend down") }
+            SkillMarketManager.refreshBuiltinNames(null)
+            assertTrue(SkillMarketManager.isBuiltinSkill("deveco-cli"))
+        } finally {
+            SkillMarketManager.skillEntriesForTest = null
         }
     }
 }

@@ -34,11 +34,30 @@ data class MarketChecksum(val enName: String, val sha256: String, val size: Long
 /** Registration-table entry persisted by [SkillMarketStateService]. */
 data class InstalledSkillRecord(val enName: String, val version: String, val sha256: String, val installedAt: String)
 
+/**
+ * Pending package metadata (the sidecar json next to the cached zip); the zip
+ * carries no version, and [skillsRoot] feeds the pre-spawn silent apply.
+ */
+data class PendingMeta(
+    val enName: String,
+    val version: String,
+    val sha256: String,
+    val size: Long,
+    val skillsRoot: String,
+    val downloadedAt: String,
+)
+
 /** Derived three-state used by the card and detail buttons (UI view model). */
 enum class SkillMarketStatus { INSTALLABLE, UPDATABLE, INSTALLED }
 
-/** UI view model for one market list row; `busy` is EDT-confined. */
-data class MarketSkillItem(val skill: MarketSkill, val status: SkillMarketStatus, val busy: Boolean = false)
+/** The operation currently in flight for a busy skill (drives the busy button labels). */
+enum class MarketBusyOp { INSTALL, UPDATE, DELETE }
+
+/** UI view model for one market list row; `busyOp` is EDT-confined. */
+data class MarketSkillItem(val skill: MarketSkill, val status: SkillMarketStatus, val busyOp: MarketBusyOp? = null) {
+    /** True while any install/update/delete is in flight for this skill. */
+    val busy: Boolean get() = busyOp != null
+}
 
 /** Result of install/update/remove, mapped to i18n text by the caller. */
 sealed interface SkillOpResult {
@@ -58,6 +77,8 @@ enum class SkillOpError {
     IO,
     DELETE_FAILED,
     IN_PROGRESS,
+    /** The pending package was deliberately not installed (guard rejected) and was removed. */
+    SKIPPED,
 }
 
 /** Marketplace endpoints, limits, and the detail-page URL template (pixel constants live with the panels). */
@@ -74,6 +95,15 @@ object SkillMarketConfig {
 
     /** Whole-operation budget; past it the UI is released and the user told to retry. */
     const val OP_TIMEOUT_S = 240L
+
+    /** Auto-update single-package cap; bigger packages keep the manual install path only. */
+    const val AUTO_DOWNLOAD_MAX_BYTES = 50L * 1024 * 1024
+
+    /** Minimum interval between background update checks (throttle, last-check.json). */
+    const val CHECK_THROTTLE_MS = 12L * 60 * 60 * 1000
+
+    /** Pre-spawn apply budget: no NEW package starts past it (an in-flight one finishes). */
+    const val APPLY_BUDGET_MS = 2000L
     val TARGET_TAG_NAMES = setOf("HMOS", "DevEco")
     private const val DETAIL_PAGE_URL_TEMPLATE = "https://matrix.openharmony.cn/#/skillSquare/details?id=%s"
 

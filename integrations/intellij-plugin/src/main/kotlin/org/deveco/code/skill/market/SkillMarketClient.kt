@@ -95,9 +95,8 @@ internal object SkillMarketClient {
             throw IOException("Skill download returned HTTP ${response.statusCode()}")
         }
         val contentType = response.headers().firstValue("content-type").orElse("")
-        // OBS serves the zip as application/zip; treat octet-stream as valid
-        // too, but reject HTML/text bodies — those are error pages that
-        // otherwise install garbage bytes as a "skill".
+        // zip/octet-stream are valid; an HTML/text body is an error page that
+        // would install garbage bytes as a "skill".
         if (!contentType.contains("zip") && !contentType.contains("octet-stream")) {
             Files.deleteIfExists(target)
             throw IOException("Skill download returned an unexpected content type: $contentType")
