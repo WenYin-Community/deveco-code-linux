@@ -12,6 +12,7 @@ import org.deveco.code.session.ui.composer.installComposerPasteDispatcher
 import org.deveco.code.sessions.DevEcoSessions
 import org.jetbrains.jewel.bridge.JewelComposePanel
 import org.jetbrains.skia.ColorFilter
+import java.awt.CardLayout
 import java.awt.Dimension
 import java.awt.LayoutManager
 import java.util.concurrent.CompletableFuture
@@ -19,6 +20,8 @@ import javax.swing.JPanel
 import javax.swing.SwingConstants
 
 private const val MIN_WIDTH = 420
+private const val LOADING_CARD = "loading"
+private const val SESSIONS_CARD = "sessions"
 private val log = Logger.getInstance(DevEcoToolWindowFactory::class.java)
 
 private val skikoColorFilterPreload by lazy {
@@ -35,7 +38,9 @@ private val skikoColorFilterPreload by lazy {
 }
 
 internal fun ToolWindow.addDevEcoComposeTab(project: Project) {
-    val wrapper = JPanel(object : LayoutManager {
+    val cards = CardLayout()
+    val wrapper = JPanel(cards)
+    val contentHost = JPanel(object : LayoutManager {
         override fun addLayoutComponent(name: String?, comp: java.awt.Component?) = Unit
         override fun removeLayoutComponent(comp: java.awt.Component?) = Unit
         override fun preferredLayoutSize(parent: java.awt.Container) =
@@ -51,8 +56,16 @@ internal fun ToolWindow.addDevEcoComposeTab(project: Project) {
     }).apply {
         isOpaque = true
         minimumSize = Dimension(0, 0)
-        add(JBLabel(MyMessageBundle.message("toolwindow.deveco.status.loading"), SwingConstants.CENTER))
     }
+    wrapper.add(
+        JBLabel(
+            MyMessageBundle.message("toolwindow.deveco.status.loading"),
+            SwingConstants.CENTER,
+        ),
+        LOADING_CARD,
+    )
+    wrapper.add(contentHost, SESSIONS_CARD)
+    cards.show(wrapper, LOADING_CARD)
 
     val content = com.intellij.ui.content.ContentFactory.getInstance().createContent(wrapper, "", false)
     contentManager.addContent(content)
@@ -79,14 +92,12 @@ internal fun ToolWindow.addDevEcoComposeTab(project: Project) {
         ApplicationManager.getApplication().invokeLater {
             if (project.isDisposed || !content.isValid) return@invokeLater
             val wasActive = isActive
-            wrapper.removeAll()
             val panel = JewelComposePanel { DevEcoSessions(project) }
             installComposerPasteDispatcher(panel)
-            wrapper.add(panel)
-            wrapper.revalidate()
-            wrapper.repaint()
-            // Removing the focused placeholder drops Swing focus, which deactivates the
-            // window and strips the stripe button's selected highlight; restore it.
+            contentHost.add(panel)
+            contentHost.revalidate()
+            cards.show(wrapper, SESSIONS_CARD)
+            // Keep the original focus restoration when the loading card loses focus.
             if (wasActive && isVisible && !isActive) activate(null)
         }
     }

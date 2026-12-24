@@ -345,6 +345,10 @@ internal fun ModelSelector(
                 listWidthPx,
                 detailsExtent,
             )
+            var listCardHeightPx by remember { mutableStateOf<Int?>(null) }
+            val measuredListHeight = listCardHeightPx
+            val placePopupAbove = measuredListHeight == null ||
+                modelPopupPlacesAbove(selectorBounds.top, measuredListHeight)
 
             // Keep the highlighted model row inside the visible viewport. The
             // add-model row is pinned below the scroll area, so it needs no
@@ -418,6 +422,8 @@ internal fun ModelSelector(
                     listWidth = listWidthPx,
                     detailsExtent = detailsExtent,
                     detailsOnLeft = detailsOnLeft,
+                    listHeight = listCardHeightPx,
+                    placeAbove = placePopupAbove,
                 ),
                 onDismissRequest = {
                     expanded = false
@@ -442,6 +448,7 @@ internal fun ModelSelector(
                                 DevEcoTheme.popupBorder.copy(alpha = 0.55f),
                                 RoundedCornerShape(12.dp),
                             )
+                            .onSizeChanged { listCardHeightPx = it.height }
                             .padding(6.dp),
                     ) {
                         if (showModels) {
@@ -916,10 +923,15 @@ internal fun modelDetailsOpenOnLeft(
     return listLeft + listWidth + detailsExtent > windowWidth
 }
 
+internal fun modelPopupPlacesAbove(anchorTop: Int, listHeight: Int): Boolean =
+    anchorTop >= listHeight + POPUP_ANCHOR_GAP
+
 internal class ModelSelectorPositionProvider(
     private val listWidth: Int,
     private val detailsExtent: Int = 0,
     private val detailsOnLeft: Boolean = false,
+    private val listHeight: Int? = null,
+    private val placeAbove: Boolean = true,
 ) : PopupPositionProvider {
     override fun calculatePosition(
         anchorBounds: IntRect,
@@ -934,11 +946,11 @@ internal class ModelSelectorPositionProvider(
             listLeft
         }
         val maxX = maxOf(0, windowSize.width - listWidth - detailsExtent)
-        val aboveY = anchorBounds.top - popupContentSize.height - POPUP_ANCHOR_GAP
-        val y = if (aboveY < 0) anchorBounds.bottom + POPUP_ANCHOR_GAP else aboveY
+        val aboveY = anchorBounds.top - (listHeight ?: popupContentSize.height) - POPUP_ANCHOR_GAP
+        val y = if (placeAbove) aboveY else anchorBounds.bottom + POPUP_ANCHOR_GAP
         return IntOffset(
             x.coerceIn(0, maxX),
-            y.coerceIn(0, maxOf(0, windowSize.height - popupContentSize.height)),
+            if (placeAbove && listHeight != null) y else y.coerceIn(0, maxOf(0, windowSize.height - popupContentSize.height)),
         )
     }
 }

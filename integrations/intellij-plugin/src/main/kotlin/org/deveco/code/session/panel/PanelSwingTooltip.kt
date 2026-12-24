@@ -1,11 +1,6 @@
 package org.deveco.code.session.panel
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -15,40 +10,41 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.TextMeasurer
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.ui.JBColor
 import com.intellij.ui.ScreenUtil
 import com.intellij.ui.awt.RelativePoint
+import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBInsets
 import com.intellij.util.ui.JBUI
 import kotlinx.coroutines.delay
 import org.deveco.code.DevEcoTheme
-import org.deveco.code.platform.devEcoComposePanel
-import org.jetbrains.jewel.bridge.toComposeColor
-import org.jetbrains.jewel.ui.component.Text
 import java.awt.BorderLayout
+import java.awt.Color
 import java.awt.Dimension
+import java.awt.Font
+import java.awt.Graphics
+import java.awt.Graphics2D
 import java.awt.Insets
+import java.awt.LayoutManager
 import java.awt.Point
+import java.awt.RenderingHints
+import javax.swing.BorderFactory
 import javax.swing.JComponent
 import javax.swing.JPanel
+import javax.swing.SwingConstants
 import javax.swing.SwingUtilities
 import kotlin.math.roundToInt
 
@@ -82,7 +78,6 @@ internal fun PanelSwingTooltip(
 ) {
     val host = LocalPanelSwingHost.current
     val density = LocalDensity.current
-    val textMeasurer = rememberTextMeasurer()
     var hovered by remember { mutableStateOf(false) }
     val pointer = remember { mutableStateOf<Offset?>(null) }
     var nodeOrigin by remember { mutableStateOf<Offset?>(null) }
@@ -94,14 +89,14 @@ internal fun PanelSwingTooltip(
             popup = null
         }
     }
-    LaunchedEffect(hovered, host, text, fontSize, fontFamily, density, textMeasurer) {
+    LaunchedEffect(hovered, host, text, fontSize, fontFamily, density) {
         popup?.cancel()
         popup = null
         val tooltipHost = host ?: return@LaunchedEffect
         if (!hovered) return@LaunchedEffect
         delay(TOOLTIP_SHOW_DELAY_MS)
         val cursor = pointer.value ?: return@LaunchedEffect
-        popup = showPanelSwingTooltip(tooltipHost, cursor, text, fontSize, fontFamily, textMeasurer, density)
+        popup = showPanelSwingTooltip(tooltipHost, cursor, text, fontSize, fontFamily, density)
     }
     Box(
         modifier
@@ -136,41 +131,26 @@ private fun showPanelSwingTooltip(
     text: String,
     fontSize: TextUnit,
     fontFamily: FontFamily?,
-    textMeasurer: TextMeasurer,
     density: Density,
 ): JBPopup {
-    val style = TextStyle(fontSize = fontSize, fontFamily = fontFamily ?: FontFamily.SansSerif)
     val scale = density.density
-    val contentPadding = tooltipContentPadding()
-    val horizontalPadding = with(density) {
-        (contentPadding.calculateLeftPadding(LayoutDirection.Ltr) +
-            contentPadding.calculateRightPadding(LayoutDirection.Ltr)).toPx()
-    }
-    val verticalPadding = with(density) {
-        (contentPadding.calculateTopPadding() + contentPadding.calculateBottomPadding()).toPx()
-    }
-    val textLayout = textMeasurer.measure(
-        text = text,
-        style = style,
-        constraints = Constraints(maxWidth = Constraints.Infinity),
-    )
-    // Compose measures in device pixels; Swing popups use logical points.
-    val size = Dimension(
-        ((textLayout.size.width + horizontalPadding) / scale).roundToInt(),
-        ((textLayout.size.height + verticalPadding) / scale).roundToInt(),
-    )
-    val content = devEcoComposePanel {
-        PanelTooltipBody(text, fontSize, fontFamily)
-    }.apply { isOpaque = false }
-    val container = JPanel(BorderLayout()).apply {
+    val insets = tooltipInsets()
+    val background = JBColor.namedColorOrNull("ToolTip.background")
+        ?: Color(DevEcoTheme.actionTooltipBackground.toArgb(), true)
+    val foreground = JBColor.namedColorOrNull("ToolTip.foreground")
+        ?: Color(DevEcoTheme.actionTooltipForeground.toArgb(), true)
+    val label = JBLabel(text, SwingConstants.CENTER).apply {
         isOpaque = false
-        preferredSize = size
-        minimumSize = size
-        maximumSize = size
-        add(content, BorderLayout.CENTER)
+        this.foreground = foreground
+        font = tooltipFont(fontSize, fontFamily)
+        border = BorderFactory.createEmptyBorder(insets.top, insets.left, insets.bottom, insets.right)
     }
+    val container = TooltipBodyPanel(BorderLayout(), background, JBUI.CurrentTheme.Tooltip.borderColor()).apply {
+        add(label, BorderLayout.CENTER)
+    }
+    val size = container.preferredSize
     val popup = JBPopupFactory.getInstance()
-        .createComponentPopupBuilder(container, content)
+        .createComponentPopupBuilder(container, container)
         .setRequestFocus(false)
         .setFocusable(false)
         .setResizable(false)
@@ -189,40 +169,41 @@ private fun showPanelSwingTooltip(
     return popup
 }
 
-@Composable
-private fun PanelTooltipBody(
-    text: String,
-    fontSize: TextUnit,
-    fontFamily: FontFamily?,
-) {
-    val shape = RoundedCornerShape(JBUI.CurrentTheme.Tooltip.CORNER_RADIUS.getUnscaled().dp)
-    val background = JBColor.namedColorOrNull("ToolTip.background")?.toComposeColor()
-        ?: DevEcoTheme.actionTooltipBackground
-    val foreground = JBColor.namedColorOrNull("ToolTip.foreground")?.toComposeColor()
-        ?: DevEcoTheme.actionTooltipForeground
-    Box(
-        Modifier
-            .background(background, shape)
-            .border(TOOLTIP_BORDER_WIDTH_DP.dp, JBUI.CurrentTheme.Tooltip.borderColor().toComposeColor(), shape)
-            .padding(tooltipContentPadding()),
-    ) {
-        Text(
-            text = text,
-            color = foreground,
-            fontSize = fontSize,
-            fontFamily = fontFamily ?: FontFamily.SansSerif,
-        )
-    }
+private fun tooltipFont(fontSize: TextUnit, fontFamily: FontFamily?): Font {
+    val base = JBUI.Fonts.label()
+    val family = if (fontFamily == FontFamily.Monospace) Font.MONOSPACED else base.family
+    val size = fontSize.value.takeIf { it.isFinite() && it > 0f } ?: 12f
+    return JBUI.Fonts.create(family, size.roundToInt())
 }
 
-private fun tooltipContentPadding(): PaddingValues {
-    val insets = (JBUI.CurrentTheme.HelpTooltip.smallTextBorderInsets() as JBInsets).getUnscaled()
-    return PaddingValues(
-        start = insets.left.dp,
-        top = insets.top.dp,
-        end = insets.right.dp,
-        bottom = insets.bottom.dp,
-    )
+private fun tooltipInsets(): Insets =
+    (JBUI.CurrentTheme.HelpTooltip.smallTextBorderInsets() as JBInsets).getUnscaled()
+
+private class TooltipBodyPanel(
+    layout: LayoutManager,
+    private val fill: Color,
+    private val outline: Color,
+) : JPanel(layout) {
+    init {
+        isOpaque = false
+        border = BorderFactory.createEmptyBorder(
+            TOOLTIP_BORDER_WIDTH_DP,
+            TOOLTIP_BORDER_WIDTH_DP,
+            TOOLTIP_BORDER_WIDTH_DP,
+            TOOLTIP_BORDER_WIDTH_DP,
+        )
+    }
+
+    override fun paintComponent(g: Graphics) {
+        val g2 = g.create() as Graphics2D
+        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+        val arc = JBUI.CurrentTheme.Tooltip.CORNER_RADIUS.getUnscaled().roundToInt()
+        g2.color = fill
+        g2.fillRoundRect(0, 0, width - 1, height - 1, arc, arc)
+        g2.color = outline
+        g2.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
+        g2.dispose()
+    }
 }
 
 /**

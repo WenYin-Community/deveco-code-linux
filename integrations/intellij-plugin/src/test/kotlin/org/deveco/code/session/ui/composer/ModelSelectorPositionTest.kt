@@ -100,6 +100,17 @@ class ModelSelectorPositionTest {
     }
 
     @Test
+    fun testModelPopupSideUsesTheListHeight() {
+        assertEquals(true, modelPopupPlacesAbove(anchorTop = 302, listHeight = 300))
+        assertEquals(false, modelPopupPlacesAbove(anchorTop = 301, listHeight = 300))
+    }
+
+    @Test
+    fun testModelPopupSideDoesNotUseDetailsHeight() {
+        assertEquals(true, modelPopupPlacesAbove(anchorTop = 200, listHeight = 160))
+    }
+
+    @Test
     fun testModelTooltipKeepsTheListFixedWhenDetailsOpenOnTheLeft() {
         assertEquals(
             IntOffset(614, 198),
@@ -131,6 +142,83 @@ class ModelSelectorPositionTest {
                 modelPopupContent,
             ),
         )
+    }
+
+    @Test
+    fun testModelListStaysFixedWhenDetailsOpenAbove() {
+        val anchor = IntRect(500, 500, 600, 520)
+        val provider = ModelSelectorPositionProvider(listWidth = 332, listHeight = 160, placeAbove = true)
+        val withoutDetails = provider.calculatePosition(
+            anchor,
+            IntSize(1200, 800),
+            ltr,
+            IntSize(332, 160),
+        )
+        val withDetails = provider.calculatePosition(
+            anchor,
+            IntSize(1200, 800),
+            ltr,
+            IntSize(586, 300),
+        )
+
+        assertEquals(withoutDetails.y, withDetails.y)
+    }
+
+    @Test
+    fun testModelListDoesNotMoveWhenTallerDetailsClipAbove() {
+        val anchor = IntRect(500, 200, 600, 220)
+        val provider = ModelSelectorPositionProvider(listWidth = 332, listHeight = 160, placeAbove = true)
+        val withoutDetails = provider.calculatePosition(
+            anchor,
+            IntSize(1200, 800),
+            ltr,
+            IntSize(332, 160),
+        )
+        val withDetails = provider.calculatePosition(
+            anchor,
+            IntSize(1200, 800),
+            ltr,
+            IntSize(586, 300),
+        )
+
+        assertEquals(IntOffset(500, 38), withoutDetails)
+        assertEquals(IntOffset(500, 38), withDetails)
+    }
+
+    @Test
+    fun testModelPopupUsesContentHeightBeforeTheListIsMeasured() {
+        val provider = ModelSelectorPositionProvider(listWidth = 332)
+
+        assertEquals(
+            IntOffset(500, 198),
+            provider.calculatePosition(
+                IntRect(500, 500, 600, 520),
+                IntSize(1200, 800),
+                ltr,
+                modelPopupContent,
+            ),
+        )
+    }
+
+    @Test
+    fun testModelListStaysFixedWhenDetailsOpenBelow() {
+        val anchor = IntRect(500, 100, 600, 120)
+        val provider = ModelSelectorPositionProvider(listWidth = 332, placeAbove = false)
+        val withoutDetails = provider.calculatePosition(
+            anchor,
+            IntSize(1200, 800),
+            ltr,
+            IntSize(332, 160),
+        )
+        val withDetails = provider.calculatePosition(
+            anchor,
+            IntSize(1200, 800),
+            ltr,
+            IntSize(586, 300),
+        )
+
+        assertEquals(withoutDetails.y, withDetails.y)
+        assertEquals(anchor.bottom + 2, withDetails.y)
     }
 
     @Test

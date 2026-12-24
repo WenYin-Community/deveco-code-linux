@@ -58,6 +58,7 @@ import com.intellij.diff.util.Side
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.editor.colors.EditorColors
+import com.intellij.openapi.editor.ex.EditorPopupHandler
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.popup.JBPopup
@@ -957,6 +958,11 @@ private class ChromeLessDiffViewer(
             preferredSize = Dimension(0, 0)
             minimumSize = Dimension(0, 0)
         }
+    }
+
+    override fun installEditorListeners() {
+        super.installEditorListeners()
+        listOf(editor1, editor2).forEach { it.installPopupHandler(EditorPopupHandler.NONE) }
     }
 
     /**
