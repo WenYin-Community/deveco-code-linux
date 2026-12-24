@@ -343,13 +343,11 @@ const discoverSkills = Effect.fnUntraced(function* (
 
   // Project Skills remain repository-scoped even when Studio mode disables
   // project .deveco configuration files. Only Skill manifests are scanned here.
-  if (Runtime.current.mode === "default") {
-    const projectSkillDirs = yield* fsys
-      .up({ targets: [".deveco"], start: directory, stop: worktree })
-      .pipe(Effect.catch(() => Effect.succeed([] as string[])))
-    for (const dir of projectSkillDirs) {
-      yield* scan(state, dir, DEVECO_SKILL_PATTERN, { skillScope: "project", logScope: "project" })
-    }
+  const projectSkillDirs = yield* fsys
+    .up({ targets: [".deveco"], start: directory, stop: worktree })
+    .pipe(Effect.catch(() => Effect.succeed([] as string[])))
+  for (const dir of projectSkillDirs) {
+    yield* scan(state, dir, DEVECO_SKILL_PATTERN, { skillScope: "project", logScope: "project" })
   }
 
   const configDirs = yield* config.directories()
