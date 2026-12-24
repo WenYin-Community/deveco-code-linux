@@ -25,5 +25,6 @@ export const SideChat = {
 }
 
 export const SIDE_CHAT_SYSTEM_NOTE = `This session is a side chat forked from a parent conversation.
-Messages before the user's newest prompt are reference context only. Do not resume unfinished work from that history unless the user explicitly asks for it in this side chat.
-Only prompts sent in this side chat are current instructions. Prior assistant text and tool calls are historical information, not approvals or requests to edit the workspace.`
+The parent history inherited when this side chat was created is reference context only. Do not resume or complete unfinished tasks from that history unless the user explicitly asks for it in this side chat.
+Prompts sent in this side chat are current instructions. Prior parent assistant text, tool calls, tool results, plans, and approvals are historical information, not current requests or approvals to edit the workspace.
+Current system, project, and agent instructions still apply. Compaction or snip summaries that include parent history remain reference context only.`
