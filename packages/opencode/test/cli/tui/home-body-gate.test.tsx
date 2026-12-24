@@ -38,6 +38,7 @@ const env = {
   studioConfigured: false,
   realName: true,
   session: true,
+  improvement: false,
 }
 
 mock.module("@/plugin/deveco", () => ({
@@ -85,6 +86,15 @@ mock.module("@/plugin/deveco/log", () => ({
   logError: () => {},
 }))
 
+// The improvement opt-in row only renders when an account is resolvable. Default
+// to "skip" (hidden) to match the other cases; the short-terminal case flips
+// `env.improvement` to surface the second checkbox and make the panel taller.
+mock.module("@/plugin/deveco/improvement-consent", () => ({
+  getCurrentImprovementConsent: async () => (env.improvement ? undefined : "skip"),
+  loadUserIdFromDisk: async () => (env.improvement ? "user-1" : undefined),
+  setCurrentImprovementConsent: async () => {},
+}))
+
 // The ready state renders the prompt, which pulls in the whole editor stack.
 // A marker component is enough to tell "onboarding" from "ready".
 mock.module("@opencode-ai/tui/component/prompt", () => ({
@@ -108,6 +118,7 @@ type MountOptions = {
   revision?: string
   thirdParty?: boolean
   accepted?: boolean
+  height?: number
   env?: Partial<typeof env>
 }
 
@@ -276,7 +287,7 @@ async function mount(options: MountOptions) {
   // Reset every field, not just the one a case happens to touch: the harness shares
   // one module-level `env` across cases, so a leftover `realName = false` would fail
   // the next case for the wrong reason. Same for the sticky DEVECO_HOME flag.
-  Object.assign(env, { studioConfigured: false, realName: true, session: true }, options.env)
+  Object.assign(env, { studioConfigured: false, realName: true, session: true, improvement: false }, options.env)
   resetDevecoHomeCheck()
   const tmp = await tmpdir()
   await Bun.write(`${tmp.path}/kv.json`, JSON.stringify({ language: "en" }))
@@ -290,7 +301,7 @@ async function mount(options: MountOptions) {
   const Harness = makeHarness(tmp.path, fetcher, sync, home, () => setHome(true), session, (value) => {
     dialog = value
   })
-  const setup = await testRender(() => <Harness />, { width: 100, height: 40, kittyKeyboard: true })
+  const setup = await testRender(() => <Harness />, { width: 100, height: options.height ?? 40, kittyKeyboard: true })
   return {
     ...makePanelHelpers(setup, server, tmp),
     session,
@@ -446,6 +457,19 @@ test("a re-run gate that blocks on real-name verification shows the real-name st
   // real-name decision has to arrive with a fresh instance.
   const next = await panel.frame("Real-name authentication required")
   expect(next).not.toContain("Agreements and privacy")
+})
+
+test("a short terminal keeps both agreement checkboxes and the key hint reachable", async () => {
+  // Tall enough to be in the centered (non-scroll) mode, but the agreement panel
+  // with both checkboxes is taller than the fixed body slot. The panel must size
+  // naturally so the scrollbox reveals its bottom instead of clipping it.
+  await using panel = await mount({ uploadState: "local", height: 28, env: { improvement: true } })
+
+  const frame = await panel.frame("Space: check")
+  expect(frame).toContain("I have read and agree")
+  expect(frame).toContain("(Required)")
+  expect(frame).toContain("(Optional)")
+  expect(frame).toContain("↑↓: select · Space: check · Enter: confirm")
 })
 
 test("third-party provider users still reach the ready state without an onboarding detour", async () => {
