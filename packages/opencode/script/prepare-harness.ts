@@ -11,9 +11,11 @@ const scope = process.env.DEVECO_SCOPE || "deveco"
 export const harnessPackage = harnessName(scope)
 const repository = "https://gitcode.com/openharmony-sig/deveco_harness.git"
 
-export function releaseVersion(input: string) {
+export function releaseVersion(input: string, target: "npm" | "studio" = "npm") {
   const version = input.replace(/^v/, "")
-  const parts = /^(\d+\.\d+\.\d+)(?:-([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*))?$/.exec(version)
+  const parts =
+    /^(\d+\.\d+\.\d+)(?:-([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*))?$/.exec(version) ??
+    (target === "studio" ? /^(\d+\.\d+\.\d+\.\d+)$/.exec(version) : null)
   if (!parts || parts.slice(1).some((part) => part?.split(".").some((item) => /^0\d+$/.test(item)))) {
     throw new Error(`Invalid release version: ${input}`)
   }
@@ -80,7 +82,8 @@ if (import.meta.main) {
   const branch = process.env.ATOMGIT_REF_NAME ?? ""
   const ref = process.env.ATOMGIT_REF
   if (ref && ref !== `refs/heads/${branch}`) throw new Error(`Select a branch, got ${ref}`)
-  const version = releaseVersion(process.env.DEVECO_VERSION ?? "")
+  const archiveOnly = process.argv.includes("--archive-only")
+  const version = releaseVersion(process.env.DEVECO_VERSION ?? "", archiveOnly ? "studio" : "npm")
   const dir = process.env.DEVECO_HARNESS_DIR
   if (!dir || !path.isAbsolute(dir)) throw new Error("Expected an isolated DEVECO_HARNESS_DIR")
   const source = path.join(dir, "source")
@@ -91,7 +94,7 @@ if (import.meta.main) {
   await $`bun run release --pack --scope ${scope} --version ${version}`.cwd(source)
   const archive = path.join(source, `${scope}-deveco-harness-${version}.tgz`)
   if (!(await Bun.file(archive).exists())) throw new Error(`Missing Harness archive: ${archive}`)
-  if (process.argv.includes("--archive-only")) {
+  if (archiveOnly) {
     // Studio installs the archive separately for each target OS and CPU.
     await rename(archive, path.join(dir, "harness.tgz"))
   } else {

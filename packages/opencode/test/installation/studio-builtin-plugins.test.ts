@@ -20,6 +20,7 @@ describe("Studio bundled Harness", () => {
   ])("installs a loadable offline plugin for %s from %s under @%s", async (target, mode, scope) => {
     await using tmp = await tmpdir()
     const name = `@${scope}/deveco-harness`
+    const version = mode === "source" ? "26.1.0.434" : "0.0.0"
     const source = path.join(tmp.path, "package")
     const destination = path.join(tmp.path, "IDE system with spaces", "@deveco")
     const marker = path.join(tmp.path, "postinstall-ran")
@@ -27,7 +28,7 @@ describe("Studio bundled Harness", () => {
       path.join(source, "package.json"),
       JSON.stringify({
         name,
-        version: "0.0.0",
+        version,
         type: "module",
         exports: { "./server": "./dist/index.js" },
         scripts: { postinstall: "node postinstall.cjs" },
@@ -46,10 +47,11 @@ describe("Studio bundled Harness", () => {
     await $`tar -czf ${archive} -C ${tmp.path} package`
     const manifest = {
       name: `@${scope}/deveco-code-${target}`,
+      version,
       private: true,
       os: [target.startsWith("win32") ? "win32" : "darwin"],
       cpu: [target.endsWith("arm64") ? "arm64" : "x64"],
-      dependencies: { [name]: mode === "source" ? "0.0.0" : `file:${archive.replaceAll("\\", "/")}` },
+      dependencies: { [name]: mode === "source" ? version : `file:${archive.replaceAll("\\", "/")}` },
     }
     await Bun.write(path.join(destination, "package.json"), JSON.stringify(manifest))
 

@@ -14,7 +14,7 @@ npm、curl/irm、Studio 和源码开发均通过 Harness 提供 CLI、专用工�
 
 仅在临时目录组装 Harness 生产依赖时使用 `--omit=optional`，避免把构建机专用的原生模块打入跨平台主包。`msgpackr` 使用 JavaScript 实现。打包检查发现主包内有 `.node` 文件时会中止发布。构建源码和用户安装主包时仍保留可选依赖，以便选择对应系统的二进制包。
 
-联编时，Harness 使用与宿主相同的 npm scope 和版本。npm 工作流的 `scope` 默认是 `deveco-test`，Studio 默认是 `deveco`。例如 `@deveco/deveco-code@1.0.0` 内置 `@deveco/deveco-harness@1.0.0`。DevEco CLI 的包名仍由 Harness 的发布脚本决定。构建参数 `--configure-host` 仅在 CI 检出目录中替换清单里的 Harness 依赖，保留其他插件。
+联编时，Harness 使用与宿主相同的 npm scope 和版本。npm 和 Studio 工作流的 `scope` 都默认选用 `deveco-test`，也可手动选择 `deveco`。构建脚本会自动加上 `@` 前缀。例如，默认生成的 Windows x64 平台包 `@deveco-test/deveco-code-windows-x64@1.0.0` 在 Studio 插件中内置 `@deveco-test/deveco-harness@1.0.0`。DevEco CLI 的包名仍由 Harness 的发布脚本决定。构建参数 `--configure-host` 仅在 CI 检出目录中替换清单里的 Harness 依赖，保留其他插件。
 
 用户仍按原命令安装 DevEco Code。npm 展开主包时，Harness 位于 `<主包>/node_modules/@<scope>/deveco-harness`，无需单独发布或下载插件。直接从同一 scope 下的平台包启动时，宿主会先检查相邻主包内的插件。构建所需的 CLI、MCP 等仍由构建环境获取。
 

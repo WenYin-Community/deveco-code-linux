@@ -56,6 +56,17 @@ test("source release accepts exact versions only", () => {
   }
 })
 
+test("only Studio accepts a four-part numeric release version", () => {
+  expect(releaseVersion("26.1.0.434", "studio")).toBe("26.1.0.434")
+  expect(releaseVersion("v26.1.0.434", "studio")).toBe("26.1.0.434")
+  expect(releaseVersion("0.0.0-test.0", "studio")).toBe("0.0.0-test.0")
+  expect(releaseVersion("1.0.0", "studio")).toBe("1.0.0")
+  expect(() => releaseVersion("26.1.0.434")).toThrow("Invalid release version")
+  for (const spec of ["26.1.0.", "26.1.0.0434", "26.1.0.434.1", "26.1.0.434-beta", "26.1.0.434\nOTHER=value"]) {
+    expect(() => releaseVersion(spec, "studio")).toThrow("Invalid release version")
+  }
+})
+
 test.each(["deveco", "deveco-test"])("prepares only the matching @%s Harness for the host", async (scope) => {
   await using tmp = await tmpdir()
   const file = path.join(tmp.path, "package.json")

@@ -10,7 +10,7 @@ on:
         type: choice
         options: ["243", "261"]
       version:
-        description: "插件版本号 (e.g. 1.0.0)"
+        description: "插件版本号（如 1.0.0、0.0.0-test.0 或 26.1.0.434）"
         required: true
         type: string
       channel:
@@ -19,11 +19,11 @@ on:
         default: "stable"
         type: string
       scope:
-        description: "宿主和内置 Harness 的 npm scope"
+        description: "宿主和内置 Harness 的 npm scope（默认 @deveco-test）"
         required: false
-        default: "deveco"
+        default: "deveco-test"
         type: choice
-        options: ["deveco", "deveco-test"]
+        options: ["deveco-test", "deveco"]
       harness_commit:
         description: "Harness 提交号（同名分支的完整 SHA 或至少 7 位的唯一前缀，留空使用分支最新提交）"
         required: false
@@ -44,7 +44,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       DEVECO_CHANNEL: ${{ inputs.channel }}
-      DEVECO_SCOPE: ${{ inputs.scope || 'deveco' }}
+      DEVECO_SCOPE: ${{ inputs.scope || 'deveco-test' }}
       NODEJS_ORG_MIRROR: https://npmmirror.com/mirrors/node
       PLATFORM: ${{ inputs.platform }}
     steps:
