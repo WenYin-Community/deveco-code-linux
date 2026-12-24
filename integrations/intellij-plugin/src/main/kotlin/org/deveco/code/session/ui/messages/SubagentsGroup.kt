@@ -95,6 +95,13 @@ private val AVATAR_ORDER = listOf(4, 7, 2, 8, 1, 5, 3, 6)
 internal fun avatarKeyForOrdinal(ordinal: Int): String =
     "subagent-avatar-${AVATAR_ORDER[ordinal.mod(AVATAR_ORDER.size)]}"
 
+internal fun subagentCountText(count: Int): String =
+    if (count == 1) {
+        MyMessageBundle.message("subagents.coordinated.count.one")
+    } else {
+        MyMessageBundle.message("subagents.coordinated.count", count)
+    }
+
 @Composable
 internal fun SubagentAvatar(ordinal: Int, modifier: Modifier = Modifier) {
     Icon(
@@ -237,11 +244,7 @@ internal fun SubagentsGroup(
             )
             Spacer(Modifier.width(12.dp))
             Text(
-                if (members.size == 1) {
-                    MyMessageBundle.message("subagents.coordinated.count.one")
-                } else {
-                    MyMessageBundle.message("subagents.coordinated.count", members.size)
-                },
+                subagentCountText(members.size),
                 color = DevEcoTheme.muted,
                 fontSize = DevEcoTheme.toolLabelSize.sp,
             )
@@ -419,11 +422,7 @@ internal fun SubagentSummaryRow(
     var hovered by remember { mutableStateOf(false) }
     val dragActive = LocalSelectionDragActive.current
     // Same bundle keys/formats the SessionScreen summaryCountTextOf glue feeds the projection.
-    val countText = if (ordinals.size == 1) {
-        MyMessageBundle.message("subagents.coordinated.count.one")
-    } else {
-        MyMessageBundle.message("subagents.coordinated.count", ordinals.size)
-    }
+    val countText = subagentCountText(ordinals.size)
     val countLayout = rememberFindHitLayout()
     Row(
         modifier

@@ -109,7 +109,7 @@ private fun resolveContainerFocus(
         val visible = entry.second.visibleRect ?: return@firstOrNull false
         y >= visible.top && y <= visible.bottom
     }
-    if (containing != null) return mapMemberFocus(snapshot, containing.second, point, y, index, snap)
+    if (containing != null) return memberFocusEndpoint(snapshot, containing.second, point.x, y, index, snap)
     val chosen = members.withIndex().minWithOrNull(
         compareBy<IndexedValue<Pair<ContainerMember, BlockGeometry>>> { entry ->
             val visible = entry.value.second.visibleRect ?: return@compareBy Float.MAX_VALUE
@@ -126,17 +126,8 @@ private fun resolveContainerFocus(
         y < visible.top -> return boundaryEndpoint(geometry.block, 0)
         y > visible.bottom -> return boundaryEndpoint(geometry.block, geometry.block.text.length)
     }
-    return mapMemberFocus(snapshot, geometry, point, y, index, snap)
+    return memberFocusEndpoint(snapshot, geometry, point.x, y, index, snap)
 }
-
-private fun mapMemberFocus(
-    snapshot: GeometrySnapshot,
-    geometry: BlockGeometry,
-    point: SelectionPoint,
-    y: Float,
-    index: (SelectionBlock) -> CodeTextIndex,
-    snap: (blockKey: String, text: String, offset: Int, biasAfter: Boolean) -> Int,
-): SelectionEndpoint? = memberFocusEndpoint(snapshot, geometry, point.x, y, index, snap)
 
 private fun memberFocusEndpoint(
     snapshot: GeometrySnapshot,
@@ -245,7 +236,7 @@ internal fun containerMemberLineHeight(container: ContainerGeometry, direction: 
         ScrollDirection.DOWN -> container.members.lastOrNull()
         ScrollDirection.UP -> container.members.firstOrNull()
     }
-    return member?.lineHeightPx?.takeIf { it.isFinite() && it > 0f } ?: 20f
+    return member?.lineHeightPx?.takeIf { it.isFinite() && it > 0f } ?: DEFAULT_LINE_HEIGHT_PX
 }
 
 internal interface SelectionPipelineAccess {

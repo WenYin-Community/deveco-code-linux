@@ -55,10 +55,7 @@ internal fun ChatSessionReadRow(
     failed: Boolean,
 ) {
     val openChatSession = LocalOpenChatSession.current
-    val title = session.title?.takeIf { it.isNotBlank() }
-        ?: item.native.title.takeIf {
-            it.isNotBlank() && !it.equals("read_chat_session", ignoreCase = true)
-        }
+    val title = chatSessionTitle(item, session)
     val sessionStatus = chatSessionStatusLabel(session.status)
     val parts = chatSessionTitleParts(
         action = chatSessionActionLabel(running, failed),
@@ -66,12 +63,6 @@ internal fun ChatSessionReadRow(
         status = sessionStatus,
     )
     val titleLayout = remember { mutableStateOf<TextLayoutResult?>(null) }
-    // A null title projects no block; action/status stay zero-width decoration.
-    val titleSelectionModifier = if (title != null) {
-        Modifier.selectionTextBlock(chatSessionTitleKey(item.id), titleLayout)
-    } else {
-        Modifier
-    }
     var hovered by remember { mutableStateOf(false) }
 
     Row(
@@ -99,7 +90,9 @@ internal fun ChatSessionReadRow(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             onTextLayout = { titleLayout.value = it },
-            modifier = Modifier.weight(1f).then(titleSelectionModifier),
+            // A null title projects no block; action/status stay zero-width decoration.
+            modifier = Modifier.weight(1f)
+                .selectionTextBlock(title?.let { chatSessionTitleKey(item.id) }, titleLayout),
         )
         Spacer(Modifier.width(12.dp))
         Text(
@@ -115,6 +108,12 @@ internal fun ChatSessionReadRow(
         )
     }
 }
+
+internal fun chatSessionTitle(item: ToolItem, session: ChatSessionRef): String? =
+    session.title?.takeIf { it.isNotBlank() }
+        ?: item.native.title.takeIf {
+            it.isNotBlank() && !it.equals("read_chat_session", ignoreCase = true)
+        }
 
 /**
  * Paints the shared title parts so the rendered text always equals [ChatSessionTitleParts.rendered]

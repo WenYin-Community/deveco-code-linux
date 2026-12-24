@@ -11,6 +11,7 @@ import org.deveco.code.session.model.command.CommandChoice
 import org.deveco.code.session.model.command.CommandKind
 import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.displayPath
+import org.deveco.code.session.model.conversation.outputText
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.rawOutput
 import org.deveco.code.session.panel.panelPath
@@ -32,7 +33,6 @@ import org.deveco.code.session.ui.messages.middleEllipsisPath
 import org.deveco.code.session.ui.messages.tool.BashToolModel
 import org.deveco.code.session.ui.messages.tool.GenericToolModel
 import org.deveco.code.session.ui.messages.tool.GrepToolModel
-import org.deveco.code.session.ui.messages.tool.QuestionToolModel
 import org.deveco.code.session.ui.messages.tool.SubagentToolModel
 import org.deveco.code.session.ui.messages.tool.SwitchCwdToolModel
 import org.deveco.code.session.ui.messages.tool.WebFetchToolModel
@@ -162,7 +162,7 @@ class SelectionRendererMappingTest {
             Triple(grep, GrepToolModel(grep).item.id, GrepToolModel(grep).hit),
             Triple(fetch, WebFetchToolModel(fetch).item.id, WebFetchToolModel(fetch).text),
             Triple(cwd, SwitchCwdToolModel(cwd).item.id, SwitchCwdToolModel(cwd).text),
-            Triple(question, QuestionToolModel(question).item.id, QuestionToolModel(question).output),
+            Triple(question, question.id, question.outputText.trim()),
             Triple(task, SubagentToolModel(task).item.id, SubagentToolModel(task).body.orEmpty()),
             Triple(generic, GenericToolModel(generic, "custom_tool").item.id, GenericToolModel(generic, "custom_tool").output),
         )
@@ -254,7 +254,7 @@ class SelectionRendererMappingTest {
         assertEquals(0..1, proportional.renderedRangeForCopyRange(0, markerText.length))
         val path = panelPath("/repo", "src/very/long/nested/Component.kt")
         val change = changeEntry("src/very/long/nested/Component.kt")
-        val input = TurnFooterSelectionInput(null, listOf(change), false, null, "/repo", "u1")
+        val input = TurnFooterSelectionInput(null, listOf(change), null, "/repo", "u1")
         val texts = SelectionCardTexts()
         val requested = mutableListOf<String>()
         fun rowFor(reported: String?) = turnFooterBlocks("a-r", input, emptyMap(), texts.changeCardTitleOf) { key ->
@@ -305,7 +305,7 @@ class SelectionRendererMappingTest {
         assertEquals(expectedKeys, doc.blocks.map { it.key })
         val table = parsed.filterIsInstance<MarkdownBlockNode.Table>().single()
         val emptyCell = keys.cellKeyOf(table, 0, 1)
-        val emptySummary = keys.summaryKeyOf(details[1])
+        val emptySummary = keys.blockKeyOf(details[1])
         assertTrue(doc.block(emptyCell)!!.text.isEmpty())
         assertEquals("Details", doc.block(emptySummary)!!.text)
         val list = parsed.filterIsInstance<MarkdownBlockNode.BulletList>().single()
@@ -329,15 +329,12 @@ class SelectionRendererMappingTest {
         val paragraph = parsed[1] as MarkdownBlockNode.Paragraph
         val paragraphSelection = buildMarkdownInlineSelection(paragraph.inlines, chips = true)
         val projectedParagraph = doc.block(keys.blockKeyOf(paragraph))!!
-        assertEquals(
-            listOf("m1:md:1", keys.blockKeyOf(paragraph)),
-            listOf(keys.keyOf(paragraph.inlines), keys.blockKeyOf(paragraph)),
-        )
+        assertEquals("m1:md:1", keys.blockKeyOf(paragraph))
         assertEquals(paragraphSelection.copyText, projectedParagraph.text)
         assertMapParity(paragraphSelection.map, projectedParagraph.textMap)
         assertEquals(
             listOf("m1:md:table:4", "m1:md:table:4:1:1", "m1:md:7"),
-            listOf(keys.tableKeyOf(table), keys.cellKeyOf(table, 1, 1), keys.summaryKeyOf(details[1])),
+            listOf(keys.tableKeyOf(table), keys.cellKeyOf(table, 1, 1), keys.blockKeyOf(details[1])),
         )
         assertEquals(
             "Head\n\nPara x+1 and Main.kt\n\n• item\n  ◦ child\n☑ task\n\ni Note\n\nAlert body\n\nA\t\n1\t\n\nTerm\n\nDefinition\n\nSum\n\nHidden body\n\nDetails\n\nEmpty summary body\n\nx^2\n\ncode()\n\nHello world\n\nText1\n\n1. Note content",

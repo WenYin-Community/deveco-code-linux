@@ -10,6 +10,7 @@ import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.TurnFooterAnchors
 import org.deveco.code.session.model.conversation.displayPath
 import org.deveco.code.session.model.conversation.name
+import org.deveco.code.session.model.conversation.outputText
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.rawOutput
 import org.deveco.code.session.model.conversation.status
@@ -27,10 +28,10 @@ import org.deveco.code.session.ui.messages.tool.EditToolModel
 import org.deveco.code.session.ui.messages.tool.GenericToolModel
 import org.deveco.code.session.ui.messages.tool.GlobToolModel
 import org.deveco.code.session.ui.messages.tool.GrepToolModel
-import org.deveco.code.session.ui.messages.tool.QuestionToolModel
 import org.deveco.code.session.ui.messages.tool.SubagentToolModel
 import org.deveco.code.session.ui.messages.tool.SwitchCwdToolModel
 import org.deveco.code.session.ui.messages.tool.WebFetchToolModel
+import org.deveco.code.session.ui.messages.tool.chatSessionTitle
 import org.deveco.code.session.ui.messages.tool.isListChatSessionsTool
 import org.deveco.code.session.ui.messages.visibleTurnChanges
 
@@ -134,11 +135,7 @@ internal fun toolBlocks(
     val failed = toolStatus == ToolCallStatus.FAILED
     val chatSessionRef = AcpToolInputParser.chatSessionRef(item.rawInput(), item.rawOutput())
     if (chatSessionRef != null) {
-        val title = chatSessionRef.title?.takeIf { it.isNotBlank() }
-            ?: item.native.title.takeIf {
-                it.isNotBlank() && !it.equals("read_chat_session", ignoreCase = true)
-            }
-            ?: return emptyList()
+        val title = chatSessionTitle(item, chatSessionRef) ?: return emptyList()
         val parts = chatSessionTitleParts(
             action = texts.chatSessionActionOf(running, failed),
             title = title,
@@ -159,7 +156,7 @@ internal fun toolBlocks(
         "task" -> outputBlock(item, SubagentToolModel(item).body)
         "webfetch" -> outputBlock(item, WebFetchToolModel(item).text)
         "switch_cwd" -> outputBlock(item, SwitchCwdToolModel(item).text)
-        "question", "ask" -> outputBlock(item, QuestionToolModel(item).output)
+        "question", "ask" -> outputBlock(item, item.outputText.trim())
         else -> outputBlock(item, GenericToolModel(item, toolName).output)
     }
 }
@@ -264,7 +261,6 @@ internal fun turnFooterBlocks(
 internal data class TurnFooterSelectionInput(
     val errorText: String?,
     val changes: List<ChangeEntry>,
-    val undone: Boolean,
     val changeError: String?,
     val basePath: String?,
     val promptId: String?,
@@ -303,10 +299,9 @@ internal data class SelectionCardInputs(
 )
 
 internal sealed interface SelectionDecorationSlot {
-    data class Banners(val groupIndex: Int, val items: List<ConversationItem>) : SelectionDecorationSlot
+    data class Banners(val items: List<ConversationItem>) : SelectionDecorationSlot
 
-    data class Summary(val groupIndex: Int, val anchorId: String, val members: List<ConversationItem>) :
-        SelectionDecorationSlot
+    data class Summary(val anchorId: String, val members: List<ConversationItem>) : SelectionDecorationSlot
 }
 
 /** End-of-turn summary slots for subagents dispatched since the last user message, shown once all settle; unsettled subagents carry forward. */
@@ -358,7 +353,6 @@ internal fun turnFooterSelectionInput(
         errorText = status?.errorText?.takeIf { it.isNotBlank() }
             ?.takeIf { !isCreditExhaustedError(it, status.creditExhausted) },
         changes = changes,
-        undone = snapshot?.undone == true,
         changeError = if (changes.isEmpty()) {
             null
         } else {
@@ -414,7 +408,7 @@ internal fun groupDecorationSlots(
     inputs: SelectionCardInputs,
 ): List<SelectionDecorationSlot> = buildList {
     inputs.completionBanners[indexed.index]?.takeIf { it.isNotEmpty() }
-        ?.let { add(SelectionDecorationSlot.Banners(indexed.index, it)) }
+        ?.let { add(SelectionDecorationSlot.Banners(it)) }
     inputs.turnSummarySlots[indexed.index]
-        ?.let { add(SelectionDecorationSlot.Summary(indexed.index, indexed.group.parent.id, it)) }
+        ?.let { add(SelectionDecorationSlot.Summary(indexed.group.parent.id, it)) }
 }

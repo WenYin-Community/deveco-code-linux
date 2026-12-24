@@ -158,7 +158,14 @@ internal sealed interface DragUp {
     data class End(val anchor: SelectionEndpoint, val focus: SelectionEndpoint?, val wasDragging: Boolean) : DragUp
 }
 
-internal class SelectionDragController(private val dragThresholdPx: Float) {
+internal fun exceedsDragThreshold(from: SelectionPoint, to: SelectionPoint, thresholdPx: Float): Boolean {
+    val dx = to.x - from.x
+    val dy = to.y - from.y
+    return dx * dx + dy * dy > thresholdPx * thresholdPx
+}
+
+internal class SelectionDragController(dragThresholdPx: Float) {
+    private val dragThresholdPx = dragThresholdPx.coerceAtLeast(0f)
     var phase: SelectionDragPhase = SelectionDragPhase.IDLE
         private set
     var anchor: SelectionEndpoint? = null
@@ -205,13 +212,13 @@ internal class SelectionDragController(private val dragThresholdPx: Float) {
         when (phase) {
             SelectionDragPhase.IDLE -> {
                 val down = downPoint
-                if (down != null && exceedsThreshold(down, point)) idleMovedBeyondThreshold = true
+                if (down != null && exceedsDragThreshold(down, point, dragThresholdPx)) idleMovedBeyondThreshold = true
                 return DragMove.None
             }
 
             SelectionDragPhase.PENDING -> {
                 val down = downPoint ?: return DragMove.None
-                if (!exceedsThreshold(down, point)) return DragMove.Pending
+                if (!exceedsDragThreshold(down, point, dragThresholdPx)) return DragMove.Pending
                 val capturedAnchor = anchor ?: return DragMove.None
                 phase = SelectionDragPhase.DRAGGING
                 focus = focusAt(point)
@@ -221,7 +228,7 @@ internal class SelectionDragController(private val dragThresholdPx: Float) {
             SelectionDragPhase.NEUTRAL -> {
                 val down = downPoint ?: return DragMove.None
                 if (!idleMovedBeyondThreshold) {
-                    if (!exceedsThreshold(down, point)) return DragMove.Pending
+                    if (!exceedsDragThreshold(down, point, dragThresholdPx)) return DragMove.Pending
                     idleMovedBeyondThreshold = true
                 }
                 if (!onSelectableAt(point)) return DragMove.None
@@ -259,7 +266,6 @@ internal class SelectionDragController(private val dragThresholdPx: Float) {
 
     /** Ends a drag without click, returning the last anchor/focus; before dragging it returns None. */
     fun onCancel(): DragUp = cancel()
-    fun cancelForLayoutChange(): DragUp = cancel()
     fun reset() {
         anchor = null
         focus = null
@@ -285,12 +291,6 @@ internal class SelectionDragController(private val dragThresholdPx: Float) {
         phase = SelectionDragPhase.IDLE
         clearDown()
     }
-    private fun exceedsThreshold(from: SelectionPoint, to: SelectionPoint): Boolean {
-        val dx = to.x - from.x
-        val dy = to.y - from.y
-        val threshold = dragThresholdPx.coerceAtLeast(0f)
-        return dx * dx + dy * dy > threshold * threshold
-    }
     private fun clearDown() {
         downPoint = null
         downInViewport = false
@@ -299,12 +299,9 @@ internal class SelectionDragController(private val dragThresholdPx: Float) {
 }
 
 internal class SelectionSessionState(
-    initialSessionKey: Any?,
     initialDocument: SelectionDocument = SelectionDocument(emptyList()),
     dragThresholdPx: Float = SelectionTuning.DRAG_THRESHOLD_PX,
 ) {
-    var sessionKey: Any? = initialSessionKey
-        private set
     var document: SelectionDocument = initialDocument
         private set
     var selection: SelectionRange? = null
@@ -319,11 +316,6 @@ internal class SelectionSessionState(
     val selectionActive: Boolean get() = dragInProgress || hasSelection
     val dragAnchor: SelectionEndpoint? get() = dragController.anchor
 
-    fun switchSession(nextSessionKey: Any?) {
-        if (nextSessionKey == sessionKey) return
-        sessionKey = nextSessionKey
-        clearSelection()
-    }
     fun updateDocument(nextDocument: SelectionDocument) {
         if (nextDocument === document) return
         val previousDocument = document
@@ -365,10 +357,6 @@ internal class SelectionSessionState(
         val up = dragController.onCancel()
         applyDragUp(up)
         return up
-    }
-    fun notifyLayoutChanging() {
-        val up = dragController.cancelForLayoutChange()
-        if (up is DragUp.End) applyDragEndpoints(up.anchor, up.focus)
     }
 
     fun copySelectionSnapshot(

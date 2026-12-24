@@ -12,21 +12,18 @@ import androidx.compose.ui.unit.Density
 import kotlin.math.min
 
 internal class HostConversationSelectionController(
-    initialSessionKey: Any?,
     private val listState: LazyListState,
     private val autoScrolling: MutableState<Int>,
     dragThresholdPx: Float,
     private val dispatchOuterWheelScroll: (Float) -> Float = { delta -> listState.dispatchRawDelta(delta) },
     private val clipboard: PlainTextClipboard = IntelliJPlainTextClipboard(),
-) : ConversationSelectionController,
-    AutoScrollHost,
+) : AutoScrollHost,
     SelectionPipelineAccess {
-    private val state = SelectionSessionState(initialSessionKey, dragThresholdPx = dragThresholdPx)
+    private val state = SelectionSessionState(dragThresholdPx = dragThresholdPx)
     private val version = mutableIntStateOf(0)
     private val registrations = SelectionRegistrations()
     private val codeTextMemo = CodeTextMemo()
     private val intervalResolver = SelectionIntervalResolver()
-    private val probeCache = mutableMapOf<String, Pair<TextLayoutResult, LayoutTextGeometryProbe>>()
     private val pipeline = SelectionPipeline(this, intervalResolver, ::snapshotHitTest)
     private val dragFocus = pipeline::resolveDragFocus
     private val autoScrollCoordinator = DragAutoScrollCoordinator(this)
@@ -47,7 +44,6 @@ internal class HostConversationSelectionController(
                 return OuterListGeometryInput(
                     coordinates = coordinates,
                     offsetPx = listState.firstVisibleItemScrollOffset.toFloat(),
-                    maxValuePx = null,
                     viewportSizePx = coordinates.size.height.toFloat(),
                     canScrollUp = listState.canScrollBackward,
                     canScrollDown = listState.canScrollForward,
@@ -59,12 +55,9 @@ internal class HostConversationSelectionController(
             registrations.blockEntries().mapNotNull { (key, registration) ->
                 val block = state.document.block(key) ?: return@mapNotNull null
                 val layout = registration.textLayout()
-                val probe = registration.probe ?: layout?.let { textLayout ->
-                    probeCache[key]?.takeIf { it.first === textLayout }?.second
-                        ?: LayoutTextGeometryProbe(textLayout).also { probeCache[key] = textLayout to it }
-                }
+                val probe = registration.probe ?: layout?.let(::LayoutTextGeometryProbe)
                 val lineHeight = layout?.takeIf { it.lineCount > 0 }?.let { it.getLineBottom(0) - it.getLineTop(0) }
-                    ?.takeIf { it > 0f } ?: 20f
+                    ?.takeIf { it > 0f } ?: DEFAULT_LINE_HEIGHT_PX
                 BlockGeometryInput(
                     block = block,
                     coordinates = registration.coordinates,
@@ -93,11 +86,11 @@ internal class HostConversationSelectionController(
         override fun textIndex(block: SelectionBlock): CodeTextIndex = this@HostConversationSelectionController.index(block)
     }
 
-    override val dragPending: Boolean get() = state.dragPending
-    override val dragInProgress: Boolean get() = version.intValue.let { state.dragInProgress }
-    override val idleMovedBeyondThreshold: Boolean get() = state.idleMovedBeyondThreshold
-    override val hasSelection: Boolean get() = version.intValue.let { state.hasSelection }
-    override val selectionActive: Boolean get() = version.intValue.let { state.selectionActive }
+    val dragPending: Boolean get() = state.dragPending
+    val dragInProgress: Boolean get() = version.intValue.let { state.dragInProgress }
+    val idleMovedBeyondThreshold: Boolean get() = state.idleMovedBeyondThreshold
+    val hasSelection: Boolean get() = version.intValue.let { state.hasSelection }
+    val selectionActive: Boolean get() = version.intValue.let { state.selectionActive }
 
     fun onHostCoordinates(coordinates: LayoutCoordinates) {
         hostCoordinates = coordinates
@@ -114,7 +107,6 @@ internal class HostConversationSelectionController(
         val liveBlockKeys = registrations.blockEntries().mapTo(HashSet()) { it.first }
         codeTextMemo.retain { key -> key in liveBlockKeys }
         intervalResolver.retain { key -> document.block(key) != null }
-        probeCache.keys.retainAll(liveBlockKeys)
         renderedTexts.keys.retainAll { document.block(it) != null }
         refreshContributions(false)
         touch()
@@ -123,7 +115,6 @@ internal class HostConversationSelectionController(
         stopAutoScroll()
         pipeline.clear()
         codeTextMemo.clear()
-        probeCache.clear()
         registrations.clear()
         renderedTexts.clear()
     }
@@ -203,7 +194,7 @@ internal class HostConversationSelectionController(
         val focus = key?.let { pipeline.pinnedBoundaryFocus(it, direction, pointer) } ?: return
         afterMove(state.pointerMove(pointer) { focus })
     }
-    override fun selectionRanges(blockKey: String): List<IntRange> {
+    fun selectionRanges(blockKey: String): List<IntRange> {
         val document = version.intValue.let { state.document }
         val normalized = state.selection?.let { document.normalizeRange(it.anchor, it.focus) } ?: return emptyList()
         val fragments = document.selectedFragments(normalized, pipeline.currentContributions)
@@ -217,46 +208,45 @@ internal class HostConversationSelectionController(
         if (startIndex == endIndex && normalized.anchor.offset == normalized.focus.offset) return emptyList()
         return listOf(0..0)
     }
-    override fun registerBlock(
+    fun registerBlock(
         blockKey: String, coordinates: LayoutCoordinates, textLayout: () -> TextLayoutResult?,
-        viewportKey: String?, probe: TextGeometryProbe?,
+        viewportKey: String?, probe: TextGeometryProbe? = null,
     ) = registrations.registerBlock(blockKey, coordinates, textLayout, viewportKey, probe)
-    override fun unregisterBlock(blockKey: String, coordinates: LayoutCoordinates?) {
+    fun unregisterBlock(blockKey: String, coordinates: LayoutCoordinates?) {
         if (!registrations.unregisterBlock(blockKey, coordinates)) return
-        probeCache.remove(blockKey)
         codeTextMemo.retain { it != blockKey }
     }
-    override fun registerScrollPort(
+    fun registerScrollPort(
         token: Any, kind: SelectionContainerKind, coordinates: LayoutCoordinates,
         verticalScrollState: ScrollState?, horizontalScrollState: ScrollState?,
         contentInset: () -> ViewportContentInset, wrap: () -> Boolean, selectionViewportKey: String?,
     ) = registrations.registerScrollPort(
         token, kind, coordinates, verticalScrollState, horizontalScrollState, contentInset, wrap, selectionViewportKey,
     )
-    override fun unregisterScrollPort(token: Any) { registrations.unregisterScrollPort(token) }
-    override fun registerOuterListViewport(coordinates: LayoutCoordinates) = registrations.registerOuterList(coordinates)
-    override fun unregisterOuterListViewport(coordinates: LayoutCoordinates?) = registrations.unregisterOuterList(coordinates)
-    override fun registerWheelRegion(coordinates: LayoutCoordinates) = registrations.registerWheelRegion(coordinates)
-    override fun unregisterWheelRegion(coordinates: LayoutCoordinates?) = registrations.unregisterWheelRegion(coordinates)
-    override fun registerExclusion(exclusionKey: Any, coordinates: LayoutCoordinates) =
+    fun unregisterScrollPort(token: Any) { registrations.unregisterScrollPort(token) }
+    fun registerOuterListViewport(coordinates: LayoutCoordinates) = registrations.registerOuterList(coordinates)
+    fun unregisterOuterListViewport(coordinates: LayoutCoordinates?) = registrations.unregisterOuterList(coordinates)
+    fun registerWheelRegion(coordinates: LayoutCoordinates) = registrations.registerWheelRegion(coordinates)
+    fun unregisterWheelRegion(coordinates: LayoutCoordinates?) = registrations.unregisterWheelRegion(coordinates)
+    fun registerExclusion(exclusionKey: Any, coordinates: LayoutCoordinates) =
         registrations.registerExclusion(exclusionKey, coordinates, ::boundsInViewport)
-    override fun unregisterExclusion(exclusionKey: Any) = registrations.unregisterExclusion(exclusionKey)
-    override fun notifyLayoutChanging() {
-        state.notifyLayoutChanging()
+    fun unregisterExclusion(exclusionKey: Any) = registrations.unregisterExclusion(exclusionKey)
+    fun notifyLayoutChanging() {
+        state.cancelDrag()
         stopAutoScroll()
         touch()
     }
-    override fun updateImageText(blockKey: String, text: String) = imageTexts.let { it[blockKey] = text }
-    override fun updateRenderedText(blockKey: String, rendered: String) = renderedTexts.let { it[blockKey] = rendered }
-    override fun updateBlockMathFailed(blockKey: String, failed: Boolean) {
+    fun updateImageText(blockKey: String, text: String) = imageTexts.let { it[blockKey] = text }
+    fun updateRenderedText(blockKey: String, rendered: String) = renderedTexts.let { it[blockKey] = rendered }
+    fun updateBlockMathFailed(blockKey: String, failed: Boolean) {
         if (failed) blockMathFailed[blockKey] = true else blockMathFailed.remove(blockKey)
     }
-    override fun updateInlineMathFailed(content: String, failed: Boolean) {
+    fun updateInlineMathFailed(content: String, failed: Boolean) {
         if (failed) inlineMathFailed[content] = true else inlineMathFailed.remove(content)
     }
-    override fun copySelectionSnapshot(): CopyResult =
+    fun copySelectionSnapshot(): CopyResult =
         state.copySelectionSnapshot(clipboard, pipeline.currentContributions)
-    override fun boundsInViewport(coordinates: LayoutCoordinates): SelectionRect? {
+    fun boundsInViewport(coordinates: LayoutCoordinates): SelectionRect? {
         val host = hostCoordinates?.takeIf { it.isAttached && coordinates.isAttached } ?: return null
         return host.localBoundingBoxOf(coordinates, clipBounds = false)
             .let { SelectionRect(it.left, it.top, it.right, it.bottom) }
@@ -356,7 +346,7 @@ internal class HotZoneDwellPolicy(
     val activeSource: ScrollSource? get() = state?.src
     val activeDirection: ScrollDirection? get() = state?.takeIf { it.src != null }?.dir
 
-    fun reset(nowMs: Long = 0L) {
+    fun reset() {
         state = null
         suppressedUntilMs = null
     }
@@ -451,7 +441,7 @@ internal class DragAutoScrollCoordinator(
         val activeInner = activeInnerAutoScroll(snapshot, pointer)
         val innerAxis = activeInner?.vertical
         val decision = decideAutoScroll(
-            pointer, listViewport, activeInner?.visibleRect, innerAxis?.scrollable == true,
+            pointer, listViewport, activeInner?.clipRect, innerAxis?.scrollable == true,
             innerAxis?.canScrollNegative == true, innerAxis?.canScrollPositive == true,
             snapshot.outerScroll?.canScrollUp == true, snapshot.outerScroll?.canScrollDown == true,
             SelectionTuning.CODE_HOT_ZONE_DP * density, SelectionTuning.OUTER_HOT_ZONE_DP * density,

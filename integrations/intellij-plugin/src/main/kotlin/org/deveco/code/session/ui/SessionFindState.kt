@@ -29,6 +29,8 @@ import org.deveco.code.DevEcoTheme
 import org.deveco.code.session.model.SessionFindMatch
 import org.deveco.code.session.model.sessionFindAnchorIndex
 import org.deveco.code.session.ui.selection.LocalSelectionDragActive
+import org.deveco.code.session.ui.selection.SelectionPoint
+import org.deveco.code.session.ui.selection.exceedsDragThreshold
 
 /** Hard cap on highlighted hits per text run, so a one-character query in a
  * very long body cannot turn into thousands of span styles. */
@@ -293,10 +295,14 @@ internal fun Modifier.findHitTap(
                     val change = event.changes.firstOrNull { it.id == downChange.id }
                         ?: event.changes.firstOrNull()
                         ?: continue
-                    if (!movedBeyondThreshold) {
-                        val dx = change.position.x - position.x
-                        val dy = change.position.y - position.y
-                        if (dx * dx + dy * dy > threshold * threshold) movedBeyondThreshold = true
+                    if (!movedBeyondThreshold &&
+                        exceedsDragThreshold(
+                            SelectionPoint(position.x, position.y),
+                            SelectionPoint(change.position.x, change.position.y),
+                            threshold,
+                        )
+                    ) {
+                        movedBeyondThreshold = true
                     }
                 }
                 if (movedBeyondThreshold) continue

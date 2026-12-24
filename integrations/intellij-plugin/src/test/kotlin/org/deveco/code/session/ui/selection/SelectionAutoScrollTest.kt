@@ -126,7 +126,7 @@ class SelectionAutoScrollTest {
         reset.onPointer(0L, code)
         reset.onPointer(250L, code)
         reset.onWheel(300L)
-        reset.reset(1000L)
+        reset.reset()
         assertEquals(listOf(false, null, null, 0L), listOf(reset.active, reset.activeSource, reset.activeDirection, reset.activeElapsedMs(2000L)))
         reset.onPointer(1000L, code)
         assertFalse(reset.active)

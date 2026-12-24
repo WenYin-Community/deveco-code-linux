@@ -16,63 +16,73 @@ import org.deveco.code.session.ui.selection.TableCellPos
 import org.deveco.code.session.ui.selection.selectionTextMap
 import java.util.IdentityHashMap
 
-/** Structural keys for one parsed Markdown message; empty inline lists share a singleton, so renderers must use [cellKeyOf]/[summaryKeyOf]. */
+/** Structural keys for one parsed Markdown message; renderers must use [cellKeyOf] or element key methods. */
 internal class MarkdownSelectionKeys(
     blocks: List<MarkdownBlockNode>,
     private val messageId: String,
     private val detailsScope: String?,
 ) {
-    private val inlineKeys = IdentityHashMap<List<MarkdownInlineNode>, String>()
     private val nodeKeys = IdentityHashMap<MarkdownBlockNode, String>()
-    private val tableKeys = IdentityHashMap<MarkdownBlockNode.Table, String>()
     private val detailsKeys = IdentityHashMap<MarkdownBlockNode.Details, String>()
-    private val alertKeys = IdentityHashMap<MarkdownBlockNode.BlockQuote, String>()
-    private val listMarkerKeys = IdentityHashMap<MarkdownBlockNode, List<String>>()
-    private val definitionTermKeys = IdentityHashMap<MarkdownBlockNode.DefinitionList, List<String>>()
-    private val footnoteLabelKeys = IdentityHashMap<MarkdownBlockNode.FootnoteSection, List<String>>()
 
     init {
         visitBlocks(blocks, "")
     }
-    fun keyOf(inlines: List<MarkdownInlineNode>): String = (if (inlines.isNotEmpty()) inlineKeys[inlines] else null)
-        ?: "$messageId:md:${sessionFindRunKeyForMarkdown(plainText(inlines, display = true))}"
     fun blockKeyOf(block: MarkdownBlockNode): String = nodeKeys[block] ?: when (block) {
         is MarkdownBlockNode.Table -> tableKeyOf(block)
-        is MarkdownBlockNode.Details -> summaryKeyOf(block)
         else -> "$messageId:md:${block.hashCode()}"
     }
-    fun summaryKeyOf(details: MarkdownBlockNode.Details): String =
-        nodeKeys[details] ?: "$messageId:md:${details.hashCode()}"
     fun tableKeyOf(table: MarkdownBlockNode.Table): String =
-        tableKeys[table] ?: "$messageId:md:table:${sessionFindRunKeyForMarkdown(tableToMarkdown(table))}"
+        nodeKeys[table] ?: "$messageId:md:table:${sessionFindRunKeyForMarkdown(tableToMarkdown(table))}"
     fun detailsKeyOf(details: MarkdownBlockNode.Details): String = detailsKeys[details] ?: run {
         val scope = detailsScope?.let { "$it|" }.orEmpty()
         "details:$scope" + sessionFindRunKeyForMarkdown(plainText(details.summary, display = true))
     }
     fun cellKeyOf(table: MarkdownBlockNode.Table, row: Int, column: Int): String = "${tableKeyOf(table)}:$row:$column"
-    internal fun markerKeyOf(list: MarkdownBlockNode, itemIndex: Int): String =
-        listMarkerKeys[list]?.getOrNull(itemIndex) ?: "$messageId:md:list.marker.$itemIndex"
+    internal fun markerKeyOf(list: MarkdownBlockNode, itemIndex: Int): String {
+        val itemCount = when (list) {
+            is MarkdownBlockNode.BulletList -> list.items.size
+            is MarkdownBlockNode.OrderedList -> list.items.size
+            else -> 0
+        }
+        val base = nodeKeys[list]
+        return if (base != null && itemIndex in 0 until itemCount) {
+            "$base.i$itemIndex.marker"
+        } else {
+            "$messageId:md:list.marker.$itemIndex"
+        }
+    }
     internal fun alertKeyOf(block: MarkdownBlockNode.BlockQuote): String =
-        alertKeys[block] ?: "$messageId:md:blockquote.alert"
-    internal fun definitionTermKeyOf(list: MarkdownBlockNode.DefinitionList, itemIndex: Int): String =
-        definitionTermKeys[list]?.getOrNull(itemIndex) ?: "$messageId:md:definition.term.$itemIndex"
-    internal fun footnoteLabelKeyOf(section: MarkdownBlockNode.FootnoteSection, itemIndex: Int): String =
-        footnoteLabelKeys[section]?.getOrNull(itemIndex) ?: "$messageId:md:footnote.label.$itemIndex"
+        nodeKeys[block]?.let { "$it.alert" } ?: "$messageId:md:blockquote.alert"
+    internal fun definitionTermKeyOf(list: MarkdownBlockNode.DefinitionList, itemIndex: Int): String {
+        val base = nodeKeys[list]
+        return if (base != null && itemIndex in list.items.indices) {
+            "$base.dt$itemIndex"
+        } else {
+            "$messageId:md:definition.term.$itemIndex"
+        }
+    }
+    internal fun footnoteLabelKeyOf(section: MarkdownBlockNode.FootnoteSection, itemIndex: Int): String {
+        val base = nodeKeys[section]
+        return if (base != null && itemIndex in section.items.indices) {
+            "$base.f$itemIndex.label"
+        } else {
+            "$messageId:md:footnote.label.$itemIndex"
+        }
+    }
     private fun mdKey(path: String): String = "$messageId:md:$path"
     private fun visitBlocks(blocks: List<MarkdownBlockNode>, path: String) {
         blocks.forEachIndexed { index, block ->
             val blockPath = if (path.isEmpty()) index.toString() else "$path.$index"
             when (block) {
-                is MarkdownBlockNode.Paragraph -> recordInlineBlock(block, blockPath, block.inlines)
-
-                is MarkdownBlockNode.Heading -> recordInlineBlock(block, blockPath, block.inlines)
+                is MarkdownBlockNode.Paragraph, is MarkdownBlockNode.Heading ->
+                    nodeKeys[block] = mdKey(blockPath)
 
                 is MarkdownBlockNode.CodeBlock, is MarkdownBlockNode.MathBlock, is MarkdownBlockNode.HtmlBlock ->
                     nodeKeys[block] = mdKey(blockPath)
 
                 is MarkdownBlockNode.BlockQuote -> {
                     nodeKeys[block] = mdKey(blockPath)
-                    alertKeys[block] = mdKey("$blockPath.alert")
                     visitBlocks(block.children, blockPath)
                 }
 
@@ -80,41 +90,25 @@ internal class MarkdownSelectionKeys(
 
                 is MarkdownBlockNode.OrderedList -> visitList(block, block.items, blockPath)
 
-                is MarkdownBlockNode.Table -> {
-                    val tableKey = "$messageId:md:table:$blockPath"
-                    tableKeys[block] = tableKey
-                    nodeKeys[block] = tableKey
-                    block.header.forEachIndexed { column, inlines -> recordInlineKey(inlines, "$tableKey:0:$column") }
-                    block.rows.forEachIndexed { rowIndex, row ->
-                        row.forEachIndexed { column, inlines ->
-                            recordInlineKey(inlines, "$tableKey:${rowIndex + 1}:$column")
-                        }
-                    }
-                }
+                is MarkdownBlockNode.Table -> nodeKeys[block] = "$messageId:md:table:$blockPath"
 
                 is MarkdownBlockNode.DefinitionList -> {
                     nodeKeys[block] = mdKey(blockPath)
-                    definitionTermKeys[block] = block.items.mapIndexed { itemIndex, item ->
-                        val termKey = mdKey("$blockPath.dt$itemIndex")
-                        recordInlineKey(item.term, termKey)
+                    block.items.forEach { item ->
                         item.definitions.forEachIndexed { definitionIndex, definition ->
                             visitBlocks(definition, "$blockPath.d$definitionIndex")
                         }
-                        termKey
                     }
                 }
 
                 is MarkdownBlockNode.Details -> {
                     detailsKeys[block] = (detailsScope?.let { "$it|" }.orEmpty()) + blockPath
-                    val summaryKey = mdKey(blockPath)
-                    nodeKeys[block] = summaryKey
-                    recordInlineKey(block.summary, summaryKey)
+                    nodeKeys[block] = mdKey(blockPath)
                     visitBlocks(block.children, blockPath)
                 }
 
                 is MarkdownBlockNode.FootnoteSection -> {
                     nodeKeys[block] = mdKey(blockPath)
-                    footnoteLabelKeys[block] = block.items.indices.map { mdKey("$blockPath.f$it.label") }
                     block.items.forEachIndexed { i, item -> visitBlocks(item.children, "$blockPath.f$i") }
                 }
 
@@ -122,20 +116,30 @@ internal class MarkdownSelectionKeys(
             }
         }
     }
-    private fun recordInlineBlock(block: MarkdownBlockNode, path: String, inlines: List<MarkdownInlineNode>) {
-        val blockKey = mdKey(path)
-        nodeKeys[block] = blockKey
-        recordInlineKey(inlines, blockKey)
-    }
-    private fun recordInlineKey(inlines: List<MarkdownInlineNode>, blockKey: String) {
-        if (inlines.isNotEmpty()) inlineKeys[inlines] = blockKey
-    }
     private fun visitList(list: MarkdownBlockNode, items: List<MarkdownListItem>, blockPath: String) {
         nodeKeys[list] = mdKey(blockPath)
-        listMarkerKeys[list] = items.indices.map { itemIndex -> mdKey("$blockPath.i$itemIndex.marker") }
         items.forEachIndexed { itemIndex, item -> visitBlocks(item.children, "$blockPath.i$itemIndex") }
     }
 }
+internal const val DETAILS_EMPTY_SUMMARY = "Details"
+internal fun markdownAlertHeader(alert: MarkdownAlertType): Pair<String, String> = when (alert) {
+    MarkdownAlertType.NOTE -> "i" to "Note"
+    MarkdownAlertType.TIP -> "\u2713" to "Tip"
+    MarkdownAlertType.IMPORTANT -> "!" to "Important"
+    MarkdownAlertType.WARNING -> "!" to "Warning"
+    MarkdownAlertType.CAUTION -> "\u2715" to "Caution"
+}
+internal fun markdownListMarkerGlyph(item: MarkdownListItem, index: Int, start: Int?, depth: Int): String = when {
+    item.task == true -> "\u2611"
+    item.task == false -> "\u2610"
+    start != null -> "${start + index}."
+    depth % 3 == 1 -> "\u25E6"
+    depth % 3 == 2 -> "\u25AA"
+    else -> "\u2022"
+}
+internal fun List<MarkdownInlineNode>.singleImage(): MarkdownInlineNode.Image? = filterNot {
+    (it is MarkdownInlineNode.Text && it.text.isBlank()) || it == MarkdownInlineNode.SoftBreak
+}.singleOrNull() as? MarkdownInlineNode.Image
 internal const val CHIP_GAP_TEXT = " "
 internal const val CHIP_HUG_GAP_TEXT = "\u2009"
 internal const val CHIP_ICON_SLOT_TEXT = " "
@@ -263,7 +267,7 @@ private fun buildNodePieces(
     is MarkdownInlineNode.Abbreviation -> buildSequencePieces(node.children, chips, mathRenderFailed)
     is MarkdownInlineNode.FootnoteRef -> plain(footnoteText(node))
     is MarkdownInlineNode.Link -> buildLinkPieces(node, chips, mathRenderFailed)
-    is MarkdownInlineNode.Image -> plain(plainText(node.alt).ifBlank { node.source })
+    is MarkdownInlineNode.Image -> plain(markdownImageFallbackLabel(node))
     MarkdownInlineNode.SoftBreak -> plain(" ")
     MarkdownInlineNode.HardBreak -> plain("\n")
     is MarkdownInlineNode.Html -> emptyList()
@@ -289,7 +293,7 @@ private fun buildLinkPieces(
     val label = localFileDisplayName(target)
     return if (!chips) plain(label) else skip(CHIP_ICON_SLOT_TEXT) + atom(label, InlineAtomKind.OBJECT_CHIP)
 }
-private fun footnoteText(node: MarkdownInlineNode.FootnoteRef): String =
+internal fun footnoteText(node: MarkdownInlineNode.FootnoteRef): String =
     if (node.subId > 0) "${node.number}:${node.subId}" else node.number.toString()
 private fun plain(s: String): List<InlinePiece> = if (s.isEmpty()) emptyList() else listOf(InlinePiece(s, s))
 private fun skip(text: String): List<InlinePiece> = if (text.isEmpty()) emptyList() else listOf(InlinePiece(text, ""))
@@ -422,7 +426,7 @@ private class MarkdownSelectionEmitter(
                 if (alert == null) {
                     emitBlocks(block.children, depth + 1, join, firstGroup, nested)
                 } else {
-                    val (symbol, title) = alertHeader(alert)
+                    val (symbol, title) = markdownAlertHeader(alert)
                     output +=
                         SelectionBlock.text(keys.alertKeyOf(block), messageId, "$symbol $title", join, null, group)
                     emitBlocks(block.children, depth + 1, SelectionJoin.BLOCK, null, nested)
@@ -443,9 +447,9 @@ private class MarkdownSelectionEmitter(
             }
 
             is MarkdownBlockNode.Details -> {
-                val summaryKey = keys.summaryKeyOf(block)
+                val summaryKey = keys.blockKeyOf(block)
                 if (block.summary.isEmpty()) {
-                    output += SelectionBlock.text(summaryKey, messageId, "Details", join, null, group)
+                    output += SelectionBlock.text(summaryKey, messageId, DETAILS_EMPTY_SUMMARY, join, null, group)
                 } else {
                     emitInline(summaryKey, block.summary, false, join, group)
                 }
@@ -473,14 +477,7 @@ private class MarkdownSelectionEmitter(
         firstJoin: SelectionJoin,
     ) {
         items.forEachIndexed { itemIndex, item ->
-            val glyph = when {
-                item.task == true -> "\u2611"
-                item.task == false -> "\u2610"
-                start != null -> "${start + itemIndex}."
-                depth % 3 == 1 -> "\u25E6"
-                depth % 3 == 2 -> "\u25AA"
-                else -> "\u2022"
-            }
+            val glyph = markdownListMarkerGlyph(item, itemIndex, start, depth)
             val markerKey = keys.markerKeyOf(listBlock, itemIndex)
             val markerText = "  ".repeat(depth.coerceAtLeast(0)) + glyph
             val markerMap = if (glyph.length == markerText.length) {
@@ -519,14 +516,4 @@ private class MarkdownSelectionEmitter(
         val sel = buildMarkdownInlineSelection(inlines, chips, { options.inlineMathFailed(it) })
         output += SelectionBlock.text(blockKey, messageId, sel.copyText, join, tableCell, inlineGroup, sel.map)
     }
-    private fun alertHeader(alert: MarkdownAlertType): Pair<String, String> = when (alert) {
-        MarkdownAlertType.NOTE -> "i" to "Note"
-        MarkdownAlertType.TIP -> "\u2713" to "Tip"
-        MarkdownAlertType.IMPORTANT -> "!" to "Important"
-        MarkdownAlertType.WARNING -> "!" to "Warning"
-        MarkdownAlertType.CAUTION -> "\u2715" to "Caution"
-    }
-    private fun List<MarkdownInlineNode>.singleImage(): MarkdownInlineNode.Image? = filterNot {
-        (it is MarkdownInlineNode.Text && it.text.isBlank()) || it == MarkdownInlineNode.SoftBreak
-    }.singleOrNull() as? MarkdownInlineNode.Image
 }

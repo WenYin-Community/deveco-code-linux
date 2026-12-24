@@ -22,7 +22,6 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -44,6 +43,7 @@ import org.deveco.code.session.ui.LocalSessionFindState
 import org.deveco.code.session.ui.drawFindHighlights
 import org.deveco.code.session.ui.findHitReveal
 import org.deveco.code.session.ui.findHitTap
+import org.deveco.code.session.ui.rememberFindHitLayout
 import org.deveco.code.session.ui.drawInlineChips
 import org.deveco.code.session.ui.localFileDisplayName
 import org.deveco.code.session.ui.localFileTarget
@@ -99,7 +99,7 @@ internal fun MarkdownInlineContent(
         inline.text.length,
     ).isNotEmpty()
     val fontSize = style.fontSize
-    val layoutState = remember { mutableStateOf<TextLayoutResult?>(null) }
+    val layoutState = rememberFindHitLayout()
     val fallbackKey = remember(inline.text) { sessionFindRunKeyForMarkdown(inline.text.text, 0) }
     val runKey = findKey ?: fallbackKey
     val findModifier = Modifier
@@ -195,7 +195,19 @@ internal fun buildMarkdownInline(
     val inlineContent = mutableMapOf<String, InlineTextContent>()
     val mathOutcomes = mutableMapOf<String, Boolean>()
     val text = renderSequence(inlines, chips, onUrlClick, inlineContent, mathOutcomes)
-    return MarkdownInlineText(text, inlineContent, mathOutcomes.toMap())
+    return MarkdownInlineText(text, inlineContent, mathOutcomes)
+}
+
+private fun AnnotatedString.Builder.pushChip(target: String?, kind: String) {
+    pushStringAnnotation(CHIP_ANNOTATION_TAG, if (target != null) CHIP_KIND_FILE else kind)
+    if (target != null) {
+        pushStringAnnotation(CHIP_TARGET_TAG, target)
+        pushStringAnnotation(CHIP_ICON_TAG, target)
+        pushStyle(CHIP_ICON_SLOT_STYLE)
+        append(CHIP_ICON_SLOT_TEXT)
+        pop()
+        pop()
+    }
 }
 
 @Composable
@@ -325,8 +337,7 @@ private fun renderNode(
                 baselineShift = BaselineShift.Superscript,
             ),
         )
-        append(node.number.toString())
-        if (node.subId > 0) append(":${node.subId}")
+        append(footnoteText(node))
         pop()
     }
 
@@ -407,17 +418,7 @@ internal fun buildInlineCode(
 ): AnnotatedString {
     val target = localFileTarget(content)
     return buildAnnotatedString {
-        if (chips) {
-            pushStringAnnotation(CHIP_ANNOTATION_TAG, if (target != null) CHIP_KIND_FILE else CHIP_KIND_CODE)
-            if (target != null) {
-                pushStringAnnotation(CHIP_TARGET_TAG, target)
-                pushStringAnnotation(CHIP_ICON_TAG, target)
-                pushStyle(CHIP_ICON_SLOT_STYLE)
-                append(CHIP_ICON_SLOT_TEXT)
-                pop()
-                pop()
-            }
-        }
+        if (chips) pushChip(target, CHIP_KIND_CODE)
 
         val link = if (target != null && fileListener != null) {
             pushLink(
@@ -463,20 +464,7 @@ private fun renderLink(
     }
 
     return buildAnnotatedString {
-        if (chips) {
-            pushStringAnnotation(
-                CHIP_ANNOTATION_TAG,
-                if (target != null) CHIP_KIND_FILE else CHIP_KIND_LINK,
-            )
-            if (target != null) {
-                pushStringAnnotation(CHIP_TARGET_TAG, target)
-                pushStringAnnotation(CHIP_ICON_TAG, target)
-                pushStyle(CHIP_ICON_SLOT_STYLE)
-                append(CHIP_ICON_SLOT_TEXT)
-                pop()
-                pop()
-            }
-        }
+        if (chips) pushChip(target, CHIP_KIND_LINK)
 
         val clickTarget = target ?: node.destination
         val link = if (onUrlClick != null) {

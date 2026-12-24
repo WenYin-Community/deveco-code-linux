@@ -315,7 +315,7 @@ internal fun UserMessage(
                             tint = DevEcoTheme.messageActionIcon,
                             hoverTint = DevEcoTheme.messageActionIcon,
                             hoverBackground = DevEcoTheme.copyActionHoverBackground,
-                            tooltipText = if (overlayVisible && !dragActive) MyMessageBundle.message("message.tooltip.copy") else null,
+                            tooltipText = if (overlayVisible) MyMessageBundle.message("message.tooltip.copy") else null,
                             contentDescription = MyMessageBundle.message("message.tooltip.copy"),
                             interactionSource = copyInteractionSource,
                         ) { color ->
@@ -346,7 +346,7 @@ internal fun UserMessage(
                                 hoverTint = DevEcoTheme.messageActionIcon,
                                 hoverBackground = DevEcoTheme.copyActionHoverBackground,
                                 enabled = editBlockedReason == null,
-                                tooltipText = if (overlayVisible && !dragActive) MyMessageBundle.message("message.tooltip.edit") else null,
+                                tooltipText = if (overlayVisible) MyMessageBundle.message("message.tooltip.edit") else null,
                                 disabledTooltipText = editBlockedReason?.let { MyMessageBundle.message(it) },
                                 contentDescription = MyMessageBundle.message("message.tooltip.edit"),
                                 interactionSource = editInteractionSource,
@@ -528,7 +528,6 @@ private fun InlineEditButton(
             .clip(RoundedCornerShape(5.dp))
             .background(background)
             .hoverable(interactionSource, enabled = enabled)
-            .selectionExclusion()
             .clickable(
                 enabled = enabled,
                 role = androidx.compose.ui.semantics.Role.Button,

@@ -8,7 +8,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.text.TextLayoutResult
 
-private const val DEFAULT_CODE_WHEEL_LINE_HEIGHT_PX = 20f
+internal const val DEFAULT_LINE_HEIGHT_PX = 20f
 internal const val OUTER_LIST_CONTAINER_KEY = "selection:outer-list"
 internal enum class SelectionContainerKind { OUTER_LIST, TOOL_OUTPUT, CODE_BLOCK, COMPOSER, QUEUED_PROMPTS, ELICITATION }
 internal enum class GeometryAxis { VERTICAL, HORIZONTAL }
@@ -72,7 +72,7 @@ internal fun memberCopyOffset(
 
 internal fun codeWheelScrollPixels(deltaY: Float, lineHeightPx: Float): Float {
     if (!deltaY.isFinite()) return 0f
-    val stepPx = lineHeightPx.takeIf { it.isFinite() && it > 0f } ?: DEFAULT_CODE_WHEEL_LINE_HEIGHT_PX
+    val stepPx = lineHeightPx.takeIf { it.isFinite() && it > 0f } ?: DEFAULT_LINE_HEIGHT_PX
     return deltaY * stepPx
 }
 internal fun visibleLineInterval(viewport: CodeViewport, line: Int, lineLength: Int): IntRange {
@@ -159,7 +159,7 @@ internal data class AxisGeometry(
     }
 }
 internal data class OuterScrollGeometry(
-    val offsetPx: Float, val maxValuePx: Float?, val viewportSizePx: Float, val canScrollUp: Boolean, val canScrollDown: Boolean,
+    val offsetPx: Float, val viewportSizePx: Float, val canScrollUp: Boolean, val canScrollDown: Boolean,
 )
 internal data class BlockGeometry(
     val block: SelectionBlock, val layoutBounds: SelectionRect?, val visibleRect: SelectionRect?,
@@ -174,7 +174,6 @@ internal data class ContainerGeometry(
     val clipRect: SelectionRect?, val contentRect: SelectionRect?, val vertical: AxisGeometry?, val horizontal: AxisGeometry?,
     val wrap: Boolean, val members: List<ContainerMember>, val registrationOrder: Int,
 ) {
-    val visibleRect: SelectionRect? get() = clipRect
     val scrollable: Boolean get() = vertical?.scrollable == true || horizontal?.scrollable == true
     fun canScroll(axis: GeometryAxis, deltaPx: Float): Boolean = when (axis) {
         GeometryAxis.VERTICAL -> vertical?.canScroll(deltaPx) == true
@@ -293,13 +292,12 @@ private fun highlightCopyRanges(snapshot: GeometrySnapshot, geometry: BlockGeome
     return clipRangesToViewport(ranges, CodeTextIndex(geometry.block.text), member.viewport)
 }
 internal data class OuterListGeometryInput(
-    val coordinates: LayoutCoordinates?, val offsetPx: Float, val maxValuePx: Float?, val viewportSizePx: Float,
+    val coordinates: LayoutCoordinates?, val offsetPx: Float, val viewportSizePx: Float,
     val canScrollUp: Boolean, val canScrollDown: Boolean,
 )
 internal data class BlockGeometryInput(
     val block: SelectionBlock, val coordinates: LayoutCoordinates?, val probe: TextGeometryProbe?, val layout: TextLayoutResult?,
-    val lineHeightPx: Float = 20f, val viewportKey: String? = null,
-    val textWidthPx: Float = 0f, val textHeightPx: Float = 0f,
+    val lineHeightPx: Float = DEFAULT_LINE_HEIGHT_PX, val viewportKey: String? = null,
 )
 internal data class ContainerGeometryInput(
     val key: String, val kind: SelectionContainerKind, val selectionViewportKey: String? = null, val coordinates: LayoutCoordinates?,
@@ -351,9 +349,9 @@ internal fun buildGeometrySnapshot(source: GeometrySource, document: SelectionDo
             else outerClipped?.let { clipped -> memberContainer?.clipRect?.let { clipped.intersect(it) } }
         }
         val probe = input.probe
-        val textWidth = input.textWidthPx.takeIf { it > 0f } ?: probe?.widthPx?.takeIf { it > 0f }
+        val textWidth = probe?.widthPx?.takeIf { it > 0f }
             ?: input.layout?.size?.width?.toFloat()?.takeIf { it > 0f } ?: layoutBounds?.width?.takeIf { it > 0f } ?: 0f
-        val textHeight = input.textHeightPx.takeIf { it > 0f } ?: probe?.heightPx?.takeIf { it > 0f }
+        val textHeight = probe?.heightPx?.takeIf { it > 0f }
             ?: input.layout?.size?.height?.toFloat()?.takeIf { it > 0f } ?: layoutBounds?.height?.takeIf { it > 0f } ?: 0f
         val containerInput = memberContainer?.let { containerInputsByKey[it.key] }
         val transform = layoutBounds?.let {
@@ -384,7 +382,7 @@ internal fun buildGeometrySnapshot(source: GeometrySource, document: SelectionDo
     val occlusions = source.occlusionRects().mapNotNull { it.intersect(host) }.filter { it.width > 0f && it.height > 0f }
     return GeometrySnapshot(
         host, outerViewport,
-        outerInput?.let { OuterScrollGeometry(it.offsetPx, it.maxValuePx, it.viewportSizePx, it.canScrollUp, it.canScrollDown) },
+        outerInput?.let { OuterScrollGeometry(it.offsetPx, it.viewportSizePx, it.canScrollUp, it.canScrollDown) },
         occlusions, blockGeometries, containers,
     )
 }
@@ -397,14 +395,12 @@ private fun axisGeometry(axis: GeometryAxis, state: ScrollState, viewportSize: F
     return AxisGeometry(axis, max > 0f, state.value.toFloat(), max, viewportSize, viewportSize + max, state.value > 0, state.value < state.maxValue)
 }
 // Synthetic outer container exposes capability flags only; consumers must use outerScroll/canScroll flags, not synthetic max/content sizes.
-private fun outerGeometry(outer: OuterListGeometryInput, layoutBounds: SelectionRect?, clipRect: SelectionRect?): ContainerGeometry {
-    val max = outer.maxValuePx ?: 0f
-    return ContainerGeometry(
+private fun outerGeometry(outer: OuterListGeometryInput, layoutBounds: SelectionRect?, clipRect: SelectionRect?): ContainerGeometry =
+    ContainerGeometry(
         OUTER_LIST_CONTAINER_KEY, SelectionContainerKind.OUTER_LIST, null, layoutBounds, clipRect, layoutBounds,
-        AxisGeometry(GeometryAxis.VERTICAL, outer.canScrollUp || outer.canScrollDown || max > 0f, outer.offsetPx, max, outer.viewportSizePx, outer.viewportSizePx + max, outer.canScrollUp, outer.canScrollDown),
+        AxisGeometry(GeometryAxis.VERTICAL, outer.canScrollUp || outer.canScrollDown, outer.offsetPx, 0f, outer.viewportSizePx, outer.viewportSizePx, outer.canScrollUp, outer.canScrollDown),
         null, true, emptyList(), -1,
     )
-}
 private fun buildContainerGeometry(
     input: ContainerGeometryInput, host: SelectionRect, outerViewport: SelectionRect?, wheelRegion: SelectionRect?, source: GeometrySource,
 ): ContainerGeometry {
@@ -450,7 +446,7 @@ private fun memberViewport(geometry: BlockGeometry, layout: TextLayoutResult?, c
             layout.layoutInput.text.length, geometry.textMap, index,
         )
     } else {
-        val lineHeight = geometry.lineHeightPx.takeIf { it.isFinite() && it > 0f } ?: 20f
+        val lineHeight = geometry.lineHeightPx.takeIf { it.isFinite() && it > 0f } ?: DEFAULT_LINE_HEIGHT_PX
         val first = (localTop / lineHeight).toInt().coerceIn(0, (index.lineCount - 1).coerceAtLeast(0))
         val last = if (index.lineCount == 0) first else ((localBottom - 0.5f).coerceAtLeast(localTop) / lineHeight).toInt().coerceIn(first, index.lineCount - 1)
         CodeViewport(first, last)
@@ -471,7 +467,7 @@ private fun memberViewport(geometry: BlockGeometry, layout: TextLayoutResult?, c
 private fun probeColumns(geometry: BlockGeometry, lines: CodeViewport, visibleLeft: Float, visibleRight: Float, index: CodeTextIndex): Map<Int, IntRange> {
     val probe = geometry.probe ?: return emptyMap()
     if (visibleRight <= visibleLeft) return emptyMap()
-    val lineHeight = geometry.lineHeightPx.takeIf { it.isFinite() && it > 0f } ?: 20f
+    val lineHeight = geometry.lineHeightPx.takeIf { it.isFinite() && it > 0f } ?: DEFAULT_LINE_HEIGHT_PX
     val columns = mutableMapOf<Int, IntRange>()
     for (line in lines.firstVisibleLine..lines.lastVisibleLine) {
         val y = (line * lineHeight + lineHeight / 2f).coerceIn(0f, maxOf(0f, probe.heightPx - 0.5f))

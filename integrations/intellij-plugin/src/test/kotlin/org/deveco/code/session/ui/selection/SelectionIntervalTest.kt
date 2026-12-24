@@ -274,9 +274,6 @@ class SelectionIntervalTest {
         val beforeClear = memo.index("k", copy)
         memo.clear()
         assertNotSame(beforeClear, memo.index("k", copy))
-        assertEquals(listOf(0..4, 6..7, 8..9), mergeRanges(listOf(0..2, 2..4, 6..7, 8..9)))
-        assertEquals(listOf(0..7, 10..12), mergeRanges(listOf(0..5, 3..7, 10..10, 10..12)))
-        assertEquals(emptyList<IntRange>(), mergeRanges(emptyList()))
     }
     @Test
     fun `hidden multi member bash file and edit viewports copy command rows and output prefixes`() {

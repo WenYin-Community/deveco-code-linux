@@ -88,6 +88,9 @@ import org.jetbrains.jewel.ui.icons.AllIconsKeys
 private val CheckmarkIconKey = PathIconKey("/icons/checkmark.svg", DevEcoTheme::class.java)
 internal const val COPIED_INDICATOR_MS = 1500L
 
+internal fun turnChangesTitle(count: Int): String =
+    MyMessageBundle.message("session.turn.changes.files", count)
+
 @Composable
 internal fun AgentMessage(
     item: ConversationItem.Assistant.Text,
@@ -403,7 +406,7 @@ private fun TurnChangeCard(
             }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                val titleText = MyMessageBundle.message("session.turn.changes.files", changes.size)
+                val titleText = turnChangesTitle(changes.size)
                 val titleLayout = rememberFindHitLayout()
                 Text(
                     titleText,

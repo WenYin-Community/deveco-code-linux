@@ -72,44 +72,9 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.deveco.code.session.model.command.CommandChoice
 import org.deveco.code.session.model.conversation.ConversationRow
-internal val LocalConversationSelection = staticCompositionLocalOf<ConversationSelectionController?> { null }
-internal val LocalHostConversationSelection = staticCompositionLocalOf<HostConversationSelectionController?> { null }
+internal val LocalConversationSelection = staticCompositionLocalOf<HostConversationSelectionController?> { null }
 internal val LocalSelectionDragActive = compositionLocalOf { false }
 internal val LocalSelectionHighlightColor = compositionLocalOf { Color(0xFFA6D2FF) }
-internal interface ConversationSelectionController {
-    val dragPending: Boolean
-    val dragInProgress: Boolean
-    val idleMovedBeyondThreshold: Boolean
-    val hasSelection: Boolean
-    val selectionActive: Boolean
-    fun selectionRanges(blockKey: String): List<IntRange>
-
-    fun registerBlock(
-        blockKey: String, coordinates: LayoutCoordinates, textLayout: () -> TextLayoutResult?, viewportKey: String? = null,
-        probe: TextGeometryProbe? = null,
-    )
-    fun unregisterBlock(blockKey: String, coordinates: LayoutCoordinates? = null)
-    fun registerScrollPort(
-        token: Any, kind: SelectionContainerKind, coordinates: LayoutCoordinates,
-        verticalScrollState: ScrollState?, horizontalScrollState: ScrollState?,
-        contentInset: () -> ViewportContentInset, wrap: () -> Boolean, selectionViewportKey: String? = null,
-    )
-    fun unregisterScrollPort(token: Any)
-    fun registerOuterListViewport(coordinates: LayoutCoordinates)
-    fun unregisterOuterListViewport(coordinates: LayoutCoordinates? = null)
-    fun registerWheelRegion(coordinates: LayoutCoordinates)
-    fun unregisterWheelRegion(coordinates: LayoutCoordinates? = null)
-    fun geometrySnapshot(): GeometrySnapshot
-    fun registerExclusion(exclusionKey: Any, coordinates: LayoutCoordinates)
-    fun unregisterExclusion(exclusionKey: Any)
-    fun notifyLayoutChanging()
-    fun updateImageText(blockKey: String, text: String)
-    fun updateRenderedText(blockKey: String, rendered: String)
-    fun updateBlockMathFailed(blockKey: String, failed: Boolean)
-    fun updateInlineMathFailed(content: String, failed: Boolean)
-    fun copySelectionSnapshot(): CopyResult
-    fun boundsInViewport(coordinates: LayoutCoordinates): SelectionRect?
-}
 @Composable
 internal fun ConversationSelectionRegion(
     sessionKey: Any, listState: LazyListState, autoScrolling: MutableState<Int>,
@@ -121,12 +86,11 @@ internal fun ConversationSelectionRegion(
         ListViewportScrollConfig(platformScrollConfig) { listState.layoutInfo.viewportSize }
     }
     val controller = remember(sessionKey, listState) {
-        HostConversationSelectionController(sessionKey, listState, autoScrolling, viewConfiguration.touchSlop)
+        HostConversationSelectionController(listState, autoScrolling, viewConfiguration.touchSlop)
     }
     DisposableEffect(controller) { onDispose { controller.dispose() } }
     CompositionLocalProvider(
         LocalConversationSelection provides controller,
-        LocalHostConversationSelection provides controller,
         LocalScrollConfig provides scrollConfig,
     ) {
         Box(
@@ -201,10 +165,10 @@ internal fun ConversationSelectionHost(
     val focusRequester = remember { FocusRequester() }
     val coroutineScope = rememberCoroutineScope()
     var viewportFocused by remember { mutableStateOf(false) }
-    val providedController = LocalHostConversationSelection.current
+    val providedController = LocalConversationSelection.current
     val ownsController = providedController == null
     val controller = remember(providedController, sessionKey, listState) {
-        providedController ?: HostConversationSelectionController(sessionKey, listState, autoScrolling, viewConfiguration.touchSlop)
+        providedController ?: HostConversationSelectionController(listState, autoScrolling, viewConfiguration.touchSlop)
     }
     val documentCache = remember(sessionKey) { SelectionDocumentCache() }
     val expandedToolsSnapshot = expandedTools.toMap()
@@ -247,9 +211,8 @@ internal fun ConversationSelectionHost(
     LaunchedEffect(controller) {
         snapshotFlow { controller.selectionActive }.collect { onSelectionActiveChanged(it) }
     }
-    LaunchedEffect(controller, density) { if (controller.dragInProgress || controller.dragPending) controller.notifyLayoutChanging() }
     LaunchedEffect(
-        controller, expandedToolsSnapshot, expandedThoughtsSnapshot,
+        controller, density, expandedToolsSnapshot, expandedThoughtsSnapshot,
         defaultExpandedProcesses, detailsSnapshot, cardInputs.turnChangesExpanded,
     ) {
         if (controller.dragInProgress || controller.dragPending) controller.notifyLayoutChanging()
@@ -400,7 +363,7 @@ internal fun Modifier.selectionTextBlock(
 }
 @Composable
 private fun Modifier.blockRegistration(
-    controller: ConversationSelectionController, blockKey: String, textLayout: () -> TextLayoutResult?,
+    controller: HostConversationSelectionController, blockKey: String, textLayout: () -> TextLayoutResult?,
     viewportKey: String? = null,
 ): Modifier {
     val holder = remember { arrayOfNulls<LayoutCoordinates>(1) }

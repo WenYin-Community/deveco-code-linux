@@ -124,7 +124,6 @@ internal fun SelectionDocument.selectedFragments(
     val normalized = normalizeRange(range.anchor, range.focus) ?: return emptyList()
     val startIndex = indexOfKey(normalized.anchor.blockKey) ?: return emptyList()
     val endIndex = indexOfKey(normalized.focus.blockKey) ?: return emptyList()
-    if (startIndex > endIndex) return emptyList()
     val startOffset = normalized.anchor.offset.coerceIn(0, blocks[startIndex].text.length)
     val endOffset = normalized.focus.offset.coerceIn(0, blocks[endIndex].text.length)
     val fragments = mutableListOf<SelectedFragment>()
@@ -198,22 +197,26 @@ internal fun reconcileEndpoint(
     oldDocument: SelectionDocument,
     newDocument: SelectionDocument,
     endpoint: SelectionEndpoint,
-): SelectionEndpoint? = (resolveEndpoint(oldDocument, newDocument, endpoint) as? EndpointOutcome.Resolved)?.endpoint
+): SelectionEndpoint? {
+    val oldBlock = oldDocument.block(endpoint.blockKey) ?: return null
+    if (oldBlock.messageId != endpoint.messageId) return null
+    val newBlock = newDocument.block(endpoint.blockKey) ?: return null
+    if (newBlock.messageId != endpoint.messageId) return null
+    return reconcileBlockEndpoint(oldBlock, newBlock, endpoint)
+}
 
 internal fun reconcileSelection(previous: SelectionSnapshot, next: SelectionDocument): SelectionRange? {
     val oldRange = previous.document.normalizeRange(previous.range.anchor, previous.range.focus) ?: return null
-    val anchorOutcome = resolveEndpoint(previous.document, next, oldRange.anchor)
-    val focusOutcome = resolveEndpoint(previous.document, next, oldRange.focus)
-    if (anchorOutcome is EndpointOutcome.Resolved && focusOutcome is EndpointOutcome.Resolved) {
-        return resolveMeaningfulRange(next, anchorOutcome.endpoint, focusOutcome.endpoint)
-    }
-    if (anchorOutcome is EndpointOutcome.Resolved) {
+    val anchor = reconcileEndpoint(previous.document, next, oldRange.anchor)
+    val focus = reconcileEndpoint(previous.document, next, oldRange.focus)
+    if (anchor != null && focus != null) return resolveMeaningfulRange(next, anchor, focus)
+    if (anchor != null) {
         val end = shrinkEnd(previous.document, next, oldRange) ?: return null
-        return resolveMeaningfulRange(next, anchorOutcome.endpoint, end)
+        return resolveMeaningfulRange(next, anchor, end)
     }
-    if (focusOutcome is EndpointOutcome.Resolved) {
+    if (focus != null) {
         val start = shrinkStart(previous.document, next, oldRange) ?: return null
-        return resolveMeaningfulRange(next, start, focusOutcome.endpoint)
+        return resolveMeaningfulRange(next, start, focus)
     }
     return null
 }
@@ -223,25 +226,6 @@ private fun resolveMeaningfulRange(
     anchor: SelectionEndpoint,
     focus: SelectionEndpoint,
 ): SelectionRange? = document.normalizeRange(anchor, focus)?.takeIf { range -> isMeaningfulRange(document, range) }
-
-private sealed interface EndpointOutcome {
-    data class Resolved(val endpoint: SelectionEndpoint) : EndpointOutcome
-    data object MissingBlock : EndpointOutcome
-    data object Unconfirmed : EndpointOutcome
-}
-
-private fun resolveEndpoint(
-    oldDocument: SelectionDocument,
-    newDocument: SelectionDocument,
-    endpoint: SelectionEndpoint,
-): EndpointOutcome {
-    val oldBlock = oldDocument.block(endpoint.blockKey) ?: return EndpointOutcome.MissingBlock
-    if (oldBlock.messageId != endpoint.messageId) return EndpointOutcome.MissingBlock
-    val newBlock = newDocument.block(endpoint.blockKey) ?: return EndpointOutcome.MissingBlock
-    if (newBlock.messageId != endpoint.messageId) return EndpointOutcome.MissingBlock
-    val resolved = reconcileBlockEndpoint(oldBlock, newBlock, endpoint) ?: return EndpointOutcome.Unconfirmed
-    return EndpointOutcome.Resolved(resolved)
-}
 
 private fun reconcileBlockEndpoint(
     oldBlock: SelectionBlock,

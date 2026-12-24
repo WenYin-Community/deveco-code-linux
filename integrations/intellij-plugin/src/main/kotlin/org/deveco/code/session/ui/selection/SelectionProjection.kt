@@ -149,15 +149,31 @@ private class SelectionDocumentBuilder(
             blocks += cached
             return
         }
-        val recorder = cache?.let { SelectionDocumentCache.CardRecorder(options) }
-        val outerOptions = options
-        if (recorder != null) options = recorder.options
-        val start = blocks.size
-        blocks += project()
-        if (recorder != null) {
-            options = outerOptions
-            cache.storeCard(ownerId, token, state, recorder, blocks.subList(start, blocks.size).toList())
+        projectRecorded(
+            cache?.let { SelectionDocumentCache.CardRecorder(options) },
+            { it.options },
+            { blocks += project() },
+        ) { recorder, recorded ->
+            cache?.storeCard(ownerId, token, state, recorder, recorded)
         }
+    }
+
+    private fun <T : Any> projectRecorded(
+        recorder: T?,
+        recorderOptions: (T) -> SelectionBuildOptions,
+        project: () -> Unit,
+        store: (T, List<SelectionBlock>) -> Unit,
+    ) {
+        if (recorder == null) {
+            project()
+            return
+        }
+        val outerOptions = options
+        options = recorderOptions(recorder)
+        val start = blocks.size
+        project()
+        options = outerOptions
+        store(recorder, blocks.subList(start, blocks.size).toList())
     }
 
     private fun cardToken(parent: ConversationItem, group: MessageGroup): Any? = when (parent) {
@@ -236,18 +252,18 @@ private class SelectionDocumentBuilder(
             blocks += cached
             return
         }
-        val recorder = cache?.let { SelectionDocumentCache.Recorder(options) }
-        val outerOptions = options
-        if (recorder != null) options = recorder.options
-        val start = blocks.size
-        val parsed = parse(item.text, streaming)
-        if (parsed.isNotEmpty()) {
-            val keys = MarkdownSelectionKeys(parsed, item.id, detailsScope = item.id)
-            blocks += projectMarkdownBlocks(parsed, item.id, keys, options)
-        }
-        if (recorder != null) {
-            options = outerOptions
-            cache.store(item.id, item.text, streaming, recorder, blocks.subList(start, blocks.size).toList())
+        projectRecorded(
+            cache?.let { SelectionDocumentCache.Recorder(options) },
+            { it.options },
+            {
+                val parsed = parse(item.text, streaming)
+                if (parsed.isNotEmpty()) {
+                    val keys = MarkdownSelectionKeys(parsed, item.id, detailsScope = item.id)
+                    blocks += projectMarkdownBlocks(parsed, item.id, keys, options)
+                }
+            },
+        ) { recorder, recorded ->
+            cache?.store(item.id, item.text, streaming, recorder, recorded)
         }
     }
 }
@@ -309,11 +325,6 @@ internal class SelectionDocumentCache {
 
     fun retain(messageIds: Set<String>) {
         entries.keys.retainAll(messageIds)
-    }
-
-    fun clear() {
-        entries.clear()
-        cardEntries.clear()
     }
 
     private class CardEntry(

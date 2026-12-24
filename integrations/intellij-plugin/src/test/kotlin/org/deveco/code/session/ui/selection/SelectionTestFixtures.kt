@@ -128,7 +128,7 @@ internal class FakeAutoScrollHost(
         val container = ContainerGeometry(key, SelectionContainerKind.CODE_BLOCK, key, bounds, bounds.intersect(outerBounds), bounds, vertical, null, true, members, 0)
         return GeometrySnapshot(
             hostViewport = outerBounds, outerListViewport = outerBounds,
-            outerScroll = OuterScrollGeometry(0f, null, outerBounds.height, canScrollUp, canScrollDown),
+            outerScroll = OuterScrollGeometry(0f, outerBounds.height, canScrollUp, canScrollDown),
             occlusionRects = emptyList(), blocks = emptyList(), containers = listOf(container),
         )
     }
@@ -224,7 +224,7 @@ internal class GeometryRig(
     ) = ContainerGeometryInput(key, kind, viewportKey, coordinates, vertical, horizontal, inset, wrap, order)
     fun snapshot(
         document: SelectionDocument, blocks: List<BlockGeometryInput> = emptyList(), containers: List<ContainerGeometryInput> = emptyList(),
-        outerList: OuterListGeometryInput? = OuterListGeometryInput(outerCoords, 0f, null, outer.height, false, true),
+        outerList: OuterListGeometryInput? = OuterListGeometryInput(outerCoords, 0f, outer.height, false, true),
         wheelRegion: SelectionRect? = this.wheelRegion, occlusions: List<SelectionRect> = this.occlusions,
     ) = buildGeometrySnapshot(FakeGeometrySource(host, outerList, wheelRegion, blocks, containers, occlusions, bounds), document)
 }
@@ -233,7 +233,7 @@ internal fun selectionController(
     host: SelectionRect? = SelectionRect(0f, 0f, 400f, 500f), outer: SelectionRect? = SelectionRect(0f, 0f, 400f, 480f),
     autoScrolling: MutableState<Int> = mutableStateOf(0),
 ): HostConversationSelectionController = HostConversationSelectionController(
-    "s1", LazyListState(), autoScrolling, 4f, { delta -> outerDeltas?.apply { add(delta) }?.let { delta } ?: delta }, clipboard,
+    LazyListState(), autoScrolling, 4f, { delta -> outerDeltas?.apply { add(delta) }?.let { delta } ?: delta }, clipboard,
 ).also { controller ->
     if (host != null) controller.onHostCoordinates(FakeLayoutCoordinates(Rect(host.left, host.top, host.right, host.bottom)))
     if (outer != null) registerTestOuterList(controller, outer)
@@ -276,6 +276,6 @@ internal fun snapshot(
     containers: List<ContainerGeometry>, occlusions: List<SelectionRect> = emptyList(),
 ) = GeometrySnapshot(
     hostViewport = SelectionRect(0f, 0f, 400f, 500f), outerListViewport = SelectionRect(0f, 0f, 400f, 480f),
-    outerScroll = OuterScrollGeometry(0f, null, 480f, canScrollUp = true, canScrollDown = true),
+    outerScroll = OuterScrollGeometry(0f, 480f, canScrollUp = true, canScrollDown = true),
     occlusionRects = occlusions, blocks = emptyList(), containers = containers,
 )

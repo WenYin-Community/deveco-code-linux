@@ -50,19 +50,6 @@ internal class CodeTextMemo {
         entries.clear()
     }
 }
-internal fun mergeRanges(ranges: List<IntRange>): List<IntRange> {
-    val merged = mutableListOf<IntRange>()
-    for (range in ranges) {
-        val last = merged.lastOrNull()
-        if (last != null && range.first <= last.last) {
-            merged[merged.lastIndex] = last.first..maxOf(last.last, range.last)
-        } else {
-            merged += range
-        }
-    }
-    return merged
-}
-
 internal fun rowExpandedRange(text: String, from: Int, to: Int): IntRange? =
     rowExpandedRange(CodeTextIndex(text), from, to)
 
@@ -131,20 +118,21 @@ internal fun snapSelectionOffset(
     val text = block.text
     val length = text.length
     val clamped = rawOffset.coerceIn(0, length)
+    val boundaries = graphemeBoundaries(text)
     val containingAtom = block.textMap.atoms.sortedBy { it.copyStart }.firstOrNull { atom ->
         val start = atom.copyStart.coerceIn(0, length)
         val end = atom.copyEnd.coerceIn(0, length)
         start < end && clamped > start && clamped < end
-    } ?: return snapOffsetToGrapheme(text, clamped, biasAfter)
+    } ?: return snapOffsetToGrapheme(text, clamped, biasAfter, boundaries)
     val start = containingAtom.copyStart.coerceIn(0, length)
     val end = containingAtom.copyEnd.coerceIn(0, length)
-    val interiorBoundaries = graphemeBoundaries(text).filter { boundary -> boundary > start && boundary < end }
+    val interiorBoundaries = boundaries.filter { boundary -> boundary > start && boundary < end }
     if (interiorBoundaries.isNotEmpty()) {
-        val resolved = snapOffsetToGrapheme(text, clamped, biasAfter)
+        val resolved = snapOffsetToGrapheme(text, clamped, biasAfter, boundaries)
         return interiorBoundaries.minWithOrNull(
             compareBy<Int> { if (it >= resolved) it - resolved else resolved - it }
                 .thenBy { if (biasAfter) -it else it },
-        ) ?: resolved
+        )!!
     }
     return atomFallbackBoundary(document, documentIndex, dragAnchor, start, end, biasAfter)
 }
@@ -236,12 +224,8 @@ internal class SelectionIntervalResolver {
             caps.clear()
             return emptyMap()
         }
-        val startIndex = document.indexOfKey(normalized.anchor.blockKey)
-        val endIndex = document.indexOfKey(normalized.focus.blockKey)
-        if (startIndex == null || endIndex == null) {
-            caps.clear()
-            return emptyMap()
-        }
+        val startIndex = document.indexOfKey(normalized.anchor.blockKey)!!
+        val endIndex = document.indexOfKey(normalized.focus.blockKey)!!
         val result = linkedMapOf<String, List<IntRange>>()
         for (index in startIndex..endIndex) {
             val block = document.blocks[index]

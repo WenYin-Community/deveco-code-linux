@@ -103,6 +103,8 @@ import org.deveco.code.session.ui.messages.SubagentState
 import org.deveco.code.session.ui.messages.SuggestedPrompts
 import org.deveco.code.session.ui.messages.TurnFooter
 import org.deveco.code.session.ui.messages.completionBannerSlots
+import org.deveco.code.session.ui.messages.subagentCountText
+import org.deveco.code.session.ui.messages.turnChangesTitle
 import org.deveco.code.session.ui.markdown.LocalMarkdownDetailsExpansion
 import org.deveco.code.session.ui.messages.tool.chatSessionActionLabel
 import org.deveco.code.session.ui.messages.tool.chatSessionStatusLabel
@@ -441,14 +443,8 @@ private fun SessionContent(
     // the lambdas use the exact bundle keys/formats the renderers paint.
     val cardTexts = remember(ownerThread) {
         SelectionCardTexts(
-            summaryCountTextOf = { count ->
-                if (count == 1) {
-                    MyMessageBundle.message("subagents.coordinated.count.one")
-                } else {
-                    MyMessageBundle.message("subagents.coordinated.count", count)
-                }
-            },
-            changeCardTitleOf = { count -> MyMessageBundle.message("session.turn.changes.files", count) },
+            summaryCountTextOf = ::subagentCountText,
+            changeCardTitleOf = ::turnChangesTitle,
             chatSessionActionOf = ::chatSessionActionLabel,
             chatSessionStatusOf = ::chatSessionStatusLabel,
         )

@@ -276,8 +276,8 @@ private fun MarkdownDetailsView(
             localExpanded = !expanded
         }
     }
-    val summaryKey = selectionKeys?.summaryKeyOf(block)
-    val emptySummaryLabel = "Details"
+    val summaryKey = selectionKeys?.blockKeyOf(block)
+    val emptySummaryLabel = DETAILS_EMPTY_SUMMARY
     val summaryLayout = rememberFindHitLayout()
     Column(
         modifier = Modifier
@@ -384,14 +384,6 @@ private fun MarkdownFootnoteSectionView(
     }
 }
 
-private fun List<MarkdownInlineNode>.singleImage(): MarkdownInlineNode.Image? {
-    val meaningful = filterNot { node ->
-        (node is MarkdownInlineNode.Text && node.text.isBlank()) ||
-            node == MarkdownInlineNode.SoftBreak
-    }
-    return meaningful.singleOrNull() as? MarkdownInlineNode.Image
-}
-
 @Composable
 private fun MarkdownHeading(
     block: MarkdownBlockNode.Heading,
@@ -431,6 +423,7 @@ private fun MarkdownCodeBlockView(
     val fileNameHint = remember(block.info) { fenceFileHint(block.info) }
     val findKey = runOrdinals.codeKeyOf(block)
     val blockKey = selectionKeys?.blockKeyOf(block)
+    val code = block.content.trimEnd()
 
     if (selectableCode) {
         Box(
@@ -443,7 +436,7 @@ private fun MarkdownCodeBlockView(
                 .padding(3.dp),
         ) {
             MarkdownCodeText(
-                code = block.content.trimEnd(),
+                code = code,
                 language = language,
                 wrapped = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -460,7 +453,7 @@ private fun MarkdownCodeBlockView(
     var isExpanded by remember(block.content) { mutableStateOf(false) }
 
     CodeBlockWrapper(
-        code = block.content.trimEnd(),
+        code = code,
         language = language,
         fileNameHint = fileNameHint,
         isExpanded = isExpanded,
@@ -473,7 +466,7 @@ private fun MarkdownCodeBlockView(
             .padding(vertical = 8.dp),
     ) { scope ->
         MarkdownCodeText(
-            code = block.content.trimEnd(),
+            code = code,
             language = language,
             wrapped = scope.wrapped,
             modifier = Modifier.fillMaxWidth(),
@@ -604,15 +597,7 @@ private fun MarkdownListView(
         verticalArrangement = Arrangement.spacedBy(if (tight) 3.dp else 6.dp),
     ) {
         items.forEachIndexed { index, item ->
-            val marker = when {
-                item.task == true -> "\u2611"
-                item.task == false -> "\u2610"
-                start != null -> "${start + index}."
-                depth % 3 == 1 -> "\u25E6"
-                depth % 3 == 2 -> "\u25AA"
-                else -> "\u2022"
-            }
-            val markerText = "  ".repeat(depth.coerceAtLeast(0)) + marker
+            val marker = markdownListMarkerGlyph(item, index, start, depth)
             val markerKey = selectionKeys?.markerKeyOf(listBlock, index)
             val layoutState = rememberFindHitLayout()
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
@@ -668,10 +653,14 @@ private const val ALERT_GAP_ID = "deveco.markdown.alert.gap"
 
 private data class AlertStyle(val color: Color, val symbol: String, val title: String)
 
-private fun alertStyle(type: MarkdownAlertType): AlertStyle = when (type) {
-    MarkdownAlertType.NOTE -> AlertStyle(DevEcoTheme.linkAccent, "i", "Note")
-    MarkdownAlertType.TIP -> AlertStyle(DevEcoTheme.green, "\u2713", "Tip")
-    MarkdownAlertType.IMPORTANT -> AlertStyle(Color(0xFF8B5CF6), "!", "Important")
-    MarkdownAlertType.WARNING -> AlertStyle(DevEcoTheme.warning, "!", "Warning")
-    MarkdownAlertType.CAUTION -> AlertStyle(DevEcoTheme.red, "\u2715", "Caution")
+private fun alertStyle(type: MarkdownAlertType): AlertStyle {
+    val (symbol, title) = markdownAlertHeader(type)
+    val color = when (type) {
+        MarkdownAlertType.NOTE -> DevEcoTheme.linkAccent
+        MarkdownAlertType.TIP -> DevEcoTheme.green
+        MarkdownAlertType.IMPORTANT -> Color(0xFF8B5CF6)
+        MarkdownAlertType.WARNING -> DevEcoTheme.warning
+        MarkdownAlertType.CAUTION -> DevEcoTheme.red
+    }
+    return AlertStyle(color, symbol, title)
 }

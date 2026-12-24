@@ -334,11 +334,11 @@ class SelectionViewportTest {
             SelectionDocument(listOf(codeBlock)),
             listOf(rig.block(codeBlock, SelectionRect(-30f, 30f, 70f, 70f), probe, viewportKey = "code")),
             listOf(container),
-            outerList = OuterListGeometryInput(rig.outerCoords, 30f, null, 480f, canScrollUp = true, canScrollDown = false),
+            outerList = OuterListGeometryInput(rig.outerCoords, 30f, 480f, canScrollUp = true, canScrollDown = false),
             occlusions = listOf(SelectionRect(-20f, -20f, 50f, 60f), SelectionRect(500f, 0f, 550f, 50f), SelectionRect(10f, 20f, 10f, 40f), SelectionRect(300f, 200f, 340f, 240f)),
         )
         assertEquals(listOf(SelectionRect(0f, 0f, 50f, 60f), SelectionRect(300f, 200f, 340f, 240f)), source.occlusionRects)
-        assertEquals(OuterScrollGeometry(30f, null, 480f, canScrollUp = true, canScrollDown = false), source.outerScroll)
+        assertEquals(OuterScrollGeometry(30f, 480f, canScrollUp = true, canScrollDown = false), source.outerScroll)
         val outer = source.outerContainer()!!
         assertEquals(listOf(OUTER_LIST_CONTAINER_KEY, -1, AxisGeometry(GeometryAxis.VERTICAL, true, 30f, 0f, 480f, 480f, true, false)), listOf(outer.key, outer.registrationOrder, outer.vertical))
         val geometry = source.block("code")!!

@@ -154,10 +154,11 @@ private fun MarkdownImageBlock(
     var menuOpen by remember(image.source) { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     val menuShape = RoundedCornerShape(6.dp)
+    val loadingLabel = MyMessageBundle.message("markdown.image.loading")
     val selectionText = markdownImageSelectionText(
         image = image,
         phase = state.phase(),
-        loadingLabel = MyMessageBundle.message("markdown.image.loading"),
+        loadingLabel = loadingLabel,
     )
     LaunchedEffect(controller, blockKey, selectionText) {
         if (controller != null && blockKey != null) controller.updateImageText(blockKey, selectionText)
@@ -196,7 +197,7 @@ private fun MarkdownImageBlock(
     ) {
         when (state) {
             MarkdownImageState.Loading -> Text(
-                text = markdownImageLoadingText(image, MyMessageBundle.message("markdown.image.loading")),
+                text = markdownImageLoadingText(image, loadingLabel),
                 color = LocalMarkdownTheme.current.mutedColor,
                 style = LocalMarkdownTheme.current.textStyle,
                 modifier = Modifier.fillMaxWidth().height(48.dp).padding(vertical = 14.dp),
@@ -336,20 +337,14 @@ private fun saveImageAs(project: Project, source: String, alt: String) {
     val descriptor = FileSaverDescriptor(
         MyMessageBundle.message("markdown.image.saveAs"),
         MyMessageBundle.message("markdown.image.saveAs.description"),
-        "png",
-        "jpg",
-        "jpeg",
-        "gif",
-        "webp",
-        "bmp",
-        "svg",
+        *IMAGE_EXTENSIONS.toTypedArray(),
     )
     val target = FileChooserFactory.getInstance()
         .createSaveFileDialog(descriptor, project)
         .save(null as com.intellij.openapi.vfs.VirtualFile?, suggestedFileName(source, alt))
         ?.file
         ?: return
-    writeImage(project, source, target, notifySuccess = true)
+    writeImage(project, source, target)
 }
 
 private fun downloadImage(project: Project, source: String, alt: String) {
@@ -370,19 +365,17 @@ private fun downloadImage(project: Project, source: String, alt: String) {
     }
 }
 
-private fun writeImage(project: Project, source: String, target: File, notifySuccess: Boolean) {
+private fun writeImage(project: Project, source: String, target: File) {
     ApplicationManager.getApplication().executeOnPooledThread {
         runCatching {
             val bytes = loadImageBytes(source, project.basePath)
             val destination = withImageExtension(target, bytes)
             Files.write(destination.toPath(), bytes)
-            if (notifySuccess) {
-                notifyImage(
-                    project,
-                    MyMessageBundle.message("markdown.image.save.success", destination.absolutePath),
-                    NotificationType.INFORMATION,
-                )
-            }
+            notifyImage(
+                project,
+                MyMessageBundle.message("markdown.image.save.success", destination.absolutePath),
+                NotificationType.INFORMATION,
+            )
         }.onFailure {
             notifyImageFailure(project, it)
         }
@@ -453,20 +446,17 @@ private fun suggestedFileName(source: String, alt: String): String {
 }
 
 private fun fileNameWithExtension(name: String, bytes: ByteArray): String {
-    val extension = imageExtension(bytes)
     val current = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
     if (current in IMAGE_EXTENSIONS) return name
-    return "${name.substringBeforeLast('.', name)}.$extension"
+    return "${name.substringBeforeLast('.', name)}.${imageExtension(bytes)}"
 }
 
 private fun withImageExtension(file: File, bytes: ByteArray): File {
-    val name = file.name
-    val current = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-    if (current in IMAGE_EXTENSIONS) return file
-    return File(file.parentFile, fileNameWithExtension(name, bytes))
+    val name = fileNameWithExtension(file.name, bytes)
+    return if (name == file.name) file else File(file.parentFile, name)
 }
 
-private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp", "svg")
+private val IMAGE_EXTENSIONS = listOf("png", "jpg", "jpeg", "gif", "webp", "bmp", "svg")
 
 private fun imageExtension(bytes: ByteArray): String {
     fun starts(vararg prefix: Int): Boolean =

@@ -114,7 +114,6 @@ internal fun MarkdownTableView(
                 table = table,
                 cells = table.header,
                 rowIndex = 0,
-                alignments = table.alignments,
                 onUrlClick = onUrlClick,
                 background = theme.tableHeaderBg,
                 header = true,
@@ -127,7 +126,6 @@ internal fun MarkdownTableView(
                     table = table,
                     cells = row,
                     rowIndex = index + 1,
-                    alignments = table.alignments,
                     onUrlClick = onUrlClick,
                     background = if (index % 2 == 0) theme.tableRowBg else theme.tableAltRowBg,
                     header = false,
@@ -191,7 +189,6 @@ private fun MarkdownTableRow(
     table: MarkdownBlockNode.Table,
     cells: List<List<MarkdownInlineNode>>,
     rowIndex: Int,
-    alignments: List<String>,
     onUrlClick: (String) -> Unit,
     background: androidx.compose.ui.graphics.Color,
     header: Boolean,
@@ -208,7 +205,7 @@ private fun MarkdownTableRow(
         cells.forEachIndexed { index, cell ->
             MarkdownTableCell(
                 cell = cell,
-                alignment = alignments.getOrNull(index).orEmpty(),
+                alignment = table.alignments.getOrNull(index).orEmpty(),
                 onUrlClick = onUrlClick,
                 header = header,
                 drawRightDivider = index < cells.lastIndex,

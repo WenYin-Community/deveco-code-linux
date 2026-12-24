@@ -130,13 +130,6 @@ internal fun CodeBlockWrapper(
     val notifySelectionLayoutChanging = {
         selectionController?.takeIf { it.dragInProgress || it.dragPending }?.notifyLayoutChanging()
     }
-    // Wrap toggle reflows the code layout; end an active drag safely (P0 wrap-toggle behavior).
-    val previousWrappedHolder = remember(blockKey) { arrayOfNulls<Boolean>(1) }
-    LaunchedEffect(selectionController, blockKey, isWrapped) {
-        val previous = previousWrappedHolder[0]
-        previousWrappedHolder[0] = isWrapped
-        if (previous != null && previous != isWrapped) notifySelectionLayoutChanging()
-    }
 
     // Measure actual line height from rendered content, then calculate collapsed/expanded heights.
     // This avoids hardcoded line-height constants that don't match the actual rendering.
