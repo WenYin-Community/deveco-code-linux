@@ -23,7 +23,6 @@ internal object PanelWidthStore {
         val clamped = proportion.coerceIn(PanelMetrics.MIN_PROPORTION, PanelMetrics.MAX_PROPORTION)
         PropertiesComponent.getInstance().setValue(PROPORTION_KEY, clamped.toString())
     }
-
 }
 
 /** Mirrors the globally remembered width into a panel snapshot used for layout. */
