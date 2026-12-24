@@ -1,5 +1,24 @@
 # Changelog
 
+## 2026-12-24 (Linux x64)
+
+### DevEco Code Linux
+
+#### 新特性
+
+- 新增 `arkts_static_check` 工具，支持问答场景的 ArkTS 代码静态检查
+- 新增 `ux_truncation_check` 工具，用于检测 UI 文本截断
+- 新增 D2A 保真度检查与构建遥测
+- Harness 可选通过 `DEVECO_HARNESS_DIR` 从匹配分支打包，支持指定 commit 与 CLI 版本
+- 侧边面板运行时稳定化与面板宽度存储格式修正
+
+#### 缺陷修复
+
+- 修复会话面板交互、侧边聊天指令范围与最小化窗口通知投递
+- 修复 Skill 设置页项目 `.deveco/skills` 扫描、四段式 Studio 版本解析
+- 沙箱运行覆盖隔离、嵌套归因与路径脱敏修复，补充 hdc guard 绕过提示
+- 提升短终端下首页协议滚动与下一轮建议胶囊的显示体验
+
 ## 2026-12-18 (Linux x64)
 
 ### DevEco Code Linux
