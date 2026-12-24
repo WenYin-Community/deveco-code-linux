@@ -356,7 +356,8 @@ private fun IconButton(
         else -> Color.Transparent
     }
 
-    // Keep clicks and tooltip popups out of the message-wide SelectionContainer.
+    // Icon buttons stay out of custom conversation selection via selectionExclusion;
+    // DisableSelection also keeps their content and tooltip popups out of Compose text selection.
     DisableSelection {
         Box {
             Box(

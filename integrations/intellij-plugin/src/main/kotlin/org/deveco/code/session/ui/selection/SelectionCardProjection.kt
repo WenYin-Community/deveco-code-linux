@@ -23,6 +23,7 @@ import org.deveco.code.session.ui.messages.FileTreeParser
 import org.deveco.code.session.ui.messages.SubagentState
 import org.deveco.code.session.ui.messages.allSubagentsSettled
 import org.deveco.code.session.ui.messages.subagentCardTitle
+import org.deveco.code.session.ui.messages.subagentCountText
 import org.deveco.code.session.ui.messages.tool.BashToolModel
 import org.deveco.code.session.ui.messages.tool.EditToolModel
 import org.deveco.code.session.ui.messages.tool.GenericToolModel
@@ -33,6 +34,7 @@ import org.deveco.code.session.ui.messages.tool.SwitchCwdToolModel
 import org.deveco.code.session.ui.messages.tool.WebFetchToolModel
 import org.deveco.code.session.ui.messages.tool.chatSessionTitle
 import org.deveco.code.session.ui.messages.tool.isListChatSessionsTool
+import org.deveco.code.session.ui.messages.turnChangesTitle
 import org.deveco.code.session.ui.messages.visibleTurnChanges
 
 internal fun projectGroupCards(
@@ -92,17 +94,38 @@ private fun thoughts(id: String, text: String, expanded: Boolean): List<Selectio
 
 internal fun thoughtBodyBlock(id: String, text: String): SelectionBlock? {
     val trimmed = text.trimEnd()
-    return if (trimmed.isBlank()) null else SelectionBlock.text(thoughtBodyKey(id), id, trimmed)
+    return if (trimmed.isBlank()) {
+        null
+    } else {
+        SelectionBlock.text(thoughtBodyKey(id), id, trimmed, textMap = trimEndTextMap(text, trimmed))
+    }
 }
 internal fun systemBlocks(item: ConversationItem.System): List<SelectionBlock> {
     if (item.compactionDivider || isCreditExhaustedItem(item) || item.internalOnly) return emptyList()
     val title = item.title.trimEnd().takeIf { it.isNotBlank() }
     val text = item.text.trimEnd().takeIf { it.isNotBlank() }
     return buildList {
-        if (title != null) add(SelectionBlock.text(systemTitleKey(item.id), item.id, title))
+        if (title != null) {
+            add(
+                SelectionBlock.text(
+                    systemTitleKey(item.id),
+                    item.id,
+                    title,
+                    textMap = trimEndTextMap(item.title, title),
+                ),
+            )
+        }
         if (text != null) {
             val join = if (title != null) SelectionJoin.NEWLINE else SelectionJoin.BLOCK
-            add(SelectionBlock.text(systemTextKey(item.id), item.id, text, join))
+            add(
+                SelectionBlock.text(
+                    systemTextKey(item.id),
+                    item.id,
+                    text,
+                    join,
+                    textMap = trimEndTextMap(item.text, text),
+                ),
+            )
         }
     }
 }
@@ -117,9 +140,15 @@ internal fun subagentMemberBlocks(
     if (group.parent.toolCall() !is ConversationItem.Assistant.ToolItem.Subagent) return emptyList()
     if (!toolBodyExpanded("subagents:${group.parent.id}", expandedTools)) return emptyList()
     return group.subagentMembers().mapNotNull { member ->
-        val title = titleOf(member).trimEnd()
+        val rawTitle = titleOf(member)
+        val title = rawTitle.trimEnd()
         if (title.isBlank()) return@mapNotNull null
-        SelectionBlock.text(key = subagentTitleKey(member.id), messageId = member.id, text = title)
+        SelectionBlock.text(
+            key = subagentTitleKey(member.id),
+            messageId = member.id,
+            text = title,
+            textMap = trimEndTextMap(rawTitle, title),
+        )
     }
 }
 
@@ -167,8 +196,16 @@ internal fun toolChildBlocks(item: ToolItem): List<SelectionBlock> {
         val block = SelectionBlock.text(childPathKey(item.id), item.id, FileTreeParser.normalizePath(path))
         return listOf(block.copy(granularity = SelectionGranularity.ROW))
     }
-    val text = item.text.trimEnd().takeIf { it.isNotBlank() } ?: return emptyList()
-    return listOf(SelectionBlock.text(key = childTextKey(item.id), messageId = item.id, text = text))
+    val rawText = item.text
+    val text = rawText.trimEnd().takeIf { it.isNotBlank() } ?: return emptyList()
+    return listOf(
+        SelectionBlock.text(
+            key = childTextKey(item.id),
+            messageId = item.id,
+            text = text,
+            textMap = trimEndTextMap(rawText, text),
+        ),
+    )
 }
 
 private fun bashBlocks(item: ToolItem): List<SelectionBlock> {
@@ -198,8 +235,14 @@ private fun fileRowBlocks(item: ToolItem, paths: List<String>): List<SelectionBl
     if (paths.isEmpty()) return emptyList()
     return paths.mapIndexed { index, path ->
         val join = if (index == 0) SelectionJoin.BLOCK else SelectionJoin.NEWLINE
-        SelectionBlock.text(toolFileKey(item.id, index), item.id, path.trimEnd(), join)
-            .copy(granularity = SelectionGranularity.ROW)
+        val trimmed = path.trimEnd()
+        SelectionBlock.text(
+            toolFileKey(item.id, index),
+            item.id,
+            trimmed,
+            join,
+            textMap = trimEndTextMap(path, trimmed),
+        ).copy(granularity = SelectionGranularity.ROW)
     }
 }
 
@@ -209,8 +252,15 @@ private fun outputBlock(
     join: SelectionJoin = SelectionJoin.BLOCK,
     granularity: SelectionGranularity = SelectionGranularity.CHARACTER,
 ): List<SelectionBlock> {
-    val text = rawText?.trimEnd()?.takeIf { it.isNotBlank() } ?: return emptyList()
-    val block = SelectionBlock.text(key = toolOutputKey(item.id), messageId = item.id, text = text, join = join)
+    if (rawText == null) return emptyList()
+    val text = rawText.trimEnd().takeIf { it.isNotBlank() } ?: return emptyList()
+    val block = SelectionBlock.text(
+        key = toolOutputKey(item.id),
+        messageId = item.id,
+        text = text,
+        join = join,
+        textMap = trimEndTextMap(rawText, text),
+    )
     return listOf(block.copy(granularity = granularity))
 }
 
@@ -218,16 +268,30 @@ internal fun completionBannerBlocks(
     banners: List<ConversationItem>,
     titleOf: (ConversationItem) -> String,
 ): List<SelectionBlock> = banners.mapNotNull { item ->
-    val title = titleOf(item).trimEnd()
+    val rawTitle = titleOf(item)
+    val title = rawTitle.trimEnd()
     if (title.isBlank()) return@mapNotNull null
-    SelectionBlock.text(key = completionTitleKey(item.id), messageId = item.id, text = title)
+    SelectionBlock.text(
+        key = completionTitleKey(item.id),
+        messageId = item.id,
+        text = title,
+        textMap = trimEndTextMap(rawTitle, title),
+    )
 }
 
 internal fun turnSummaryBlock(anchorId: String, memberCount: Int, countTextOf: (Int) -> String): SelectionBlock? {
     if (memberCount <= 0) return null
-    val text = countTextOf(memberCount).trimEnd()
+    val rawText = countTextOf(memberCount)
+    val text = rawText.trimEnd()
     return text.takeIf { it.isNotBlank() }
-        ?.let { SelectionBlock.text(key = turnSummaryKey(anchorId), messageId = anchorId, text = it) }
+        ?.let {
+            SelectionBlock.text(
+                key = turnSummaryKey(anchorId),
+                messageId = anchorId,
+                text = it,
+                textMap = trimEndTextMap(rawText, it),
+            )
+        }
 }
 
 internal fun turnFooterBlocks(
@@ -237,14 +301,45 @@ internal fun turnFooterBlocks(
     changeCardTitleOf: (Int) -> String,
     renderedTextOf: (String) -> String?,
 ): List<SelectionBlock> = buildList {
-    val error = input.errorText?.trimEnd()?.takeIf { it.isNotBlank() }
-    if (error != null) add(SelectionBlock.text(turnErrorKey(anchorId), anchorId, error))
+    input.errorText?.let { rawError ->
+        val error = rawError.trimEnd()
+        if (error.isNotBlank()) {
+            add(
+                SelectionBlock.text(
+                    turnErrorKey(anchorId),
+                    anchorId,
+                    error,
+                    textMap = trimEndTextMap(rawError, error),
+                ),
+            )
+        }
+    }
     if (input.changes.isNotEmpty()) {
-        val title = changeCardTitleOf(input.changes.size).trimEnd()
-        if (title.isNotBlank()) add(SelectionBlock.text(turnChangesTitleKey(anchorId), anchorId, title))
-        val changeError = input.changeError?.trimEnd()?.takeIf { it.isNotBlank() }
-        changeError?.let {
-            add(SelectionBlock.text(turnChangesErrorKey(anchorId), anchorId, it, SelectionJoin.NEWLINE))
+        val rawTitle = changeCardTitleOf(input.changes.size)
+        val title = rawTitle.trimEnd()
+        if (title.isNotBlank()) {
+            add(
+                SelectionBlock.text(
+                    turnChangesTitleKey(anchorId),
+                    anchorId,
+                    title,
+                    textMap = trimEndTextMap(rawTitle, title),
+                ),
+            )
+        }
+        input.changeError?.let { rawChangeError ->
+            val changeError = rawChangeError.trimEnd()
+            if (changeError.isNotBlank()) {
+                add(
+                    SelectionBlock.text(
+                        turnChangesErrorKey(anchorId),
+                        anchorId,
+                        changeError,
+                        SelectionJoin.NEWLINE,
+                        textMap = trimEndTextMap(rawChangeError, changeError),
+                    ),
+                )
+            }
         }
         val expanded = input.promptId?.let(turnChangesExpanded::get) == true
         visibleTurnChanges(input.changes, expanded).forEachIndexed { index, change ->
@@ -268,8 +363,8 @@ internal data class TurnFooterSelectionInput(
 
 internal data class SelectionCardTexts(
     val subagentTitleOf: (ConversationItem) -> String = ::subagentCardTitle,
-    val summaryCountTextOf: (Int) -> String = { n -> if (n == 1) "1 subagent" else "$n subagents" },
-    val changeCardTitleOf: (Int) -> String = { n -> "$n files changed" },
+    val summaryCountTextOf: (Int) -> String = ::subagentCountText,
+    val changeCardTitleOf: (Int) -> String = ::turnChangesTitle,
     val chatSessionActionOf: (running: Boolean, failed: Boolean) -> String = { running, failed ->
         if (running) {
             "Reading chat session"

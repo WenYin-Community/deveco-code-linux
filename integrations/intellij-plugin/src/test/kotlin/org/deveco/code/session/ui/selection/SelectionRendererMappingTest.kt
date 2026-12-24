@@ -145,7 +145,8 @@ class SelectionRendererMappingTest {
         assertEquals(0..command.length, commandMap.copyRangeForRenderedRange(2, painted.length))
         assertEquals(2..painted.length, commandMap.renderedRangeForCopyRange(0, command.length))
         assertEquals(model.output.trimEnd(), blocks[1].text)
-        assertMapParity(SelectionTextMap.identity(blocks[1].text.length), blocks[1].textMap)
+        assertEquals(model.output.length, blocks[1].textMap.renderedLength)
+        assertMapParity(trimEndTextMap(model.output, blocks[1].text), blocks[1].textMap)
     }
     @Test
     fun `tool output renderers use item id derived keys child rows and identity maps`() {
@@ -172,12 +173,13 @@ class SelectionRendererMappingTest {
             assertEquals(toolOutputKey(itemId), block.key)
             assertEquals(item.id, block.messageId)
             assertEquals(painted.trimEnd(), block.text)
-            assertMapParity(SelectionTextMap.identity(painted.length), block.textMap)
+            assertMapParity(trimEndTextMap(painted, painted.trimEnd()), block.textMap)
         }
         val painted = "line1\nline2\n\n"
-        val identity = SelectionTextMap.identity(painted.length)
-        assertEquals(painted.length, identity.copyOffsetForRenderedOffset(painted.length))
-        assertEquals(0..painted.trimEnd().length, identity.copyRangeForRenderedRange(0, painted.trimEnd().length))
+        val trimmedMap = trimEndTextMap(painted, painted.trimEnd())
+        assertEquals(painted.length, trimmedMap.renderedLength)
+        assertEquals(painted.trimEnd().length, trimmedMap.copyOffsetForRenderedOffset(painted.length))
+        assertEquals(0..painted.trimEnd().length, trimmedMap.copyRangeForRenderedRange(0, painted.length))
         val child = toolItem(id = "child-r", locations = listOf(ToolCallLocation(path = "C:\\proj\\entry\\Main.ets")))
         val pathBlock = toolChildBlocks(child).single()
         val paintedPath = FileTreeParser.normalizePath(child.displayPath()!!)
@@ -186,6 +188,48 @@ class SelectionRendererMappingTest {
         val textChild = toolItem(id = "child-t", text = "  raw child text \n")
         assertEquals(childTextKey(textChild.id), toolChildBlocks(textChild).single().key)
         assertEquals("  raw child text", toolChildBlocks(textChild).single().text)
+    }
+    @Test
+    fun `trimEnd map aligns trimmed highlight spans with untrimmed rendered layout`() {
+        val raw = "alpha  \n\n"
+        val trimmed = raw.trimEnd()
+        val map = trimEndTextMap(raw, trimmed)
+        assertEquals(raw.length, map.renderedLength)
+        assertEquals(trimmed.length, map.copyOffsetForRenderedOffset(raw.length))
+        assertEquals(trimmed.length, map.copyOffsetForRenderedOffset(trimmed.length + 1))
+        assertEquals(0..trimmed.length, map.copyRangeForRenderedRange(0, raw.length))
+        assertEquals(trimmed.length..trimmed.length, map.copyRangeForRenderedRange(trimmed.length, raw.length))
+        assertEquals(0..trimmed.length, map.renderedRangeForCopyRange(0, trimmed.length))
+        assertEquals(2..4, map.renderedRangeForCopyRange(2, 4))
+        assertNull(map.renderedRangeForCopyRange(trimmed.length, trimmed.length))
+        assertTrue(map.atoms.isEmpty())
+        assertEquals(listOf(HighlightSpan(0, trimmed.length, false)), mapHighlightSpans(listOf(0..trimmed.length), map, raw.length))
+        assertEquals(listOf(HighlightSpan(2, 4, false)), mapHighlightSpans(listOf(2..4), map, raw.length))
+        assertEquals(listOf(HighlightSpan(trimmed.length, trimmed.length, true)), mapHighlightSpans(listOf(trimmed.length..trimmed.length), map, raw.length))
+        val projection = thoughtBodyBlock("trim-r", raw)!!
+        assertEquals(trimmed, projection.text)
+        assertMapParity(map, projection.textMap)
+    }
+    @Test
+    fun `long wide chat session title keeps logical offsets for end ellipsis`() {
+        val longTitle = "很长的聊天会话标题 with a very long suffix ".repeat(8).trimEnd()
+        val action = "Read chat session"
+        val status = "Completed"
+        val parts = chatSessionTitleParts(action, longTitle, status)
+        val annotated = chatSessionTitleAnnotatedString(parts, Color.Black)
+        val map = chatSessionTitleTextMap(parts)
+        assertTrue(longTitle.length > 100)
+        assertEquals("$action · $longTitle · $status", parts.rendered)
+        assertEquals(parts.rendered, annotated.text)
+        assertEquals(annotated.text.length, map.renderedLength)
+        assertEquals(parts.titleStart..parts.titleEnd, map.renderedRangeForCopyRange(0, longTitle.length))
+        assertEquals(longTitle, annotated.text.substring(parts.titleStart, parts.titleEnd))
+        assertEquals(listOf(parts.titleStart to parts.titleEnd), annotated.spanStyles.map { it.start to it.end })
+        assertEquals(0..longTitle.length, map.copyRangeForRenderedRange(0, map.renderedLength))
+        assertZeroLength(map.copyRangeForRenderedRange(0, parts.titleStart))
+        assertZeroLength(map.copyRangeForRenderedRange(parts.action.length, parts.titleStart))
+        assertZeroLength(map.copyRangeForRenderedRange(parts.titleEnd, parts.titleEnd + 3))
+        assertZeroLength(map.copyRangeForRenderedRange(parts.titleEnd, map.renderedLength))
     }
     @Test
     fun `chat session renderer parity and no title or blank title parts`() {

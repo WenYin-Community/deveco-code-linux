@@ -70,6 +70,26 @@ internal fun memberCopyOffset(
 ): Int = textMap.copyOffsetForRenderedOffset(renderedOffset.coerceIn(0, renderedLength))
     .coerceIn(0, copyLength)
 
+internal data class VisibleCopyBounds(val start: Int, val end: Int)
+
+internal fun visibleCopyBounds(
+    block: SelectionBlock,
+    index: CodeTextIndex,
+    viewport: CodeViewport?,
+): VisibleCopyBounds {
+    val length = block.text.length
+    if (block.kind == SelectionBlockKind.ATOM || viewport == null || index.lineCount == 0 ||
+        viewport.firstVisibleLine > viewport.lastVisibleLine
+    ) {
+        return VisibleCopyBounds(0, length)
+    }
+    val first = viewport.firstVisibleLine.coerceIn(0, index.lineCount - 1)
+    val last = viewport.lastVisibleLine.coerceIn(first, index.lineCount - 1)
+    val start = index.lineStart(first).coerceIn(0, length)
+    val end = index.rowEnd(last).coerceIn(start, length)
+    return VisibleCopyBounds(start, end)
+}
+
 internal fun codeWheelScrollPixels(deltaY: Float, lineHeightPx: Float): Float {
     if (!deltaY.isFinite()) return 0f
     val stepPx = lineHeightPx.takeIf { it.isFinite() && it > 0f } ?: DEFAULT_LINE_HEIGHT_PX
@@ -143,7 +163,7 @@ internal interface TextGeometryProbe {
     val heightPx: Float
     fun renderedOffsetAt(localPoint: SelectionPoint): Int
 }
-internal class LayoutTextGeometryProbe(private val layout: TextLayoutResult) : TextGeometryProbe {
+internal class LayoutTextGeometryProbe(val layout: TextLayoutResult) : TextGeometryProbe {
     override val widthPx: Float get() = layout.size.width.toFloat()
     override val heightPx: Float get() = layout.size.height.toFloat()
     override fun renderedOffsetAt(localPoint: SelectionPoint): Int = layout.getOffsetForPosition(Offset(localPoint.x, localPoint.y))
@@ -164,7 +184,7 @@ internal data class OuterScrollGeometry(
 internal data class BlockGeometry(
     val block: SelectionBlock, val layoutBounds: SelectionRect?, val visibleRect: SelectionRect?,
     val contentTransform: TextContentTransform?, val textMap: SelectionTextMap, val copyLength: Int, val probe: TextGeometryProbe?,
-    val lineHeightPx: Float, val containerKey: String?,
+    val lineHeightPx: Float, val containerKey: String?, val textIndex: CodeTextIndex = CodeTextIndex(block.text),
 ) {
     val blockKey: String get() = block.key
 }
@@ -190,9 +210,21 @@ internal data class GeometrySnapshot(
         blocks.mapNotNull { geometry ->
             val layout = geometry.layoutBounds ?: return@mapNotNull null
             val visible = geometry.visibleRect?.takeIf { it.width > 0f && it.height > 0f } ?: return@mapNotNull null
-            VisibleSelectionBlock(geometry.block, layout, visible)
+            val container = geometry.containerKey?.let(containersByKey::get)
+            val member = container?.members?.firstOrNull { it.blockKey == geometry.blockKey }
+            val copyBounds = visibleCopyBounds(geometry.block, geometry.textIndex, member?.viewport)
+            VisibleSelectionBlock(
+                geometry.block,
+                layout,
+                visible,
+                copyBounds.start,
+                copyBounds.end,
+                memberPressBounds(geometry, visible, container),
+            )
         }
     }
+    private val visibleBlocksByKey by lazy { visibleBlocks.associateBy { it.block.key } }
+    fun visibleBlock(blockKey: String): VisibleSelectionBlock? = visibleBlocksByKey[blockKey]
     fun block(blockKey: String): BlockGeometry? = blocksByKey[blockKey]
     fun container(key: String): ContainerGeometry? = containersByKey[key]
     fun outerContainer(): ContainerGeometry? = containersByKey[OUTER_LIST_CONTAINER_KEY] ?: containers.firstOrNull { it.kind == SelectionContainerKind.OUTER_LIST }
@@ -206,8 +238,33 @@ internal fun mapPointToText(snapshot: GeometrySnapshot, blockKey: String, point:
     if (visible.width <= 0f || visible.height <= 0f || !visible.containsPoint(point)) return null
     val probe = geometry.probe ?: return null
     val transform = geometry.contentTransform ?: return null
-    val rendered = probe.renderedOffsetAt(transform.hostToText(point)).coerceIn(0, geometry.textMap.renderedLength.coerceAtLeast(0))
+    val renderedLength = geometry.textMap.renderedLength.coerceAtLeast(0)
+    val visibleBlock = snapshot.visibleBlock(blockKey)
+    val rawY = point.y - transform.layoutBounds.top
+    if (rawY <= 0f) {
+        val start = visibleBlock?.visibleStartOffset?.coerceIn(0, geometry.copyLength) ?: 0
+        return TextPosition(start, renderedOffsetForCopyOffset(geometry.textMap, start, renderedLength))
+    }
+    if (rawY >= maxOf(0f, transform.textHeightPx)) {
+        val end = visibleBlock?.visibleEndOffset?.coerceIn(0, geometry.copyLength) ?: geometry.copyLength
+        return TextPosition(end, renderedLength)
+    }
+    val rendered = probe.renderedOffsetAt(transform.hostToText(point)).coerceIn(0, renderedLength)
     return TextPosition(geometry.textMap.copyOffsetForRenderedOffset(rendered).coerceIn(0, geometry.copyLength), rendered)
+}
+private fun memberPressBounds(geometry: BlockGeometry, visible: SelectionRect, container: ContainerGeometry?): SelectionRect {
+    val clip = container?.clipRect ?: return visible
+    if (container.kind != SelectionContainerKind.CODE_BLOCK && container.kind != SelectionContainerKind.TOOL_OUTPUT) {
+        return visible
+    }
+    val visibleMembers = container.members.filter { it.visible }
+    val first = visibleMembers.firstOrNull()?.blockKey == geometry.blockKey
+    val last = visibleMembers.lastOrNull()?.blockKey == geometry.blockKey
+    if (!first && !last) return visible
+    val top = if (first) minOf(visible.top, clip.top) else visible.top
+    val bottom = if (last) maxOf(visible.bottom, clip.bottom) else visible.bottom
+    if (top == visible.top && bottom == visible.bottom) return visible
+    return SelectionRect(minOf(visible.left, clip.left), top, maxOf(visible.right, clip.right), bottom)
 }
 internal fun clipRangesToViewport(ranges: List<IntRange>, index: CodeTextIndex, viewport: CodeViewport): List<IntRange> {
     if (viewport.firstVisibleLine > viewport.lastVisibleLine || index.lineCount == 0) return emptyList()
@@ -289,7 +346,7 @@ private fun highlightCopyRanges(snapshot: GeometrySnapshot, geometry: BlockGeome
     val containerKey = geometry.containerKey ?: return ranges
     val member = snapshot.container(containerKey)?.members?.firstOrNull { it.blockKey == geometry.blockKey } ?: return emptyList()
     if (!member.visible) return emptyList()
-    return clipRangesToViewport(ranges, CodeTextIndex(geometry.block.text), member.viewport)
+    return clipRangesToViewport(ranges, geometry.textIndex, member.viewport)
 }
 internal data class OuterListGeometryInput(
     val coordinates: LayoutCoordinates?, val offsetPx: Float, val viewportSizePx: Float,
@@ -345,7 +402,7 @@ internal fun buildGeometrySnapshot(source: GeometrySource, document: SelectionDo
             null
         } else {
             val outerClipped = outerViewport?.let { layoutBounds.intersect(host)?.intersect(it) }
-            if (input.viewportKey == null) outerClipped
+            if (input.viewportKey == null || memberContainer == null) outerClipped
             else outerClipped?.let { clipped -> memberContainer?.clipRect?.let { clipped.intersect(it) } }
         }
         val probe = input.probe
@@ -360,7 +417,8 @@ internal fun buildGeometrySnapshot(source: GeometrySource, document: SelectionDo
                 memberContainer?.wrap ?: true, containerInput?.contentInset ?: ViewportContentInset.Zero,
             )
         }
-        BlockGeometry(block, layoutBounds, clipRect, transform, block.textMap, block.text.length, probe, input.lineHeightPx, memberContainer?.key)
+        val textIndex = source.textIndex(block) ?: CodeTextIndex(block.text)
+        BlockGeometry(block, layoutBounds, clipRect, transform, block.textMap, block.text.length, probe, input.lineHeightPx, memberContainer?.key, textIndex)
     }
     val layoutsByKey = orderedKeys.associateWith { inputByKey[it]?.layout }
     val geometryByKey = blockGeometries.associateBy { it.blockKey }
@@ -374,7 +432,7 @@ internal fun buildGeometrySnapshot(source: GeometrySource, document: SelectionDo
             container.copy(members = inputsByViewportKey[memberKey].orEmpty().map { input ->
                 val geometry = geometryByKey[input.block.key]
                 val visible = geometry?.visibleRect != null
-                val viewport = if (geometry == null || !visible) CodeViewport(0, -1) else memberViewport(geometry, layoutsByKey[input.block.key], container, source)
+                val viewport = if (geometry == null || !visible) CodeViewport(0, -1) else memberViewport(geometry, layoutsByKey[input.block.key], container)
                 ContainerMember(input.block.key, geometry?.lineHeightPx ?: input.lineHeightPx, visible, viewport)
             })
         }
@@ -428,12 +486,12 @@ private fun buildContainerGeometry(
         input.wrap, emptyList(), input.registrationOrder,
     )
 }
-private fun memberViewport(geometry: BlockGeometry, layout: TextLayoutResult?, container: ContainerGeometry, source: GeometrySource): CodeViewport {
+private fun memberViewport(geometry: BlockGeometry, layout: TextLayoutResult?, container: ContainerGeometry): CodeViewport {
     val transform = geometry.contentTransform ?: return CodeViewport(0, -1)
     val visible = geometry.visibleRect ?: return CodeViewport(0, -1)
     val bounds = transform.layoutBounds
     if (bounds.width <= 0f || bounds.height <= 0f) return CodeViewport(0, -1)
-    val index = source.textIndex(geometry.block) ?: CodeTextIndex(geometry.block.text)
+    val index = geometry.textIndex
     val localTop = (visible.top - bounds.top).coerceIn(0f, maxOf(0f, transform.textHeightPx))
     val localBottom = (visible.bottom - bounds.top).coerceIn(localTop, maxOf(0f, transform.textHeightPx))
     if (localBottom <= localTop) return CodeViewport(0, -1)

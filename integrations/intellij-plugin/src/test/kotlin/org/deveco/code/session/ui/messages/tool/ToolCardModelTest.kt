@@ -194,6 +194,39 @@ internal class ToolCardModelTest {
     }
 
     @Test
+    fun `generic model removes only output from full snapshot state and keeps state fields`() {
+        val outputText = "User has answered your questions: done."
+        val item = ToolItemTestFactory.create(
+            name = "question",
+            title = "question",
+            text = "",
+            rawOutput = JsonObject(
+                mapOf(
+                    "status" to JsonPrimitive("completed"),
+                    "input" to JsonObject(mapOf("questions" to JsonPrimitive("pick one"))),
+                    "output" to JsonPrimitive(outputText),
+                    "title" to JsonPrimitive("question"),
+                    "metadata" to
+                        JsonObject(mapOf("answers" to JsonPrimitive("满意"), "truncated" to JsonPrimitive(false))),
+                    "time" to JsonPrimitive(1234),
+                ),
+            ),
+        )
+        val output = GenericToolModel(item, "question").output
+        assertTrue(output.startsWith(outputText))
+        listOf(
+            "\"status\":\"completed\"",
+            "\"input\":",
+            "\"title\":\"question\"",
+            "\"metadata\":",
+            "\"time\":1234",
+        ).forEach { field ->
+            assertTrue("missing $field in $output", output.contains(field))
+        }
+        assertTrue("\"output\":" !in output)
+    }
+
+    @Test
     fun `complete equal write tracker stays zero`() {
         val body = (1..15).joinToString("\n", postfix = "\n") { "line $it" }
         val item = ToolItemTestFactory.create(

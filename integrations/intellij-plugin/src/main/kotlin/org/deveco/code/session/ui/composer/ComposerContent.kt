@@ -1360,8 +1360,9 @@ private fun ComposerPopups(
                 onHoverIndexChange = onSlashHoverIndex,
             )
         }
-        // Edit mode keeps the popup outside the parent SelectionContainer so
-        // mouse clicks cannot deadlock selection handling.
+        // Edit mode's inline composer row is excluded from the custom conversation
+        // selection; keep popup content out of Compose text selection too so popup
+        // clicks cannot interfere with selection handling.
         if (isolateSelection) DisableSelection { popupBody() } else popupBody()
     })
     DisposableEffect(slashVisible, host, anchor, density, background, muted, accent) {

@@ -164,9 +164,9 @@ internal fun TurnFooter(
             onToggleExpanded = onToggleTurnChangesExpanded,
             selectionAnchorId = selectionAnchorId,
         )
-        // Message actions live inside the per-message SelectionContainer. Keep
-        // their buttons out of the ancestor selection registrar so a click near
-        // text cannot cancel Compose's pointer coroutine or leak selection state.
+        // Message actions stay outside the custom conversation selection: their buttons
+        // use selectionExclusion, and DisableSelection keeps button content out of
+        // Compose text selection so clicks near text cannot interfere with selection drags.
         DisableSelection {
             AiMessageActions(
                 item = item,
@@ -731,15 +731,9 @@ private fun MessageActionsMenu(onFork: () -> Unit) {
             onFork()
         }
     }
-    // Everything here lives inside the per-message SelectionContainer. Popups
-    // declared inside it (this menu, the trigger's tooltip) render in a separate
-    // layout root but still inherit its SelectionRegistrar, so their text nodes
-    // subscribe to a registrar whose other nodes are in another tree. When the
-    // popup goes away the stale node is unsubscribed on the next pointer flush,
-    // and SelectionRegistrar.sort throws "layouts are not part of the same
-    // hierarchy" before that cleanup runs, killing the input coroutine and
-    // freezing the panel. Cut the registrar off above the trigger so neither
-    // the tooltip nor the menu can subscribe.
+    // ActionButton already excludes the trigger from the custom conversation selection.
+    // Keep the trigger and menu popup out of Compose text selection as well; the popup
+    // renders in a separate layout root and its text must not join message selection.
     DisableSelection {
         Box {
             ActionButton(

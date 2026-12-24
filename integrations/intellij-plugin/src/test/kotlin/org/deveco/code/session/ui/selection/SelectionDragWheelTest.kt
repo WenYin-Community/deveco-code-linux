@@ -2,6 +2,7 @@ package org.deveco.code.session.ui.selection
 
 import androidx.compose.foundation.ScrollState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.Density
 import kotlinx.coroutines.runBlocking
@@ -245,6 +246,29 @@ class SelectionDragWheelTest {
         controller.onPointerCancel()
         assertTrue(controller.onWheelDuringDrag(SelectionPoint(100f, 380f), 2f).not())
         assertEquals(listOf(40, 3, 0), listOf(toolScroll.value, outerDeltas.size, composerScroll.value))
+        controller.dispose()
+    }
+    @Test
+    fun `drag wheel delta prefers vertical axis and falls back to horizontal with zero and NaN preserved`() {
+        assertEquals(listOf(2f, -2f, 4f, -3f, 0f), listOf(dragWheelDelta(Offset(9f, 2f)), dragWheelDelta(Offset(9f, -2f)), dragWheelDelta(Offset(4f, 0f)), dragWheelDelta(Offset(-3f, 0f)), dragWheelDelta(Offset.Zero)))
+        assertTrue(dragWheelDelta(Offset(9f, Float.NaN)).isNaN())
+        assertTrue(dragWheelDelta(Offset(Float.NaN, 0f)).isNaN())
+    }
+    @Test
+    fun `during drag x only wheel scrolls inner viewport and outer fallback`() {
+        val document = SelectionDocument(listOf(block("c1", "line1\nline2", kind = SelectionBlockKind.CODE, messageId = "m")))
+        val outerDeltas = mutableListOf<Float>()
+        val controller = selectionController(outerDeltas)
+        val codeScroll = scrollStateWithMax(0, 200)
+        controller.updateDocument(document)
+        registerPort(controller, "c1", SelectionRect(0f, 0f, 200f, 120f), codeScroll)
+        assertFalse(controller.onWheelDuringDrag(SelectionPoint(100f, 60f), dragWheelDelta(Offset(2f, 0f))))
+        assertEquals(listOf(0, true), listOf(codeScroll.value, outerDeltas.isEmpty()))
+        startDrag(controller, document, to = SelectionPoint(100f, 60f))
+        assertTrue(controller.onWheelDuringDrag(SelectionPoint(100f, 60f), dragWheelDelta(Offset(2f, 0f))))
+        assertEquals(listOf(40, 0), listOf(codeScroll.value, outerDeltas.size))
+        assertTrue(controller.onWheelDuringDrag(SelectionPoint(500f, 60f), dragWheelDelta(Offset(-1.5f, 0f))))
+        assertEquals(listOf(40, listOf(-30f)), listOf(codeScroll.value, outerDeltas))
         controller.dispose()
     }
     private fun registerPort(controller: HostConversationSelectionController, key: String, bounds: SelectionRect, scrollState: ScrollState) =

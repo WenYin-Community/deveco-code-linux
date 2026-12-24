@@ -116,8 +116,10 @@ internal fun chatSessionTitle(item: ToolItem, session: ChatSessionRef): String? 
         }
 
 /**
- * Paints the shared title parts so the rendered text always equals [ChatSessionTitleParts.rendered]
- * and the zero-width action/status offsets of [chatSessionTitleTextMap] stay aligned.
+ * Builds the logical title text equal to [ChatSessionTitleParts.rendered] with title styling, keeping
+ * the full-title offsets of [chatSessionTitleTextMap] aligned (action/status are zero-width). Compose
+ * end-ellipsis is layout-only clipping: the hidden title tail stays in the logical map but is not
+ * pointer-reachable.
  */
 internal fun chatSessionTitleAnnotatedString(parts: ChatSessionTitleParts, titleColor: Color): AnnotatedString =
     buildAnnotatedString {

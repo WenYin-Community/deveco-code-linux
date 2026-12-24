@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
@@ -23,10 +24,12 @@ internal class HostConversationSelectionController(
     private val version = mutableIntStateOf(0)
     private val registrations = SelectionRegistrations()
     private val codeTextMemo = CodeTextMemo()
-    private val intervalResolver = SelectionIntervalResolver()
+    private val intervalResolver = SelectionIntervalResolver { block -> codeTextMemo.index(block.key, block.text) }
     private val pipeline = SelectionPipeline(this, intervalResolver, ::snapshotHitTest)
     private val dragFocus = pipeline::resolveDragFocus
     private val autoScrollCoordinator = DragAutoScrollCoordinator(this)
+    private val geometryCache = GeometrySnapshotCache()
+    private var geometryRevision = 0L
     private var hostCoordinates: LayoutCoordinates? = null
     private var hostBounds = SelectionRect(0f, 0f, 0f, 0f)
     private var lastPointer: SelectionPoint? = null
@@ -104,8 +107,9 @@ internal class HostConversationSelectionController(
     }
     fun updateDocument(document: SelectionDocument) {
         state.updateDocument(document)
+        geometryRevision += 1
         val liveBlockKeys = registrations.blockEntries().mapTo(HashSet()) { it.first }
-        codeTextMemo.retain { key -> key in liveBlockKeys }
+        codeTextMemo.retain { key -> key in liveBlockKeys && document.block(key) != null }
         intervalResolver.retain { key -> document.block(key) != null }
         renderedTexts.keys.retainAll { document.block(it) != null }
         refreshContributions(false)
@@ -117,8 +121,10 @@ internal class HostConversationSelectionController(
         codeTextMemo.clear()
         registrations.clear()
         renderedTexts.clear()
+        geometryCache.clear()
     }
-    override fun geometrySnapshot(): GeometrySnapshot = buildGeometrySnapshot(geometrySource, state.document)
+    override fun geometrySnapshot(): GeometrySnapshot =
+        geometryCache.snapshot(geometrySource, state.document, geometryRevision, hostCoordinates)
     fun candidateAnchorAt(point: SelectionPoint): SelectionEndpoint? {
         val snapshot = geometrySnapshot()
         return snapshotHitTest(snapshot).candidateAnchor(state.document, snapshot.visibleBlocks, point, snapshot.hostViewport)
@@ -211,27 +217,55 @@ internal class HostConversationSelectionController(
     fun registerBlock(
         blockKey: String, coordinates: LayoutCoordinates, textLayout: () -> TextLayoutResult?,
         viewportKey: String?, probe: TextGeometryProbe? = null,
-    ) = registrations.registerBlock(blockKey, coordinates, textLayout, viewportKey, probe)
+    ) {
+        registrations.registerBlock(blockKey, coordinates, textLayout, viewportKey, probe)
+        geometryRevision += 1
+    }
     fun unregisterBlock(blockKey: String, coordinates: LayoutCoordinates?) {
         if (!registrations.unregisterBlock(blockKey, coordinates)) return
+        geometryRevision += 1
         codeTextMemo.retain { it != blockKey }
     }
     fun registerScrollPort(
         token: Any, kind: SelectionContainerKind, coordinates: LayoutCoordinates,
         verticalScrollState: ScrollState?, horizontalScrollState: ScrollState?,
         contentInset: () -> ViewportContentInset, wrap: () -> Boolean, selectionViewportKey: String?,
-    ) = registrations.registerScrollPort(
-        token, kind, coordinates, verticalScrollState, horizontalScrollState, contentInset, wrap, selectionViewportKey,
-    )
-    fun unregisterScrollPort(token: Any) { registrations.unregisterScrollPort(token) }
-    fun registerOuterListViewport(coordinates: LayoutCoordinates) = registrations.registerOuterList(coordinates)
-    fun unregisterOuterListViewport(coordinates: LayoutCoordinates?) = registrations.unregisterOuterList(coordinates)
-    fun registerWheelRegion(coordinates: LayoutCoordinates) = registrations.registerWheelRegion(coordinates)
-    fun unregisterWheelRegion(coordinates: LayoutCoordinates?) = registrations.unregisterWheelRegion(coordinates)
-    fun registerExclusion(exclusionKey: Any, coordinates: LayoutCoordinates) =
+    ) {
+        registrations.registerScrollPort(
+            token, kind, coordinates, verticalScrollState, horizontalScrollState, contentInset, wrap, selectionViewportKey,
+        )
+        geometryRevision += 1
+    }
+    fun unregisterScrollPort(token: Any) {
+        registrations.unregisterScrollPort(token)
+        geometryRevision += 1
+    }
+    fun registerOuterListViewport(coordinates: LayoutCoordinates) {
+        registrations.registerOuterList(coordinates)
+        geometryRevision += 1
+    }
+    fun unregisterOuterListViewport(coordinates: LayoutCoordinates?) {
+        registrations.unregisterOuterList(coordinates)
+        geometryRevision += 1
+    }
+    fun registerWheelRegion(coordinates: LayoutCoordinates) {
+        registrations.registerWheelRegion(coordinates)
+        geometryRevision += 1
+    }
+    fun unregisterWheelRegion(coordinates: LayoutCoordinates?) {
+        registrations.unregisterWheelRegion(coordinates)
+        geometryRevision += 1
+    }
+    fun registerExclusion(exclusionKey: Any, coordinates: LayoutCoordinates) {
         registrations.registerExclusion(exclusionKey, coordinates, ::boundsInViewport)
-    fun unregisterExclusion(exclusionKey: Any) = registrations.unregisterExclusion(exclusionKey)
+        geometryRevision += 1
+    }
+    fun unregisterExclusion(exclusionKey: Any) {
+        registrations.unregisterExclusion(exclusionKey)
+        geometryRevision += 1
+    }
     fun notifyLayoutChanging() {
+        geometryRevision += 1
         state.cancelDrag()
         stopAutoScroll()
         touch()
@@ -299,6 +333,8 @@ internal object SelectionTuning {
 
 internal fun codeHotZoneHeightPx(viewportHeightPx: Float, maxZoneHeightPx: Float): Float =
     min(maxZoneHeightPx, viewportHeightPx / 4f).coerceAtLeast(0f)
+
+internal fun dragWheelDelta(delta: Offset): Float = if (delta.y != 0f) delta.y else delta.x
 
 internal data class ScrollDecision(val source: ScrollSource, val direction: ScrollDirection, val edgeFraction: Float)
 

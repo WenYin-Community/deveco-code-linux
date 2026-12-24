@@ -347,6 +347,28 @@ class SelectionDragInteractionTest {
         controller.dispose()
     }
     @Test
+    fun `overlapping scrollbar exclusion rejects press and move without starting selection`() {
+        val document = SelectionDocument(listOf(block("b", "hello", messageId = "m")))
+        val controller = selectionController()
+        controller.updateDocument(document)
+        controller.registerBlock("b", FakeLayoutCoordinates(Rect(0f, 0f, 200f, 100f)), { null }, null, FakeTextProbe(200f, 100f) { 0 })
+        assertEquals(SelectionPressKind.DIRECT, controller.classifyPressAt(SelectionPoint(180f, 50f)).kind)
+        val exclusionKey = Any()
+        controller.registerExclusion(exclusionKey, FakeLayoutCoordinates(Rect(160f, 10f, 200f, 90f)))
+        val press = controller.classifyPressAt(SelectionPoint(180f, 50f))
+        assertEquals(listOf(SelectionPressKind.EXCLUDED, null), listOf(press.kind, press.anchor))
+        assertFalse(controller.onPointerDown(SelectionPoint(180f, 50f), press.anchor, press.kind != SelectionPressKind.OUTSIDE, press.kind == SelectionPressKind.NEUTRAL))
+        controller.onPointerMove(SelectionPoint(185f, 60f))
+        assertFalse(controller.dragPending || controller.dragInProgress)
+        assertFalse(controller.hasSelection)
+        assertEquals(emptyList<IntRange>(), controller.selectionRanges("b"))
+        assertEquals(DragUp.Click(false), controller.onPointerUp(SelectionPoint(185f, 60f)))
+        assertFalse(controller.dragPending || controller.dragInProgress || controller.hasSelection)
+        controller.unregisterExclusion(exclusionKey)
+        assertEquals(SelectionPressKind.DIRECT, controller.classifyPressAt(SelectionPoint(180f, 50f)).kind)
+        controller.dispose()
+    }
+    @Test
     fun `auto scroll callbacks route inner pinned boundary and outer drag focus through one refresh`() {
         val outerDeltas = mutableListOf<Float>()
         val outer = selectionController(outerDeltas)

@@ -162,7 +162,7 @@ private fun FailureSummary(
 ) {
     Tooltip(
         tooltip = {
-            // The popup renders in a separate layout root; keep its text out of the message SelectionContainer.
+            // The tooltip popup renders in a separate layout root; keep its text out of Compose text selection.
             DisableSelection {
                 Text(
                     text = summary,

@@ -44,6 +44,19 @@ internal fun selectionTextMap(
     segments: List<SelectionTextSegment>,
 ): SelectionTextMap = PiecewiseSelectionTextMap(renderedLength, copyLength, segments)
 
+/** Keeps painted trailing whitespace offsets while mapping them to the trimmed copy end. */
+internal fun trimEndTextMap(rawText: String, trimmedText: String = rawText.trimEnd()): SelectionTextMap {
+    if (rawText.length == trimmedText.length) return SelectionTextMap.identity(trimmedText.length)
+    return selectionTextMap(
+        rawText.length,
+        trimmedText.length,
+        listOf(
+            SelectionTextSegment(0, trimmedText.length, 0, trimmedText.length),
+            SelectionTextSegment(trimmedText.length, rawText.length, trimmedText.length, trimmedText.length),
+        ),
+    )
+}
+
 private class PiecewiseSelectionTextMap(
     override val renderedLength: Int,
     private val copyLength: Int,

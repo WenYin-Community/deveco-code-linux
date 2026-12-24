@@ -3,6 +3,7 @@ package org.deveco.code.session.ui.selection
 import com.agentclientprotocol.model.ToolCallLocation
 import com.agentclientprotocol.model.ToolCallStatus
 import com.agentclientprotocol.model.ToolKind
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -15,6 +16,9 @@ import org.deveco.code.session.model.conversation.SystemRole
 import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.TurnFooterAnchors
 import org.deveco.code.session.model.conversation.TurnTerminalStatus
+import org.deveco.code.session.model.conversation.outputText
+import org.deveco.code.session.model.conversation.updateNative
+import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.panel.TurnChangeSnapshot
 import org.deveco.code.session.tool.ToolEditTracker
 import org.deveco.code.session.ui.markdown.MarkdownBlockNode
@@ -22,7 +26,9 @@ import org.deveco.code.session.ui.markdown.MarkdownSelectionKeys
 import org.deveco.code.session.ui.messages.SubagentState
 import org.deveco.code.session.ui.messages.parseMarkdownDocumentBlocks
 import org.deveco.code.session.ui.messages.tool.GenericToolModel
+import org.deveco.code.session.ui.messages.tool.QuestionToolModel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -32,10 +38,18 @@ import org.junit.Test
 class SelectionProjectionTest {
     @Test
     fun `thought bodies and child thoughts project only when expanded and trim tail`() {
-        val thought = thoughtItem("t1", "  first\n\n    indented  \n")
+        val rawThought = "  first\n\n    indented  \n"
+        val thought = thoughtItem("t1", rawThought)
         assertTrue(project(MessageGroup(thought)).isEmpty())
         val block = project(MessageGroup(thought), opts(thoughts = mapOf("t1" to true))).single()
         assertEquals("  first\n\n    indented", block.text)
+        assertEquals(rawThought.length, block.textMap.renderedLength)
+        assertEquals(block.text.length, block.textMap.copyOffsetForRenderedOffset(rawThought.length))
+        assertEquals(0..block.text.length, block.textMap.copyRangeForRenderedRange(0, rawThought.length))
+        assertEquals(block.text.length..block.text.length, block.textMap.copyRangeForRenderedRange(block.text.length, rawThought.length))
+        assertEquals(0..block.text.length, block.textMap.renderedRangeForCopyRange(0, block.text.length))
+        assertTrue(block.textMap.atoms.isEmpty())
+        assertEquals(listOf(HighlightSpan(2, 7, false)), mapHighlightSpans(listOf(2..7), block.textMap, rawThought.length))
         val merged = MessageGroup(thoughtItem("t2", "part"), children = listOf(thoughtItem("t3", "two")), displayText = "part\ntwo\n")
         assertTrue(project(merged, opts(thoughts = mapOf("t3" to true))).isEmpty())
         val mergedBlock = project(merged, opts(thoughts = mapOf("t2" to true))).single()
@@ -50,6 +64,69 @@ class SelectionProjectionTest {
         val childBlock = project(group, opts(tools = mapOf(tool.id to true))).single()
         assertEquals(listOf(thoughtBodyKey(child.id), child.id), listOf(childBlock.key, childBlock.messageId))
         assertEquals(listOf(SelectionBlockKind.TEXT, "child thinking"), listOf(childBlock.kind, childBlock.text))
+    }
+    @Test
+    fun `user image chip and cached markdown image text update when provider changes`() {
+        val imageTexts = mutableMapOf<String, String>()
+        val options = SelectionBuildOptions(imageText = { key, _ -> imageTexts[key].orEmpty() })
+        val cache = SelectionDocumentCache()
+        val attachment = userItem("u1", "hello", attachments = listOf(PromptPart.Image("/repo/pic.png", "pic.png", "image/png")))
+        val assistant = agentItem("a1", "![alt](/repo/pic.png)")
+        val initial = documentOf(listOf(attachment, assistant), options = options, cache = cache)
+        assertEquals(listOf("", ""), listOf(initial.block("u1:user:attach:0")!!.text, initial.block("a1:md:0")!!.text))
+        imageTexts["u1:user:attach:0"] = "pic.png"
+        imageTexts["a1:md:0"] = "pic.png"
+        val updated = documentOf(listOf(attachment, assistant), options = options, cache = cache)
+        assertEquals(listOf("pic.png", "pic.png"), listOf(updated.block("u1:user:attach:0")!!.text, updated.block("a1:md:0")!!.text))
+        assertNotSame(initial.block("a1:md:0"), updated.block("a1:md:0"))
+    }
+    @Test
+    fun `trimmed projection blocks map painted whitespace to trimmed copy end`() {
+        fun assertTrimmedMap(block: SelectionBlock, raw: String) {
+            assertEquals(raw.trimEnd(), block.text)
+            assertEquals(raw.length, block.textMap.renderedLength)
+            assertEquals(block.text.length, block.textMap.copyOffsetForRenderedOffset(raw.length))
+            assertEquals(0..block.text.length, block.textMap.copyRangeForRenderedRange(0, raw.length))
+            assertEquals(block.text.length..block.text.length, block.textMap.copyRangeForRenderedRange(block.text.length, raw.length))
+            assertEquals(0..block.text.length, block.textMap.renderedRangeForCopyRange(0, block.text.length))
+            assertTrue(block.textMap.atoms.isEmpty())
+        }
+        val rawThought = "thought  \n\n"
+        assertTrimmedMap(thoughtBodyBlock("t-trim", rawThought)!!, rawThought)
+        val rawSystemTitle = "Title \n"
+        val rawSystemText = "Detail\t\n"
+        val system = systemBlocks(systemItem("sys-trim", rawSystemTitle, rawSystemText))
+        assertEquals(listOf(systemTitleKey("sys-trim"), systemTextKey("sys-trim")), system.map { it.key })
+        assertTrimmedMap(system[0], rawSystemTitle)
+        assertTrimmedMap(system[1], rawSystemText)
+        val parent = taskTool("sub-parent", "Parent")
+        val child = taskTool("sub-child", "Child")
+        val group = MessageGroup(parent, children = listOf(child))
+        val rawSubagentTitle = "  Member ${child.id}  \n"
+        val subagent = subagentMemberBlocks(group, mapOf("subagents:${parent.id}" to true)) {
+            if (it.id == child.id) rawSubagentTitle else "Parent"
+        }.single { it.key == subagentTitleKey(child.id) }
+        assertTrimmedMap(subagent, rawSubagentTitle)
+        val rawChild = "  raw child text \n"
+        val childTool = toolItem(id = "trim-child", text = rawChild)
+        val childBlock = toolChildBlocks(childTool).single()
+        assertEquals(childTextKey(childTool.id), childBlock.key)
+        assertTrimmedMap(childBlock, rawChild)
+        val rawOutput = "hit line\n\n"
+        val output = blocksOf(toolItem(id = "trim-grep", name = "grep", text = rawOutput)).single()
+        assertTrimmedMap(output, rawOutput)
+        val rawBanner = "Banner  \n"
+        assertTrimmedMap(completionBannerBlocks(listOf(agentItem("trim-banner", "done"))) { rawBanner }.single(), rawBanner)
+        val rawSummary = "1 subagent\n"
+        assertTrimmedMap(turnSummaryBlock("trim-anchor", 1) { rawSummary }!!, rawSummary)
+        val rawError = "turn failed  \n"
+        val rawChangeError = "change error\n"
+        val rawChangeTitle = "1 files changed\n"
+        val footerInput = TurnFooterSelectionInput(rawError, listOf(changeEntry("src/A.kt")), rawChangeError, "/repo", "u1")
+        val footer = turnFooterBlocks("trim-anchor", footerInput, emptyMap(), { rawChangeTitle }, { null })
+        assertTrimmedMap(footer.single { it.key == turnErrorKey("trim-anchor") }, rawError)
+        assertTrimmedMap(footer.single { it.key == turnChangesTitleKey("trim-anchor") }, rawChangeTitle)
+        assertTrimmedMap(footer.single { it.key == turnChangesErrorKey("trim-anchor") }, rawChangeError)
     }
     @Test
     fun `tool dispatcher skips header tools projects patch rows and glob rows or fallback`() {
@@ -90,6 +167,67 @@ class SelectionProjectionTest {
         assertTrue(blocksOf(toolItem(id = "task-2", name = "task", status = ToolCallStatus.IN_PROGRESS, text = runningText)).isEmpty())
         val generic = toolItem(id = "generic-1", name = "custom_tool", title = "Custom action", text = "main result", rawOutput = json("state" to json("output" to str("state result"), "metadata" to json("source" to str("mcp")))))
         assertEquals(GenericToolModel(generic, "custom_tool").output, blocksOf(generic).single().text)
+    }
+    @Test
+    fun `question and ask tools project renderer output for live and snapshot raw shapes`() {
+        val outputText = "User has answered your questions: \"你希望这个提示更偏哪种风格？\"=\"满意\". You can now continue with the user's answers in mind."
+        val liveRaw = json("metadata" to json("answers" to JsonArray(listOf(str("满意")))), "truncated" to JsonPrimitive(false))
+        val snapshotRaw = json(
+            "status" to str("completed"),
+            "input" to json("questions" to JsonArray(listOf(json("question" to str("你希望这个提示更偏哪种风格？"), "header" to str("风格"))))),
+            "output" to str(outputText),
+            "title" to str("question"),
+            "metadata" to json("answers" to JsonArray(listOf(JsonArray(listOf(str("满意"))))), "truncated" to JsonPrimitive(false)),
+            "time" to JsonPrimitive(1234),
+        )
+        listOf("question", "ask").forEach { name ->
+            listOf("live" to liveRaw, "snapshot" to snapshotRaw).forEach { (shape, rawOutput) ->
+                val item = toolItem(id = "$name-$shape", name = name, text = "$outputText\n", rawOutput = rawOutput)
+                val rendererOutput = QuestionToolModel(item).output
+                assertEquals(outputText, rendererOutput)
+                assertEquals(outputText, item.outputText.trim())
+                val block = blocksOf(item).single()
+                assertEquals(rendererOutput, block.text)
+                assertEquals(
+                    listOf(toolOutputKey(item.id), item.id, outputText, SelectionJoin.BLOCK, SelectionGranularity.CHARACTER),
+                    listOf(block.key, block.messageId, block.text, block.join, block.granularity),
+                )
+                assertTrue(blocksOf(item).none { it.key == toolCommandKey(item.id) })
+                assertTrue(toolBlocks(item, SelectionBuildOptions(), texts).isEmpty())
+                assertFalse(block.text.contains("\"status\":"))
+                assertFalse(block.text.contains("\"output\":"))
+            }
+        }
+    }
+    @Test
+    fun `same id question replacement with new native rebuilds projection cache while keeping renderer output`() {
+        val outputText = "User has answered your questions: \"你希望这个提示更偏哪种风格？\"=\"满意\". You can now continue with the user's answers in mind."
+        val liveRaw = json("metadata" to json("answers" to JsonArray(listOf(str("满意")))), "truncated" to JsonPrimitive(false))
+        val snapshotRaw = json(
+            "status" to str("completed"),
+            "input" to json("questions" to JsonArray(listOf(json("question" to str("你希望这个提示更偏哪种风格？"))))),
+            "output" to str(outputText),
+            "title" to str("question"),
+            "metadata" to json("answers" to JsonArray(listOf(JsonArray(listOf(str("满意"))))), "truncated" to JsonPrimitive(false)),
+            "time" to JsonPrimitive(1234),
+        )
+        val live = toolItem(id = "question-replace", name = "question", text = "$outputText\n", rawOutput = liveRaw)
+        val replacement = toolItem(id = "question-replace", name = "question", text = "$outputText\n", rawOutput = snapshotRaw)
+        assertNotSame(live.native, replacement.native)
+        val liveOutput = QuestionToolModel(live).output
+        val replacementOutput = QuestionToolModel(replacement).output
+        assertEquals(listOf(outputText, outputText), listOf(liveOutput, replacementOutput))
+        assertEquals(listOf(liveOutput, replacementOutput), listOf(live.outputText.trim(), replacement.outputText.trim()))
+        val options = cardOptions(rowsOf(listOf(live)), expandedTools = mapOf(live.id to true, "activity-batch:${live.id}" to true))
+        val cache = SelectionDocumentCache()
+        val first = buildSelectionDocument(rowsOf(listOf(live)), options, cache)
+        assertEquals(liveOutput, first.block(toolOutputKey(live.id))!!.text)
+        val second = buildSelectionDocument(rowsOf(listOf(replacement)), options, cache)
+        assertNotSame(first.block(toolOutputKey(live.id)), second.block(toolOutputKey(live.id)))
+        val current = second.block(toolOutputKey(live.id))!!.text
+        assertEquals(replacementOutput, current)
+        assertFalse(current.contains("\"output\":"))
+        assertFalse(current.contains("\"status\":"))
     }
     @Test
     fun `chat session title projection and list tools`() {
@@ -527,6 +665,26 @@ class SelectionProjectionTest {
         val clearedCard = buildSelectionDocument(cardRows, cachedCardOptions, SelectionDocumentCache(), cardParse::parse)
         listOf("c1:md:0", turnChangesFileKey("c1", 0)).forEach { assertNotSame(restoredCard.block(it), clearedCard.block(it)) }
         assertEquals(2, cardParse.calls)
+    }
+    @Test
+    fun `tool card cache reuses same native reference and rebuilds on copy replacement`() {
+        val tool = toolItem(id = "native-id", name = "bash", text = "before\n", rawInput = json("command" to str("echo before")))
+        val options = cardOptions(rowsOf(listOf(tool)), expandedTools = expandedMap(tool) + mapOf("activity-batch:${tool.id}" to true))
+        val cache = SelectionDocumentCache()
+        val first = buildSelectionDocument(rowsOf(listOf(tool)), options, cache)
+        val stable = buildSelectionDocument(rowsOf(listOf(tool)), options, cache)
+        assertSame(first.block(toolOutputKey(tool.id)), stable.block(toolOutputKey(tool.id)))
+        assertEquals(listOf("echo before", "before"), listOf(first.block(toolCommandKey(tool.id))!!.text, first.block(toolOutputKey(tool.id))!!.text))
+        val originalNative = tool.native
+        val updatedNative = originalNative.copy(content = toolItem(id = tool.id, name = "bash", text = "after").native.content)
+        assertNotSame(originalNative, updatedNative)
+        tool.updateNative(updatedNative)
+        assertSame(updatedNative, tool.native)
+        val updated = buildSelectionDocument(rowsOf(listOf(tool)), options, cache)
+        assertNotSame(first.block(toolOutputKey(tool.id)), updated.block(toolOutputKey(tool.id)))
+        assertNotSame(stable.block(toolOutputKey(tool.id)), updated.block(toolOutputKey(tool.id)))
+        assertEquals(listOf("before", "after"), listOf(first.block(toolOutputKey(tool.id))!!.text, updated.block(toolOutputKey(tool.id))!!.text))
+        assertEquals("echo before", updated.block(toolCommandKey(tool.id))!!.text)
     }
     @Test
     fun `card entries reuse unchanged cards and rebuild only the changed card`() {

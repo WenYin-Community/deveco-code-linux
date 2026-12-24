@@ -1,13 +1,8 @@
-// Compose keeps LocalScrollConfig/ScrollConfig internal; reuse the platform wheel math for exact margin/content parity.
-@file:Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
-
 package org.deveco.code.session.ui.selection
 
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.LocalScrollConfig
 import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.ScrollConfig
 import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.Box
@@ -47,7 +42,6 @@ import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -65,8 +59,6 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -81,31 +73,30 @@ internal fun ConversationSelectionRegion(
     modifier: Modifier = Modifier, content: @Composable () -> Unit,
 ) {
     val viewConfiguration = LocalViewConfiguration.current
-    val platformScrollConfig = LocalScrollConfig.current
+    val platformScrollConfig = currentSelectionScrollConfig()
     val scrollConfig = remember(platformScrollConfig, listState) {
-        ListViewportScrollConfig(platformScrollConfig) { listState.layoutInfo.viewportSize }
+        platformScrollConfig.listViewport { listState.layoutInfo.viewportSize }
     }
     val controller = remember(sessionKey, listState) {
         HostConversationSelectionController(listState, autoScrolling, viewConfiguration.touchSlop)
     }
     DisposableEffect(controller) { onDispose { controller.dispose() } }
-    CompositionLocalProvider(
-        LocalConversationSelection provides controller,
-        LocalScrollConfig provides scrollConfig,
-    ) {
-        Box(
-            modifier = modifier
-                .conversationWheelRouter(controller)
-                // Match LazyColumn's ScrollableArea direction (vertical, reverseLayout = false).
-                .scrollable(
-                    state = listState,
-                    orientation = Orientation.Vertical,
-                    reverseDirection = ScrollableDefaults.reverseDirection(LocalLayoutDirection.current, Orientation.Vertical, false),
-                ),
-            contentAlignment = Alignment.TopCenter,
-        ) {
-            CompositionLocalProvider(LocalScrollConfig provides platformScrollConfig) {
-                content()
+    CompositionLocalProvider(LocalConversationSelection provides controller) {
+        ProvideSelectionScrollConfig(scrollConfig) {
+            Box(
+                modifier = modifier
+                    .conversationWheelRouter(controller)
+                    // Match LazyColumn's ScrollableArea direction (vertical, reverseLayout = false).
+                    .scrollable(
+                        state = listState,
+                        orientation = Orientation.Vertical,
+                        reverseDirection = ScrollableDefaults.reverseDirection(LocalLayoutDirection.current, Orientation.Vertical, false),
+                    ),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                ProvideSelectionScrollConfig(platformScrollConfig) {
+                    content()
+                }
             }
         }
     }
@@ -126,25 +117,12 @@ internal fun Modifier.conversationWheelRouter(controller: HostConversationSelect
                     if (event.type != PointerEventType.Scroll || !controller.dragInProgress) continue
                     val change = event.changes.firstOrNull()
                     val point = change?.let { hostPoint(controller, holder[0], it.position) } ?: SelectionPoint(Float.NaN, Float.NaN)
-                    controller.onWheelDuringDrag(point, change?.scrollDelta?.y ?: 0f)
+                    controller.onWheelDuringDrag(point, change?.scrollDelta?.let(::dragWheelDelta) ?: 0f)
                     event.changes.forEach { it.consume() }
                 }
             }
         }
 }
-/** Substitutes the LazyColumn viewport so margin wheel deltas match its native scrollable pixel distance. */
-internal class ListViewportScrollConfig(
-    private val delegate: ScrollConfig,
-    private val listViewportSize: () -> IntSize,
-) : ScrollConfig by delegate {
-    override fun Density.calculateMouseWheelScroll(event: PointerEvent, bounds: IntSize): Offset {
-        val listViewport = listViewportSize()
-        val effectiveViewport = if (listViewport.width > 0 && listViewport.height > 0) listViewport else bounds
-        return delegateWheelScroll(delegate, this, event, effectiveViewport)
-    }
-}
-private fun delegateWheelScroll(config: ScrollConfig, density: Density, event: PointerEvent, bounds: IntSize): Offset =
-    with(config) { density.calculateMouseWheelScroll(event, bounds) }
 private fun hostPoint(controller: HostConversationSelectionController, region: LayoutCoordinates?, position: Offset): SelectionPoint? {
     if (region == null || !region.isAttached) return null
     val bounds = controller.boundsInViewport(region) ?: return null
@@ -320,7 +298,7 @@ internal fun ConversationSelectionHost(
                                     PointerEventType.Scroll -> if (controller.dragInProgress && event.changes.none { it.isConsumed }) {
                                         event.changes.firstOrNull()?.let { change ->
                                             val point = SelectionPoint(change.position.x, change.position.y)
-                                            if (controller.onWheelDuringDrag(point, change.scrollDelta.y)) event.changes.forEach { it.consume() }
+                                            if (controller.onWheelDuringDrag(point, dragWheelDelta(change.scrollDelta))) event.changes.forEach { it.consume() }
                                         }
                                     }
 

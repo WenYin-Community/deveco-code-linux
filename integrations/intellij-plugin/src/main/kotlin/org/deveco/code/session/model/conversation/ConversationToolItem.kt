@@ -162,6 +162,7 @@ private fun ToolItem.mergeConversationToolNative(update: SessionUpdate.ToolCallU
     )
 }
 
+/** Replaces native copy-on-write; selection caches key tool cards by native reference identity. */
 internal fun ToolItem.updateNative(value: SessionUpdate.ToolCall) {
     native = value
 }

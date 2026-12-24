@@ -29,7 +29,7 @@ class CodeBlockHeightTest {
         val heights = codeBlockHeights(contentHeight, lineCount = 60)
 
         val collapsedViewport = lineHeight * 5 + oneSidePadding
-        val expandedViewport = lineHeight * 10 + oneSidePadding
+        val expandedViewport = lineHeight * 20 + oneSidePadding
         assertEquals((collapsedViewport + borderInset).value, heights.collapsed.value, 0.001f)
         assertEquals((heights.collapsed - borderInset).value, collapsedViewport.value, 0.001f)
         assertEquals((expandedViewport + borderInset).value, heights.expanded.value, 0.001f)
@@ -48,7 +48,7 @@ class CodeBlockHeightTest {
             0.001f,
         )
         assertEquals(
-            (fallbackLineHeight * 10 + oneSidePadding + borderInset).value,
+            (fallbackLineHeight * 20 + oneSidePadding + borderInset).value,
             heights.expanded.value,
             0.001f,
         )

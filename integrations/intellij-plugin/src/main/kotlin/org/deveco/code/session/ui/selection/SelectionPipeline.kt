@@ -122,9 +122,10 @@ private fun resolveContainerFocus(
     )?.value ?: return null
     val geometry = chosen.second
     val visible = geometry.visibleRect ?: return null
+    val copyBounds = visibleCopyBounds(geometry.block, geometry.textIndex, chosen.first.viewport)
     when {
-        y < visible.top -> return boundaryEndpoint(geometry.block, 0)
-        y > visible.bottom -> return boundaryEndpoint(geometry.block, geometry.block.text.length)
+        y < visible.top -> return boundaryEndpoint(geometry.block, copyBounds.start)
+        y > visible.bottom -> return boundaryEndpoint(geometry.block, copyBounds.end)
     }
     return memberFocusEndpoint(snapshot, geometry, point.x, y, index, snap)
 }
@@ -140,9 +141,16 @@ private fun memberFocusEndpoint(
     val block = geometry.block
     if (block.kind == SelectionBlockKind.ATOM) return boundaryEndpoint(block, 0)
     val visible = geometry.visibleRect ?: return null
+    val visibleBlock = snapshot.visibleBlock(block.key)
+    val startOffset = visibleBlock?.visibleStartOffset ?: 0
+    val endOffset = visibleBlock?.visibleEndOffset ?: block.text.length
     val offset = when {
-        pointX < visible.left -> boundaryLineOffset(geometry, y, start = true, index(block)) ?: return null
-        pointX > visible.right -> boundaryLineOffset(geometry, y, start = false, index(block)) ?: return null
+        pointX < visible.left -> boundaryLineOffset(geometry, y, start = true, index(block), startOffset, endOffset)
+            ?: return null
+
+        pointX > visible.right -> boundaryLineOffset(geometry, y, start = false, index(block), startOffset, endOffset)
+            ?: return null
+
         else -> (mapPointToText(snapshot, block.key, SelectionPoint(pointX, y)) ?: return null).copyOffset
     }
     val snapped = if (block.granularity ==
@@ -155,14 +163,32 @@ private fun memberFocusEndpoint(
     return SelectionEndpoint(block.messageId, block.key, snapped, atomic = false)
 }
 
-private fun boundaryLineOffset(geometry: BlockGeometry, y: Float, start: Boolean, index: CodeTextIndex): Int? {
+private fun boundaryLineOffset(
+    geometry: BlockGeometry,
+    y: Float,
+    start: Boolean,
+    index: CodeTextIndex,
+    visibleStartOffset: Int,
+    visibleEndOffset: Int,
+): Int? {
     val probe = geometry.probe ?: return null
     val transform = geometry.contentTransform ?: return null
-    val localY = transform.hostToText(SelectionPoint(transform.layoutBounds.left, y)).y
-    val localX = if (start) 0f else transform.textWidthPx.coerceAtLeast(0f)
-    val rendered = probe.renderedOffsetAt(SelectionPoint(localX, localY)).coerceIn(0, geometry.textMap.renderedLength)
-    val copy = geometry.textMap.copyOffsetForRenderedOffset(rendered).coerceIn(0, geometry.copyLength)
-    val line = index.lineOf(copy)
+    val rawY = y - transform.layoutBounds.top
+    val line = when {
+        rawY <= 0f -> index.lineOf(visibleStartOffset)
+
+        rawY >= maxOf(0f, transform.textHeightPx) -> index.lineOf(visibleEndOffset)
+
+        else -> {
+            val localY = transform.hostToText(SelectionPoint(transform.layoutBounds.left, y)).y
+            val localX = if (start) 0f else transform.textWidthPx.coerceAtLeast(0f)
+            val rendered = probe.renderedOffsetAt(
+                SelectionPoint(localX, localY),
+            ).coerceIn(0, geometry.textMap.renderedLength)
+            val copy = geometry.textMap.copyOffsetForRenderedOffset(rendered).coerceIn(0, geometry.copyLength)
+            index.lineOf(copy)
+        }
+    }
     return if (start) index.lineStart(line) else index.rowEnd(line)
 }
 

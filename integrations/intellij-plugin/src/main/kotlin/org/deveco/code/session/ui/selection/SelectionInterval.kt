@@ -198,7 +198,9 @@ private fun isExtendingCodePoint(codePoint: Int): Boolean {
 private const val ZWJ = 0x200D
 private const val ZWNJ = 0x200C
 
-internal class SelectionIntervalResolver {
+internal class SelectionIntervalResolver(
+    private val indexOf: (SelectionBlock) -> CodeTextIndex = { CodeTextIndex(it.text) },
+) {
     private class Cap(val text: String, val length: Int)
     private val caps = mutableMapOf<String, Cap>()
 
@@ -263,7 +265,7 @@ internal class SelectionIntervalResolver {
             return if (from < to) listOf(from..to) else emptyList()
         }
         if (block.granularity == SelectionGranularity.ROW) {
-            val expanded = rowExpandedRange(block.text, from, to)
+            val expanded = rowExpandedRange(indexOf(block), from, to)
             return if (expanded != null) listOf(expanded) else emptyList()
         }
         return plainSelectionRanges(block, from, to)

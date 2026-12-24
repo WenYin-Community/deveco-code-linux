@@ -65,6 +65,7 @@ import org.deveco.code.session.ui.composer.isNavigableReference
 import org.deveco.code.session.ui.composer.mentionContextKind
 import org.deveco.code.session.ui.composer.mentionReference
 import org.deveco.code.session.ui.composer.resolveMentions
+import org.deveco.code.session.ui.selection.LocalConversationSelection
 import org.deveco.code.session.ui.selection.LocalSelectionDragActive
 import org.deveco.code.session.ui.selection.selectionAtomBlock
 import org.deveco.code.session.ui.selection.selectionExclusion
@@ -635,8 +636,12 @@ private fun UserAttachmentChips(itemId: String, attachments: List<PromptPart>, c
 
 @Composable
 private fun UserImageThumbnail(att: PromptPart.Image, blockKey: String?) {
+    val controller = LocalConversationSelection.current
     val onPreviewImage = LocalImagePreview.current
     var imageBitmap by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    LaunchedEffect(controller, blockKey, att.name) {
+        if (controller != null && blockKey != null) controller.updateImageText(blockKey, att.name)
+    }
     LaunchedEffect(att.path, att.cachedBase64Content) {
         ApplicationManager.getApplication().executeOnPooledThread {
             val decoded = imageSourceBytes(att)?.let { decodeToImageBitmap(it) }

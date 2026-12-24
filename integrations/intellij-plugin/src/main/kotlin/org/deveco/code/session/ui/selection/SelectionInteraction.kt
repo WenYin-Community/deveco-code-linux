@@ -7,7 +7,13 @@ internal data class VisibleSelectionBlock(
     val block: SelectionBlock,
     val bounds: SelectionRect,
     val visibleBounds: SelectionRect = bounds,
-)
+    val visibleStartOffset: Int = 0,
+    val visibleEndOffset: Int = block.text.length,
+    val pressBounds: SelectionRect = visibleBounds,
+) {
+    constructor(block: SelectionBlock, bounds: SelectionRect, visibleBounds: SelectionRect) :
+        this(block, bounds, visibleBounds, 0, block.text.length, visibleBounds)
+}
 internal fun interface BlockOffsetResolver {
     fun offsetAt(
         block: SelectionBlock,
@@ -27,7 +33,7 @@ internal class SelectionHitTest(private val offsetAt: BlockOffsetResolver) {
     ): SelectionEndpoint? {
         if (!viewport.containsPoint(point)) return null
         val target = orderedVisible(document, visible, viewport).firstOrNull { block ->
-            block.visibleBounds.containsPoint(point)
+            block.pressBounds.containsPoint(point)
         } ?: return null
         return resolveEndpoint(document, target, point, biasAfter = false, dragAnchor = null)
     }
@@ -92,8 +98,8 @@ internal class SelectionHitTest(private val offsetAt: BlockOffsetResolver) {
         val nearest = nearestVisible(point, ordered) ?: return null
         if (nearest.block.kind == SelectionBlockKind.ATOM) return boundaryEndpoint(nearest.block, 0)
         return when {
-            point.y < nearest.visibleBounds.top -> boundaryEndpoint(nearest.block, 0)
-            point.y > nearest.visibleBounds.bottom -> boundaryEndpoint(nearest.block, nearest.block.text.length)
+            point.y < nearest.visibleBounds.top -> boundaryEndpoint(nearest.block, nearest.visibleStartOffset)
+            point.y > nearest.visibleBounds.bottom -> boundaryEndpoint(nearest.block, nearest.visibleEndOffset)
             else -> resolveEndpoint(document, nearest, nearest.visibleBounds.clamp(point), biasAfter, dragAnchor)
         }
     }
@@ -107,7 +113,11 @@ internal class SelectionHitTest(private val offsetAt: BlockOffsetResolver) {
     ): SelectionEndpoint? {
         val block = target.block
         if (block.kind == SelectionBlockKind.ATOM) return boundaryEndpoint(block, 0)
-        val rawOffset = offsetAt.offsetAt(block, point, target.visibleBounds, target.bounds) ?: return null
+        val rawOffset = when {
+            point.y < target.visibleBounds.top -> target.visibleStartOffset
+            point.y > target.visibleBounds.bottom -> target.visibleEndOffset
+            else -> offsetAt.offsetAt(block, point, target.visibleBounds, target.bounds) ?: return null
+        }
         val offset = snapSelectionOffset(document, block, target.documentIndex, rawOffset, biasAfter, dragAnchor)
         return SelectionEndpoint(block.messageId, block.key, offset)
     }
@@ -117,6 +127,9 @@ internal class SelectionHitTest(private val offsetAt: BlockOffsetResolver) {
         val bounds: SelectionRect,
         val visibleBounds: SelectionRect,
         val documentIndex: Int,
+        val visibleStartOffset: Int,
+        val visibleEndOffset: Int,
+        val pressBounds: SelectionRect,
     )
 
     private fun orderedVisible(
@@ -128,7 +141,15 @@ internal class SelectionHitTest(private val offsetAt: BlockOffsetResolver) {
         val index = document.indexOfKey(block.key) ?: return@mapNotNull null
         val bounds = entry.visibleBounds
         if (bounds.width <= 0f || bounds.height <= 0f || !bounds.intersects(viewport)) return@mapNotNull null
-        VisibleBlock(block, entry.bounds, bounds, index)
+        VisibleBlock(
+            block,
+            entry.bounds,
+            bounds,
+            index,
+            entry.visibleStartOffset,
+            entry.visibleEndOffset,
+            entry.pressBounds,
+        )
     }.sortedBy { block -> block.documentIndex }
 
     private fun nearestVisible(point: SelectionPoint, ordered: List<VisibleBlock>): VisibleBlock? =

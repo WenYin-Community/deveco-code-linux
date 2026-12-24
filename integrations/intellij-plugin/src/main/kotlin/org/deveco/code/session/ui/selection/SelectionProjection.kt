@@ -181,6 +181,7 @@ private class SelectionDocumentBuilder(
         is ConversationItem.Assistant.Thought ->
             if (group.children.isEmpty()) parent.text else group.displayText ?: parent.text
 
+        // Cache key by reference identity: native updates must replace copy-on-write, never mutate in place.
         is ToolItem -> parent.native
 
         else -> parent

@@ -25,6 +25,49 @@ class SelectionModelTest {
         assertEquals(listOf(0, true, 0, 3, "IMG\n\nne"), listOf(range.anchor.offset, range.anchor.atomic, doc.selectedFragments(range).first().start, doc.selectedFragments(range).first().end, doc.serializeSelection(range)))
     }
     @Test
+    fun `user image attachment chip copies name after image text provider updates`() {
+        val imageTexts = mutableMapOf<String, String>()
+        val options = SelectionBuildOptions(imageText = { key, _ -> imageTexts[key].orEmpty() })
+        val item = userItem("u1", "hello", attachments = listOf(PromptPart.Image("/repo/pic.png", "pic.png", "image/png")))
+        val initial = documentOf(item, options = options)
+        assertEquals("", initial.block("u1:user:attach:0")!!.text)
+        imageTexts["u1:user:attach:0"] = "pic.png"
+        val updated = documentOf(item, options = options)
+        val chip = updated.block("u1:user:attach:0")!!
+        assertEquals(listOf("pic.png", SelectionBlockKind.ATOM), listOf(chip.text, chip.kind))
+        val chipRange = updated.normalizeRange(updated.endpoint("u1:user:attach:0", 0), updated.endpoint("u1:user:attach:0", 0))!!
+        val clipboard = FakeClipboard()
+        assertEquals(CopyResult.Copied, copySelectionToClipboard(updated, chipRange, clipboard = clipboard))
+        assertEquals(listOf("pic.png"), clipboard.writes)
+        val crossRange = updated.normalizeRange(updated.endpoint("u1:user:attach:0", 0), updated.endpoint("u1:user:body", 5))!!
+        assertEquals("pic.png\nhello", updated.serializeSelection(crossRange))
+    }
+    @Test
+    fun `trimEnd text map keeps painted length and clamps trailing whitespace to copy end`() {
+        val raw = "alpha  \n\n"
+        val trimmed = "alpha"
+        val map = trimEndTextMap(raw)
+        assertEquals(raw.length, map.renderedLength)
+        assertEquals(trimmed.length, map.copyOffsetForRenderedOffset(raw.length))
+        assertEquals(trimmed.length, map.copyOffsetForRenderedOffset(trimmed.length))
+        assertEquals(0..trimmed.length, map.copyRangeForRenderedRange(0, raw.length))
+        assertEquals(trimmed.length..trimmed.length, map.copyRangeForRenderedRange(trimmed.length, raw.length))
+        assertEquals(0..trimmed.length, map.renderedRangeForCopyRange(0, trimmed.length))
+        assertEquals(2..4, map.renderedRangeForCopyRange(2, 4))
+        assertNull(map.renderedRangeForCopyRange(0, 0))
+        assertTrue(map.atoms.isEmpty())
+        val identity = trimEndTextMap(trimmed)
+        assertEquals(trimmed.length, identity.renderedLength)
+        assertEquals(3..4, identity.copyRangeForRenderedRange(3, 4))
+        val whitespace = trimEndTextMap("  \n", "")
+        assertEquals(3, whitespace.renderedLength)
+        assertEquals(0..0, whitespace.copyRangeForRenderedRange(0, 3))
+        assertEquals(0, whitespace.copyOffsetForRenderedOffset(3))
+        assertNull(whitespace.renderedRangeForCopyRange(0, 0))
+        val empty = trimEndTextMap("")
+        assertEquals(listOf(0, 0, true), listOf(empty.renderedLength, empty.copyOffsetForRenderedOffset(0), empty.atoms.isEmpty()))
+    }
+    @Test
     fun `user chips join with spaces and body follows on a new line`() {
         val attachments = listOf(PromptPart.Resource.Text(uri = "file:///repo/notes.txt", text = "content", name = "notes.txt"), PromptPart.Image("/repo/pic.png", "pic.png", "image/png"))
         val options = SelectionBuildOptions(commands = listOf(CommandChoice("explore", "", CommandKind.COMMAND)), imageText = { key, _ -> if (key == "u1:user:attach:1") "pic.png" else "" })
