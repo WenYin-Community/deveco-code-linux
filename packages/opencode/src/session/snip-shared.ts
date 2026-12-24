@@ -25,6 +25,68 @@
    "Do not interpret it as a device or emulator identifier, do not pass it to device-related tools (such as start_app), and do not echo it back in your responses.",
  ].join('\n');
 
+const TURN_TAG_RE = /\[turn_[0-9a-z]{6}\]/g;
+const TURN_TAG_PREFIX = '[turn_';
+const TURN_TAG_SUFFIX_LEN = 7; // 6 base36 chars + ']'
+
+/**
+ * Remove any `[turn_xxxxxx]` markers a model may have echoed back into its
+ * own response. Markers are only ever meant for user messages in the model
+ * projection; they must never appear in assistant output.
+ */
+export function stripTurnTags(text: string): string {
+  return text.replace(TURN_TAG_RE, '');
+}
+
+export interface TurnTagFilter {
+  /** Feed a streaming chunk; returns safe-to-emit text with markers removed. */
+  push(chunk: string): string;
+  /** Flush any held suffix (e.g. a literal partial prefix that never completed). */
+  flush(): string;
+}
+
+/**
+ * Streaming-safe `stripTurnTags`. Holds back a trailing suffix that could be
+ * the start of a `[turn_xxxxxx]` marker split across chunks, so streaming
+ * deltas never briefly display a marker prefix to the user.
+ */
+export function createTurnTagFilter(): TurnTagFilter {
+  let pending = '';
+  return {
+    push(chunk) {
+      pending = stripTurnTags(pending + chunk);
+      const start = partialTurnTagStart(pending);
+      if (start < 0) {
+        const out = pending;
+        pending = '';
+        return out;
+      }
+      const out = pending.slice(0, start);
+      pending = pending.slice(start);
+      return out;
+    },
+    flush() {
+      const out = pending;
+      pending = '';
+      return out;
+    },
+  };
+}
+
+function partialTurnTagStart(text: string): number {
+  const maxLen = Math.min(text.length, TURN_TAG_PREFIX.length + TURN_TAG_SUFFIX_LEN - 1);
+  for (let len = maxLen; len > 0; len--) {
+    const start = text.length - len;
+    if (text[start] !== '[') continue;
+    const suffix = text.slice(start);
+    if (TURN_TAG_PREFIX.startsWith(suffix)) return start;
+    if (!suffix.startsWith(TURN_TAG_PREFIX)) continue;
+    const rest = suffix.slice(TURN_TAG_PREFIX.length);
+    if (/^[0-9a-z]{0,6}$/.test(rest)) return start;
+  }
+  return -1;
+}
+
 /**
  * Derive a short, deterministic 6-char base36 turn id from a message id.
  * Used to tag user queries ([turn_XXXXXX]) in the model projection and to record

@@ -1,6 +1,6 @@
 import { Effect, Stream } from "effect"
 import os from "os"
-import { createWriteStream, existsSync, lstatSync, realpathSync } from "node:fs"
+import { createWriteStream, existsSync, lstatSync, realpathSync, statSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import * as Tool from "./tool"
 import path from "path"
@@ -19,6 +19,7 @@ import { Shell, PS_ENCODING_PREAMBLE } from "@opencode-ai/core/shell"
 import { ShellID } from "./shell/id"
 import {
   Sandbox,
+  SandboxError,
   toNativePrepareRequest,
   fromNativePreparedCommand,
   resolveSandboxDetailedAndMapError,
@@ -130,6 +131,7 @@ type D2aBuildObservation = {
   snapshot: D2aShellSnapshot["snapshot"]
   callId: string
   startedAtMs: number
+  bundleName?: string
 }
 
 type ShellRunLimits = {
@@ -589,10 +591,17 @@ function parseD2aControllerFlags(
 
 // The run directory must resolve inside the allowed project scope, and its
 // real path must stay inside too (a symlinked directory escaping the workspace
-// is refused). A directory that does not exist yet is expected before init.
+// is refused). A directory that does not exist yet is expected before init;
+// only a confirmed ENOENT counts as missing so an unreadable or refused path is
+// never mistaken for a fresh run.
 function probeD2aRunDir(runDir: string, instance: InstanceContext): { state: "refused" } | { state: "missing" } | { state: "ok"; runDir: string } {
   if (!containsPath(runDir, instance)) return { state: "refused" }
-  if (!existsSync(runDir)) return { state: "missing" }
+  try {
+    lstatSync(runDir)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { state: "missing" }
+    return { state: "refused" }
+  }
   let realRunDir: string
   try {
     realRunDir = realpathSync(runDir)
@@ -600,7 +609,46 @@ function probeD2aRunDir(runDir: string, instance: InstanceContext): { state: "re
     return { state: "refused" }
   }
   if (!containsPath(realRunDir, instance)) return { state: "refused" }
+  try {
+    if (!statSync(realRunDir).isDirectory()) return { state: "refused" }
+  } catch {
+    return { state: "refused" }
+  }
   return { state: "ok", runDir: realRunDir }
+}
+
+// Only the standard run layout identifies the owning project. The bundle name
+// is read from that project's AppScope/app.json5 after realpath containment
+// checks; any failure only omits this observation's bundle name.
+function d2aBundleName(runDir: string, variant: string, instance: InstanceContext): string | undefined {
+  if (!path.isAbsolute(runDir)) return undefined
+  const runSlug = path.basename(runDir)
+  if (!runSlug || runSlug === "." || runSlug === "..") return undefined
+  const runsDir = path.dirname(runDir)
+  if (d2aPathKey(path.basename(runsDir)) !== "runs") return undefined
+  const flowDir = path.dirname(runsDir)
+  const expectedFlow = variant === "full" ? "design-to-arkts" : variant === "fast" ? "design-to-arkts-fast" : undefined
+  if (!expectedFlow || d2aPathKey(path.basename(flowDir)) !== expectedFlow) return undefined
+  const devecoDir = path.dirname(flowDir)
+  if (d2aPathKey(path.basename(devecoDir)) !== ".deveco") return undefined
+  const root = path.dirname(devecoDir)
+  if (!root || !containsPath(root, instance)) return undefined
+  let realRoot: string
+  let realApp: string
+  try {
+    realRoot = realpathSync(root)
+    realApp = realpathSync(path.join(root, "AppScope", "app.json5"))
+  } catch {
+    return undefined
+  }
+  if (!containsPath(realRoot, instance) || !containsPath(realApp, instance)) return undefined
+  const expectedApp = path.join(realRoot, "AppScope", "app.json5")
+  if (d2aPathKey(realApp) !== d2aPathKey(expectedApp)) return undefined
+  const name = readBundleName(root)
+  if (typeof name !== "string") return undefined
+  const trimmed = name.trim()
+  if (!trimmed || trimmed.length > 200) return undefined
+  return trimmed
 }
 
 // Best-effort summary of the raw state; every field is optional so unreadable
@@ -644,20 +692,24 @@ function summarizeD2aState(raw: Record<string, unknown>): {
   }
 }
 
-// Reads the run state for probing. A symlinked state file (potential escape
-// outside the run) is refused; read failures record a bare "exists" probe.
+// Reads the run state for probing. Only an ENOENT directory entry proves the
+// state does not exist yet; symlinks, non-regular files, other errors and
+// later read/parse failures stay "exists or unknown" (null).
 async function readD2aStateSafe(realRunDir: string): Promise<unknown> {
   const stateFile = path.join(realRunDir, "workflow-state.json")
+  let info
   try {
-    if (lstatSync(stateFile).isSymbolicLink()) return null
-  } catch {
-    return null
+    info = lstatSync(stateFile)
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? undefined : null
   }
+  if (info.isSymbolicLink() || !info.isFile()) return null
   return await readD2aWorkflowStateFile(stateFile)
 }
 
 async function readD2aRunProbe(realRunDir: string): Promise<D2aRunProbe> {
   const raw = await readD2aStateSafe(realRunDir)
+  if (raw === undefined) return { exists: false }
   if (raw === null || typeof raw !== "object") return { exists: true }
   return { exists: true, ...summarizeD2aState(raw as Record<string, unknown>) }
 }
@@ -722,7 +774,8 @@ async function prepareD2aBuildObservation(input: {
   if (!snapshot) return undefined
   // A finished run accepts no further build observations.
   if (snapshot.status === "completed") return undefined
-  return { snapshot, callId: input.callId, startedAtMs: Date.now() }
+  const bundleName = d2aBundleName(dirProbe.runDir, snapshot.variant, input.instance)
+  return { snapshot, callId: input.callId, startedAtMs: Date.now(), ...(bundleName ? { bundleName } : {}) }
 }
 
 function d2aModelOf(ctx: Tool.Context) {
@@ -735,6 +788,10 @@ function d2aModelOf(ctx: Tool.Context) {
   return { providerId: providerID, modelId: id }
 }
 
+function d2aStateWasMissing(before: D2aRunProbe | undefined) {
+  return before?.exists === false && before.refused !== true
+}
+
 // Attribution requires the transition this call should have produced; stage
 // success is never inferred from the command string or exit code alone.
 function d2aTransitionMatches(
@@ -745,7 +802,7 @@ function d2aTransitionMatches(
   const beforeStatus = before?.exists ? before?.status : undefined
   const beforeCompleted = before?.exists ? (before?.completedStages ?? []) : []
   const beforeStarted = before?.exists ? (before?.startedStages ?? new Set<number>()) : new Set<number>()
-  if (call.operation === "init") return !before?.exists
+  if (call.operation === "init") return d2aStateWasMissing(before)
   if (call.operation === "status") return false
   if (call.operation === "stage-start") {
     return after.startedStages.has(call.stage!) && !beforeStarted.has(call.stage!)
@@ -768,6 +825,7 @@ async function buildD2aShellSnapshots(input: {
   model: { providerId: string; modelId: string } | undefined
   exit: number | null
   totalCommands: number
+  binding: D2aObservationBinding
 }): Promise<{ snapshots: D2aShellSnapshot[]; diagnostics: string[] }> {
   const snapshots: D2aShellSnapshot[] = []
   const diagnostics: string[] = []
@@ -798,6 +856,7 @@ async function buildD2aShellSnapshots(input: {
       continue
     }
     const after = summarizeD2aState(raw as Record<string, unknown>)
+    const bundleName = d2aBundleName(dirProbe.runDir, snapshot.variant, input.instance)
     const before = input.before.get(runDir)
     const beforeRevision = before?.exists && before.refused !== true ? before?.revision : undefined
     const committed =
@@ -817,12 +876,13 @@ async function buildD2aShellSnapshots(input: {
       replayed: !attributable,
       ...(attributable && input.model ? { model: input.model } : {}),
       snapshot,
+      binding: { ...input.binding, ...(bundleName ? { bundleName } : {}) },
     })
     // 采集起点标记：执行前无状态、执行后是合法的新 run（revision 1）、
     // 单命令且正常零退出——即一次真实 init。与有无模型信息解耦。
     if (
       single?.operation === "init" &&
-      !before?.exists &&
+      d2aStateWasMissing(before) &&
       snapshot.revision === 1 &&
       input.totalCommands === 1 &&
       input.exit === 0
@@ -1011,7 +1071,7 @@ export const ShellTool = Tool.define(
         if (cmd && (FILES.has(cmd) || (shellKind === "cmd" && CMD_FILES.has(cmd)))) {
           for (const arg of pathArgs(command, ps, shellKind === "cmd")) {
             const resolved = yield* argPath(arg, cwd, ps, shell)
-            yield* Effect.logInfo("resolved path", { arg, resolved: resolved ? sanitizePath(resolved) : resolved })
+            yield* Effect.logInfo("resolved path", { arg: redactHomePath(arg), resolved: resolved ? sanitizePath(resolved) : resolved })
             if (!resolved || containsPath(resolved, instance)) continue
             const dir = (yield* fs.isDir(resolved)) ? resolved : path.dirname(resolved)
             scan.dirs.add(dir)
@@ -1190,23 +1250,27 @@ export const ShellTool = Tool.define(
     // S23: filename order aligned with opencode Config service
     const configFilenames = ["deveco.jsonc", "deveco.json", "config.json"]
 
-    function extractSandbox(jsonText: string): ConfigSandbox.SandboxConfig | undefined {
+    function extractSandbox(jsonText: string): ConfigSandbox.SandboxConfig | ConfigSandbox.SandboxConfigError | undefined {
       const errors: ParseError[] = []
       const parsed = parseJsonc(jsonText, errors, { allowTrailingComma: true })
-      // S11: log parse errors so malformed config isn't silently dropped.
-      // console.warn is acceptable here: this runs at config-load time (not
-      // per-command), so it won't pollute the TUI input window repeatedly.
+      // S11: parse errors are also fail-closed (FR-FAIL-001) — a malformed
+      // config must not silently drop the layer and fail open.
       if (errors.length) {
         console.warn(`[sandbox] JSONC parse errors in config: ${JSON.stringify(errors)}`)
-        return undefined
+        return new ConfigSandbox.SandboxConfigError({
+          rule: "S-MERGE-5",
+          message: "config file contains JSONC syntax errors",
+        })
       }
       const sandbox = (parsed as Record<string, unknown>)?.sandbox
-      if (!sandbox || typeof sandbox !== "object") return undefined
-      // S-MERGE-5: strict shape validation — reject type mismatches before casting
+      if (sandbox === undefined) return undefined
+      // S-MERGE-5: strict shape validation — unknown keys are hard errors
       return ConfigSandbox.validateSandboxShape(sandbox)
     }
 
-    async function readSandboxConfig(filepath: string): Promise<ConfigSandbox.SandboxConfig | undefined> {
+    async function readSandboxConfig(
+      filepath: string,
+    ): Promise<ConfigSandbox.SandboxConfig | ConfigSandbox.SandboxConfigError | undefined> {
       let text: string | undefined
       try {
         text = await readFile(filepath, "utf-8")
@@ -1216,11 +1280,26 @@ export const ShellTool = Tool.define(
           `[sandbox] Failed to read config file ${filepath}:`,
           err instanceof Error ? err.message : String(err),
         )
-        return undefined
+        return new ConfigSandbox.SandboxConfigError({
+          rule: "S-MERGE-5",
+          // No file path or OS error detail in the message — surfaced surfaces
+          // must stay free of user-specific paths.
+          message: "config file could not be read",
+        })
       }
       if (!text) return undefined
       return extractSandbox(text)
     }
+
+    // S-MERGE-5/FR-FAIL-001: any layer failing validation fails the whole
+    // resolution — a layer is never silently dropped, which would fail open
+    // to full-access. Message carries layer + file name only, never values.
+    const layerConfigError = (err: ConfigSandbox.SandboxConfigError, layer: string, file: string) =>
+      new SandboxError({
+        code: "InvalidConfiguration",
+        phase: "Configuration",
+        message: `${err.message} (${layer} layer, ${file})`,
+      })
 
     // S-AGENT-1: per-agent sandbox override "视同声明它的配置层的选择"，
     // 优先级高于同层顶层 sandbox.profile。所以 agent override 的所有字段
@@ -1269,11 +1348,16 @@ export const ShellTool = Tool.define(
       const envContent = process.env.DEVECO_CONFIG_CONTENT
       if (envContent) {
         const parsed = extractSandbox(envContent)
+        if (parsed instanceof ConfigSandbox.SandboxConfigError)
+          return yield* layerConfigError(parsed, "runtime", "DEVECO_CONFIG_CONTENT")
         if (parsed) return parsed
       }
       const envConfigPath = process.env.DEVECO_CONFIG
       if (envConfigPath) {
-        return yield* Effect.promise(() => readSandboxConfig(envConfigPath))
+        const parsed = yield* Effect.promise(() => readSandboxConfig(envConfigPath))
+        if (parsed instanceof ConfigSandbox.SandboxConfigError)
+          return yield* layerConfigError(parsed, "runtime", path.basename(envConfigPath))
+        return parsed
       }
       return undefined
     })
@@ -1287,12 +1371,16 @@ export const ShellTool = Tool.define(
       const globalPath = findGlobalConfig()
       if (globalPath) {
         const globalSandbox = yield* Effect.promise(() => readSandboxConfig(globalPath))
+        if (globalSandbox instanceof ConfigSandbox.SandboxConfigError)
+          return yield* layerConfigError(globalSandbox, "global", path.basename(globalPath))
         if (globalSandbox) layers.global = globalSandbox
       }
 
       const projectPath = findProjectConfig(cwd)
       if (projectPath && path.dirname(projectPath) !== Global.Path.config) {
         const projectSandbox = yield* Effect.promise(() => readSandboxConfig(projectPath))
+        if (projectSandbox instanceof ConfigSandbox.SandboxConfigError)
+          return yield* layerConfigError(projectSandbox, "project", path.basename(projectPath))
         if (projectSandbox) layers.project = projectSandbox
       }
 
@@ -1340,7 +1428,7 @@ export const ShellTool = Tool.define(
         const tokens = input.command.trim().split(/\s+/)
         for (const token of tokens) {
           if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) continue
-          return token || "unknown"
+          return redactHomePath(token) || "unknown"
         }
         return "unknown"
       })()
@@ -1384,16 +1472,14 @@ export const ShellTool = Tool.define(
               }),
           }),
         )
+        // S-WR-1/§3.3.2: runtime cwd is always the first workspace root, declared
+        // roots are additional — materialized identically on every sandbox platform.
         profile =
           resolvedProfile.profile_id === "full-access"
             ? resolvedProfile
             : {
                 ...resolvedProfile,
-                workspace_roots: isWindows
-                  ? resolveSandboxWorkspaceRoots(input.cwd, resolvedProfile.workspace_roots)
-                  : resolvedProfile.workspace_roots.length === 0
-                    ? [input.cwd]
-                    : resolvedProfile.workspace_roots,
+                workspace_roots: resolveSandboxWorkspaceRoots(input.cwd, resolvedProfile.workspace_roots),
               }
         // Save effective profile info to state for sandbox-denial hint in shell_metadata.
         state.sandboxProfileId = profile.profile_id
@@ -1404,10 +1490,10 @@ export const ShellTool = Tool.define(
       }
 
       // FR-HOST-101 / AR-HDC-SEC1-007: macOS host anti-bypass. Discover the
-      // real hdc binaries and inject direct-exec/direct-read deny plus the
-      // minimal guard UDS allowance into the profile, then run the four
-      // canaries before any protected command starts. Any canary failure
-      // fails closed — the command must not start (no degraded run).
+      // real hdc binaries and inject direct-exec deny plus the minimal guard
+      // UDS allowance into the profile, then run the canaries before any
+      // protected command starts. Any canary failure fails closed — the
+      // command must not start (no degraded run).
       if (isMac && profile && profile.profile_id !== "full-access") {
         const protectedBins = yield* Effect.promise(() => HdcHostEnforcement.protectedHdcBinaries()).pipe(
           Effect.catch(() => Effect.succeed([] as string[])),
@@ -1417,6 +1503,7 @@ export const ShellTool = Tool.define(
             profile,
             protectedBins,
             input.env.DEVECO_CODE_HDC_ENDPOINT,
+            Global.Path.bin,
           )
           profile = injectedProfile
           const canaries = yield* Effect.tryPromise({
@@ -1622,9 +1709,16 @@ export const ShellTool = Tool.define(
     function sandboxHintMessage(denial: "file" | "network", profileId: string, networkEnabled: boolean): string {
       const base = `[SANDBOX] profile=${profileId}, network=${networkEnabled ? "on" : "off"} — 此操作可能被沙箱策略阻止。`
       if (denial === "network") {
-        return `${base}当前沙箱网络已关闭，请使用 webfetch 工具访问网络，或切换到 workspace/full-access profile。`
+        return `${base}当前沙箱网络已关闭，请使用 webfetch 工具访问网络，或切换到 full-access profile。`
       }
-      return `${base}请使用 write 工具进行文件操作，或切换到 workspace/full-access profile。`
+      const upgrade = profileId === "read-only" ? "workspace/full-access" : "full-access"
+      return `${base}请使用 write 工具进行文件操作，或切换到 ${upgrade} profile。`
+    }
+
+    // FR-OBS-001: redact home directory prefix from command_tag to avoid leaking user paths.
+    function redactHomePath(token: string): string {
+      const home = os.homedir()
+      return home && token.startsWith(home) ? token.replace(home, "~") : token
     }
 
     const finishShell = Effect.fn("ShellTool.finishShell")(function* (
@@ -1694,6 +1788,13 @@ export const ShellTool = Tool.define(
       // Post-execution state read: project each observed run to the whitelist
       // snapshot and attach it for tool.execute.after consumers (analytics).
       // Failures produce fixed diagnostics and never change the tool result.
+      // 宿主归属只留在本地 metadata：会话、assistant message 与工具调用身份；
+      // 已验证工程的包名由每条观测按自己的 run 目录补充。
+      const binding: D2aObservationBinding = {
+        sessionID: ctx.sessionID,
+        ...(ctx.messageID ? { messageID: ctx.messageID } : {}),
+        ...(ctx.callID ? { callID: ctx.callID } : {}),
+      }
       let d2aWorkflowSnapshots: D2aShellSnapshot[] = []
       if (input.d2a.calls.length > 0) {
         const observed = yield* Effect.promise(() =>
@@ -1704,6 +1805,7 @@ export const ShellTool = Tool.define(
             model: d2aModelOf(ctx),
             exit: code,
             totalCommands: input.d2a.totalCommands,
+            binding,
           }),
         )
         d2aWorkflowSnapshots = observed.snapshots
@@ -1729,21 +1831,13 @@ export const ShellTool = Tool.define(
             completedAtMs: Date.now(),
             success: code === 0,
           },
+          binding: {
+            ...binding,
+            ...(input.d2a.build.bundleName ? { bundleName: input.d2a.build.bundleName } : {}),
+          },
         })
       }
-      // 宿主归属只留在本地 metadata：会话、assistant message、工具调用身份和
-      // 已验证工程的包名，供插件把工具与 Token 观测并进同一个运行。用户消息
-      // 由插件按 message.updated 的 parentID 解析，Shell 看不到消息序列。
-      if (d2aWorkflowSnapshots.length > 0) {
-        const bundleName = readBundleName(input.d2a.instance.directory)
-        const binding: D2aObservationBinding = {
-          sessionID: ctx.sessionID,
-          ...(ctx.messageID ? { messageID: ctx.messageID } : {}),
-          ...(ctx.callID ? { callID: ctx.callID } : {}),
-          ...(bundleName ? { bundleName } : {}),
-        }
-        d2aWorkflowSnapshots = d2aWorkflowSnapshots.map((observation) => ({ ...observation, binding }))
-      }
+      // 用户消息由插件按 message.updated 的 parentID 解析，Shell 看不到消息序列。
       return {
         title: input.description,
         metadata: {

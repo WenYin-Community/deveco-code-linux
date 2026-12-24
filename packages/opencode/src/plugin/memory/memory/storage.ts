@@ -384,7 +384,13 @@ export class MemoryStorage {
    * Scan directory directly for memory files (bypasses MEMORY.md)
    */
   private async listFromDirectory(): Promise<MemoryHeader[]> {
-    const files = await fs.readdir(this.memoryPath)
+    let files: string[]
+    try {
+      files = await fs.readdir(this.memoryPath)
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return []
+      throw e
+    }
     const memoryFiles = files.filter(isMemoryFile)
 
     const results = await Promise.all(

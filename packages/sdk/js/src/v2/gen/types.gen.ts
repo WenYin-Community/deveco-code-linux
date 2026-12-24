@@ -56,6 +56,7 @@ export type Event =
   | EventHdcRequestStarted
   | EventHdcRequestFinished
   | EventModelsDevRefreshed
+  | EventSkillUpdated
   | EventReferenceUpdated
   | EventProjectDirectoriesUpdated
   | EventFileEdited
@@ -1434,6 +1435,15 @@ export type GlobalEvent = {
       }
     | {
         id: string
+        type: "skill.updated"
+        properties: {
+          total: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+          added: Array<string>
+          removed: Array<string>
+        }
+      }
+    | {
+        id: string
         type: "reference.updated"
         properties: {
           [key: string]: unknown
@@ -2655,6 +2665,7 @@ export type VcsBaseInfo = {
 export type VcsDiffSummary = {
   base: VcsBaseInfo
   files: Array<VcsFileDiff>
+  counts?: "deferred" | "complete"
 }
 
 export type VcsApplyError = {
@@ -5475,6 +5486,16 @@ export type EventModelsDevRefreshed = {
   }
 }
 
+export type EventSkillUpdated = {
+  id: string
+  type: "skill.updated"
+  properties: {
+    total: number | "NaN" | "Infinity" | "-Infinity"
+    added: Array<string>
+    removed: Array<string>
+  }
+}
+
 export type EventReferenceUpdated = {
   id: string
   type: "reference.updated"
@@ -7554,6 +7575,7 @@ export type VcsDiffSummaryData = {
     workspace?: string
     mode: "git" | "branch" | "unstaged" | "staged" | "committed"
     base?: string
+    counts?: "deferred" | "only"
   }
   url: "/vcs/diff/summary"
 }

@@ -34,20 +34,24 @@ internal class ChangesSummaryCacheTest {
 
         assertTrue(cache.putIfCurrent(filter, epoch, summary("new.txt")))
 
-        assertEquals("new.txt", cache.get(filter)?.files?.single()?.path)
+        assertEquals("new.txt", cache.get(filter)?.summary?.files?.single()?.path)
     }
 
     @Test
-    fun `queued refresh keeps force when requests coalesce`() {
-        val pending = PendingChangesRefresh()
+    fun `cache lookup returns the entry with its matching epoch`() {
+        val cache = ChangesSummaryCache()
+        val filter = ChangesFilter.UNSTAGED
+        val epoch = cache.epoch(filter)
+        cache.putIfCurrent(filter, epoch, summary("new.txt"))
 
-        pending.request(force = false)
-        pending.request(force = true)
-        pending.request(force = false)
+        val current = cache.getWithEpoch(filter)
+        assertEquals("new.txt", current?.first?.summary?.files?.single()?.path)
+        assertEquals(epoch, current?.second)
 
-        assertTrue(pending.isPending())
-        assertEquals(true, pending.take())
-        assertNull(pending.take())
+        cache.markStale(filter)
+        val stale = cache.getWithEpoch(filter)
+        assertTrue(stale?.first?.stale == true)
+        assertEquals(epoch + 1, stale?.second)
     }
 
     @Test
@@ -59,8 +63,75 @@ internal class ChangesSummaryCacheTest {
         cache.putIfCurrent(filter, epoch, summary("automatic.txt"))
         cache.putIfCurrent(filter, epoch, summary("release.txt"), "refs/heads/release")
 
-        assertEquals("automatic.txt", cache.get(filter)?.files?.single()?.path)
-        assertEquals("release.txt", cache.get(filter, "refs/heads/release")?.files?.single()?.path)
+        assertEquals("automatic.txt", cache.get(filter)?.summary?.files?.single()?.path)
+        assertEquals("release.txt", cache.get(filter, "refs/heads/release")?.summary?.files?.single()?.path)
         assertNull(cache.get(filter, "refs/heads/other"))
+    }
+
+    @Test
+    fun `content invalidation retains a stale snapshot but rejects the old request`() {
+        val cache = ChangesSummaryCache()
+        val filter = ChangesFilter.UNSTAGED
+        val epoch = cache.epoch(filter)
+        cache.putIfCurrent(filter, epoch, summary("old.txt"))
+
+        cache.markStale(filter)
+
+        assertTrue(cache.get(filter)?.stale == true)
+        assertEquals("old.txt", cache.get(filter)?.summary?.files?.single()?.path)
+        assertFalse(cache.putIfCurrent(filter, epoch, summary("late.txt")))
+        assertEquals(epoch + 1, cache.epoch(filter))
+    }
+
+    @Test
+    fun `late counts update the cached metadata without completing a stale entry`() {
+        val cache = ChangesSummaryCache()
+        val filter = ChangesFilter.COMMITTED
+        val epoch = cache.epoch(filter)
+        cache.putIfCurrent(
+            filter,
+            epoch,
+            summary("a.txt").copy(files = listOf(DevEcoHttpApi.FileEditDiff("a.txt", -1, -1, null, null))),
+        )
+        cache.markStale(filter)
+
+        cache.applyCountsIfCurrent(
+            filter,
+            base = null,
+            epoch = epoch + 1,
+            counts = listOf(DevEcoHttpApi.FileEditDiff("a.txt", 3, 1, null, null)),
+        )
+
+        assertEquals(3, cache.get(filter)?.summary?.files?.single()?.additions)
+        assertTrue(cache.get(filter)?.stale == true)
+    }
+
+    @Test
+    fun `deferred counts stay pending until a current counts read settles`() {
+        val cache = ChangesSummaryCache()
+        val filter = ChangesFilter.UNSTAGED
+        val epoch = cache.epoch(filter)
+        val deferred =
+            summary("a.txt").copy(
+                counts = "deferred",
+                files = listOf(DevEcoHttpApi.FileEditDiff("a.txt", -1, -1, null, null)),
+            )
+        cache.putIfCurrent(filter, epoch, deferred)
+
+        assertTrue(cache.get(filter)?.countsPending == true)
+        assertTrue(
+            cache.applyCountsIfCurrent(
+                filter,
+                base = null,
+                epoch = epoch,
+                counts = listOf(DevEcoHttpApi.FileEditDiff("a.txt", 2, 1, null, null)),
+            ),
+        )
+        assertTrue(cache.settleCountsIfCurrent(filter, base = null, epoch = epoch))
+        assertTrue(cache.get(filter)?.countsPending == false)
+        assertEquals(2, cache.get(filter)?.summary?.files?.single()?.additions)
+
+        cache.markStale(filter)
+        assertFalse(cache.settleCountsIfCurrent(filter, base = null, epoch = epoch))
     }
 }

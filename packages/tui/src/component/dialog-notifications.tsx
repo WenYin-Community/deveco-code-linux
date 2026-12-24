@@ -11,6 +11,7 @@ import { useBindings } from "../keymap"
 import { useDialog } from "../ui/dialog"
 import { DialogSelect } from "../ui/dialog-select"
 import { useToast } from "../ui/toast"
+import { stringWidth } from "../util/string-width"
 
 const notificationLinkBlue = { dark: RGBA.fromHex("#60a5fa"), light: RGBA.fromHex("#1d4ed8") }
 
@@ -82,7 +83,7 @@ function NotificationDetail(props: { item: Notification; replace: (render: () =>
     let end = 0
     for (const chunk of body()) {
       // OpenTUI counts newlines as one column and tabs as two columns in these offsets.
-      end += Bun.stringWidth(chunk.text.replaceAll("\n", " ").replaceAll("\t", "  "))
+      end += stringWidth(chunk.text.replaceAll("\n", " ").replaceAll("\t", "  "))
       if (offset < end) return chunk.href
     }
   }

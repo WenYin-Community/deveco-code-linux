@@ -6,6 +6,7 @@ import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.actionSystem.impl.ActionToolbarImpl
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.ui.ThreeComponentsSplitter
@@ -52,6 +53,46 @@ internal fun ToolWindow.installAnimatedHideAction() {
         .forEach { commonActions.remove(it) }
     commonActions.add(AnimatedHideToolWindowAction(window, animation))
     toolbar.updateActionsAsync()
+}
+
+/**
+ * Moving the window to another anchor re-shows it without transferring focus, so an
+ * active window silently loses its selected stripe highlight. Re-activate after the
+ * move only when the window was active during this visibility stint, so windows the
+ * user merely parked open never steal focus.
+ */
+internal fun ToolWindow.installAnchorMoveActivationRestore() {
+    val window = this as? ToolWindowImpl ?: return
+    var activeSinceShow = false
+    window.project.messageBus.connect(window.disposable).subscribe(
+        ToolWindowManagerListener.TOPIC,
+        object : ToolWindowManagerListener {
+            override fun stateChanged(
+                manager: ToolWindowManager,
+                toolWindow: ToolWindow,
+                eventType: ToolWindowManagerEventType,
+            ) {
+                if (toolWindow !== window) return
+                when (eventType) {
+                    ToolWindowManagerEventType.ActivateToolWindow -> activeSinceShow = true
+
+                    ToolWindowManagerEventType.HideToolWindow -> activeSinceShow = false
+
+                    ToolWindowManagerEventType.SetToolWindowAnchor,
+                    ToolWindowManagerEventType.SetSideToolAndAnchor,
+                    -> if (activeSinceShow && window.isVisible && !window.isActive) {
+                        ApplicationManager.getApplication().invokeLater {
+                            if (!window.project.isDisposed && window.isVisible && !window.isActive) {
+                                window.activate(null)
+                            }
+                        }
+                    }
+
+                    else -> Unit
+                }
+            }
+        },
+    )
 }
 
 private fun ToolWindowImpl.visibilityAnimation(): AnimatedToolWindowVisibility {

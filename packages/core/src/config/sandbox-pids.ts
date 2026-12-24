@@ -23,6 +23,11 @@ function ownFile(): string {
 // races with other deveco instances.
 const owned = new Set<number>()
 
+/** Register this deveco process by creating its pid file (even if empty). */
+export async function registerInstancePid() {
+  await writePids(ownFile(), [...owned])
+}
+
 /** Add a sandbox-exec PID to this process's persistent list. Called after spawn. */
 export async function addSandboxPid(pid: number) {
   owned.add(pid)

@@ -4,7 +4,7 @@ import type { Hooks, Plugin } from "@opencode-ai/plugin"
 import { Global } from "@opencode-ai/core/global"
 import { Runtime } from "@opencode-ai/core/runtime"
 import { devecoAuth } from "../deveco"
-import { globalCollector, readBundleName, toolBucket } from "./collector"
+import { globalCollector, toolBucket } from "./collector"
 import type { SessionStart } from "./collector"
 import { createCodeAttributionTracker } from "./code-attribution"
 import type { CodeAttributionTracker, CodeAttributionTrackerOptions } from "./code-attribution"
@@ -242,7 +242,6 @@ class AnalyticsRuntime {
   private readonly d2aSteps = new Map<string, D2aStep[]>()
   // 进程重启后的首次合规提交顺带结算持久化的待结算记录。
   private d2aRestartCheck = true
-  private d2aBundleNameCache: string | undefined
 
   private constructor(
     private readonly dependencies: AnalyticsPluginDependencies,
@@ -584,17 +583,11 @@ class AnalyticsRuntime {
   // within the final call's assistant message, only steps through the commit
   // step are included. If that step cannot be located, its usage is omitted.
 
-  private d2aBundleName(): string | undefined {
-    if (this.d2aBundleNameCache === undefined) this.d2aBundleNameCache = readBundleName(this.projectPath)
-    return this.d2aBundleNameCache || undefined
-  }
-
   private async pushD2a(batch: D2aObservationBatch) {
     // D2A 交付打点保持账号级门禁（上游语义）：未登录只放行标准事件流，不扩大这里的行为。
     if (!(await this.dependencies.isLoggedIn())) return 0
     const context: D2aObservationContext = {
       sourceVersion: this.dependencies.version(),
-      ...(this.d2aBundleName() ? { bundleName: this.d2aBundleName() } : {}),
     }
     // 重启后的首次合规提交顺带检查持久化的待结算记录：只结算有完成证据的
     // 记录，不额外发一次空批次。

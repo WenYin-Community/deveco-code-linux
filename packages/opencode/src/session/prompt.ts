@@ -28,6 +28,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import * as Stream from "effect/Stream"
 import { Command } from "../command"
+import { Skill } from "@/skill"
 import { pathToFileURL, fileURLToPath } from "url"
 import { Config } from "@/config/config"
 import { ConfigMarkdown } from "@/config/markdown"
@@ -84,6 +85,9 @@ IMPORTANT:
 
 const STRUCTURED_OUTPUT_SYSTEM_PROMPT = `IMPORTANT: The user has requested structured output. You MUST use the StructuredOutput tool to provide your final response. Do NOT respond with plain text - you MUST call the StructuredOutput tool with your answer formatted according to the schema.`
 
+const HDC_GUARD_SYSTEM_NOTE = `Device-operation guard rule:
+If a device operation is denied by the hdc guard (including tool output containing \`[hdc-guard] reason_code=\` or \`hdc operation denied\`), treat that as an authoritative policy decision for this turn. Do NOT bypass or retry it through any alternative route — do not use another command, shell wrapper/script, direct or bundled \`hdc\` binary, \`devecocli\`/\`deveco-cli\` device command, IDE/UI automation, a different allowed device, or copying the denied file into the workspace or another allowed path. Stop the denied operation, report the exact reason_code/message to the user, and ask the user to change the policy/permission or approve a permitted path. Only retry after the user confirms the policy/approval has changed. Unrelated work may continue.`
+
 export interface Interface {
   readonly cancel: (sessionID: SessionID) => Effect.Effect<void>
   readonly prompt: (input: PromptInput) => Effect.Effect<SessionV1.WithParts, Image.Error>
@@ -112,6 +116,7 @@ export const layer = Layer.effect(
     const snip = yield* SessionSnip.Service
     const plugin = yield* Plugin.Service
     const commands = yield* Command.Service
+    const skills = yield* Skill.Service
     const config = yield* Config.Service
     const permission = yield* Permission.Service
     const fsys = yield* FSUtil.Service
@@ -1589,7 +1594,7 @@ export const layer = Layer.effect(
               instruction.system().pipe(Effect.orDie),
               MessageV2.toModelMessagesEffect(msgs, model, { injectMessageIds: true }),
             ])
-            const system = [...env, ...instructions, ...(skills ? [skills] : []), TURN_TAG_SYSTEM_NOTE]
+            const system = [...env, ...instructions, ...(skills ? [skills] : []), TURN_TAG_SYSTEM_NOTE, HDC_GUARD_SYSTEM_NOTE]
             if (SideChat.fromMetadata(session.metadata)) system.push(SIDE_CHAT_SYSTEM_NOTE)
             const goal = yield* goals.get(sessionID)
             if (goal?.status === "active") system.push(SessionGoal.systemPrompt(goal))
@@ -1732,6 +1737,21 @@ export const layer = Layer.effect(
           )
           .pipe(Effect.ignoreCause)
         return debug.result
+      }
+
+      if (input.command === Command.Default.RELOAD_SKILLS) {
+        const result = yield* skills.refresh()
+        yield* commands.refresh()
+        yield* agents.refresh()
+        // 与 debug echo 分支保持一致：hook 失败不能拖垮命令本身
+        yield* plugin
+          .trigger(
+            "command.execute.before",
+            { command: input.command, sessionID: input.sessionID, arguments: input.arguments },
+            { parts: [] },
+          )
+          .pipe(Effect.ignoreCause)
+        return yield* echoReloadSkills(input, result)
       }
 
       const requestedAgent = (yield* agentMode.resolveCommandAgent(input)) ?? input.agent
@@ -1878,6 +1898,36 @@ export const layer = Layer.effect(
       return result
     })
 
+    const echoReloadSkills = Effect.fnUntraced(function* (input: CommandInput, result: Skill.RefreshResult) {
+      const current = yield* status.get(input.sessionID)
+      // 运行中写入 marker 用户消息会阻止 run loop 退出（同 debug echo），仅空闲时持久化
+      if (current.type !== "idle") return yield* lastAssistant(input.sessionID)
+      const model = yield* currentModel(input.sessionID)
+      const marker: SessionV1.User = {
+        id: input.messageID ?? MessageID.ascending(),
+        sessionID: input.sessionID,
+        role: "user",
+        time: { created: Date.now() },
+        agent: input.agent ?? (yield* agents.defaultInfo()).name,
+        model: { providerID: model.providerID, modelID: model.modelID },
+      }
+      yield* sessions.updateMessage(marker)
+      const part = yield* sessions.updatePart({
+        id: PartID.ascending(),
+        messageID: marker.id,
+        sessionID: input.sessionID,
+        type: "text",
+        text: formatReloadSkillsSummary(result),
+      })
+      yield* events.publish(Command.Event.Executed, {
+        name: input.command,
+        sessionID: input.sessionID,
+        arguments: input.arguments,
+        messageID: marker.id,
+      })
+      return { info: marker, parts: [part] } satisfies SessionV1.WithParts
+    })
+
     return Service.of({
       cancel,
       prompt,
@@ -1915,6 +1965,7 @@ export const defaultLayer = Layer.suspend(() =>
       Layer.mergeAll(
         Agent.defaultLayer,
         Database.defaultLayer,
+        Skill.defaultLayer,
         SystemPrompt.defaultLayer,
         LLM.defaultLayer,
         CrossSpawnSpawner.defaultLayer,
@@ -2037,6 +2088,14 @@ export function createStructuredOutputTool(input: {
 }
 const bashRegex = /!`([^`]+)`/g
 
+/** @internal Exported for testing */
+export function formatReloadSkillsSummary(result: Skill.RefreshResult) {
+  const changes: string[] = []
+  if (result.added.length > 0) changes.push(`新增 ${result.added.length}: ${result.added.join(", ")}`)
+  if (result.removed.length > 0) changes.push(`移除 ${result.removed.length}: ${result.removed.join(", ")}`)
+  return `已重载 skills：共 ${result.total} 个（${changes.length > 0 ? changes.join("；") : "无变化"}）`
+}
+
 export const node = LayerNode.make(layer, [
   SessionStatus.node,
   SessionAgentMode.node,
@@ -2049,6 +2108,7 @@ export const node = LayerNode.make(layer, [
   SessionGoal.node,
   Plugin.node,
   Command.node,
+  Skill.node,
   Config.node,
   Permission.node,
   FSUtil.node,

@@ -40,6 +40,7 @@ import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import java.awt.BorderLayout
+import java.awt.Dimension
 import java.awt.Rectangle
 import javax.swing.JComponent
 import javax.swing.JPanel
@@ -87,6 +88,23 @@ internal fun showPanelPopup(
     popup.setSize(bounds.size)
     popup.show(RelativePoint(host, bounds.location))
     return popup
+}
+
+/**
+ * Resizes a shown panel popup in place. Rebuilding it with cancel()/show() while
+ * its own Compose content changes item count drops the menu on 261 EAP.
+ */
+internal fun resizePanelPopup(popup: JBPopup, width: Int, height: Int) {
+    val content = popup.content ?: return
+    val size = Dimension(width, height)
+    content.minimumSize = size
+    content.preferredSize = size
+    content.maximumSize = size
+    content.setSize(size)
+    popup.setSize(size)
+    content.doLayout()
+    content.revalidate()
+    content.repaint()
 }
 
 /** Shared empty state (§9.4 / §10.2 / §11.3 / §13.4): icon, headline, hint. */

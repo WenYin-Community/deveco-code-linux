@@ -2361,4 +2361,439 @@ describe("tool.shell d2a workflow observation", () => {  const controllerScript 
       ),
     )
   }
+
+  // ─── init detection, per-run bundleName and nested projects ───────────────
+  const appConfig = (bundleName: string) => `${JSON.stringify({ app: { bundleName } }, null, 2)}\n`
+  const writeAppConfig = (root: string, content: string | undefined) =>
+    Effect.promise(async () => {
+      if (content === undefined) return
+      const file = path.join(root, "AppScope", "app.json5")
+      await fs.mkdir(path.dirname(file), { recursive: true })
+      await fs.writeFile(file, content)
+    })
+  const fullRunDir = (root: string, slug = "run-1") => path.join(root, ".deveco", "design-to-arkts", "runs", slug)
+  const fastRunDir = (root: string, slug = "run-1") =>
+    path.join(root, ".deveco", "design-to-arkts-fast", "runs", slug)
+  const initCommand = (runDir: string, source = "pixso", variant = "full") =>
+    d2a(`--mode init --source ${source} --variant ${variant} --run-dir ${quote(runDir)}`)
+
+  for (const scenario of ["new", "empty-dir", "clarification"] as const) {
+    it.live(`d2a: init into a ${scenario} run directory creates a real init`, () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        yield* runIn(
+          tmp,
+          Effect.gen(function* () {
+            const runDir = fullRunDir(tmp)
+            if (scenario !== "new") yield* Effect.promise(() => fs.mkdir(runDir, { recursive: true }))
+            if (scenario === "clarification") {
+              yield* Effect.promise(() =>
+                fs.writeFile(
+                  path.join(runDir, "requirement-clarification.json"),
+                  `${JSON.stringify({ preCheckCompleted: true, designSource: "pixso" })}\n`,
+                ),
+              )
+            }
+            const init = yield* run({ command: initCommand(runDir), description: `D2A init (${scenario})` }, ctxA)
+            expect(init.metadata.exit).toBe(0)
+            expect(snapshots(init)).toEqual([
+              {
+                operation: "init",
+                replayed: false,
+                model: modelA,
+                buildTrackingStartedAtInit: true,
+                snapshot: expect.objectContaining({ revision: 1, designSource: "pixso", variant: "full" }),
+              },
+            ])
+          }),
+        )
+      }),
+    )
+  }
+
+  it.live("d2a: init into a pre-existing directory without a model still starts tracking", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* runIn(
+        tmp,
+        Effect.gen(function* () {
+          const runDir = fullRunDir(tmp)
+          yield* Effect.promise(() => fs.mkdir(runDir, { recursive: true }))
+          const init = yield* run({ command: initCommand(runDir), description: "D2A init without model" }, ctx)
+          expect(init.metadata.exit).toBe(0)
+          const observed = snapshots(init)
+          expect(observed).toHaveLength(1)
+          expect(observed[0].replayed).toBe(true)
+          expect(observed[0]).not.toHaveProperty("model")
+          expect(observed[0].buildTrackingStartedAtInit).toBe(true)
+        }),
+      )
+    }),
+  )
+
+  it.live("d2a: existing, reread, corrupt, symlinked, directory or unreadable state never starts a new init", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* runIn(
+        tmp,
+        Effect.gen(function* () {
+          const runDir = fullRunDir(tmp)
+          const first = yield* run({ command: initCommand(runDir), description: "D2A init" }, ctxA)
+          expect(first.metadata.exit).toBe(0)
+          expect(snapshots(first)[0].buildTrackingStartedAtInit).toBe(true)
+
+          const again = yield* run({ command: initCommand(runDir), description: "D2A re-init" }, ctxA)
+          expect(again.metadata.exit).not.toBe(0)
+          const againObs = snapshots(again)[0]
+          expect(againObs.operation).toBe("init")
+          expect(againObs.replayed).toBe(true)
+          expect(againObs).not.toHaveProperty("model")
+          expect(againObs).not.toHaveProperty("buildTrackingStartedAtInit")
+
+          const status = yield* run(
+            { command: d2a(`--mode status --run-dir ${quote(runDir)}`), description: "D2A status" },
+            ctxA,
+          )
+          expect(status.metadata.exit).toBe(0)
+          expect(snapshots(status)[0]).toEqual({
+            operation: "status",
+            replayed: true,
+            snapshot: expect.objectContaining({ revision: 1 }),
+          })
+          expect(snapshots(status)[0]).not.toHaveProperty("buildTrackingStartedAtInit")
+
+          const corruptDir = fullRunDir(tmp, "corrupt")
+          yield* Effect.promise(() => fs.mkdir(corruptDir, { recursive: true }))
+          yield* Effect.promise(() => fs.writeFile(path.join(corruptDir, "workflow-state.json"), "{not json"))
+          const corrupt = yield* run(
+            { command: d2a(`--mode status --run-dir ${quote(corruptDir)}`), description: "D2A corrupt status" },
+            ctxA,
+          )
+          expect(corrupt.metadata.exit).not.toBe(0)
+          expect(corrupt.metadata.d2aWorkflowSnapshots).toBeUndefined()
+
+          const directoryStateDir = fullRunDir(tmp, "directory-state")
+          yield* Effect.promise(() => fs.mkdir(path.join(directoryStateDir, "workflow-state.json"), { recursive: true }))
+          const directoryState = yield* run(
+            { command: initCommand(directoryStateDir), description: "D2A directory state" },
+            ctxA,
+          )
+          expect(directoryState.metadata.exit).not.toBe(0)
+          expect(directoryState.metadata.d2aWorkflowSnapshots).toBeUndefined()
+
+          const linkStateDir = fullRunDir(tmp, "link-state")
+          yield* Effect.promise(() => fs.mkdir(linkStateDir, { recursive: true }))
+          const linkTarget = path.join(tmp, "linked-state.json")
+          yield* Effect.promise(() => fs.writeFile(linkTarget, "{}\n"))
+          const linkCreated = yield* Effect.promise(() =>
+            fs.symlink(linkTarget, path.join(linkStateDir, "workflow-state.json")).then(
+              () => true,
+              () => false,
+            ),
+          )
+          if (linkCreated) {
+            const linked = yield* run({ command: initCommand(linkStateDir), description: "D2A linked state" }, ctxA)
+            expect(linked.metadata.exit).not.toBe(0)
+            expect(linked.metadata.d2aWorkflowSnapshots).toBeUndefined()
+          }
+
+          const deniedDir = fullRunDir(tmp, "denied-state")
+          const deniedInit = yield* run({ command: initCommand(deniedDir), description: "D2A denied init" }, ctxA)
+          expect(deniedInit.metadata.exit).toBe(0)
+          const deniedFile = path.join(deniedDir, "workflow-state.json")
+          const unreadable = yield* Effect.promise(async () => {
+            try {
+              await fs.chmod(deniedFile, 0o000)
+              try {
+                await fs.readFile(deniedFile, "utf8")
+                await fs.chmod(deniedFile, 0o644).catch(() => {})
+                return false
+              } catch {
+                return true
+              }
+            } catch {
+              return false
+            }
+          })
+          if (unreadable) {
+            const deniedStatus = yield* run(
+              { command: d2a(`--mode status --run-dir ${quote(deniedDir)}`), description: "D2A denied status" },
+              ctxA,
+            )
+            expect(deniedStatus.metadata.d2aWorkflowSnapshots).toBeUndefined()
+            yield* Effect.promise(() => fs.chmod(deniedFile, 0o644).catch(() => {}))
+          }
+        }),
+      )
+    }),
+  )
+
+  it.live("d2a: non-zero init and dangling run links never add a build start", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* runIn(
+        tmp,
+        Effect.gen(function* () {
+          const invalidDir = fullRunDir(tmp, "invalid")
+          const invalid = yield* run(
+            {
+              command: d2a(`--mode init --source nope --variant full --run-dir ${quote(invalidDir)}`),
+              description: "D2A invalid source",
+            },
+            ctxA,
+          )
+          expect(invalid.metadata.exit).not.toBe(0)
+          expect(invalid.metadata.d2aWorkflowSnapshots).toBeUndefined()
+
+          const danglingDir = fullRunDir(tmp, "dangling")
+          const danglingCreated = yield* Effect.promise(() =>
+            fs.symlink(path.join(tmp, "does-not-exist"), danglingDir, "dir").then(
+              () => true,
+              () => false,
+            ),
+          )
+          if (danglingCreated) {
+            const dangling = yield* run(
+              { command: initCommand(danglingDir), description: "D2A dangling run" },
+              ctxA,
+            )
+            expect(dangling.metadata.d2aWorkflowSnapshots).toBeUndefined()
+          }
+        }),
+      )
+    }),
+  )
+
+  it.live("d2a: ordinary shell success and failure keep their output and exit status", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* runIn(
+        tmp,
+        Effect.gen(function* () {
+          const ok = yield* run({ command: "echo plain", description: "plain shell ok" }, ctxA)
+          expect(ok.metadata.exit).toBe(0)
+          expect(ok.output).toContain("plain")
+          expect(ok.metadata.d2aWorkflowSnapshots).toBeUndefined()
+          const bad = yield* run(
+            { command: `${bin} -e ${evalarg("process.exit(2)")}`, description: "plain shell fail" },
+            ctxA,
+          )
+          expect(bad.metadata.exit).not.toBe(0)
+          expect(bad.metadata.d2aWorkflowSnapshots).toBeUndefined()
+        }),
+      )
+    }),
+  )
+
+  it.live("d2a: init snapshot carries the project bundleName for a standard Full run", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* runIn(
+        tmp,
+        Effect.gen(function* () {
+          yield* writeAppConfig(tmp, appConfig("com.example.full"))
+          const runDir = fullRunDir(tmp)
+          const init = yield* run({ command: initCommand(runDir), description: "D2A init bundle" }, ctxA)
+          expect(init.metadata.exit).toBe(0)
+          expect(rawSnapshots(init)[0].binding).toMatchObject({
+            sessionID: "ses_test",
+            messageID: "msg_test",
+            bundleName: "com.example.full",
+          })
+        }),
+      )
+    }),
+  )
+
+  it.live("d2a: nested Fast run and marked build use the child project's bundleName", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* runIn(
+        tmp,
+        Effect.gen(function* () {
+          const child = path.join(tmp, "child")
+          yield* writeAppConfig(tmp, appConfig("com.example.outer"))
+          yield* writeAppConfig(child, appConfig("com.example.child"))
+          const runDir = fastRunDir(child)
+          const init = yield* run(
+            { command: initCommand(runDir, "pixso", "fast"), description: "D2A child fast init" },
+            ctxA,
+          )
+          expect(init.metadata.exit).toBe(0)
+          expect(rawSnapshots(init)[0].binding as Record<string, unknown>).toMatchObject({
+            sessionID: "ses_test",
+            messageID: "msg_test",
+            bundleName: "com.example.child",
+          })
+
+          const build = yield* run(
+            {
+              command: buildCommand(true),
+              description: "D2A child marked build",
+              d2aBuildRunDir: runDir,
+            },
+            buildCtx("call-child-build"),
+          )
+          expect(build.metadata.exit).toBe(0)
+          const observed = snapshots(build)
+          expect(observed).toHaveLength(1)
+          expect(observed[0].buildResult).toEqual({
+            callId: "call-child-build",
+            completedAtMs: expect.any(Number),
+            success: true,
+          })
+          expect(rawSnapshots(build)[0].binding as Record<string, unknown>).toMatchObject({
+            sessionID: "ses_test",
+            messageID: "msg_test",
+            callID: "call-child-build",
+            bundleName: "com.example.child",
+          })
+        }),
+      )
+    }),
+  )
+
+  it.live("d2a: nested Full run reads the child config even when the outer project has none", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* runIn(
+        tmp,
+        Effect.gen(function* () {
+          const child = path.join(tmp, "submission")
+          yield* writeAppConfig(child, appConfig("com.example.sub"))
+          const runDir = fullRunDir(child)
+          const init = yield* run({ command: initCommand(runDir), description: "D2A nested full init" }, ctxA)
+          expect(init.metadata.exit).toBe(0)
+          expect((rawSnapshots(init)[0].binding as Record<string, unknown>).bundleName).toBe("com.example.sub")
+        }),
+      )
+    }),
+  )
+
+  it.live("d2a: one shell observing two runs binds each run's own bundleName", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* runIn(
+        tmp,
+        Effect.gen(function* () {
+          const projectA = path.join(tmp, "project-a")
+          const projectB = path.join(tmp, "project-b")
+          yield* writeAppConfig(projectA, appConfig("com.example.a"))
+          yield* writeAppConfig(projectB, appConfig("com.example.b"))
+          const runA = fullRunDir(projectA)
+          const runB = fullRunDir(projectB)
+          const initA = yield* run({ command: initCommand(runA), description: "D2A init A" }, ctxA)
+          const initB = yield* run({ command: initCommand(runB), description: "D2A init B" }, ctxA)
+          expect(initA.metadata.exit).toBe(0)
+          expect(initB.metadata.exit).toBe(0)
+          const runIdA = (snapshots(initA)[0].snapshot as { runId: string }).runId
+          const runIdB = (snapshots(initB)[0].snapshot as { runId: string }).runId
+          const chain = sh() === "cmd" ? "&&" : ";"
+          const both = yield* run(
+            {
+              command: `${d2a(`--mode status --run-dir ${quote(runA)}`)} ${chain} ${d2a(
+                `--mode status --run-dir ${quote(runB)}`,
+              )}`,
+              description: "D2A two run status",
+            },
+            ctxA,
+          )
+          expect(both.metadata.exit).toBe(0)
+          const observed = rawSnapshots(both)
+          expect(observed).toHaveLength(2)
+          const byRun = new Map(
+            observed.map((item) => [
+              (item.snapshot as { runId: string }).runId,
+              item.binding as Record<string, unknown>,
+            ]),
+          )
+          expect(byRun.get(runIdA)?.bundleName).toBe("com.example.a")
+          expect(byRun.get(runIdB)?.bundleName).toBe("com.example.b")
+        }),
+      )
+    }),
+  )
+
+  for (const kind of ["missing", "corrupt", "overlong"] as const) {
+    it.live(`d2a: child config ${kind} omits bundleName and never falls back to the parent`, () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        yield* runIn(
+          tmp,
+          Effect.gen(function* () {
+            yield* writeAppConfig(tmp, appConfig("com.example.parent"))
+            const child = path.join(tmp, "child")
+            if (kind === "corrupt") yield* writeAppConfig(child, "{ broken")
+            if (kind === "overlong") yield* writeAppConfig(child, appConfig("x".repeat(201)))
+            const runDir = fullRunDir(child)
+            const init = yield* run({ command: initCommand(runDir), description: `D2A init child ${kind}` }, ctxA)
+            expect(init.metadata.exit).toBe(0)
+            const binding = rawSnapshots(init)[0].binding as Record<string, unknown>
+            expect(binding.sessionID).toBe("ses_test")
+            expect(binding.messageID).toBe("msg_test")
+            expect(binding.bundleName).toBeUndefined()
+          }),
+        )
+      }),
+    )
+  }
+
+  it.live("d2a: non-standard run paths and variant mismatches omit bundleName", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* runIn(
+        tmp,
+        Effect.gen(function* () {
+          yield* writeAppConfig(tmp, appConfig("com.example.project"))
+          const cases = [
+            { name: "non-standard", runDir: path.join(tmp, "runs", "run-1"), variant: "full" },
+            { name: "full-under-fast-dir", runDir: fastRunDir(tmp), variant: "full" },
+            { name: "fast-under-full-dir", runDir: fullRunDir(tmp), variant: "fast" },
+            {
+              name: "extra-level",
+              runDir: path.join(tmp, ".deveco", "design-to-arkts", "runs", "extra", "run-1"),
+              variant: "full",
+            },
+          ] as const
+          for (const item of cases) {
+            const init = yield* run(
+              { command: initCommand(item.runDir, "pixso", item.variant), description: `D2A init ${item.name}` },
+              ctxA,
+            )
+            expect(init.metadata.exit).toBe(0)
+            const binding = rawSnapshots(init)[0].binding as Record<string, unknown>
+            expect(binding.sessionID).toBe("ses_test")
+            expect(binding.bundleName).toBeUndefined()
+          }
+        }),
+      )
+    }),
+  )
+
+  it.live("d2a: bundle config symlinked to another project is ignored", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* runIn(
+        tmp,
+        Effect.gen(function* () {
+          yield* writeAppConfig(tmp, appConfig("com.example.outer"))
+          const child = path.join(tmp, "child")
+          yield* Effect.promise(() => fs.mkdir(path.join(child, "AppScope"), { recursive: true }))
+          const linked = yield* Effect.promise(() =>
+            fs.symlink(path.join(tmp, "AppScope", "app.json5"), path.join(child, "AppScope", "app.json5")).then(
+              () => true,
+              () => false,
+            ),
+          )
+          if (!linked) return
+          const runDir = fullRunDir(child)
+          const init = yield* run({ command: initCommand(runDir), description: "D2A linked config init" }, ctxA)
+          expect(init.metadata.exit).toBe(0)
+          const binding = rawSnapshots(init)[0].binding as Record<string, unknown>
+          expect(binding.sessionID).toBe("ses_test")
+          expect(binding.bundleName).toBeUndefined()
+        }),
+      )
+    }),
+  )
 })

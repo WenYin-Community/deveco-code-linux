@@ -14,6 +14,7 @@ import { Effect, Record } from "effect"
 import { jsonSchema, tool as aiTool, type ModelMessage, type Tool } from "ai"
 import type { Plugin } from "@/plugin"
 import { mergeDeep } from "remeda"
+import { SIDE_CHAT_SYSTEM_NOTE } from "../side-chat"
 
 const USER_AGENT = `deveco/${InstallationVersion}`
 
@@ -60,7 +61,10 @@ function buildSystemParts(input: PrepareInput): string[] {
     [
       ...(input.agent.prompt ? [input.agent.prompt] : SystemPrompt.provider(input.model)),
       ...input.system,
-      ...(input.user.system ? [input.user.system] : []),
+      ...(input.user.system &&
+      !(input.user.system === SIDE_CHAT_SYSTEM_NOTE && input.system.includes(SIDE_CHAT_SYSTEM_NOTE))
+        ? [input.user.system]
+        : []),
     ]
       .filter((x) => x)
       .join("\n"),

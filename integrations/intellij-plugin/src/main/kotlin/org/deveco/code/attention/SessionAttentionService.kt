@@ -5,14 +5,14 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.wm.IdeFocusManager
-import com.intellij.openapi.wm.WindowManager
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.AcpClientService
 import org.deveco.code.session.SessionStorage
 import org.deveco.code.session.editor.SessionEditorRegistry
 import org.deveco.code.session.editor.SessionFileEditor
 import org.deveco.code.session.model.conversation.ActivityResult
+import java.awt.Frame
+import javax.swing.SwingUtilities
 
 private val log = logger<SessionAttentionService>()
 
@@ -159,34 +159,33 @@ class SessionAttentionService(private val project: Project) : Disposable {
 
     /**
      * True only when this exact session is the selected editor and the IDE is
-     * in the foreground. Unlike the TUI probe this needs no OS calls: the
-     * platform already tells us which editor the user is looking at.
+     * in the foreground with a visible, active, non-minimized window. Unlike the
+     * TUI probe this needs no OS calls: the platform already tells us which
+     * editor the user is looking at.
      */
     private fun isWatching(sessionId: String): Boolean {
-        val active = ApplicationManager.getApplication().isActive
-        val frame = WindowManager.getInstance().getIdeFrame(project)
-        // Another project window can own the foreground: the selection in this
-        // project is then stale and must not suppress the notification.
-        val focused = IdeFocusManager.getGlobalInstance().lastFocusedFrame
         val selected = FileEditorManager.getInstance(project).selectedEditor
-        val registry = SessionEditorRegistry.getInstance(project)
-        // `lastFocusedFrame` and `getIdeFrame` return different wrappers for the
-        // same window (IdeFrameImpl vs IdeProjectFrameHelper); compare the
-        // underlying Swing component instead of the wrapper identity.
-        val focusedMatches = focused?.component === frame?.component
-        val selectedSession =
-            (selected as? SessionFileEditor)?.sessionFile?.sessionId
-                ?: registry.attachedChatEditor()?.takeIf { it.component.isShowing }?.sessionFile?.sessionId
-        val chatSession = registry.chatEditor()?.sessionFile?.sessionId
-        val attachedSession = registry.attachedChatEditor()?.sessionFile?.sessionId
-        val watching = active && frame != null && focusedMatches && selectedSession == sessionId
-        // Detailed state is only needed while diagnosing; enable
-        // `#org.deveco.code.attention` in Debug Log Settings.
+        val editor = selected as? SessionFileEditor ?: SessionEditorRegistry.getInstance(project).attachedChatEditor()
+            ?: return false
+        // A dragged-out chat can be minimized while the project frame is active.
+        val component = editor.component
+        val window = SwingUtilities.getWindowAncestor(component) ?: return false
+        val active = ApplicationManager.getApplication().isActive
+        val selectedSession = editor.sessionFile.sessionId
+        val windowState = (window as? Frame)?.extendedState ?: Frame.NORMAL
+        val watching =
+            isViewingSession(
+                applicationActive = active,
+                editorShowing = component.isShowing,
+                windowActive = window.isActive,
+                windowState = windowState,
+                selectedSession = selectedSession,
+                sessionId = sessionId,
+            )
         log.debug(
-            "attention watch session=$sessionId project=${project.name} active=$active frame=${frame != null} " +
-                "focusedClass=${focused?.javaClass?.simpleName} frameClass=${frame?.javaClass?.simpleName} " +
-                "lastFocusedMatches=$focusedMatches selected=${selected?.javaClass?.simpleName} " +
-                "selectedSession=$selectedSession chat=$chatSession attached=$attachedSession viewing=$watching",
+            "attention watch session=$sessionId project=${project.name} active=$active " +
+                "editorShowing=${component.isShowing} windowActive=${window.isActive} windowState=$windowState " +
+                "selectedSession=$selectedSession viewing=$watching",
         )
         return watching
     }
@@ -196,3 +195,16 @@ class SessionAttentionService(private val project: Project) : Disposable {
         private val ANSI_ESCAPE = Regex("\\u001B\\[[0-9;?]*[ -/]*[@-~]")
     }
 }
+
+internal fun isViewingSession(
+    applicationActive: Boolean,
+    editorShowing: Boolean,
+    windowActive: Boolean,
+    windowState: Int,
+    selectedSession: String,
+    sessionId: String,
+): Boolean = applicationActive &&
+    editorShowing &&
+    windowActive &&
+    (windowState and Frame.ICONIFIED) == 0 &&
+    selectedSession == sessionId

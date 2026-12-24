@@ -1199,6 +1199,7 @@ it.live("session.processor effect tests mark interruptions aborted without manua
       Effect.gen(function* () {
         const { processors, session, provider } = yield* boot()
         const sts = yield* SessionStatus.Service
+        const events = yield* EventV2Bridge.Service
 
         yield* llm.hang
 
@@ -1210,6 +1211,13 @@ it.live("session.processor effect tests mark interruptions aborted without manua
           assistantMessage: msg,
           sessionID: chat.id,
           model: mdl,
+        })
+        let completedAtIdle: number | undefined
+        const off = yield* events.listen((event) => {
+          if (event.type !== SessionStatus.Event.Idle.type) return Effect.void
+          const data = event.data as typeof SessionStatus.Event.Idle.data.Type
+          if (data.sessionID === chat.id) completedAtIdle = handle.message.time.completed
+          return Effect.void
         })
 
         const run = yield* handle
@@ -1237,6 +1245,7 @@ it.live("session.processor effect tests mark interruptions aborted without manua
         const exit = yield* Fiber.await(run)
         const stored = yield* MessageV2.get({ sessionID: chat.id, messageID: msg.id })
         const state = yield* sts.get(chat.id)
+        yield* off
 
         expect(Exit.isFailure(exit)).toBe(true)
         expect(handle.message.error?.name).toBe("MessageAbortedError")
@@ -1244,6 +1253,7 @@ it.live("session.processor effect tests mark interruptions aborted without manua
         if (stored.info.role === "assistant") {
           expect(stored.info.error?.name).toBe("MessageAbortedError")
         }
+        expect(completedAtIdle).toBe(handle.message.time.completed)
         expect(state).toMatchObject({ type: "idle" })
       }),
     { config: (url) => providerCfg(url) },

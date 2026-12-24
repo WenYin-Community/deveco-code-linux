@@ -15,6 +15,7 @@ import type { TextareaRenderable } from "@opentui/core"
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js"
 import type { PermissionRequest } from "@opencode-ai/sdk/v2"
+import { stringWidth } from "@opencode-ai/tui/util/string-width"
 import {
   createPermissionBodyState,
   permissionAlwaysLines,
@@ -83,7 +84,7 @@ export function RejectField(props: {
 
     if (area.plainText !== props.text) {
       area.setText(props.text)
-      area.cursorOffset = props.text.length
+      area.cursorOffset = stringWidth(props.text)
     }
 
     queueMicrotask(() => {
@@ -107,6 +108,7 @@ export function RejectField(props: {
       backgroundColor={props.theme.surface}
       focusedBackgroundColor={props.theme.surface}
       cursorColor={props.theme.text}
+      cursorStyle={{ style: "line", blinking: true }}
       focused={!props.disabled}
       onSubmit={props.onConfirm}
       onContentChange={() => {

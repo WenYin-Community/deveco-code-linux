@@ -2268,6 +2268,7 @@ export class Diff extends HeyApiClient {
       workspace?: string
       mode: "git" | "branch" | "unstaged" | "staged" | "committed"
       base?: string
+      counts?: "deferred" | "only"
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2280,6 +2281,7 @@ export class Diff extends HeyApiClient {
             { in: "query", key: "workspace" },
             { in: "query", key: "mode" },
             { in: "query", key: "base" },
+            { in: "query", key: "counts" },
           ],
         },
       ],

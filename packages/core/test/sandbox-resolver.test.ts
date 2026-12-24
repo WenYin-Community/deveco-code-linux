@@ -451,7 +451,10 @@ describe("validateSandboxShape — S-MERGE-5: unknown keys rejected", () => {
       profile: "read-only",
       unknownField: "should-be-rejected",
     })
-    expect(result).toBeUndefined()
+    expect(result instanceof SandboxConfigError).toBe(true)
+    if (!(result instanceof SandboxConfigError)) return
+    expect(result.rule).toBe("S-MERGE-5")
+    expect(result.message).toBe('unknown key "unknownField" in "sandbox"')
   })
 
   // S-MERGE-5: 未知键严格校验 — profile 内未知键
@@ -464,7 +467,9 @@ describe("validateSandboxShape — S-MERGE-5: unknown keys rejected", () => {
         },
       },
     })
-    expect(result).toBeUndefined()
+    expect(result instanceof SandboxConfigError).toBe(true)
+    if (!(result instanceof SandboxConfigError)) return
+    expect(result.message).toBe('unknown key "unknownField" in profile "mydev"')
   })
 
   // S-MERGE-5: 合法配置通过
@@ -479,8 +484,8 @@ describe("validateSandboxShape — S-MERGE-5: unknown keys rejected", () => {
         },
       },
     })
-    expect(result).toBeDefined()
-    expect(result?.profile).toBe("read-only")
+    if (result instanceof SandboxConfigError) throw new Error("expected valid config")
+    expect(result.profile).toBe("read-only")
   })
 })
 
@@ -582,8 +587,8 @@ describe("process: validateSandboxShape accepts valid process field", () => {
         },
       },
     })
-    expect(result).toBeDefined()
-    expect(result?.profiles?.["dev"]?.process?.deny_exec).toEqual(["/usr/bin/dd", "/path/to/hdc"])
+    if (result instanceof SandboxConfigError) throw new Error("expected valid config")
+    expect(result.profiles?.["dev"]?.process?.deny_exec).toEqual(["/usr/bin/dd", "/path/to/hdc"])
   })
 
   // process 为空对象 → 拒绝（deny_exec 缺失）
@@ -596,7 +601,7 @@ describe("process: validateSandboxShape accepts valid process field", () => {
         },
       },
     })
-    expect(result).toBeUndefined()
+    expect(result instanceof SandboxConfigError).toBe(true)
   })
 
   // process.deny_exec 非数组 → 拒绝
@@ -609,7 +614,7 @@ describe("process: validateSandboxShape accepts valid process field", () => {
         },
       },
     })
-    expect(result).toBeUndefined()
+    expect(result instanceof SandboxConfigError).toBe(true)
   })
 
   // process.deny_exec 包含非字符串 → 拒绝
@@ -622,7 +627,7 @@ describe("process: validateSandboxShape accepts valid process field", () => {
         },
       },
     })
-    expect(result).toBeUndefined()
+    expect(result instanceof SandboxConfigError).toBe(true)
   })
 
   // process 含未知键 → 拒绝
@@ -635,7 +640,9 @@ describe("process: validateSandboxShape accepts valid process field", () => {
         },
       },
     })
-    expect(result).toBeUndefined()
+    expect(result instanceof SandboxConfigError).toBe(true)
+    if (!(result instanceof SandboxConfigError)) return
+    expect(result.message).toBe('unknown key "unknownKey" in "sandbox.profiles.dev.process"')
   })
 })
 

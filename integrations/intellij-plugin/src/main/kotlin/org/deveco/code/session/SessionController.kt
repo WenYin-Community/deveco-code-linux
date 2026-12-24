@@ -35,6 +35,9 @@ import org.deveco.code.session.SessionStorage
 import org.deveco.code.session.command.SessionCommands
 import org.deveco.code.session.SESSION_REFRESH_TOPIC
 import org.deveco.code.session.SessionRefreshListener
+import org.deveco.code.settings.SUGGESTED_PROMPTS_SETTINGS_TOPIC
+import org.deveco.code.settings.SuggestedPromptsSettingsListener
+import org.deveco.code.settings.SuggestedPromptsSettingsStore
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.ConversationInput
 import org.deveco.code.session.model.conversation.PromptDelivery
@@ -45,6 +48,8 @@ import org.deveco.code.session.model.conversation.ToolChange
 import org.deveco.code.session.model.conversation.collectTurnAgentText
 import org.deveco.code.session.model.conversation.isTodoTool
 import org.deveco.code.session.model.conversation.isTurnBoundary
+import org.deveco.code.session.model.conversation.latestReplyAnchor
+import org.deveco.code.session.model.conversation.suggestionMessageIds
 import org.deveco.code.session.model.conversation.locations
 import org.deveco.code.session.model.conversation.newTurnBoundary
 import org.deveco.code.session.model.conversation.rawInput
@@ -133,6 +138,7 @@ import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -334,7 +340,9 @@ internal class SessionController(
     restoredState: SessionViewState?,
     internal val project: com.intellij.openapi.project.Project,
     inheritedMessages: Int? = null,
-    private var onLoaded: (() -> Unit)?,
+    private val background: Executor = Executor { ApplicationManager.getApplication().executeOnPooledThread(it) },
+    private val fetchSuggestions: (String, String?, String, List<String>) -> List<String> = service::sessionSuggestions,
+    private var onLoaded: (() -> Unit)? = null,
 ) {
     internal var onInheritedMessagesKnown: ((Int) -> Unit)? = null
 
@@ -607,6 +615,16 @@ internal class SessionController(
     // explicit catalog refresh that arrived while it had no UI; reattaching the
     // tab itself must not turn every switch into backend work.
     private val attachRefreshPending = AtomicBoolean(false)
+    // Next-turn prompt suggestions rendered as clickable chips under the latest reply.
+    var suggestedPrompts by mutableStateOf(emptyList<String>())
+        private set
+    private val suggestionGeneration = AtomicLong()
+    // Latest assistant-text message id the current capsule belongs to; lets a
+    // reattached tab reuse an up-to-date suggestion instead of requesting again.
+    @Volatile
+    private var suggestionAnchor: String? = null
+    @Volatile
+    private var pendingSuggestionAnchor: String? = null
     // Headless mode: the editor closed while a turn is in flight; the registry keeps
     // this controller alive so the response keeps streaming and persisting.
     internal val detached: Boolean get() = chatSession.lifecycle.isHeadless
@@ -735,6 +753,8 @@ internal class SessionController(
         resetSessionStatus = chatSession.status::resetConversation,
     )
     private val messageBusConnection = project.messageBus.connect()
+    private val suggestionsSettingsConnection =
+        ApplicationManager.getApplication().messageBus.connect(sessionModulesDisposable)
     private val permissionHandler = permissionRequests.handler
     private val elicitationHandler = elicitationQuestions.handler
 
@@ -772,10 +792,20 @@ internal class SessionController(
             refreshCommands()
             sessionOptions.refreshModels()
         })
-        ApplicationManager.getApplication().executeOnPooledThread { loadSession() }
+        suggestionsSettingsConnection.subscribe(SUGGESTED_PROMPTS_SETTINGS_TOPIC, SuggestedPromptsSettingsListener { enabled ->
+            // The settings switch changed while this session is open: clear a
+            // visible capsule immediately, or request one for the current reply
+            // when re-enabled. On the EDT like requestSuggestedPrompts itself.
+            project.runInEdt {
+                if (disposed) return@runInEdt
+                if (enabled) requestSuggestedPrompts() else clearSuggestedPrompts()
+            }
+        })
+        background.execute { loadSession() }
     }
 
     fun stopSession() {
+        clearSuggestedPrompts()
         promptTurn.stop()
         // 清空当前会话待处理的授权请求
         permissionRequests.cancelPending()
@@ -2583,6 +2613,109 @@ internal class SessionController(
     internal val isLoaded: Boolean
         get() = loadSucceeded
 
+    private fun clearSuggestedPrompts() {
+        suggestionGeneration.incrementAndGet()
+        suggestionAnchor = null
+        pendingSuggestionAnchor = null
+        if (suggestedPrompts.isNotEmpty()) suggestedPrompts = emptyList()
+    }
+
+    private fun requestSuggestedPrompts(expectedAnchor: String? = null) {
+        if (!SuggestedPromptsSettingsStore.isEnabled()) {
+            log.info("requestSuggestedPrompts skipped: disabled, sessionId=$sessionId")
+            return
+        }
+        // status.ready is written asynchronously (invokeLater) by TurnStatusListener for the
+        // same Settled event, so it is still false during this synchronous dispatch. Use the
+        // session lifecycle instead: a settled turn means the backend load already succeeded.
+        val loaded = chatSession.lifecycle.isLoaded
+        if (disposed || detached || !loaded) {
+            log.info(
+                "requestSuggestedPrompts skipped: sessionId=$sessionId, " +
+                    "disposed=$disposed, detached=$detached, loaded=$loaded"
+            )
+            return
+        }
+        // Gate: only request next-turn suggestions while the session is idle
+        // and the latest turn provides both sides of the conversation. A
+        // queued prompt is about to start the next turn, a running turn owns
+        // the floor, and a server-driven turn (background re-prompt) may have
+        // no real user message or reply, so generating suggestions now would
+        // be thrown away or baseless. Skipping keeps the LLM call (and any
+        // later persistence) out of non-idle windows.
+        if (responding || queuedPrompts.isNotEmpty()) {
+            log.info(
+                "requestSuggestedPrompts skipped: session busy, " +
+                    "sessionId=$sessionId, responding=$responding, " +
+                    "serverTurn=$serverTurn, queued=${queuedPrompts.size}"
+            )
+            return
+        }
+        val anchor = conversationThread.latestReplyAnchor() ?: run {
+            log.info("requestSuggestedPrompts skipped: no eligible reply, sessionId=$sessionId")
+            return
+        }
+        if (expectedAnchor != null && anchor != expectedAnchor) return
+        if (anchor == suggestionAnchor) {
+            log.info("requestSuggestedPrompts reused: sessionId=$sessionId, anchor=$anchor")
+            return
+        }
+        val ids = conversationThread.suggestionMessageIds(anchor) ?: run {
+            pendingSuggestionAnchor = anchor
+            log.info("requestSuggestedPrompts deferred: missing message IDs, sessionId=$sessionId")
+            return
+        }
+        pendingSuggestionAnchor = null
+        val generation = suggestionGeneration.incrementAndGet()
+        suggestionAnchor = anchor
+        suggestedPrompts = emptyList()
+        val modelId = selectedModel?.id
+        log.info(
+            "requestSuggestedPrompts: requesting sessionId=$sessionId, model=${modelId ?: "<default>"}, " +
+                "assistantMessages=${ids.assistantMessageIds.size}"
+        )
+        background.execute {
+            val suggestions = try {
+                fetchSuggestions(sessionId, modelId, ids.userMessageId, ids.assistantMessageIds)
+            } catch (error: Exception) {
+                log.warn(
+                    "requestSuggestedPrompts failed: sessionId=$sessionId, " +
+                        "model=${modelId ?: "<default>"}: ${error.message}",
+                    error,
+                )
+                return@execute
+            }
+            project.runInEdt {
+                if (
+                    generation != suggestionGeneration.get() ||
+                    disposed ||
+                    prompting
+                ) {
+                    log.info(
+                        "requestSuggestedPrompts dropped: sessionId=$sessionId, " +
+                            "staleGeneration=${generation != suggestionGeneration.get()}, " +
+                            "disposed=$disposed, prompting=$prompting"
+                    )
+                    return@runInEdt
+                }
+                // The turn moved on while the request was in flight: the capsule
+                // must describe the reply the user ends up seeing.
+                if (conversationThread.latestReplyAnchor() != anchor) {
+                    log.info(
+                        "requestSuggestedPrompts dropped: stale anchor, sessionId=$sessionId, " +
+                            "anchor=$anchor"
+                    )
+                    return@runInEdt
+                }
+                log.info(
+                    "requestSuggestedPrompts: sessionId=$sessionId, " +
+                        "model=${modelId ?: "<default>"}, count=${suggestions.size}"
+                )
+                suggestedPrompts = suggestions
+            }
+        }
+    }
+
     /** The session's editor was (re)opened: leave headless mode. */
     internal fun markAttached() {
         val reattached = detached
@@ -2616,10 +2749,19 @@ internal class SessionController(
         // claimRoute takes the backend monitor; never on the EDT (editor open path).
         ApplicationManager.getApplication().executeOnPooledThread { service.claimSession(sessionId) }
         elicitationQuestions.recover()
+        if (reattached) {
+            pendingSuggestionAnchor?.let { anchor ->
+                pendingSuggestionAnchor = null
+                requestSuggestedPrompts(expectedAnchor = anchor)
+            }
+        }
     }
 
     /** The editor closed while a turn is in flight: stay headless until [onTurnFinished] fires. */
     internal fun markDetached(onTurnFinished: () -> Unit) {
+        // Keep suggestedPrompts: the capsule belongs to this session's UI state and
+        // must survive a switch away, so switching back re-renders it instead of
+        // losing a suggestion the user had not acted on yet.
         sessionLifecycle.detach(onTurnFinished)
     }
 
@@ -2632,6 +2774,7 @@ internal class SessionController(
     }
 
     fun sendPrompt(text: String): Boolean {
+        clearSuggestedPrompts()
         val draft = chatSession.draft
         val previousText = draft.text
         draft.text = text
@@ -2859,6 +3002,7 @@ internal class SessionController(
     }
 
     fun clearConversation() {
+        clearSuggestedPrompts()
         enqueueSessionUiUpdate {
             conversationReset.clear()
             unownedTerminalErrors.clear()
@@ -2962,6 +3106,7 @@ internal class SessionController(
     }
 
     private fun loadSession() {
+        clearSuggestedPrompts()
         if (inheritedMessages == null) {
             val boundary = service.sideChatInheritedMessages(sessionId)
             if (boundary != null) {
@@ -3020,6 +3165,7 @@ internal class SessionController(
             if (event.sessionId != sessionId) return
             when (event) {
                 is TurnEvent.Started -> {
+                    pendingSuggestionAnchor = null
                     conversationStream.resetActiveStreamIds()
                 }
 
@@ -3038,6 +3184,11 @@ internal class SessionController(
                             result = event.result,
                             completedAt = null,
                         )
+                        if (!detached) {
+                            requestSuggestedPrompts()
+                        } else if (SuggestedPromptsSettingsStore.isEnabled()) {
+                            pendingSuggestionAnchor = conversationThread.latestReplyAnchor()
+                        }
                     }
                     if (chatSession.snapshotDirty) conversationLoader.refreshSnapshot("turn-dirty")
                 }
@@ -3351,6 +3502,16 @@ internal class SessionController(
 
     /** Applies the UI-derived parts of a planned snapshot; runs on the EDT. */
     private fun applySnapshotUi(plan: SnapshotPlan) {
+        if (!detached && !serverTurn) {
+            pendingSuggestionAnchor?.let { anchor ->
+                enqueueSessionUiUpdate {
+                    if (pendingSuggestionAnchor == anchor && !detached && !serverTurn) {
+                        pendingSuggestionAnchor = null
+                        requestSuggestedPrompts(expectedAnchor = anchor)
+                    }
+                }
+            }
+        }
         plan.canonical.filter {
             (it as? ToolItem)?.status() == ToolCallStatus.FAILED
         }.forEach {

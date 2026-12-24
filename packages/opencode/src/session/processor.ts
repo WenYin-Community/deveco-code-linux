@@ -32,6 +32,7 @@ import { ModelV2 } from "@opencode-ai/core/model"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import * as DateTime from "effect/DateTime"
 import { RuntimeFlags } from "@/effect/runtime-flags"
+import { createTurnTagFilter, stripTurnTags, type TurnTagFilter } from "./snip-shared"
 import { ToolOutput, Usage, type LLMEvent } from "@opencode-ai/llm"
 
 const DOOM_LOOP_THRESHOLD = 3
@@ -88,7 +89,9 @@ interface ProcessorContext extends Input {
   needsCompaction: boolean
   currentText: SessionV1.TextPart | undefined
   currentTextID: string | undefined
+  currentTextFilter: TurnTagFilter | undefined
   reasoningMap: Record<string, SessionV1.ReasoningPart>
+  reasoningFilters: Record<string, TurnTagFilter>
   v2AssistantMessageID: SessionMessage.ID | undefined
   /** Agent that started the current turn; decides `internal` for compaction summaries. */
   initiator: string | undefined
@@ -134,12 +137,15 @@ export const layer = Layer.effect(
         needsCompaction: false,
         currentText: undefined,
         currentTextID: undefined,
+        currentTextFilter: undefined,
         reasoningMap: {},
+        reasoningFilters: {},
         v2AssistantMessageID: undefined,
         initiator: undefined,
       }
       const mirrorAssistant = flags.experimentalEventSystem && !input.assistantMessage.summary
       let aborted = false
+      let halted = false
 
       const parse = (e: unknown) =>
         MessageV2.fromError(e, {
@@ -261,8 +267,18 @@ export const layer = Layer.effect(
         return true
       })
 
+      const flushReasoningFilter = (reasoningID: string) => {
+        const filter = ctx.reasoningFilters[reasoningID]
+        if (!filter) return
+        delete ctx.reasoningFilters[reasoningID]
+        const tail = filter.flush()
+        if (tail) ctx.reasoningMap[reasoningID].text += tail
+        ctx.reasoningMap[reasoningID].text = stripTurnTags(ctx.reasoningMap[reasoningID].text)
+      }
+
       const finishReasoning = Effect.fn("SessionProcessor.finishReasoning")(function* (reasoningID: string) {
         if (!(reasoningID in ctx.reasoningMap)) return
+        flushReasoningFilter(reasoningID)
         // TODO(v2): Temporary dual-write while migrating session messages to v2 events.
         if (mirrorAssistant) {
           yield* events.publish(SessionEvent.Reasoning.Ended, {
@@ -291,6 +307,9 @@ export const layer = Layer.effect(
             text: ctx.currentText.text,
             timestamp: DateTime.makeUnsafe(Date.now()),
           })
+        }
+        for (const reasoningID of Object.keys(ctx.reasoningMap)) {
+          flushReasoningFilter(reasoningID)
         }
         yield* Effect.forEach(Object.entries(ctx.reasoningMap), ([reasoningID, part]) =>
           currentV2AssistantMessage().pipe(
@@ -407,20 +426,24 @@ export const layer = Layer.effect(
               time: { start: Date.now() },
               metadata: value.providerMetadata,
             }
+            ctx.reasoningFilters[value.id] = createTurnTagFilter()
             yield* session.updatePart(ctx.reasoningMap[value.id])
             return
 
-          case "reasoning-delta":
+          case "reasoning-delta": {
             // Match dev: silently drop orphan deltas (no preceding reasoning-start).
             if (!(value.id in ctx.reasoningMap)) return
-            ctx.reasoningMap[value.id].text += value.text
             if (value.providerMetadata) ctx.reasoningMap[value.id].metadata = value.providerMetadata
+            const filter = ctx.reasoningFilters[value.id]
+            const delta = filter ? filter.push(value.text) : stripTurnTags(value.text)
+            if (!delta) return
+            ctx.reasoningMap[value.id].text += delta
             if (mirrorAssistant) {
               yield* events.publish(SessionEvent.Reasoning.Delta, {
                 sessionID: ctx.sessionID,
                 assistantMessageID: yield* currentV2AssistantMessage(),
                 reasoningID: value.id,
-                delta: value.text,
+                delta,
                 timestamp: DateTime.makeUnsafe(Date.now()),
               })
             }
@@ -429,9 +452,10 @@ export const layer = Layer.effect(
               messageID: ctx.reasoningMap[value.id].messageID,
               partID: ctx.reasoningMap[value.id].id,
               field: "text",
-              delta: value.text,
+              delta,
             })
             return
+          }
 
           case "reasoning-end":
             if (value.providerMetadata && value.id in ctx.reasoningMap) {
@@ -833,36 +857,64 @@ export const layer = Layer.effect(
               metadata: value.providerMetadata,
             }
             ctx.currentTextID = value.id
+            ctx.currentTextFilter = createTurnTagFilter()
             yield* session.updatePart(ctx.currentText)
             return
 
           case "text-delta":
             if (!ctx.currentText) return
-            ctx.currentText.text += value.text
             if (value.providerMetadata) ctx.currentText.metadata = value.providerMetadata
-            if (mirrorAssistant) {
-              yield* events.publish(SessionEvent.Text.Delta, {
-                sessionID: ctx.sessionID,
-                assistantMessageID: yield* currentV2AssistantMessage(),
-                textID: value.id,
-                delta: value.text,
-                timestamp: DateTime.makeUnsafe(Date.now()),
+            {
+              const delta = ctx.currentTextFilter ? ctx.currentTextFilter.push(value.text) : stripTurnTags(value.text)
+              if (!delta) return
+              ctx.currentText.text += delta
+              if (mirrorAssistant) {
+                yield* events.publish(SessionEvent.Text.Delta, {
+                  sessionID: ctx.sessionID,
+                  assistantMessageID: yield* currentV2AssistantMessage(),
+                  textID: value.id,
+                  delta,
+                  timestamp: DateTime.makeUnsafe(Date.now()),
+                })
+              }
+              yield* session.updatePartDelta({
+                sessionID: ctx.currentText.sessionID,
+                messageID: ctx.currentText.messageID,
+                partID: ctx.currentText.id,
+                field: "text",
+                delta,
               })
             }
-            yield* session.updatePartDelta({
-              sessionID: ctx.currentText.sessionID,
-              messageID: ctx.currentText.messageID,
-              partID: ctx.currentText.id,
-              field: "text",
-              delta: value.text,
-            })
             return
 
           case "text-end":
             if (!ctx.currentText) return
+            if (ctx.currentTextFilter) {
+              const tail = ctx.currentTextFilter.flush()
+              ctx.currentTextFilter = undefined
+              if (tail) {
+                ctx.currentText.text += tail
+                if (mirrorAssistant) {
+                  yield* events.publish(SessionEvent.Text.Delta, {
+                    sessionID: ctx.sessionID,
+                    assistantMessageID: yield* currentV2AssistantMessage(),
+                    textID: value.id,
+                    delta: tail,
+                    timestamp: DateTime.makeUnsafe(Date.now()),
+                  })
+                }
+                yield* session.updatePartDelta({
+                  sessionID: ctx.currentText.sessionID,
+                  messageID: ctx.currentText.messageID,
+                  partID: ctx.currentText.id,
+                  field: "text",
+                  delta: tail,
+                })
+              }
+            }
             // oxlint-disable-next-line no-self-assign -- reactivity trigger
             ctx.currentText.text = ctx.currentText.text
-            ctx.currentText.text = (yield* plugin.trigger(
+            ctx.currentText.text = stripTurnTags((yield* plugin.trigger(
               "experimental.text.complete",
               {
                 sessionID: ctx.sessionID,
@@ -870,7 +922,7 @@ export const layer = Layer.effect(
                 partID: ctx.currentText.id,
               },
               { text: ctx.currentText.text },
-            )).text
+            )).text)
             if (!ctx.assistantMessage.summary) {
               // TODO(v2): Temporary dual-write while migrating session messages to v2 events.
               if (mirrorAssistant) {
@@ -915,6 +967,10 @@ export const layer = Layer.effect(
         }
 
         if (ctx.currentText) {
+          const tail = ctx.currentTextFilter ? ctx.currentTextFilter.flush() : ""
+          ctx.currentTextFilter = undefined
+          if (tail) ctx.currentText.text += tail
+          ctx.currentText.text = stripTurnTags(ctx.currentText.text)
           const end = Date.now()
           ctx.currentText.time = { start: ctx.currentText.time?.start ?? end, end }
           yield* session.updatePart(ctx.currentText)
@@ -922,7 +978,8 @@ export const layer = Layer.effect(
           ctx.currentTextID = undefined
         }
 
-        for (const part of Object.values(ctx.reasoningMap)) {
+        for (const [reasoningID, part] of Object.entries(ctx.reasoningMap)) {
+          flushReasoningFilter(reasoningID)
           const end = Date.now()
           yield* session.updatePart({
             ...part,
@@ -930,6 +987,7 @@ export const layer = Layer.effect(
           })
         }
         ctx.reasoningMap = {}
+        ctx.reasoningFilters = {}
 
         yield* Effect.forEach(
           Object.values(ctx.toolcalls),
@@ -1003,7 +1061,7 @@ export const layer = Layer.effect(
               error,
               ...errorOrigin(),
             })
-            yield* status.set(ctx.sessionID, { type: "idle" })
+            halted = true
             return
           }
           ctx.needsCompaction = true
@@ -1038,7 +1096,7 @@ export const layer = Layer.effect(
           error: ctx.assistantMessage.error,
           ...errorOrigin(),
         })
-        yield* status.set(ctx.sessionID, { type: "idle" })
+        halted = true
       })
 
       const process = Effect.fn("SessionProcessor.process")(function* (streamInput: LLM.StreamInput) {
@@ -1054,7 +1112,9 @@ export const layer = Layer.effect(
           yield* Effect.gen(function* () {
             ctx.currentText = undefined
             ctx.currentTextID = undefined
+            ctx.currentTextFilter = undefined
             ctx.reasoningMap = {}
+            ctx.reasoningFilters = {}
             yield* status.set(ctx.sessionID, { type: "busy" })
             const stream = llm.stream(streamInput)
 
@@ -1115,7 +1175,13 @@ export const layer = Layer.effect(
               }),
             ),
             Effect.catch(halt),
-            Effect.ensuring(cleanup()),
+            Effect.ensuring(
+              cleanup().pipe(
+                Effect.ensuring(
+                  Effect.suspend(() => (halted ? status.set(ctx.sessionID, { type: "idle" }) : Effect.void)),
+                ),
+              ),
+            ),
           )
 
           // Exit queue on success

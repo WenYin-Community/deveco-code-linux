@@ -104,6 +104,16 @@ export const BtwPayload = Schema.Struct({
   model: Schema.optional(Schema.String),
 })
 
+export const SuggestionsPayload = Schema.Struct({
+  model: Schema.optional(Schema.String),
+  userMessageID: MessageID,
+  assistantMessageIDs: Schema.NonEmptyArray(MessageID).check(Schema.isMaxLength(512)),
+})
+
+export const SuggestionsResponse = Schema.Struct({
+  suggestions: Schema.Array(Schema.String),
+})
+
 export const SessionPaths = {
   list: root,
   status: `${root}/status`,
@@ -131,6 +141,7 @@ export const SessionPaths = {
   revert: `${root}/:sessionID/revert`,
   unrevert: `${root}/:sessionID/unrevert`,
   btw: `${root}/:sessionID/btw`,
+  suggestions: `${root}/:sessionID/suggestions`,
   permissions: `${root}/:sessionID/permissions/:permissionID`,
   deleteMessage: `${root}/:sessionID/message/:messageID`,
   deletePart: `${root}/:sessionID/message/:messageID/part/:partID`,
@@ -527,6 +538,20 @@ export const SessionApi = HttpApi.make("session")
             summary: "Ask a by-the-way question",
             description:
               "Run an isolated, tool-less, single-turn completion over the session's full history. Streams the answer via btw.* events; does NOT write to session history or change session status.",
+          }),
+        ),
+        HttpApiEndpoint.post("suggestions", SessionPaths.suggestions, {
+          params: { sessionID: SessionID },
+          query: WorkspaceRoutingQuery,
+          payload: SuggestionsPayload,
+          success: described(SuggestionsResponse, "Predicted next-turn suggestions"),
+          error: [HttpApiError.BadRequest, ApiNotFoundError],
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "session.suggestions",
+            summary: "Predict next user prompts",
+            description:
+              "Predict up to three next prompts from the specified user message and its assistant replies. Does NOT write to session history or change session status.",
           }),
         ),
       )

@@ -74,31 +74,41 @@ export type SandboxConfig = typeof SandboxConfig.Type
 
 // ─── S-MERGE-5: Strict shape validation ─────────────────────
 // Validates the basic shape of a parsed JSON object before casting to SandboxConfig.
-// Catches type mismatches (e.g. network.enabled as string "true" instead of boolean)
-// that would bypass schema decode via `as` cast.
+// Unknown keys are hard errors, matching the config framework (parse.ts rejects
+// unrecognized top-level keys). FR-FAIL-001: callers fail closed on the returned
+// error — never silently drop the layer, which fails open to full-access.
+// Messages name the offending key only; config values are never included.
 
-export function validateSandboxShape(raw: unknown): SandboxConfig | undefined {
-  if (!raw || typeof raw !== "object") return undefined
+const shapeError = (message: string, path: string) => new SandboxConfigError({ rule: "S-MERGE-5", message, path })
+
+export function validateSandboxShape(raw: unknown): SandboxConfig | SandboxConfigError {
+  if (!raw || typeof raw !== "object") return shapeError('"sandbox" must be an object', "sandbox")
   const obj = raw as Record<string, unknown>
 
   const knownTopKeys = new Set(["profile", "profiles", "allowed_profiles", "network"])
   for (const key of Object.keys(obj)) {
-    if (!knownTopKeys.has(key)) return undefined
+    if (!knownTopKeys.has(key)) return shapeError(`unknown key "${key}" in "sandbox"`, `sandbox.${key}`)
   }
 
-  if (obj.profile !== undefined && typeof obj.profile !== "string") return undefined
+  if (obj.profile !== undefined && typeof obj.profile !== "string")
+    return shapeError('"sandbox.profile" must be a string', "sandbox.profile")
 
   if (obj.allowed_profiles !== undefined) {
-    if (!Array.isArray(obj.allowed_profiles)) return undefined
-    if (!obj.allowed_profiles.every((v) => typeof v === "string")) return undefined
+    if (!Array.isArray(obj.allowed_profiles) || !obj.allowed_profiles.every((v) => typeof v === "string"))
+      return shapeError('"sandbox.allowed_profiles" must be an array of strings', "sandbox.allowed_profiles")
   }
 
-  if (obj.network !== undefined && !validateNetwork(obj.network)) return undefined
+  if (obj.network !== undefined) {
+    const error = validateNetwork(obj.network, "sandbox.network")
+    if (error) return error
+  }
 
   if (obj.profiles !== undefined) {
-    if (typeof obj.profiles !== "object" || obj.profiles === null) return undefined
-    for (const [, val] of Object.entries(obj.profiles as Record<string, unknown>)) {
-      if (!validateProfileDefinition(val)) return undefined
+    if (typeof obj.profiles !== "object" || obj.profiles === null)
+      return shapeError('"sandbox.profiles" must be an object', "sandbox.profiles")
+    for (const [id, val] of Object.entries(obj.profiles as Record<string, unknown>)) {
+      const error = validateProfileDefinition(id, val)
+      if (error) return error
     }
   }
 
@@ -108,50 +118,63 @@ export function validateSandboxShape(raw: unknown): SandboxConfig | undefined {
 const knownNetKeys = new Set(["enabled"])
 const knownProfileKeys = new Set(["description", "extends", "workspace_roots", "filesystem", "network", "process"])
 
-function validateNetwork(raw: unknown): boolean {
-  if (typeof raw !== "object" || raw === null) return false
+function validateNetwork(raw: unknown, at: string): SandboxConfigError | undefined {
+  if (typeof raw !== "object" || raw === null) return shapeError(`"${at}" must be an object`, at)
   const net = raw as Record<string, unknown>
   for (const key of Object.keys(net)) {
-    if (!knownNetKeys.has(key)) return false
+    if (!knownNetKeys.has(key)) return shapeError(`unknown key "${key}" in "${at}"`, `${at}.${key}`)
   }
-  return typeof net.enabled === "boolean"
+  if (typeof net.enabled !== "boolean") return shapeError(`"${at}.enabled" must be a boolean`, `${at}.enabled`)
 }
 
-function validateProfileDefinition(raw: unknown): boolean {
-  if (!raw || typeof raw !== "object") return false
+function validateProfileDefinition(id: string, raw: unknown): SandboxConfigError | undefined {
+  const at = `sandbox.profiles.${id}`
+  if (!raw || typeof raw !== "object") return shapeError(`profile "${id}" must be an object`, at)
   const p = raw as Record<string, unknown>
   for (const key of Object.keys(p)) {
-    if (!knownProfileKeys.has(key)) return false
+    if (!knownProfileKeys.has(key)) return shapeError(`unknown key "${key}" in profile "${id}"`, `${at}.${key}`)
   }
-  if (p.description !== undefined && typeof p.description !== "string") return false
-  if (p.extends !== undefined && typeof p.extends !== "string") return false
-  if (p.workspace_roots !== undefined && !validateWorkspaceRoots(p.workspace_roots)) return false
-  if (p.network !== undefined && !validateNetwork(p.network)) return false
-  if (p.filesystem !== undefined && !validateFilesystemField(p.filesystem)) return false
-  if (p.process !== undefined && !validateProcessField(p.process)) return false
-  return true
+  if (p.description !== undefined && typeof p.description !== "string")
+    return shapeError(`"${at}.description" must be a string`, `${at}.description`)
+  if (p.extends !== undefined && typeof p.extends !== "string")
+    return shapeError(`"${at}.extends" must be a string`, `${at}.extends`)
+  if (p.workspace_roots !== undefined) {
+    const error = validateWorkspaceRoots(at, p.workspace_roots)
+    if (error) return error
+  }
+  if (p.network !== undefined) {
+    const error = validateNetwork(p.network, `${at}.network`)
+    if (error) return error
+  }
+  if (p.filesystem !== undefined) {
+    const error = validateFilesystemField(at, p.filesystem)
+    if (error) return error
+  }
+  if (p.process !== undefined) return validateProcessField(at, p.process)
 }
 
-function validateProcessField(value: unknown): boolean {
-  if (typeof value !== "object" || value === null) return false
+function validateProcessField(at: string, value: unknown): SandboxConfigError | undefined {
+  if (typeof value !== "object" || value === null) return shapeError(`"${at}.process" must be an object`, `${at}.process`)
   const proc = value as Record<string, unknown>
   for (const key of Object.keys(proc)) {
-    if (key !== "deny_exec") return false
+    if (key !== "deny_exec") return shapeError(`unknown key "${key}" in "${at}.process"`, `${at}.process.${key}`)
   }
-  return Array.isArray(proc.deny_exec) && proc.deny_exec.every((v) => typeof v === "string")
+  if (!Array.isArray(proc.deny_exec) || !proc.deny_exec.every((v) => typeof v === "string"))
+    return shapeError(`"${at}.process.deny_exec" must be an array of strings`, `${at}.process.deny_exec`)
 }
 
-function validateWorkspaceRoots(value: unknown): boolean {
-  if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) return false
-  return true
+function validateWorkspaceRoots(at: string, value: unknown): SandboxConfigError | undefined {
+  if (!Array.isArray(value) || !value.every((v) => typeof v === "string"))
+    return shapeError(`"${at}.workspace_roots" must be an array of strings`, `${at}.workspace_roots`)
 }
 
-function validateFilesystemField(value: unknown): boolean {
-  if (typeof value !== "object" || value === null) return false
+function validateFilesystemField(at: string, value: unknown): SandboxConfigError | undefined {
+  if (typeof value !== "object" || value === null) return shapeError(`"${at}.filesystem" must be an object`, `${at}.filesystem`)
+  // Entry keys are user-supplied paths, so the message names the field only.
   for (const v of Object.values(value as Record<string, unknown>)) {
-    if (v !== "read" && v !== "write" && v !== "deny") return false
+    if (v !== "read" && v !== "write" && v !== "deny")
+      return shapeError(`"${at}.filesystem" values must be "read", "write", or "deny"`, `${at}.filesystem`)
   }
-  return true
 }
 
 // ─── Built-in Profile IDs ────────────────────────────────────

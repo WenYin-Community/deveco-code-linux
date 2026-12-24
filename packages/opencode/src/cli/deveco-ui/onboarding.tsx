@@ -1013,6 +1013,7 @@ if (st === 'entry') {
                   textColor={theme.text}
                   focusedTextColor={theme.text}
                   cursorColor={theme.text}
+                  cursorStyle={{ style: "line", blinking: true }}
                   onContentChange={() => setDevecoHomeInputValue(devecoHomeInput?.plainText ?? '')}
                   onSubmit={() => submitCustomDevEcoHome()}
                 />
@@ -1140,6 +1141,7 @@ if (st === 'entry') {
                 textColor={theme.text}
                 focusedTextColor={theme.text}
                 cursorColor={theme.text}
+                cursorStyle={{ style: "line", blinking: true }}
                 onContentChange={() => setKey(keyInput()?.plainText ?? '')}
                 onSubmit={() => trySubmitApiKey()}
               />

@@ -21,6 +21,8 @@ type DiffOptions = {
   readonly base?: string
   /** List files and counts only; no patch is generated. */
   readonly summary?: boolean
+  /** List files without reading line counts, which the caller can request separately. */
+  readonly metadata?: boolean
 }
 
 const emptyPatch = (file: string) => formatPatch(structuredPatch(file, file, "", "", "", "", { context: 0 }))
@@ -183,6 +185,45 @@ const patchForItem = Effect.fnUntraced(function* (
   return yield* nativePatch(git, cwd, ref, item, prefix, options)
 })
 
+const filePrefix = Effect.fnUntraced(function* (
+  git: Git.Interface,
+  cwd: string,
+  ref: string | undefined,
+  list: Git.Item[],
+  metadata: boolean,
+) {
+  if (metadata) return ""
+  if (!list.some((item) => item.code === "??" || (!ref && item.status === "added"))) return ""
+  return yield* git.prefix(cwd)
+})
+
+const fileStat = Effect.fnUntraced(function* (
+  git: Git.Interface,
+  cwd: string,
+  prefix: string,
+  item: Git.Item,
+  map: Map<string, { additions: number; deletions: number; binary?: boolean }>,
+  metadata: boolean,
+) {
+  if (metadata) return undefined
+  const stat = map.get(item.file)
+  if (stat) return stat
+  if (item.status !== "added") return undefined
+  return yield* git.statUntracked(cwd, cwdRelative(prefix, item.file))
+})
+
+const summaryFile = (
+  item: Git.Item,
+  stat: { additions: number; deletions: number; binary?: boolean } | undefined,
+  metadata: boolean,
+) => ({
+  file: item.file,
+  additions: stat?.additions ?? (metadata ? -1 : 0),
+  deletions: stat?.deletions ?? (metadata ? -1 : 0),
+  status: item.status,
+  ...(stat?.binary === true ? { binary: true } : {}),
+})
+
 const files = Effect.fnUntraced(function* (
   git: Git.Interface,
   cwd: string,
@@ -197,22 +238,14 @@ const files = Effect.fnUntraced(function* (
   let capped = false
   // With no HEAD every added file is rendered from its full contents. Those
   // paths need to be cwd-relative before `--no-index` reaches the filesystem.
-  const needsUntrackedPath = list.some((item) => item.code === "??" || (!ref && item.status === "added"))
-  const prefix = needsUntrackedPath ? yield* git.prefix(cwd) : ""
+  const metadata = options?.metadata === true
+  const prefix = yield* filePrefix(git, cwd, ref, list, metadata)
 
   for (const item of list.toSorted((a, b) => a.file.localeCompare(b.file))) {
-    const stat =
-      map.get(item.file) ??
-      (item.status === "added" ? yield* git.statUntracked(cwd, cwdRelative(prefix, item.file)) : undefined)
+    const stat = yield* fileStat(git, cwd, prefix, item, map, metadata)
     const binary = stat?.binary === true
-    if (options?.summary) {
-      next.push({
-        file: item.file,
-        additions: stat?.additions ?? 0,
-        deletions: stat?.deletions ?? 0,
-        status: item.status,
-        ...(binary ? { binary: true } : {}),
-      })
+    if (options?.summary || options?.metadata) {
+      next.push(summaryFile(item, stat, metadata))
       continue
     }
     if (binary) {
@@ -262,10 +295,11 @@ const rangeFile = Effect.fnUntraced(function* (
   prefix: string,
   context: number,
   summary: boolean,
+  metadata: boolean,
   total: number,
 ) {
-  const counts = rangeStat(stat)
-  if (summary || counts.binary) {
+  const counts = metadata ? { additions: -1, deletions: -1, binary: false } : rangeStat(stat)
+  if (summary || metadata || counts.binary) {
     return {
       diff: {
         file: item.file,
@@ -313,9 +347,10 @@ const diffAgainstRef = Effect.fnUntraced(function* (
   ref: string,
   options?: DiffOptions,
 ) {
-  const [list, stats, extra] = yield* Effect.all([git.diff(cwd, ref), git.stats(cwd, ref), git.status(cwd)], {
-    concurrency: 3,
-  })
+  const [list, stats, extra] = yield* Effect.all(
+    [git.diff(cwd, ref), options?.metadata ? Effect.succeed([]) : git.stats(cwd, ref), git.status(cwd)],
+    { concurrency: 3 },
+  )
   return yield* files(
     git,
     cwd,
@@ -325,8 +360,8 @@ const diffAgainstRef = Effect.fnUntraced(function* (
       extra.filter((item) => item.code === "??"),
     ),
     nums(stats),
-    // Summary never reads a patch, so do not spawn the repo-wide batched diff.
-    options?.summary ? emptyBatch() : yield* batchPatches(git, cwd, ref, list, options),
+    // Summary and metadata never read a patch, so do not spawn the repo-wide batched diff.
+    options?.summary || options?.metadata ? emptyBatch() : yield* batchPatches(git, cwd, ref, list, options),
     options,
   )
 })
@@ -393,30 +428,58 @@ const rangeDiff = Effect.fnUntraced(function* (
   // Only the unstaged side has untracked files to merge in, so the status read is
   // skipped for the other modes (it is the most expensive of the calls).
   const status = mode === "unstaged" ? yield* git.status(cwd) : []
-  const [list, stats] = yield* Effect.all([git.diff(cwd, ref, query), git.stats(cwd, ref, query)], {
-    concurrency: 2,
-  })
+  const [list, stats] = yield* Effect.all(
+    [git.diff(cwd, ref, query), options?.metadata ? Effect.succeed([]) : git.stats(cwd, ref, query)],
+    { concurrency: 2 },
+  )
 
   const map = nums(stats)
   const context = options?.context ?? PATCH_CONTEXT_LINES
   const summary = options?.summary === true
+  const metadata = options?.metadata === true
   const rows = merge(
     list,
     status.filter((item) => item.code === "??"),
   )
-  const prefix = rows.some((item) => item.code === "??") ? yield* git.prefix(cwd) : ""
+  const prefix = !metadata && rows.some((item) => item.code === "??") ? yield* git.prefix(cwd) : ""
   const out: FileDiff[] = []
   let total = 0
   for (const item of rows.toSorted((a, b) => a.file.localeCompare(b.file))) {
-    const stat =
-      map.get(item.file) ??
-      (item.status === "added" ? yield* git.statUntracked(cwd, cwdRelative(prefix, item.file)) : undefined)
-    const result = yield* rangeFile(git, cwd, ref, query, item, stat, prefix, context, summary, total)
+    const stat = metadata
+      ? undefined
+      : (map.get(item.file) ??
+        (item.status === "added" ? yield* git.statUntracked(cwd, cwdRelative(prefix, item.file)) : undefined))
+    const result = yield* rangeFile(git, cwd, ref, query, item, stat, prefix, context, summary, metadata, total)
     total += result.bytes
     out.push(result.diff)
   }
   return out
 })
+
+const summaryCounts = Effect.fnUntraced(function* (git: Git.Interface, cwd: string, mode: Mode, branchBase?: string) {
+  if (mode === "git") {
+    if (!(yield* git.hasHead(cwd))) return []
+    return yield* git.stats(cwd, "HEAD")
+  }
+  if (mode === "branch") {
+    if (!branchBase) return []
+    return yield* git.stats(cwd, branchBase, { to: "HEAD" })
+  }
+  const target = yield* rangeTarget(git, cwd, mode)
+  if (!target) return []
+  return yield* git.stats(cwd, target.ref, target.query)
+})
+
+const countFiles = (list: Git.Stat[]): FileDiff[] =>
+  list.map(
+    (item) =>
+      ({
+        file: item.file,
+        additions: item.additions,
+        deletions: item.deletions,
+        ...(item.binary ? { binary: true } : {}),
+      }) satisfies FileDiff,
+  )
 
 const BASE_CANDIDATES = ["develop", "main"]
 
@@ -745,8 +808,13 @@ export type BaseOption = Schema.Schema.Type<typeof BaseOption>
 export const DiffSummary = Schema.Struct({
   base: BaseInfo,
   files: Schema.Array(FileDiff),
+  /** Present only for the explicitly split summary reads. */
+  counts: Schema.optional(Schema.Literals(["deferred", "complete"])),
 }).annotate({ identifier: "VcsDiffSummary" })
 export type DiffSummary = Schema.Schema.Type<typeof DiffSummary>
+
+export const SummaryCounts = Schema.Literals(["deferred", "only"])
+export type SummaryCounts = Schema.Schema.Type<typeof SummaryCounts>
 
 export const FileStatus = Schema.Struct({
   file: Schema.String,
@@ -777,7 +845,7 @@ export interface Interface {
   readonly defaultBranch: () => Effect.Effect<string | undefined>
   readonly status: () => Effect.Effect<FileStatus[]>
   readonly diff: (mode: Mode, options?: DiffOptions) => Effect.Effect<FileDiff[]>
-  readonly diffSummary: (mode: Mode, base?: string) => Effect.Effect<DiffSummary>
+  readonly diffSummary: (mode: Mode, base?: string, counts?: SummaryCounts) => Effect.Effect<DiffSummary>
   readonly diffFile: (mode: Mode, file: string, base?: string) => Effect.Effect<FileDiff[]>
   readonly baseOptions: () => Effect.Effect<BaseOption[]>
   readonly diffRaw: () => Effect.Effect<string>
@@ -898,40 +966,63 @@ export const layer: Layer.Layer<Service, never, Git.Service | EventV2Bridge.Serv
         if (base.state !== "ok" || !base.mergeBase) return []
         return yield* rangeDiff(git, ctx.directory, "branch", options, base.mergeBase)
       }),
-      diffSummary: Effect.fn("Vcs.diffSummary")(function* (mode: Mode, selectedBase?: string) {
+      diffSummary: Effect.fn("Vcs.diffSummary")(function* (
+        mode: Mode,
+        selectedBase?: string,
+        countMode?: SummaryCounts,
+      ) {
         const value = yield* InstanceState.get(state)
         const ctx = yield* InstanceState.context
         if (ctx.project.vcs !== "git") {
           return { base: { state: "ok" }, files: [] } satisfies DiffSummary
         }
-        const options = { summary: true } satisfies DiffOptions
-        if (mode === "branch") {
-          const base = yield* requestBaseInfo(git, ctx.directory, value, selectedBase)
-          if (base.state !== "ok" || !base.mergeBase) return { base, files: [] } satisfies DiffSummary
-          const summary = {
-            base,
-            files: yield* rangeDiff(git, ctx.directory, "branch", options, base.mergeBase),
+        const branch: BaseInfo =
+          mode === "branch" ? yield* requestBaseInfo(git, ctx.directory, value, selectedBase) : { state: "ok" }
+        if (mode === "branch" && (branch.state !== "ok" || !branch.mergeBase)) {
+          return {
+            base: branch,
+            files: [],
+            ...(countMode ? { counts: countMode === "only" ? ("complete" as const) : ("deferred" as const) } : {}),
           } satisfies DiffSummary
-          yield* Effect.logDebug("vcs.diff.summary", {
-            mode,
-            files: summary.files.length,
-            patchBytes: 0,
-          })
-          return summary
         }
         if (mode === "committed" && !(yield* git.hasHead(ctx.directory))) {
-          return { base: { state: "noHead" }, files: [] } satisfies DiffSummary
+          return {
+            base: { state: "noHead" },
+            files: [],
+            ...(countMode ? { counts: countMode === "only" ? ("complete" as const) : ("deferred" as const) } : {}),
+          } satisfies DiffSummary
         }
+        const noHeadGit = mode === "git" ? !(yield* git.hasHead(ctx.directory)) : false
+        if (countMode === "only") {
+          const files = countFiles(
+            noHeadGit
+              ? yield* track(git, ctx.directory, undefined, { summary: true })
+              : yield* summaryCounts(git, ctx.directory, mode, branch.mergeBase),
+          )
+          return { base: branch, files, counts: "complete" } satisfies DiffSummary
+        }
+        const options =
+          countMode === "deferred" && !noHeadGit
+            ? ({ metadata: true } satisfies DiffOptions)
+            : ({ summary: true } satisfies DiffOptions)
         const files =
-          mode === "git"
-            ? yield* track(git, ctx.directory, (yield* git.hasHead(ctx.directory)) ? "HEAD" : undefined, options)
-            : yield* rangeDiff(git, ctx.directory, mode, options)
+          mode === "branch"
+            ? yield* rangeDiff(git, ctx.directory, "branch", options, branch.mergeBase)
+            : mode === "git"
+              ? yield* track(git, ctx.directory, noHeadGit ? undefined : "HEAD", options)
+              : yield* rangeDiff(git, ctx.directory, mode, options)
         yield* Effect.logDebug("vcs.diff.summary", {
           mode,
           files: files.length,
           patchBytes: 0,
         })
-        return { base: { state: "ok" }, files } satisfies DiffSummary
+        return {
+          base: branch,
+          files,
+          ...(countMode === "deferred"
+            ? { counts: noHeadGit ? ("complete" as const) : ("deferred" as const) }
+            : {}),
+        } satisfies DiffSummary
       }),
       diffFile: Effect.fn("Vcs.diffFile")(function* (mode: Mode, file: string, selectedBase?: string) {
         const value = yield* InstanceState.get(state)

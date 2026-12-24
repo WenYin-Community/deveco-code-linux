@@ -315,6 +315,7 @@ function makePrompt(input?: { processor?: "blocking" }) {
     Layer.provideMerge(goal),
     Layer.provide(instruction),
     Layer.provide(systemPrompt),
+    Layer.provide(skill),
     Layer.provide(runtime),
     Layer.provideMerge(SessionSnip.layer),
     Layer.provideMerge(deps),

@@ -14,6 +14,7 @@ import { useI18n } from "@opencode-ai/tui/i18n"
  */
 import { createEffect, createMemo, createRenderEffect, createSignal, Match, on, onCleanup, onMount, Show, Switch } from "solid-js"
 import { useTerminalDimensions } from "@opentui/solid"
+import type { ScrollBoxRenderable } from "@opentui/core"
 import { useTheme } from "@opencode-ai/tui/context/theme"
 import {
   Banner,
@@ -353,10 +354,34 @@ function HomeLayout(props: HomeViewProps) {
         HOME_LAYOUT_FOOTER_ROWS +
         HOME_LAYOUT_MARGIN_ROWS,
   )
+  let homeScroll: ScrollBoxRenderable | undefined
+  // The scrollbox sizes its scrollbar from the content height measured during layout.
+  // On resize the viewport can update before the content, leaving the bar sized from a
+  // stale measurement (scrollbar hidden while the agreement still overflows). Recalculate
+  // once the resize render has settled, and again after the resize debounce window.
+  createEffect(
+    on(dimensions, () => {
+      const scroll = homeScroll
+      if (!scroll || scroll.isDestroyed) return
+      const recalc = () => {
+        if (scroll.isDestroyed) return
+        // Resize can leave the bar sized from a stale content height (viewport updates
+        // before content). Re-assert the true content height so visibility recalculates.
+        scroll.verticalScrollBar.scrollSize = scroll.content.height
+      }
+      const immediate = setTimeout(recalc, 0)
+      const settled = setTimeout(recalc, 150)
+      onCleanup(() => {
+        clearTimeout(immediate)
+        clearTimeout(settled)
+      })
+    }),
+  )
   return (
     <>
       <box flexGrow={1} flexDirection="column" minHeight={0}>
         <scrollbox
+          ref={(r: ScrollBoxRenderable) => (homeScroll = r)}
           flexGrow={1}
           minHeight={0}
           stickyScroll={true}
@@ -404,8 +429,11 @@ function HomeContent(props: HomeViewProps & { scrollable: boolean }) {
       width="100%"
       // opentui ignores undefined in size setters, so a numeric height set in tall mode
       // would stick after resize; min/max pairs keep both modes numeric and reversible.
-      minHeight={props.scrollable ? 0 : props.bodySlotHeight}
-      maxHeight={props.scrollable ? 1000 : props.bodySlotHeight}
+      // The fixed slot only applies to the ready prompt home: onboarding panels (e.g. the
+      // agreement checkboxes) can be taller than the slot and must size naturally so the
+      // scrollbox sees the overflow instead of clipping it.
+      minHeight={props.gate.ready() && !props.scrollable ? props.bodySlotHeight : 0}
+      maxHeight={props.gate.ready() && !props.scrollable ? props.bodySlotHeight : 1000}
       flexDirection="column"
       justifyContent={props.scrollable ? "flex-start" : props.gate.ready() ? "center" : "flex-start"}
       alignItems="center"

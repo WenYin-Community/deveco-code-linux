@@ -38,6 +38,9 @@ internal fun SessionComposer(
     onOpenFind: (() -> Unit)? = null,
     focusRequestTick: Int = 0,
     dragOverHighlight: Boolean = false,
+    suggestionPreview: String? = null,
+    pendingSuggestion: String? = null,
+    onPendingSuggestionConsumed: () -> Unit = {},
 ) {
     // This String state mirrors the composer field for logic and drafts; the field
     // itself is a state-based BasicTextField (see ComposerContent), whose internal
@@ -96,6 +99,18 @@ internal fun SessionComposer(
         input = queued.text
         slashCommand = null
         onDraftChanged(queued.text)
+        focusRequester.requestFocus()
+    }
+
+    // A clicked suggestion capsule is dropped into the composer as editable text
+    // (never sent automatically); the composer owns the real text, so the hover
+    // preview that showed it is simply replaced by this committed write.
+    LaunchedEffect(pendingSuggestion) {
+        val text = pendingSuggestion ?: return@LaunchedEffect
+        input = text
+        slashCommand = null
+        onDraftChanged(text)
+        onPendingSuggestionConsumed()
         focusRequester.requestFocus()
     }
 
@@ -170,6 +185,7 @@ internal fun SessionComposer(
         input = input,
         onInputChanged = { input = it },
         placeholder = org.deveco.code.MyMessageBundle.message("session.composer.placeholder"),
+        suggestionPreview = suggestionPreview,
         enabled = !controller.memoryLimitReached,
         onSend = { send() },
         onStop = { controller.stopSession() },

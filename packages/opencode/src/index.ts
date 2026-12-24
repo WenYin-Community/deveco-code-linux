@@ -28,6 +28,7 @@ import { PrCommand } from "./cli/cmd/pr"
 import { SessionCommand } from "./cli/cmd/session"
 import { DbCommand } from "./cli/cmd/db"
 import { errorMessage } from "./util/error"
+import { sanitizePath } from "@opencode-ai/core/sanitize-path"
 import { PluginCommand } from "./cli/cmd/plug"
 import { Heap } from "./cli/heap"
 import { InstanceRuntime } from "./project/instance-runtime"
@@ -143,8 +144,13 @@ try {
   const formatted = FormatError(e)
   if (formatted) UI.error(formatted)
   if (formatted === undefined) {
-    UI.error("Unexpected error" + EOL)
-    process.stderr.write(errorMessage(e) + EOL)
+    if (/EPERM.*deveco.*\.db/i.test(errorMessage(e))) {
+      UI.error("Running under sandbox — data directory (~/.local/share/deveco) is not writable." + EOL)
+    } else {
+      UI.error("Unexpected error" + EOL)
+    }
+    // FR-FAIL-002: mask username in raw error detail before it reaches logs
+    process.stderr.write(sanitizePath(errorMessage(e)) + EOL)
   }
   process.exitCode = 1
 } finally {

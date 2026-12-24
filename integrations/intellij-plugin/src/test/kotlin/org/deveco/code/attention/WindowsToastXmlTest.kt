@@ -10,6 +10,12 @@ import org.w3c.dom.Document
 class WindowsToastXmlTest {
 
     @Test
+    fun `toast uses short duration`() {
+        val xml = buildWindowsToastXml("t", "m", "done")
+        assertTrue(xml.contains("duration=\"short\""))
+    }
+
+    @Test
     fun `question toast has no actions element`() {
         val xml = buildWindowsToastXml("t", "m", "question")
         assertFalse(xml.contains("<actions>"))

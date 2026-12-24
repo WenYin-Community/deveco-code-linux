@@ -511,6 +511,17 @@ export const {
           break
         }
 
+        // /reload-skills refreshes the server command registry; the slash
+        // autocomplete and dispatch read store.command, so re-pull it here or
+        // new skills stay invisible until the next bootstrap.
+        case "skill.updated": {
+          const workspace = project.workspace.current()
+          void sdk.client.command
+            .list({ workspace })
+            .then((x) => setStore("command", reconcile(x.data ?? [])))
+          break
+        }
+
         case "vcs.branch.updated": {
           if (workspace === project.workspace.current()) {
             setStore("vcs", { branch: event.properties.branch })

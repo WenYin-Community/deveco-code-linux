@@ -41,6 +41,7 @@ import {
   questionTotal,
 } from "./question.shared"
 import { footerWidthPolicy } from "./footer.width"
+import { stringWidth } from "@opencode-ai/tui/util/string-width"
 import type { RunFooterTheme } from "./theme"
 import type { QuestionReject, QuestionReply } from "./types"
 
@@ -263,7 +264,7 @@ export function RunQuestionBody(props: {
       }
 
       area.focus()
-      area.cursorOffset = area.plainText.length
+      area.cursorOffset = stringWidth(area.plainText)
     })
   })
 
@@ -486,6 +487,7 @@ export function RunQuestionBody(props: {
                             backgroundColor={props.theme.surface}
                             focusedBackgroundColor={props.theme.surface}
                             cursorColor={props.theme.text}
+                            cursorStyle={{ style: "line", blinking: true }}
                             focused={!disabled()}
                             onSubmit={saveCustom}
                             onContentChange={() => {

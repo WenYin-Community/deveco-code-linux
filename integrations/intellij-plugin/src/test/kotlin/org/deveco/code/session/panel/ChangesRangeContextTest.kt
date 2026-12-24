@@ -13,6 +13,40 @@ internal class ChangesRangeContextTest {
     }
 
     @Test
+    fun `range menu opens below its anchor and keeps room for the commit submenu`() {
+        assertEquals(178, changesRangeMenuHeight())
+
+        val bounds = changesRangePopupBounds(
+            anchor = Rect(left = 80f, top = 20f, right = 160f, bottom = 48f),
+            density = 1f,
+            hostWidth = 700,
+            hostHeight = 600,
+            width = 500,
+            height = 320,
+        )
+
+        assertEquals(80, bounds.x)
+        assertEquals(52, bounds.y)
+        assertEquals(500, bounds.width)
+        assertEquals(320, bounds.height)
+    }
+
+    @Test
+    fun `range submenu keeps its width when wider than the host`() {
+        val bounds = changesRangePopupBounds(
+            anchor = Rect(left = 100f, top = 20f, right = 180f, bottom = 48f),
+            density = 1f,
+            hostWidth = 450,
+            hostHeight = 600,
+            width = 500,
+            height = 178,
+        )
+
+        assertEquals(0, bounds.x)
+        assertEquals(500, bounds.width)
+    }
+
+    @Test
     fun `branch popup opens below and right aligns to its anchor`() {
         val bounds = branchBasePopupBounds(
             anchor = Rect(left = 900f, top = 20f, right = 940f, bottom = 40f),

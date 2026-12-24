@@ -99,6 +99,7 @@ import { questionHandlers } from "./handlers/question"
 import { sessionHandlers } from "./handlers/session"
 import { searchHandlers } from "./handlers/search"
 import { AsideService } from "@/session/aside"
+import { SuggestionsService } from "@/session/suggestions"
 import { statsHandlers } from "./handlers/stats"
 import { syncHandlers } from "./handlers/sync"
 import { tuiHandlers } from "./handlers/tui"
@@ -196,7 +197,15 @@ const instanceApiRoutes = HttpApiBuilder.layer(InstanceHttpApi).pipe(
 )
 
 const instanceRoutes = instanceApiRoutes.pipe(
-  Layer.provide([httpApiAuthLayer, workspaceRoutingLive, instanceContextLayer, syncGuardLayer, schemaErrorLayer, AsideService.defaultLayer]),
+  Layer.provide([
+    httpApiAuthLayer,
+    workspaceRoutingLive,
+    instanceContextLayer,
+    syncGuardLayer,
+    schemaErrorLayer,
+    AsideService.defaultLayer,
+    SuggestionsService.defaultLayer,
+  ]),
 )
 const serverRoutes = HttpApiBuilder.layer(Api).pipe(
   Layer.provide(handlers.pipe(Layer.provide(Layer.succeed(SessionAdmission, async () => {

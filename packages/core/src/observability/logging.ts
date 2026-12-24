@@ -125,6 +125,13 @@ function splitPath(file: string, stamp: string) {
 
 const stderrLogger = Logger.make((options) => process.stderr.write(formatter().log(options) + "\n"))
 
+export const withoutStderr = Effect.updateService(Logger.CurrentLoggers, (loggers) => {
+  if (!loggers.has(stderrLogger)) return loggers
+  const remaining = new Set(loggers)
+  remaining.delete(stderrLogger)
+  return remaining
+})
+
 export function minimumLogLevel() {
   const value = process.env.DEVECO_LOG_LEVEL?.toUpperCase()
   const levels = {

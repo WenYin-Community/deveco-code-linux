@@ -11,6 +11,7 @@ import org.deveco.code.session.SessionStorage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import java.awt.Frame
 
 /**
  * Wires the project service end to end with the seams that would otherwise need
@@ -167,5 +168,52 @@ class SessionAttentionServiceTest : LightPlatformTestCase() {
         getProject().messageBus.syncPublisher(SESSION_ATTENTION_CLEARED_TOPIC).onCleared("perm-1")
 
         assertEquals(listOf("perm-1"), desktop.closed)
+    }
+
+    fun testMinimizedChatStillDeliversWhenTheApplicationIsActive() {
+        settings.setSuppressWhenFocused(true)
+        service.watching = { sessionId ->
+            isViewingSession(
+                applicationActive = true,
+                editorShowing = true,
+                windowActive = true,
+                windowState = Frame.MAXIMIZED_BOTH or Frame.ICONIFIED,
+                selectedSession = "ses_1",
+                sessionId = sessionId,
+            )
+        }
+
+        publish(AttentionRequest(AttentionEvent.DONE, "ses_1"))
+        publish(AttentionRequest(AttentionEvent.PERMISSION, "ses_1", requestId = "perm-1"))
+
+        assertEquals(listOf(AttentionEvent.DONE, AttentionEvent.PERMISSION), desktop.delivered)
+    }
+
+    fun testInactiveChatWindowDoesNotSuppressEvenIfTheEditorIsShowing() {
+        assertFalse(
+            isViewingSession(
+                applicationActive = true,
+                editorShowing = true,
+                windowActive = false,
+                windowState = Frame.NORMAL,
+                selectedSession = "ses_1",
+                sessionId = "ses_1",
+            ),
+        )
+    }
+
+    fun testOnlyVisibleChatInActiveWindowCountsAsViewing() {
+        fun viewing(showing: Boolean, sessionId: String) = isViewingSession(
+            applicationActive = true,
+            editorShowing = showing,
+            windowActive = true,
+            windowState = Frame.MAXIMIZED_BOTH,
+            selectedSession = "ses_1",
+            sessionId = sessionId,
+        )
+
+        assertTrue(viewing(true, "ses_1"))
+        assertFalse(viewing(false, "ses_1"))
+        assertFalse(viewing(true, "ses_other"))
     }
 }

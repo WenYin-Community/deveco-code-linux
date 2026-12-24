@@ -17,6 +17,7 @@ import { SessionStatus } from "@/session/status"
 import { SessionSummary } from "@/session/summary"
 import { Todo } from "@/session/todo"
 import { AsideService } from "@/session/aside"
+import { SuggestionsService } from "@/session/suggestions"
 import { SessionGoal } from "@/session/goal"
 import { MessageID, PartID, SessionID } from "@/session/schema"
 import { NamedError } from "@opencode-ai/core/util/error"
@@ -40,6 +41,7 @@ import {
   ShellPayload,
   SummarizePayload,
   UpdatePayload,
+  SuggestionsPayload,
 } from "../groups/session"
 import { PermissionNotFoundError, ApiProviderModelNotFoundError } from "../errors"
 import * as SessionError from "./session-errors"
@@ -88,6 +90,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const goals = yield* SessionGoal.Service
     const events = yield* EventV2Bridge.Service
     const asideSvc = yield* AsideService.Service
+    const suggestionsSvc = yield* SuggestionsService.Service
     const scope = yield* Scope.Scope
 
     const list = Effect.fn("SessionHttpApi.list")(function* (ctx: { query: typeof ListQuery.Type }) {
@@ -216,6 +219,8 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
 
     const remove = Effect.fn("SessionHttpApi.remove")(function* (ctx: { params: { sessionID: SessionID } }) {
       const sessionID = ctx.params.sessionID
+      const currentStatus = yield* statusSvc.get(sessionID)
+      if (currentStatus.type !== "idle") yield* runState.cancel(sessionID)
       // Deleting a conversation clears its cloud title. Keep the same gates as
       // title updates: third-party, subagent, side-chat and memory-fork sessions
       // never touch the credit gateway. Preparation is best-effort so a title
@@ -656,6 +661,22 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       return { asideID: ctx.payload.asideID }
     })
 
+    const suggestions = Effect.fn("SessionHttpApi.suggestions")(function* (ctx: {
+      params: { sessionID: SessionID }
+      payload: typeof SuggestionsPayload.Type
+    }) {
+      const current = yield* requireSession(ctx.params.sessionID)
+      return {
+        suggestions: yield* suggestionsSvc.suggestions({
+          sessionID: ctx.params.sessionID,
+          revertMessageID: current.revert?.messageID,
+          model: ctx.payload.model,
+          userMessageID: ctx.payload.userMessageID,
+          assistantMessageIDs: ctx.payload.assistantMessageIDs,
+        }),
+      }
+    })
+
     return handlers
       .handle("list", list)
       .handle("status", status)
@@ -688,5 +709,6 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       .handle("deletePart", deletePart)
       .handle("updatePart", updatePart)
       .handle("btw", btw)
+      .handle("suggestions", suggestions)
   }),
 )

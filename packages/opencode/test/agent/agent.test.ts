@@ -1,7 +1,7 @@
 import { afterEach, expect } from "bun:test"
 import { Cause, Effect, Exit, Layer } from "effect"
 import path from "path"
-import { disposeAllInstances, TestInstance } from "../fixture/fixture"
+import { disposeAllInstances, provideTmpdirInstance, TestInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
 import { Agent } from "../../src/agent/agent"
 import { AgentPromptProfile } from "../../src/agent/prompt/profile"
@@ -17,6 +17,7 @@ import { Skill } from "../../src/skill"
 import { Truncate } from "../../src/tool/truncate"
 import { LocationServiceMap } from "@opencode-ai/core/location-layer"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
+import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 
 const agentLayer = (flags: Partial<RuntimeFlags.Info> = {}) =>
   Agent.layer.pipe(
@@ -24,7 +25,9 @@ const agentLayer = (flags: Partial<RuntimeFlags.Info> = {}) =>
     Layer.provide(Provider.defaultLayer),
     Layer.provide(Auth.defaultLayer),
     Layer.provide(Config.defaultLayer),
-    Layer.provide(Skill.defaultLayer),
+    // provideMerge so tests can yield the same Skill instance the Agent layer
+    // consumes (shared InstanceState cache) for skill.refresh() coverage.
+    Layer.provideMerge(Skill.defaultLayer),
     Layer.provide(LocationServiceMap.layer),
     Layer.provide(RuntimeFlags.layer(flags)),
   )
@@ -260,6 +263,21 @@ it.instance("explore agent asks for external directories and allows whitelisted 
     expect(
       Permission.evaluate("external_directory", path.join(Global.Path.tmp, "agent-work"), explore!.permission).action,
     ).toBe("allow")
+  }),
+)
+
+it.instance("ask agent allows the code-verification scratch and check command only", () =>
+  Effect.gen(function* () {
+    const ask = yield* load((svc) => svc.get("ask"))
+    expect(ask).toBeDefined()
+    // the one-shot static check tool is allowed; write/bash stay locked
+    expect(evalPerm(ask, "arkts_static_check")).toBe("allow")
+    expect(Permission.evaluate("write", path.join(Global.Path.tmp, "ask-check", "snippet.ets"), ask!.permission).action).toBe("deny")
+    expect(Permission.evaluate("write", "/some/project/src/Foo.ets", ask!.permission).action).toBe("deny")
+    expect(Permission.evaluate("bash", "devecocli docs search @State", ask!.permission).action).toBe("allow")
+    expect(Permission.evaluate("bash", "devecocli check arkts snippet.ets --project dir", ask!.permission).action).toBe("deny")
+    expect(Permission.evaluate("bash", "rm snippet.ets", ask!.permission).action).toBe("deny")
+    expect(evalPerm(ask, "edit")).toBe("deny")
   }),
 )
 
@@ -1067,3 +1085,34 @@ it.instance(
     },
   },
 )
+
+it.live("rebuilds the skill directory whitelist after refresh", () =>
+  provideTmpdirInstance((dir) =>
+    Effect.gen(function* () {
+      const agents = yield* Agent.Service
+      const skill = yield* Skill.Service
+      const skillDir = path.join(dir, ".deveco", "skill", "perm-skill")
+      const skillFile = path.join(skillDir, "SKILL.md")
+
+      const before = yield* agents.get("build")
+      expect(Permission.evaluate("external_directory", skillFile, before.permission).action).not.toBe("allow")
+
+      yield* Effect.promise(() =>
+        Bun.write(
+          skillFile,
+          `---
+name: perm-skill
+description: Permission whitelist test.
+---
+
+Instructions.
+`,
+        ),
+      )
+      yield* skill.refresh()
+      yield* agents.refresh()
+
+      const after = yield* agents.get("build")
+      expect(Permission.evaluate("external_directory", skillFile, after.permission).action).toBe("allow")
+    }),
+  ).pipe(Effect.provide(CrossSpawnSpawner.defaultLayer)))

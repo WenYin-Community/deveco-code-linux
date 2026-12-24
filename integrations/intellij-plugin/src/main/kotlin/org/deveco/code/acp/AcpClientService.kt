@@ -90,7 +90,12 @@ class AcpClientService(val project: Project) : Disposable {
 
     private val backgroundSettledHandlers = CopyOnWriteArrayList<(String, String, String?) -> Unit>()
 
-    /** Called when a background subagent leaves the backend's busy set. */
+    /**
+     * Called when a subagent leaves the backend's busy set with a finalized
+     * terminal state ("completed", "error", or "cancelled"). Unfinalized or
+     * unreadable outcomes never reach the handlers — folding those would
+     * settle a card on a transient condition the next event disproves.
+     */
     fun addBackgroundSettledHandler(handler: (childSessionId: String, state: String, finalText: String?) -> Unit) {
         backgroundSettledHandlers.add(handler)
     }
@@ -535,8 +540,11 @@ class AcpClientService(val project: Project) : Disposable {
         shared.httpApi()?.sessionDiff(sessionId, workingDirectory(), sessionScope = true).orEmpty()
 
     /** Counts-only range list: no patch, so the panel never rebuilds every file. */
-    internal fun vcsDiffSummary(mode: String, base: String? = null): DevEcoHttpApi.VcsDiffSummary? =
-        shared.httpApi()?.vcsDiffSummary(workingDirectory(), mode, base)
+    internal fun vcsDiffSummary(
+        mode: String,
+        base: String? = null,
+        counts: String? = null,
+    ): DevEcoHttpApi.VcsDiffSummary? = shared.httpApi()?.vcsDiffSummary(workingDirectory(), mode, base, counts)
 
     /** Full-context patch for one selected file in the current range. */
     internal fun vcsFileDiff(mode: String, path: String, base: String? = null): List<DevEcoHttpApi.FileEditDiff>? =
@@ -614,6 +622,18 @@ class AcpClientService(val project: Project) : Disposable {
 
     internal fun lastAssistantCreditError(sessionId: String, expectedParentId: String? = null): Pair<String, String>? =
         shared.httpApi()?.lastAssistantCreditError(sessionId, workingDirectory(), expectedParentId)
+
+    internal fun sessionSuggestions(
+        sessionId: String,
+        model: String?,
+        userMessageId: String,
+        assistantMessageIds: List<String>,
+    ): List<String> {
+        val api = shared.httpApi() ?: return emptyList()
+        return runCatching { api.sessionSuggestions(sessionId, workingDirectory(), model, userMessageId, assistantMessageIds) }
+            .onFailure { log.warn("Failed to fetch next-turn suggestions for $sessionId, model=${model ?: "<default>"}", it) }
+            .getOrDefault(emptyList())
+    }
 
     internal fun deleteMessage(sessionId: String, messageId: String): Boolean =
         shared.httpApi()?.deleteMessage(sessionId, messageId, workingDirectory()) ?: false
@@ -1113,13 +1133,11 @@ class AcpClientService(val project: Project) : Disposable {
         // so one slow child cannot delay other sessions' events.
         ApplicationManager.getApplication().executeOnPooledThread {
             if (project.isDisposed) return@executeOnPooledThread
-            val outcome = runCatching { shared.httpApi()?.sessionFinalAssistant(childSessionId, workingDirectory()) }
-                .onFailure { log.debug("Failed to read finished subagent output", it) }
-                .getOrNull()
+            val probe = shared.httpApi()?.sessionFinalAssistant(childSessionId, workingDirectory())
             // A resumed task reuses the jobId and re-busies this same child;
             // merging the stale outcome would kill the new run's card.
             if (childSessionId in busyChildren) return@executeOnPooledThread
-            for (handler in backgroundSettledHandlers) handler(childSessionId, outcome?.state ?: "completed", outcome?.body)
+            dispatchSettledOutcome(childSessionId, probe)
         }
     }
 
@@ -1145,11 +1163,29 @@ class AcpClientService(val project: Project) : Disposable {
     }
 
     /**
-     * Replay-time repair for background cards: the backend defers a settled
-     * task's completion notice to the next user prompt after an abort, so a
-     * restarted IDE replays only the dispatch "running" receipt and the card
-     * spins forever. Children the backend still reports busy keep running (the
-     * status stream settles them); the rest get one final-state read.
+     * Settles a final-state probe into the registered handlers — the single
+     * choke point both the live busy→idle settle and the reconcile repair flow
+     * through, so the two can never disagree on defaulting again. Only a
+     * [DevEcoHttpApi.SubagentProbeOutcome.Finalized] state may fold a card:
+     * NotFinalized (finalization lag, or a turn frozen by a lost backend) and
+     * ProbeFailed (one flaky read) also occur while the child is alive, and
+     * the fold locks the card against later corrections. An unfinalized card
+     * waits for the real settle or the next reconcile trigger instead.
+     */
+    private fun dispatchSettledOutcome(childSessionId: String, probe: DevEcoHttpApi.SubagentProbeOutcome?) {
+        if (probe !is DevEcoHttpApi.SubagentProbeOutcome.Finalized) return
+        for (handler in backgroundSettledHandlers) handler(childSessionId, probe.state, probe.body)
+    }
+
+    /**
+     * Replay-time repair for stale task cards: the backend defers a settled
+     * task's completion notice to the next user prompt after an abort, and a
+     * backend lost across an IDE restart freezes a running foreground part
+     * forever — both leave the card spinning. Covers background cards (matched
+     * by job wrapper) and foreground cards (matched by child session link).
+     * Children the backend still reports busy keep running (the status stream
+     * settles them); the rest get one final-state read, and only a finalized
+     * outcome settles — a probe failure or an unfinalized message never folds.
      */
     fun reconcileBackgroundCards(childSessionIds: Set<String>) {
         if (project.isDisposed || childSessionIds.isEmpty()) return
@@ -1159,12 +1195,10 @@ class AcpClientService(val project: Project) : Disposable {
                 .getOrNull() ?: return@executeOnPooledThread
             for (child in childSessionIds) {
                 if (child in busy) continue
-                val outcome = runCatching { shared.httpApi()?.sessionFinalAssistant(child, workingDirectory()) }
-                    .onFailure { log.debug("Failed to read finished subagent output", it) }
-                    .getOrNull()
+                val probe = shared.httpApi()?.sessionFinalAssistant(child, workingDirectory())
                 // A resumed task re-busies the child while the read is in flight.
                 if (child in busyChildren) continue
-                for (handler in backgroundSettledHandlers) handler(child, outcome?.state ?: "completed", outcome?.body)
+                dispatchSettledOutcome(child, probe)
             }
         }
     }

@@ -9,12 +9,12 @@ import {
   runHostEnforcementCanaries,
   resetHostEnforcementCaches,
   type CanaryDeps,
-  type CanaryResult,
   type ProbeOutcome,
 } from "../../src/hdc/host-enforcement"
 
 const HDC_BIN = "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/hdc"
 const GUARD_ENDPOINT = "/var/folders/xy/deveco-hdc-test.sock"
+const SHIM_DIR = "/Users/tester/Library/Caches/deveco/bin"
 
 function profileFixture(overrides: Partial<ResolvedProfile> = {}): ResolvedProfile {
   return {
@@ -29,7 +29,6 @@ function profileFixture(overrides: Partial<ResolvedProfile> = {}): ResolvedProfi
 }
 
 function allPassOutcome(script: string): ProbeOutcome {
-  if (script.includes("CANARY_READ")) return { code: 0, stdout: "CANARY_READ_DENIED\n", stderr: "", timedOut: false }
   if (script.includes("CANARY_EXEC")) return { code: 0, stdout: "CANARY_EXEC_DENIED\n", stderr: "", timedOut: false }
   if (script.includes("CANARY_SHIM")) return { code: 0, stdout: "CANARY_SHIM_PRESENT\n", stderr: "", timedOut: false }
   // trusted_exec: `hdc list targets` completes via the guard.
@@ -58,7 +57,7 @@ function fakeDeps(scripted: (script: string, bin: string | undefined) => ProbeOu
 
 function armedOptions(overrides: Record<string, unknown> = {}) {
   return {
-    profile: injectHostEnforcement(profileFixture(), [HDC_BIN], GUARD_ENDPOINT),
+    profile: injectHostEnforcement(profileFixture(), [HDC_BIN], GUARD_ENDPOINT, SHIM_DIR),
     bins: [HDC_BIN],
     env: { PATH: "/usr/bin:/bin", DEVECO_CODE_HDC_ENDPOINT: GUARD_ENDPOINT, DEVECO_CODE_HDC_TOKEN: "t", DEVECO_CODE_HDC_SESSION: "s" },
     cwd: "/tmp/project",
@@ -68,18 +67,30 @@ function armedOptions(overrides: Record<string, unknown> = {}) {
 }
 
 describe("hdc host enforcement", () => {
-  test("injectHostEnforcement denies read/exec on every bin and allows the guard UDS", () => {
+  test("injectHostEnforcement denies exec on every bin, leaves reads allowed, and allows the guard UDS", () => {
     const profile = profileFixture()
-    const injected = injectHostEnforcement(profile, [HDC_BIN], GUARD_ENDPOINT)
+    const injected = injectHostEnforcement(profile, [HDC_BIN], GUARD_ENDPOINT, SHIM_DIR)
 
-    expect(injected.filesystem[HDC_BIN]).toBe("deny")
+    expect(injected.filesystem[HDC_BIN]).toBeUndefined()
     expect(injected.filesystem[GUARD_ENDPOINT]).toBe("write")
+    expect(injected.filesystem[SHIM_DIR]).toBe("read")
     expect(injected.process?.deny_exec).toEqual([HDC_BIN])
     // read-only base entries preserved
     expect(injected.filesystem[":root"]).toBe("read")
     // input profile untouched
     expect(profile.filesystem[HDC_BIN]).toBeUndefined()
+    expect(profile.filesystem[SHIM_DIR]).toBeUndefined()
     expect(profile.process).toBeUndefined()
+  })
+
+  test("injectHostEnforcement keeps an existing write grant on the shim dir", () => {
+    const injected = injectHostEnforcement(
+      profileFixture({ filesystem: { [SHIM_DIR]: "write" } }),
+      [HDC_BIN],
+      GUARD_ENDPOINT,
+      SHIM_DIR,
+    )
+    expect(injected.filesystem[SHIM_DIR]).toBe("write")
   })
 
   test("injectHostEnforcement unions existing deny_exec and dedupes bins", () => {
@@ -103,13 +114,12 @@ describe("hdc host enforcement", () => {
     }
   })
 
-  test("all four canaries pass when armed", async () => {
+  test("all three canaries pass when armed", async () => {
     resetHostEnforcementCaches()
     const { deps, prepareCalls } = fakeDeps((script) => allPassOutcome(script))
     const run = await runHostEnforcementCanaries(armedOptions(), deps)
     expect(run.cached).toBe(false)
     expect(run.results.filter((result) => result.status === "passed").map((result) => result.name)).toEqual([
-      "direct_read_deny",
       "direct_exec_deny",
       "shim_allow",
       "trusted_exec",
@@ -118,24 +128,7 @@ describe("hdc host enforcement", () => {
     const cached = await runHostEnforcementCanaries(armedOptions(), deps)
     expect(cached.cached).toBe(true)
     expect(cached.results).toEqual([])
-    expect(prepareCalls()).toBe(4)
-  })
-
-  test("direct_read_deny fails closed when the sandbox leaks a read", async () => {
-    resetHostEnforcementCaches()
-    const { deps } = fakeDeps((script) =>
-      script.includes("CANARY_READ") ? { code: 0, stdout: "CANARY_READ_LEAKED\n", stderr: "", timedOut: false } : allPassOutcome(script),
-    )
-    let error: unknown
-    try {
-      await runHostEnforcementCanaries(armedOptions(), deps)
-    } catch (err) {
-      error = err
-    }
-    expect(String(error)).toContain("direct_read_deny")
-    expect(String(error)).toContain("read of")
-    const results = (error as { results: CanaryResult[] }).results
-    expect(results.find((result) => result.name === "direct_read_deny")?.status).toBe("failed")
+    expect(prepareCalls()).toBe(3)
   })
 
   test("direct_exec_deny fails closed when the sandbox executes the binary", async () => {
@@ -179,56 +172,54 @@ describe("hdc host enforcement", () => {
     resetHostEnforcementCaches()
     const { deps, prepareCalls } = fakeDeps((script) => allPassOutcome(script))
     const options = armedOptions({
-      profile: injectHostEnforcement(profileFixture({ network_enabled: false }), [HDC_BIN], GUARD_ENDPOINT),
+      profile: injectHostEnforcement(profileFixture({ network_enabled: false }), [HDC_BIN], GUARD_ENDPOINT, SHIM_DIR),
     })
     const run = await runHostEnforcementCanaries(options, deps)
     const byName = new Map(run.results.map((result) => [result.name, result.status]))
-    expect(byName.get("direct_read_deny")).toBe("passed")
     expect(byName.get("direct_exec_deny")).toBe("passed")
     expect(byName.get("shim_allow")).toBe("passed")
     expect(byName.get("trusted_exec")).toBe("skipped")
-    expect(prepareCalls()).toBe(3)
+    expect(prepareCalls()).toBe(2)
     // second run with the same network-off policy hits the pass cache
     const cached = await runHostEnforcementCanaries(options, deps)
     expect(cached.cached).toBe(true)
     expect(cached.results).toEqual([])
   })
 
-  test("unarmed shells skip the shim/trusted canaries but keep the deny canaries", async () => {
+  test("unarmed shells skip the shim/trusted canaries but keep the exec deny canary", async () => {
     resetHostEnforcementCaches()
     const { deps, prepareCalls } = fakeDeps((script) => allPassOutcome(script))
     const run = await runHostEnforcementCanaries(armedOptions({ armed: false }), deps)
     const byName = new Map(run.results.map((result) => [result.name, result.status]))
-    expect(byName.get("direct_read_deny")).toBe("passed")
     expect(byName.get("direct_exec_deny")).toBe("passed")
     expect(byName.get("shim_allow")).toBe("skipped")
     expect(byName.get("trusted_exec")).toBe("skipped")
-    expect(prepareCalls()).toBe(2)
+    expect(prepareCalls()).toBe(1)
   })
 
   test("failed canary sets are negatively cached (no probe storm) and re-run after the TTL", async () => {
     resetHostEnforcementCaches()
-    let leakRead = true
+    let leakedExec = true
     const { deps, prepareCalls } = fakeDeps((script) =>
-      script.includes("CANARY_READ") && leakRead ? { code: 0, stdout: "CANARY_READ_LEAKED\n", stderr: "", timedOut: false } : allPassOutcome(script),
+      script.includes("CANARY_EXEC") && leakedExec ? { code: 0, stdout: "CANARY_EXEC_RAN_1\n", stderr: "", timedOut: false } : allPassOutcome(script),
     )
     const options = armedOptions({ failureTtlMs: 25 })
-    await expect(runHostEnforcementCanaries(options, deps)).rejects.toThrow("direct_read_deny")
+    await expect(runHostEnforcementCanaries(options, deps)).rejects.toThrow("direct_exec_deny")
     const afterFirstFailure = prepareCalls()
     // immediate retry: served from the negative cache without new probes
     await expect(runHostEnforcementCanaries(options, deps)).rejects.toThrow("cached failure")
     expect(prepareCalls()).toBe(afterFirstFailure)
     // after the TTL the set re-runs and now passes (self-heal; fail closed until then)
     await new Promise((resolve) => setTimeout(resolve, 60))
-    leakRead = false
+    leakedExec = false
     const run = await runHostEnforcementCanaries(options, deps)
-    expect(run.results.find((result) => result.name === "direct_read_deny")?.status).toBe("passed")
+    expect(run.results.find((result) => result.name === "direct_exec_deny")?.status).toBe("passed")
   })
 
   test("probe timeouts fail closed", async () => {
     resetHostEnforcementCaches()
     const { deps } = fakeDeps((script) =>
-      script.includes("CANARY_READ") ? { code: null, stdout: "", stderr: "", timedOut: true } : allPassOutcome(script),
+      script.includes("CANARY_EXEC") ? { code: null, stdout: "", stderr: "", timedOut: true } : allPassOutcome(script),
     )
     await expect(runHostEnforcementCanaries(armedOptions(), deps)).rejects.toThrow("timed out")
   })

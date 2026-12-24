@@ -187,6 +187,7 @@ function makePrompt() {
     Layer.provideMerge(goal),
     Layer.provide(Instruction.defaultLayer),
     Layer.provide(SystemPrompt.defaultLayer),
+    Layer.provide(Skill.defaultLayer),
     Layer.provide(RuntimeFlags.layer({ experimentalEventSystem: true })),
     Layer.provideMerge(SessionSnip.layer),
     Layer.provideMerge(deps),

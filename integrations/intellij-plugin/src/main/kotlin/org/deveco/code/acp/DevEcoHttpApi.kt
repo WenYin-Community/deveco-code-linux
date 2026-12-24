@@ -73,6 +73,7 @@ internal data class ForkedSession(val id: String, val inheritedMessages: Int?)
  */
 /** Structured HTTP 409 for preflight-refused file operations. */
 internal class HttpConflictException(message: String) : IOException(message)
+internal class HttpStatusException(val statusCode: Int, message: String) : IOException(message)
 
 internal class DevEcoHttpApi(baseUrl: String, username: String?, password: String?) {
     private val baseUri: URI = URI.create(if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/")
@@ -175,7 +176,12 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val mergeBase: String?,
     )
 
-    data class VcsDiffSummary(val base: VcsBase?, val files: List<FileEditDiff>)
+    data class VcsDiffSummary(
+        val base: VcsBase?,
+        val files: List<FileEditDiff>,
+        /** Null for the legacy complete response; set only by split summary reads. */
+        val counts: String? = null,
+    )
 
     data class VcsBaseOption(
         val name: String,
@@ -425,18 +431,36 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
      * File list and counts only: no patch, so opening a range never builds both
      * full sides of every file. The single-file detail call follows selection.
      */
-    fun vcsDiffSummary(directory: String, mode: String, base: String? = null): VcsDiffSummary? {
-        val path = "vcs/diff/summary?directory=${encQuery(directory)}&mode=${encQuery(mode)}" + baseQuery(base)
-        val response = runCatching { get(path) }
-            .onFailure { log.debug("vcs diff summary read failed for mode $mode", it) }
-            .getOrNull() ?: return null
+    fun vcsDiffSummary(
+        directory: String,
+        mode: String,
+        base: String? = null,
+        counts: String? = null,
+    ): VcsDiffSummary? {
+        val basePath = "vcs/diff/summary?directory=${encQuery(directory)}&mode=${encQuery(mode)}" + baseQuery(base)
+        val path = basePath + counts?.let { "&counts=${encQuery(it)}" }.orEmpty()
+        val response =
+            runCatching { get(path) }.getOrElse { failure ->
+                val unsupported = failure is HttpStatusException && failure.statusCode in setOf(400, 404)
+                if (counts == null || !unsupported) {
+                    log.debug("vcs diff summary read failed for mode $mode", failure)
+                    return null
+                }
+                runCatching { get(basePath) }
+                    .onFailure { log.debug("vcs legacy diff summary fallback failed for mode $mode", it) }
+                    .getOrNull() ?: return null
+            }
         val parsed = runCatching { Json.parseToJsonElement(response) }.getOrNull() as? JsonObject ?: return null
         val files = parsed["files"] as? JsonArray ?: return null
         val base = parsed.obj("base")?.let { value ->
             val state = value.str("state") ?: return@let null
             VcsBase(state, value.str("name"), value.str("ref"), value.str("mergeBase"))
         }
-        return VcsDiffSummary(base, parseFileDiffs(files.toString()) ?: return null)
+        return VcsDiffSummary(
+            base,
+            parseFileDiffs(files.toString()) ?: return null,
+            parsed.str("counts"),
+        )
     }
 
     /** One file's full-context patch for the selected range. */
@@ -717,6 +741,27 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
      * the parent/child ACP link as soon as the task tool part completes, so this
      * cross-reference is the only remaining signal.
      */
+    fun sessionSuggestions(
+        sessionId: String,
+        directory: String,
+        model: String?,
+        userMessageId: String,
+        assistantMessageIds: List<String>,
+    ): List<String> {
+        val body = buildJsonObject {
+            model?.takeIf { it.isNotBlank() }?.let { put("model", it) }
+            put("userMessageID", userMessageId)
+            put("assistantMessageIDs", JsonArray(assistantMessageIds.map { JsonPrimitive(it) }))
+        }
+        val path = "session/${encode(sessionId)}/suggestions?directory=${encQuery(directory)}"
+        val response = sendJsonForResult(path, "POST", body, "session suggestions", timeoutSeconds = 60)
+        val parsed = Json.parseToJsonElement(response) as? JsonObject ?: return emptyList()
+        return (parsed["suggestions"] as? JsonArray)
+            .orEmpty()
+            .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
+            .take(3)
+    }
+
     fun sessionsWithBusySubagents(directory: String): SubagentProbe {
         val query = encQuery(directory)
         val status = Json.parseToJsonElement(get("session/status?directory=$query"))
@@ -753,22 +798,28 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         return SubagentProbe(roots, busy, parents, rows >= SESSION_PAGE_LIMIT)
     }
 
-    /** Terminal outcome of a finished subagent, read from its own session. */
-    data class SubagentOutcome(val state: String, val body: String?)
-
     /**
-     * Outcome of a session's newest assistant message, picked by created-time
-     * because the paged message endpoint returns newest-first. The backend has no
-     * failed session status, so the message's error is the only terminal kind.
-     * Returns null when that message is not finalized yet (no time.completed):
-     * the child's idle event can outrun the abort finalization that stamps the
-     * error. Callers read once and settle a null (or a non-array response) as
-     * completed — the merged card is corrected by the next replay — rather
-     * than retry.
+     * Terminal-state probe of a finished subagent, read from its own session
+     * (newest assistant message, picked by created-time because the paged
+     * message endpoint returns newest-first; the backend has no failed session
+     * status, so a finalized message's error is the only terminal kind). A
+     * transport failure or malformed response is [ProbeFailed], and an
+     * unfinalized message is [NotFinalized] — neither may settle a card: both
+     * also occur transiently while the child is alive (finalization lag, one
+     * flaky request), and the settle fold locks the card against later
+     * corrections.
      */
-    fun sessionFinalAssistant(sessionId: String, directory: String): SubagentOutcome? {
+    sealed interface SubagentProbeOutcome {
+        data class Finalized(val state: String, val body: String?) : SubagentProbeOutcome
+        data object NotFinalized : SubagentProbeOutcome
+        data object ProbeFailed : SubagentProbeOutcome
+    }
+
+    fun sessionFinalAssistant(sessionId: String, directory: String): SubagentProbeOutcome {
         val path = "session/${encode(sessionId)}/message?directory=${encQuery(directory)}&limit=50"
-        val parsed = Json.parseToJsonElement(get(path)) as? JsonArray ?: return SubagentOutcome("completed", null)
+        val parsed = runCatching { Json.parseToJsonElement(get(path)) as? JsonArray }
+            .onFailure { log.debug("Failed to read finished subagent output", it) }
+            .getOrNull() ?: return SubagentProbeOutcome.ProbeFailed
         var bestCreated = -1L
         var best: JsonObject? = null
         for (item in parsed) {
@@ -781,17 +832,22 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
                 best = message
             }
         }
-        val message = best ?: return SubagentOutcome("completed", null)
-        val info = message.obj("info") ?: return SubagentOutcome("completed", null)
-        if (info.obj("time")?.get("completed")?.jsonPrimitive?.longOrNull == null) return null
+        // No assistant message at all: nothing terminal has happened yet.
+        val message = best ?: return SubagentProbeOutcome.NotFinalized
+        val info = message.obj("info") ?: return SubagentProbeOutcome.ProbeFailed
+        // Unfinalized: either finalization lag on a live child or a turn frozen
+        // by a lost backend — a later trigger re-probes instead of folding.
+        if (info.obj("time")?.get("completed")?.jsonPrimitive?.longOrNull == null) {
+            return SubagentProbeOutcome.NotFinalized
+        }
         val text = message.array("parts")?.mapNotNull { part ->
             val obj = part as? JsonObject ?: return@mapNotNull null
             if (obj.str("type") != "text") null else obj.str("text")
         }?.joinToString("\n")?.takeIf { it.isNotBlank() }
-        val error = info.obj("error") ?: return SubagentOutcome("completed", text)
+        val error = info.obj("error") ?: return SubagentProbeOutcome.Finalized("completed", text)
         val reason = error.obj("data")?.str("message")
         val state = if (error.str("name") == "MessageAbortedError") "cancelled" else "error"
-        return SubagentOutcome(state, text ?: reason)
+        return SubagentProbeOutcome.Finalized(state, text ?: reason)
     }
 
     // ── Subagent transcript (details view) ─────────────────────────────────
@@ -1975,10 +2031,11 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
                     (if (detail.isBlank()) "" else ": $detail"),
             )
         }
-        throw IOException(
+        val message =
             "DevEco Code $operation returned HTTP ${response.statusCode()}" +
-                (if (detail.isBlank()) "" else ": $detail"),
-        )
+                (if (detail.isBlank()) "" else ": $detail")
+        if (response.statusCode() in setOf(400, 404)) throw HttpStatusException(response.statusCode(), message)
+        throw IOException(message)
     }
 
     private fun skillScope(location: String, paths: CodePaths): SkillScope {

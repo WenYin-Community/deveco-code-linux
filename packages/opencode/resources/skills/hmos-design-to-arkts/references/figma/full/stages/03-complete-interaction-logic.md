@@ -24,6 +24,7 @@
 3. 区分能力在阶段 2 已实现的基础组件状态与尚未实现的业务行为，避免重复绑定事件或创建两套状态源。
 4. 补全列表数据、选中态、输入、点击、页面跳转、加载/空/错误态和必要动效；真实接口未提供时遵循需求澄清中的数据策略。
 5. 保持首帧稳定，异步数据不得导致首帧结构跳变；不破坏内容组件与 Index 注册结构的边界。
+   仅 `designSource=figma` 且 `variant=full`：用已有组件分析核对初始选中项、播放进度、弹层、列表首项与文本截断。补交互时保留有依据的设计初态，避免重复初始化、模拟数据或异步占位改变首帧。遵循明确业务需求，不锁死滚动和后续交互。
 6. 写入 `stage3-interaction-report.md`，记录功能映射、修改文件、未实现项和构建/类型检查结果；`<designToArktsRunDir>/capability-invocation-ledger.json` 更新 completed。
 
 完成条件：需求映射完整、无重复状态源、构建通过。随后调用 `stage-complete --stage 3 --result passed`；真实阻塞使用稳定 reason code。

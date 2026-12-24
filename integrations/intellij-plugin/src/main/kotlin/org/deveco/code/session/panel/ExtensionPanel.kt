@@ -47,6 +47,7 @@ internal fun ExtensionPanel(
     store: PanelDataStore,
     sideChats: SideChatControllers,
     hosts: PanelTabHosts,
+    terminals: TerminalRuntimeRegistry,
     state: PanelState,
     onState: ((PanelState) -> PanelState) -> Unit,
     onOpenFile: (ToolFileLocation) -> Unit,
@@ -65,6 +66,9 @@ internal fun ExtensionPanel(
     val focus = FocusRequester()
     LaunchedEffect(state.fullscreen) {
         if (state.fullscreen) focus.requestFocus()
+    }
+    LaunchedEffect(controller.sessionLoading, store.turnChangesByPromptOrdinal) {
+        store.artifacts.refreshIfActive()
     }
     Column(
         Modifier.fillMaxSize().background(panelBackground).focusRequester(focus).focusGroup()
@@ -111,6 +115,7 @@ internal fun ExtensionPanel(
                         sideChats = sideChats,
                         sideChatStore = sideChatStore,
                         hosts = hosts,
+                        terminals = terminals,
                         tab = tab,
                         state = state,
                         visible = tab.id == state.activeTab?.id,
@@ -185,8 +190,8 @@ private fun deleteSideChatBackend(
 ) {
     val service = project.getService(org.deveco.code.acp.AcpClientService::class.java)
     com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
+        runCatching { service.cancelSession(sessionId) }
         val deleted = runCatching {
-            runCatching { service.cancelSession(sessionId) }
             service.deleteSession(sessionId)
         }.onFailure {
             log.warn("panel: side chat deletion failed for $sessionId", it)
@@ -236,6 +241,7 @@ private fun PanelTabContent(
     sideChats: SideChatControllers,
     sideChatStore: (String) -> PanelDataStore?,
     hosts: PanelTabHosts,
+    terminals: TerminalRuntimeRegistry,
     tab: PanelTab,
     state: PanelState,
     visible: Boolean,
@@ -334,7 +340,7 @@ private fun PanelTabContent(
         PanelTabType.TERMINAL -> if (mounted && visible) {
             TerminalView(
                 project,
-                hosts.terminal(project, tab.id),
+                terminals.terminal(controller.sessionId, tab.id),
                 visible,
                 terminalTabTitle(project.name, state, tab.id),
                 onTitle,

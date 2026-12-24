@@ -101,6 +101,7 @@ import org.deveco.code.session.ui.messages.MessageTimeFormatter
 import org.deveco.code.session.ui.messages.SubagentCompletionCard
 import org.deveco.code.session.ui.messages.SubagentSummaryRow
 import org.deveco.code.session.ui.messages.SubagentState
+import org.deveco.code.session.ui.messages.SuggestedPrompts
 import org.deveco.code.session.ui.messages.TurnFooter
 import org.deveco.code.session.ui.messages.allSubagentsSettled
 import org.deveco.code.session.ui.messages.completionBannerSlots
@@ -242,6 +243,13 @@ private fun SessionContent(
     }
     var followTail by remember { mutableStateOf(restoredState?.followTail ?: true) }
     var restoringPosition by remember { mutableStateOf(restoredState != null) }
+    // The suggestion capsule hovered right now, previewed (ghosted) in the
+    // composer; the composer only receives it while the pointer stays over a
+    // capsule and the real draft text is restored when it leaves.
+    var hoveredSuggestion by remember { mutableStateOf<String?>(null) }
+    // The capsule the user clicked: its text is dropped into the composer for
+    // editing (never sent automatically), then this returns to null.
+    var pendingSuggestion by remember { mutableStateOf<String?>(null) }
     // In-flight programmatic scroll count. Programmatic scrolls can overlap (e.g. the
     // send animation while a streaming chunk triggers tail auto-scroll); with a plain
     // boolean the first finisher's reset would unprotect the other's in-flight scroll,
@@ -305,6 +313,13 @@ private fun SessionContent(
             (parent is ConversationItem.Assistant.Text &&
                 parent.text.isBlank() &&
                 parent.id !in terminalAnchorIds)
+    }
+    val suggestedPrompts = if (
+        controller.suggestedPrompts.isNotEmpty() && !controller.responding && !controller.serverTurn
+    ) {
+        controller.suggestedPrompts
+    } else {
+        emptyList()
     }
     val activeActivityId = controller.conversationThread.activeActivityId
     val activeTurnStartIndex = remember(
@@ -612,6 +627,7 @@ private fun SessionContent(
     val itemKeys = buildList<Any> {
         rows.forEach { add(it.id) }
         if (controller.responding || controller.serverTurn) add("loading-indicator")
+        if (suggestedPrompts.isNotEmpty()) add("suggested-prompts")
         add("conversation-bottom-anchor")
     }
     val editorBackground = com.intellij.openapi.editor.colors.EditorColorsManager.getInstance().globalScheme.defaultBackground.toComposeColor()
@@ -633,6 +649,21 @@ private fun SessionContent(
         listState, messages, rows, followTail, restoringPosition, contentLayoutVersion, autoScrolling,
         isScrollbarInteracting = { scrollbarAdapter.scrollbarInteracting },
     )
+    LaunchedEffect(suggestedPrompts) {
+        if (suggestedPrompts.isEmpty() || restoringPosition || !followTail) return@LaunchedEffect
+        withFrameNanos { }
+        withFrameNanos { }
+        if (restoringPosition || !followTail || !listState.canScrollForward ||
+            listState.isScrollInProgress || scrollbarAdapter.scrollbarInteracting
+        ) return@LaunchedEffect
+        autoScrolling.value += 1
+        try {
+            listState.scrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
+            withFrameNanos { }
+        } finally {
+            autoScrolling.value -= 1
+        }
+    }
     SessionRestorePositionEffect(
         // A running prompt clears controller.ready, so gating on ready alone
         // would strand restoringPosition=true after a mid-turn tab switch
@@ -785,6 +816,12 @@ private fun SessionContent(
                             MessageList(
                                 projectBasePath = project.basePath,
                                 groups = groups,
+                                suggestedPrompts = suggestedPrompts,
+                                onSuggestionHover = { hoveredSuggestion = it },
+                                onSuggestionSelect = { prompt ->
+                                    hoveredSuggestion = null
+                                    pendingSuggestion = prompt
+                                },
                                 rows = rows,
                                 activeActivityFallbacks = activeActivityFallbacks,
                                 activeTurnStartIndex = activeTurnStartIndex,
@@ -924,6 +961,9 @@ private fun SessionContent(
                         onOpenFind = { find.open() },
                         focusRequestTick = composerFocusTick,
                         dragOverHighlight = dragOverHighlight,
+                        suggestionPreview = hoveredSuggestion,
+                        pendingSuggestion = pendingSuggestion,
+                        onPendingSuggestionConsumed = { pendingSuggestion = null },
                     )
                     Spacer(
                         Modifier.fillMaxWidth().weight(
@@ -1154,6 +1194,9 @@ private fun SessionRestorePositionEffect(
 private fun MessageList(
     projectBasePath: String?,
     groups: List<MessageGroup>,
+    suggestedPrompts: List<String>,
+    onSuggestionHover: (String?) -> Unit,
+    onSuggestionSelect: (String) -> Unit,
     rows: List<ConversationRow>,
     activeActivityFallbacks: Map<String, Boolean>,
     activeTurnStartIndex: Int?,
@@ -1554,6 +1597,15 @@ private fun MessageList(
                         fontSize = DevEcoTheme.loadingTextSize.sp,
                     )
                 }
+            }
+        }
+        if (suggestedPrompts.isNotEmpty()) {
+            item(key = "suggested-prompts") {
+                SuggestedPrompts(
+                    prompts = suggestedPrompts,
+                    onSelect = onSuggestionSelect,
+                    onHoverChange = onSuggestionHover,
+                )
             }
         }
         item(key = "conversation-bottom-anchor") {

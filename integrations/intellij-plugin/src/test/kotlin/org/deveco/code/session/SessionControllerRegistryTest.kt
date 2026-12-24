@@ -6,8 +6,14 @@ import com.intellij.testFramework.LightPlatformTestCase
 import com.intellij.util.ui.UIUtil
 import org.deveco.code.acp.AcpClientService
 import org.deveco.code.acp.SharedAcpBackend
+import org.deveco.code.session.model.SessionPhase
+import org.deveco.code.session.model.conversation.ActivityResult
+import org.deveco.code.session.model.conversation.ConversationItem
+import org.deveco.code.session.turn.TurnEvent
+import org.deveco.code.session.turn.publishTurnEvent
 import org.deveco.code.util.PluginStateFiles
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Platform-fixture unit tests for [SessionControllerRegistry] with real
@@ -54,7 +60,7 @@ class SessionControllerRegistryTest : LightPlatformTestCase() {
 
     private fun factoryFor(sessionId: String): () -> SessionController = {
         factoryCalls++
-        SessionController(sessionId, service, modelStore, null, getProject(), null, null)
+        SessionController(sessionId, service, modelStore, null, getProject())
     }
 
     /** The registry only caches controllers whose backend load succeeded. */
@@ -62,6 +68,89 @@ class SessionControllerRegistryTest : LightPlatformTestCase() {
         val field = SessionController::class.java.getDeclaredField("loadSucceeded")
         field.isAccessible = true
         field.set(controller, true)
+    }
+
+    private fun loadHistory(controller: SessionController) {
+        markLoaded(controller)
+        controller.chatSession.updateLifecycle { it.copy(started = true, phase = SessionPhase.READY) }
+        controller.conversationThread.restore(
+            listOf(ConversationItem.user("user", "question"), ConversationItem.agent("reply", "answer")),
+        )
+    }
+
+    private fun suggestionGeneration(controller: SessionController): Long {
+        val field = SessionController::class.java.getDeclaredField("suggestionGeneration")
+        field.isAccessible = true
+        return (field.get(controller) as AtomicLong).get()
+    }
+
+    fun testOpeningAlreadyLoadedHistoryDoesNotRequestSuggestions() {
+        val controller = factoryFor("s1")()
+        loadHistory(controller)
+        val initial = suggestionGeneration(controller)
+        registry.acquire("s1") { controller }
+        assertEquals(initial, suggestionGeneration(controller))
+    }
+
+    fun testRepeatedSwitchesAfterHistoryLoadsDoNotRequestSuggestions() {
+        val controller = registry.acquire("s1", factoryFor("s1"))
+        loadHistory(controller)
+        val initial = suggestionGeneration(controller)
+        repeat(3) {
+            registry.markSwitchCloses(listOf("s1"))
+            registry.release(controller)
+            UIUtil.dispatchAllInvocationEvents()
+            assertSame(controller, registry.acquire("s1", factoryFor("s1")))
+            assertEquals(initial, suggestionGeneration(controller))
+        }
+    }
+
+    private fun completeDetachedTurn(controller: SessionController) {
+        registry.markSwitchCloses(listOf("s1"))
+        registry.release(controller)
+        controller.conversationThread.append(
+            ConversationItem.user("follow-up", "next question"),
+            sourceMessageId = "msg_user",
+        )
+        controller.conversationThread.append(
+            ConversationItem.agent("new-reply", "new answer"),
+            sourceMessageId = "msg_reply",
+        )
+        getProject().messageBus.publishTurnEvent(
+            TurnEvent.Settled(
+                sessionId = "s1",
+                activityId = controller.conversationThread.activities.last().id,
+                result = ActivityResult.Completed,
+                userMessageId = "msg_user",
+                dispatched = true,
+                submittedFromComposer = true,
+            ),
+        )
+    }
+
+    fun testSwitchBackRequestsSuggestionsOnceForTurnCompletedWhileDetached() {
+        val controller = registry.acquire("s1", factoryFor("s1"))
+        loadHistory(controller)
+        val initial = suggestionGeneration(controller)
+        completeDetachedTurn(controller)
+        assertEquals(initial, suggestionGeneration(controller))
+        assertSame(controller, registry.acquire("s1", factoryFor("s1")))
+        assertEquals(initial + 1, suggestionGeneration(controller))
+
+        registry.markSwitchCloses(listOf("s1"))
+        registry.release(controller)
+        assertSame(controller, registry.acquire("s1", factoryFor("s1")))
+        assertEquals(initial + 1, suggestionGeneration(controller))
+    }
+
+    fun testSwitchBackDropsDeferredRequestWhenHistoryReplacesTheReply() {
+        val controller = registry.acquire("s1", factoryFor("s1"))
+        loadHistory(controller)
+        val initial = suggestionGeneration(controller)
+        completeDetachedTurn(controller)
+        loadHistory(controller)
+        assertSame(controller, registry.acquire("s1", factoryFor("s1")))
+        assertEquals(initial, suggestionGeneration(controller))
     }
 
     fun testAcquireCreatesControllerOnceAndReusesIt() {
@@ -84,7 +173,7 @@ class SessionControllerRegistryTest : LightPlatformTestCase() {
     }
 
     fun testReleaseOfUnknownControllerIsNoop() {
-        val stranger = SessionController("sx", service, modelStore, null, getProject(), null, null)
+        val stranger = SessionController("sx", service, modelStore, null, getProject())
 
         registry.release(stranger)
         UIUtil.dispatchAllInvocationEvents()

@@ -146,7 +146,7 @@ internal fun SessionsSection(
     var hoveredId by remember { mutableStateOf<String?>(null) }
     var menuOpenId by remember { mutableStateOf<String?>(null) }
     var selectMode by remember { mutableStateOf(false) }
-    var checkedIds by remember { mutableStateOf(emptySet<String>()) }
+    var selection by remember { mutableStateOf(SessionSelection()) }
     var pinnedCollapsed by remember { mutableStateOf(false) }
     var recentCollapsed by remember { mutableStateOf(false) }
     // Refreshes rebuild the list wholesale; drop checks for sessions that are
@@ -154,38 +154,84 @@ internal fun SessionsSection(
     // the list empties out.
     LaunchedEffect(state.sessions) {
         val live = state.sessions.map { it.info.sessionId.value }.toSet()
-        val pruned = checkedIds.intersect(live)
-        if (pruned.size != checkedIds.size) checkedIds = pruned
+        val pruned = selection.copy(
+            checkedIds = selection.checkedIds.intersect(live),
+            anchorId = selection.anchorId?.takeIf { it in live },
+            shiftRange = selection.shiftRange.intersect(live),
+        )
+        if (pruned != selection) selection = pruned
         if (live.isEmpty() && selectMode) selectMode = false
     }
-    val allIds = remember(state.sessions) { state.sessions.map { it.info.sessionId.value }.toSet() }
-    val toggleChecked: (String) -> Unit = { id ->
-        checkedIds = if (id in checkedIds) checkedIds - id else checkedIds + id
+    // Collapsing a group changes the visible order, so a previously recorded
+    // shift range can no longer be replayed against the same rows.
+    LaunchedEffect(pinnedCollapsed, recentCollapsed) {
+        if (selection.shiftRange.isNotEmpty()) selection = selection.copy(shiftRange = emptySet())
     }
-    val batch = BatchSelectState(active = selectMode, checkedIds = checkedIds, enabled = !state.busy)
+    val allIds = remember(state.sessions) { state.sessions.map { it.info.sessionId.value }.toSet() }
+    val sections = remember(
+        state.sessions,
+        newSessionIds,
+        pinnedSortMode,
+        pinnedOrder,
+        recentSortMode,
+        recentOrder,
+    ) {
+        sessionSidebarSections(
+            sessions = state.sessions,
+            newSessionIds = newSessionIds,
+            pinnedSortMode = pinnedSortMode,
+            pinnedManualOrder = pinnedOrder,
+            recentSortMode = recentSortMode,
+            recentManualOrder = recentOrder,
+        )
+    }
+    val visibleIds = remember(sections, pinnedCollapsed, recentCollapsed) {
+        buildList {
+            if (!pinnedCollapsed) addAll(sections.pinned.map { it.info.sessionId.value })
+            if (!recentCollapsed) addAll(sections.recent.map { it.info.sessionId.value })
+        }
+    }
+    val onCheckClick: (String, Boolean) -> Unit = { id, shift ->
+        // Keep a stale range from hiding rows that are no longer visible.
+        val current = selection.copy(shiftRange = selection.shiftRange.intersect(visibleIds.toSet()))
+        selection = sessionSelectionClick(visibleIds, current, id, shift)
+    }
+    val batch = BatchSelectState(active = selectMode, checkedIds = selection.checkedIds, enabled = !state.busy)
     val batchCallbacks = BatchSelectCallbacks(
         onExit = {
             selectMode = false
-            checkedIds = emptySet()
+            selection = SessionSelection()
         },
         onEnter = { id ->
             selectMode = true
-            checkedIds = setOf(id)
+            selection = SessionSelection(checkedIds = setOf(id), anchorId = id)
         },
         onToggleAll = { ids ->
-            checkedIds = if (ids.isNotEmpty() && checkedIds.containsAll(ids)) emptySet() else ids
+            selection = selection.copy(
+                checkedIds = if (ids.isNotEmpty() && selection.checkedIds.containsAll(ids)) emptySet() else ids,
+                anchorId = null,
+                shiftRange = emptySet(),
+            )
         },
         // Group toggle keeps the rest of the selection intact, unlike the
         // bottom-bar select-all which replaces the whole selection.
         onToggleGroup = { ids ->
-            checkedIds = if (ids.isNotEmpty() && checkedIds.containsAll(ids)) checkedIds - ids else checkedIds + ids
+            selection = selection.copy(
+                checkedIds = if (ids.isNotEmpty() && selection.checkedIds.containsAll(ids)) {
+                    selection.checkedIds - ids
+                } else {
+                    selection.checkedIds + ids
+                },
+                anchorId = null,
+                shiftRange = emptySet(),
+            )
         },
         onArchive = {
-            val infos = state.sessions.filter { it.info.sessionId.value in checkedIds }.map { it.info }
+            val infos = state.sessions.filter { it.info.sessionId.value in selection.checkedIds }.map { it.info }
             if (infos.isNotEmpty()) callbacks.onBatchArchive(infos)
         },
         onDelete = {
-            val infos = state.sessions.filter { it.info.sessionId.value in checkedIds }.map { it.info }
+            val infos = state.sessions.filter { it.info.sessionId.value in selection.checkedIds }.map { it.info }
             if (infos.isNotEmpty()) callbacks.onBatchDelete(infos)
         },
     )
@@ -194,7 +240,7 @@ internal fun SessionsSection(
         onStop = callbacks.onStop,
         onDelete = callbacks.onDelete,
         onTogglePinned = callbacks.onTogglePinned,
-        onToggleCheck = { info -> toggleChecked(info.sessionId.value) },
+        onToggleCheck = { info, shift -> onCheckClick(info.sessionId.value, shift) },
     )
     val extraCallbacks = SessionExtraCallbacks(
         onStopAndDelete = callbacks.onStopAndDelete,
@@ -229,24 +275,6 @@ internal fun SessionsSection(
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 20.dp),
                     ) {
-                        val sections = remember(
-                            state.sessions,
-                            newSessionIds,
-                            pinnedSortMode,
-                            pinnedOrder,
-                            recentSortMode,
-                            recentOrder,
-                        ) {
-                            sessionSidebarSections(
-                                sessions = state.sessions,
-                                newSessionIds = newSessionIds,
-                                pinnedSortMode = pinnedSortMode,
-                                pinnedManualOrder = pinnedOrder,
-                                recentSortMode = recentSortMode,
-                                recentManualOrder = recentOrder,
-                            )
-                        }
-
                         if (state.error != null) {
                             Text(
                                 state.error,

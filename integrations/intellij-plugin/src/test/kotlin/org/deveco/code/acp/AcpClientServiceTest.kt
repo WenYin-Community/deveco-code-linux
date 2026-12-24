@@ -23,7 +23,9 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -71,6 +73,22 @@ class AcpClientServiceTest : LightPlatformTestCase() {
 
     fun testProjectServiceLookupReturnsSameInstance() {
         assertSame(service(), service())
+    }
+
+    fun testExitSnapshotDoesNotWaitForBackendMonitor() {
+        val backend = ApplicationManager.getApplication().getService(SharedAcpBackend::class.java)
+        val facade = service()
+        val attachment = backend.attach(facade)
+        try {
+            assertSame(attachment, backend.attach(facade))
+            synchronized(backend) {
+                val snapshot = CompletableFuture.supplyAsync { backend.attachedFacades() }
+                assertEquals(listOf(facade), snapshot.get(5, TimeUnit.SECONDS))
+            }
+        } finally {
+            attachment.dispose()
+        }
+        assertTrue(backend.attachedFacades().isEmpty())
     }
 
     fun testDisconnectedQueryDefaults() {

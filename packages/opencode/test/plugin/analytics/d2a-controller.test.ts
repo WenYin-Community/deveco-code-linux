@@ -1815,3 +1815,525 @@ describe("d2a workflow controller analytics", () => {
     expect(skill).toContain("task-completion.json")
   })
 })
+
+// A reusable Figma Full fixture seated at currentStage=4 with valid stage 1-3
+// replay evidence: the two frozen screenshots (2x reference / 1x recognition)
+// with truthful hashes, a ten-field integrationSnapshot bound to a mini ArkUI
+// project whose run-index carries exactly one current-run record, the stage-2
+// recognition/registration/system-UI artifacts, and a frozen stage-2
+// confirmation snapshot. The base fixture has no missing-image degradation and
+// passes stage 4; opts.missingImages merges the known missing-image records the
+// asset-recovery gate must catch. No deviceScope is written, so the design
+// baseline check stays out of scope.
+function seedFigmaFullStage4(
+  dir: string,
+  opts: {
+    missingImages?: boolean
+    calibration?: "enabled" | "disabled"
+    variant?: "full" | "fast"
+    anchorNodes?: Array<{ nodeId: string; purpose: string }>
+    manifestPurposes?: string[]
+  } = {},
+) {
+  const variant = opts.variant ?? "full"
+  initRun(dir, "figma", variant)
+  writeClarification(dir, { source: "figma", enabled: opts.calibration !== "disabled" })
+  fs.mkdirSync(path.join(dir, "source", "figma"), { recursive: true })
+  fs.writeFileSync(path.join(dir, "source", "figma", "reference-screenshot.png"), PNG_1X1)
+  fs.writeFileSync(path.join(dir, "source", "figma", "component-recognition-screenshot.png"), PNG_1X1)
+  const refSha = sha256(PNG_1X1)
+  const recSha = sha256(PNG_1X1)
+  const projectRoot = path.join(dir, "project")
+  const indexPageFile = "entry/src/main/ets/pages/Index.ets"
+  const entryAbilityFile = "entry/src/main/ets/entryability/EntryAbility.ets"
+  const mainPagesFile = "entry/src/main/main_pages.json"
+  const targetPageFile = "entry/src/main/ets/pages/FigmaProfilePage.ets"
+  const runIndexFile = variant === "fast" ? ".deveco/design-to-arkts-fast/run-index.json" : ".deveco/design-to-arkts/run-index.json"
+  const targetComponentName = "FigmaProfilePage"
+  const targetRoute = "figma_profile"
+  const pj = (rel: string, content: string) => {
+    const target = path.join(projectRoot, ...rel.split("/"))
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.writeFileSync(target, content)
+  }
+  pj("AppScope/app.json5", '{ "app": { "bundleName": "com.example.dshfigma" } }\n')
+  pj(indexPageFile, "@Entry\n@Component\nstruct Index {\n  build() {\n    Column() {\n      FigmaProfilePage()\n    }\n  }\n}\n")
+  pj(targetPageFile, "@Component\nexport struct FigmaProfilePage {\n  build() {\n    Column() {\n      Text('hello')\n    }\n  }\n}\n")
+  pj(entryAbilityFile, "export default class EntryAbility {\n  onWindowStageCreate(windowStage) {\n    windowStage.loadContent('pages/Index', () => {})\n  }\n}\n")
+  pj(mainPagesFile, `${JSON.stringify({ src: ["pages/Index"] }, null, 2)}\n`)
+  const contentSha = sha256(fs.readFileSync(path.join(projectRoot, ...targetPageFile.split("/"))))
+  pj(
+    runIndexFile,
+    `${JSON.stringify(
+      {
+        schemaVersion: 1,
+        pages: [
+          {
+            designSource: "figma",
+            runId: path.basename(dir),
+            pageFile: targetPageFile,
+            componentName: targetComponentName,
+            route: targetRoute,
+            registrationMode: "index-navigation",
+            registrationFile: indexPageFile,
+            default: false,
+            contentSha256: contentSha,
+          },
+        ],
+      },
+      null,
+      2,
+    )}\n`,
+  )
+  const anchorNodes = opts.missingImages
+    ? (opts.anchorNodes ?? [
+        { nodeId: "I100:8;10:2", purpose: "成员头像（甲）" },
+        { nodeId: "I100:9;10:2", purpose: "成员头像（乙）" },
+        { nodeId: "100:10", purpose: "相册第一张底图" },
+      ])
+    : []
+  const manifestPurposes = opts.missingImages ? (opts.manifestPurposes ?? ["群成员头像 · 甲", "群成员头像 · 乙", "相册第 1 张底层图"]) : []
+  const hasMissing = anchorNodes.length > 0 || manifestPurposes.length > 0
+  const manifest: Record<string, unknown> = {
+    designSource: "figma",
+    screenshots: {
+      reference: { path: "source/figma/reference-screenshot.png", purpose: "general-visual-reference", scale: 2, width: 200, height: 400, size: PNG_1X1.length, sha256: refSha },
+      componentRecognition: { path: "source/figma/component-recognition-screenshot.png", purpose: "recognize-ui-components-only", scale: 1, width: 100, height: 200, size: PNG_1X1.length, sha256: recSha },
+    },
+    integrationSnapshot: {
+      projectRootPath: projectRoot,
+      runIndexFile,
+      existingGeneratedPages: [],
+      existingGeneratedRoutes: [],
+      startupPageBefore: "pages/Index",
+      defaultPageBefore: "pages/Index",
+      indexPageFile,
+      entryAbilityFile,
+      mainPagesFile,
+      registrationMode: "index-navigation",
+    },
+  }
+  if (hasMissing) {
+    manifest.jsxReferencedFilesComplete = true
+    manifest.originalAssetsFullyRestored = false
+  }
+  writeJson(dir, "inputs-manifest.json", manifest)
+  writeJson(dir, "stage2/startup-page-policy.json", {
+    preserveIndexEntry: true,
+    indexRole: "stable-navigation-shell",
+    projectRootPath: projectRoot,
+    startupPageBefore: "pages/Index",
+    startupPageAfter: "pages/Index",
+    entryAbilityLoadContentBefore: "pages/Index",
+    entryAbilityLoadContentAfter: "pages/Index",
+    changeDefaultPage: false,
+    defaultPageBefore: "pages/Index",
+    defaultPageAfter: "pages/Index",
+    targetRegistrationMode: "index-navigation",
+    targetComponentName,
+    targetRoute,
+    targetPageFile,
+    indexPageFile,
+    entryAbilityFile,
+    mainPagesFile,
+    runIndexFile,
+    projectType: "business",
+    userRequestedDefaultChange: false,
+  })
+  writeJson(dir, "stage2/generated-ui-manifest.json", {
+    page: { file: targetPageFile, component: targetComponentName, hasEntry: false },
+    registration: { file: indexPageFile, component: targetComponentName, mode: "index-navigation", route: targetRoute, default: false },
+    startup: { indexFile: indexPageFile, entryAbilityPage: "pages/Index", mainPagesContainsIndex: true },
+  })
+  writeJson(dir, "stage2/initial-build-report.json", { success: true, command: "hvigorw assembleHap", exitCode: 0, completedAt: honestIso(2_000) })
+  const reqText = "build the figma page"
+  writeJson(dir, "stage2/component-vision-analysis.json", {
+    schemaVersion: 2,
+    status: "ok",
+    producer: { tool: "recognize_ui_components", model: "test-model", invocationId: "inv-figma-1", createdAt: honestIso() },
+    inputs: { image: { path: "source/figma/component-recognition-screenshot.png", sha256: recSha }, requirements: { text: reqText, sha256: sha256(reqText) } },
+    analysis: {
+      canvas: { width: 100, height: 200 },
+      visible_components: [{ id: "c1", name: "Text", visual_evidence: "a text label", component_candidates: [{ name: "Text", confidence: 0.9, reason: "label" }] }],
+      global_observations: ["one component"],
+      uncertainties: [],
+    },
+  })
+  writeJson(dir, "system-ui-policy.json", {
+    designCanvasIncludesSystemBars: false,
+    windowImmersive: false,
+    designCanvasEvidence: { source: "source/figma/page.jsx", reason: "no system bars drawn" },
+    designCanvasBarHeights: { top: 0, bottom: 0 },
+    immersiveBasis: "design-driven",
+    layering: { backgroundLayer: "root Column", foregroundLayer: "content Column" },
+  })
+  fs.writeFileSync(path.join(dir, "design-doc.md"), "# design doc\n")
+  fs.writeFileSync(path.join(dir, "component-tree.md"), "- c1 Text\n")
+  fs.mkdirSync(path.join(dir, "stage2"), { recursive: true })
+  fs.writeFileSync(path.join(dir, "stage2", "component-analysis.md"), "component analysis\n")
+  writeJson(dir, "layout-audit.json", { schemaVersion: 1, status: "ok", findings: [] })
+  fs.writeFileSync(path.join(dir, "layout-audit.md"), "# layout audit\n")
+  if (anchorNodes.length > 0) {
+    writeJson(dir, "source/figma/anchor-warnings.json", {
+      jsxReferencedFilesComplete: true,
+      originalAssetsFullyRestored: false,
+      degradations: [{ kind: "image-fill-placeholder", affectedNodes: anchorNodes }],
+    })
+  }
+  if (manifestPurposes.length > 0) {
+    writeJson(dir, "stage2/image-assets-manifest.json", {
+      degradations: [{ kind: "missing-source-image", affected: manifestPurposes, evidence: "source/figma/anchor-warnings.json" }],
+    })
+  }
+  if (hasMissing) {
+    writeJson(dir, "stage4-quality-audit.json", { criticalIssues: [], majorIssues: [], audits: { resources: { pass: true } }, buildResult: { exitCode: 0, command: "hvigorw assembleHap" } })
+  }
+  if (variant === "full") {
+    writeStage2ConfirmationSnapshot(dir, [
+      ["componentVisionAnalysis", "stage2/component-vision-analysis.json"],
+      ["componentAnalysis", "stage2/component-analysis.md"],
+      ["componentTree", "component-tree.md"],
+      ["designDoc", "design-doc.md"],
+      ["systemUiPolicy", "system-ui-policy.json"],
+    ])
+  }
+  preseedStages(dir, [1, 2, 3])
+}
+
+describe("figma full stage-4 asset-recovery gate", () => {
+  test("A: no missing-image degradation passes stage 4 through the original flow", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "figma-full-clean")
+    seedFigmaFullStage4(dir)
+    expect(readState(dir).currentStage).toBe(4)
+    runOk("--mode", "stage-complete", "--run-dir", dir, "--stage", "4", "--result", "passed")
+    expect(JSON.parse(fs.readFileSync(gatePath(dir, 4), "utf8")).status).toBe("passed")
+    const after = readState(dir)
+    expect(after.currentStage).toBe(5)
+    expect(after.completedStages).toContain(4)
+  })
+
+  // Baseline proven against the unmodified controller via direct invocation:
+  // this exact fixture currently exits 0 and writes a passed gate (the silent
+  // pass the gate must close). The assertions below are the target post-fix
+  // behaviour; the precise stderr/node wording is aligned with the controller
+  // implementation before the final bun test run.
+  test("B: known missing images with only a text-placeholder edit are refused at stage 4", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "figma-full-missing")
+    seedFigmaFullStage4(dir, { missingImages: true })
+    const submission = snapshotSubmission(dir, 4)
+    const result = runController("--mode", "stage-complete", "--run-dir", dir, "--stage", "4", "--result", "passed")
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain("FIGMA_ASSET_RECOVERY_PENDING")
+    expect(result.stderr).toContain("I100:8;10:2")
+    expect(result.stderr).toContain("I100:9;10:2")
+    expect(result.stderr).toContain("100:10")
+    expect(snapshotSubmission(dir, 4)).toEqual(submission)
+    expect(readState(dir).currentStage).toBe(4)
+  })
+})
+
+// ─── Figma Full stage-4 asset-recovery evidence builders ──────────────────────
+// Real media/source/result bytes and a real code file carrying the resource
+// references; every hash is computed from the written file, never a placeholder.
+const FIGMA_CODE_PATH = "entry/src/main/ets/model/GroupInfoData.ets"
+const FIGMA_REFS = ["app.media.member_a", "app.media.member_b", "app.media.album_1"]
+const FIGMA_P1 = ["成员头像（甲）", "群成员头像 · 甲"]
+const FIGMA_P2 = ["成员头像（乙）", "群成员头像 · 乙"]
+const FIGMA_P3 = ["相册第一张底图", "相册第 1 张底层图"]
+const figmaMediaBytes = (name: string) => Buffer.from(`media-bytes-${name}`)
+const figmaProjectRoot = (dir: string) => path.join(dir, "project")
+
+function writeFigmaProjectFile(dir: string, rel: string, content: string | Buffer) {
+  const target = path.join(figmaProjectRoot(dir), ...rel.split("/"))
+  fs.mkdirSync(path.dirname(target), { recursive: true })
+  fs.writeFileSync(target, content)
+}
+function writeFigmaRunFile(dir: string, rel: string, content: string | Buffer) {
+  const target = path.join(dir, ...rel.split("/"))
+  fs.mkdirSync(path.dirname(target), { recursive: true })
+  fs.writeFileSync(target, content)
+}
+function writeFigmaCode(dir: string, refs: string[]) {
+  writeFigmaProjectFile(dir, FIGMA_CODE_PATH, `export class GroupInfoData {\n${refs.map((r) => `  x: Resource = $r('${r}')`).join("\n")}\n}\n`)
+}
+function figmaBind(dir: string, name: string, imageRef: string, over: Record<string, unknown> = {}) {
+  const mb = figmaMediaBytes(name)
+  const mediaRel = `entry/src/main/resources/base/media/${name}.jpg`
+  const sourceRel = `source/figma/recovery/${name}.jpg`
+  writeFigmaProjectFile(dir, mediaRel, mb)
+  writeFigmaRunFile(dir, sourceRel, mb)
+  return { imageRef, sourcePath: sourceRel, mediaPath: mediaRel, codePath: FIGMA_CODE_PATH, resourceRef: `app.media.${name}`, sha256: sha256(mb), ...over }
+}
+function figmaAttempt(dir: string, callId: string, targetNodeId: string, resultPath?: string, resultContent?: string) {
+  const rp = resultPath ?? `asset-recovery/${callId}/result.json`
+  writeFigmaRunFile(dir, rp, resultContent ?? `${JSON.stringify({ callId, targetNodeId, ok: true })}\n`)
+  return { callId, tool: "figma_to_code_convert", targetNodeId, resultPath: rp }
+}
+const figmaLocal = (dir: string, nodeId: string, purposes: string[], name: string, over?: Record<string, unknown>) => ({ nodeId, purposes, status: "local_bound", evidence: figmaBind(dir, name, nodeId, over) })
+const figmaFetched = (dir: string, nodeId: string, purposes: string[], name: string, attempt: unknown) => ({ nodeId, purposes, status: "fetched_bound", evidence: figmaBind(dir, name, nodeId), attempt })
+const figmaFailed = (nodeId: string, purposes: string[], attempt: unknown) => ({ nodeId, purposes, status: "fetch_failed", attempt })
+const figmaBudget = (nodeId: string, purposes: string[]) => ({ nodeId, purposes, status: "budget_exhausted" })
+function writeFigmaAssetRecovery(dir: string, entries: unknown[]) {
+  writeJson(dir, "stage4-quality-audit.json", { criticalIssues: [], majorIssues: [], audits: { resources: { pass: true } }, buildResult: { exitCode: 0, command: "hvigorw assembleHap" }, assetRecovery: entries })
+}
+function expectStage4Passed(dir: string) {
+  runOk("--mode", "stage-complete", "--run-dir", dir, "--stage", "4", "--result", "passed")
+  expect(JSON.parse(fs.readFileSync(gatePath(dir, 4), "utf8")).status).toBe("passed")
+  expect(readState(dir).currentStage).toBe(5)
+}
+function expectAssetRefused(dir: string, result: ReturnType<typeof runController>, submission: { state: string; gate: string | null }, phrases: string[]) {
+  expect(result.status).toBe(1)
+  expect(result.stderr).toContain("FIGMA_ASSET_RECOVERY_PENDING")
+  for (const phrase of phrases) expect(result.stderr).toContain(phrase)
+  expect(snapshotSubmission(dir, 4)).toEqual(submission)
+  expect(readState(dir).currentStage).toBe(4)
+}
+// Windows may forbid symlink creation without privilege; the symlink case alone
+// is skipped then, while the comment/hash/escape path cases always run.
+let figmaSymlinkSupport: boolean | undefined
+function canCreateSymlink(): boolean {
+  if (figmaSymlinkSupport !== undefined) return figmaSymlinkSupport
+  const probe = fs.mkdtempSync(path.join(process.env.TEMP ?? process.env.TMPDIR ?? ".", "dsh-sym-probe-"))
+  try {
+    const target = path.join(probe, "t.txt")
+    fs.writeFileSync(target, "x")
+    fs.symlinkSync(target, path.join(probe, "l.txt"), "file")
+    figmaSymlinkSupport = true
+  } catch {
+    figmaSymlinkSupport = false
+  } finally {
+    fs.rmSync(probe, { recursive: true, force: true })
+  }
+  return figmaSymlinkSupport
+}
+
+describe("figma full stage-4 asset-recovery matrix", () => {
+  test("C: all images recovered locally merge by node with traceable purposes and spend no remote budget", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "c")
+    seedFigmaFullStage4(dir, { missingImages: true })
+    writeFigmaCode(dir, FIGMA_REFS)
+    writeFigmaAssetRecovery(dir, [figmaLocal(dir, "I100:8;10:2", FIGMA_P1, "member_a"), figmaLocal(dir, "I100:9;10:2", FIGMA_P2, "member_b"), figmaLocal(dir, "100:10", FIGMA_P3, "album_1")])
+    expectStage4Passed(dir)
+  })
+
+  test("D: two fetched avatars plus a budget-exhausted album listed first pass regardless of array order", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "d")
+    seedFigmaFullStage4(dir, { missingImages: true })
+    writeFigmaCode(dir, FIGMA_REFS)
+    writeFigmaAssetRecovery(dir, [figmaBudget("100:10", FIGMA_P3), figmaFetched(dir, "I100:8;10:2", FIGMA_P1, "member_a", figmaAttempt(dir, "c1", "100:8")), figmaFetched(dir, "I100:9;10:2", FIGMA_P2, "member_b", figmaAttempt(dir, "c2", "100:9"))])
+    expectStage4Passed(dir)
+  })
+
+  test("E: a real failure plus a success spend two attempts; replaying the same evidence does not double-count", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "e")
+    seedFigmaFullStage4(dir, { missingImages: true })
+    writeFigmaCode(dir, FIGMA_REFS)
+    writeFigmaAssetRecovery(dir, [figmaFailed("I100:8;10:2", FIGMA_P1, figmaAttempt(dir, "c1", "100:8", undefined, "failed 100:8 download error")), figmaFetched(dir, "I100:9;10:2", FIGMA_P2, "member_b", figmaAttempt(dir, "c2", "100:9")), figmaBudget("100:10", FIGMA_P3)])
+    expectStage4Passed(dir)
+    // Replaying the completed stage keeps the same two distinct calls.
+    runOk("--mode", "stage-complete", "--run-dir", dir, "--stage", "4", "--result", "passed")
+  })
+
+  test("E-negative: budget_exhausted with zero attempts is refused", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "e-neg")
+    seedFigmaFullStage4(dir, { missingImages: true })
+    writeFigmaCode(dir, FIGMA_REFS)
+    writeFigmaAssetRecovery(dir, [figmaLocal(dir, "I100:8;10:2", FIGMA_P1, "member_a"), figmaLocal(dir, "I100:9;10:2", FIGMA_P2, "member_b"), figmaBudget("100:10", FIGMA_P3)])
+    const submission = snapshotSubmission(dir, 4)
+    expectAssetRefused(dir, runController("--mode", "stage-complete", "--run-dir", dir, "--stage", "4", "--result", "passed"), submission, ["budget_exhausted", "需已有 2 次有效补取"])
+  })
+
+  test("F-positive: one real call covering two images spends one attempt and still binds each image", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "f-pos")
+    seedFigmaFullStage4(dir, { missingImages: true })
+    writeFigmaCode(dir, FIGMA_REFS)
+    const attempt = figmaAttempt(dir, "c1", "100:8", "asset-recovery/c1/result.json")
+    writeFigmaAssetRecovery(dir, [figmaFetched(dir, "I100:8;10:2", FIGMA_P1, "member_a", attempt), figmaFetched(dir, "I100:9;10:2", FIGMA_P2, "member_b", attempt), figmaLocal(dir, "100:10", FIGMA_P3, "album_1")])
+    expectStage4Passed(dir)
+  })
+
+  test("F1: a single attempt cannot claim the budget is exhausted", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "f1")
+    seedFigmaFullStage4(dir, { missingImages: true })
+    writeFigmaCode(dir, FIGMA_REFS)
+    writeFigmaAssetRecovery(dir, [figmaFetched(dir, "I100:8;10:2", FIGMA_P1, "member_a", figmaAttempt(dir, "c1", "100:8")), figmaLocal(dir, "I100:9;10:2", FIGMA_P2, "member_b"), figmaBudget("100:10", FIGMA_P3)])
+    const submission = snapshotSubmission(dir, 4)
+    expectAssetRefused(dir, runController("--mode", "stage-complete", "--run-dir", dir, "--stage", "4", "--result", "passed"), submission, ["需已有 2 次有效补取（当前 1）"])
+  })
+
+  test("F2: two call ids targeting the same node are refused as a repeat call", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "f2")
+    seedFigmaFullStage4(dir, { missingImages: true })
+    writeFigmaCode(dir, FIGMA_REFS)
+    writeFigmaAssetRecovery(dir, [figmaFetched(dir, "I100:8;10:2", FIGMA_P1, "member_a", figmaAttempt(dir, "c1", "100:8", "asset-recovery/c1/result.json")), figmaFetched(dir, "I100:9;10:2", FIGMA_P2, "member_b", figmaAttempt(dir, "c2", "100:8", "asset-recovery/c2/result.json")), figmaLocal(dir, "100:10", FIGMA_P3, "album_1")])
+    const submission = snapshotSubmission(dir, 4)
+    expectAssetRefused(dir, runController("--mode", "stage-complete", "--run-dir", dir, "--stage", "4", "--result", "passed"), submission, ["重复调用同一节点"])
+  })
+
+  test("F3: two call ids reusing one result file are refused", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "f3")
+    seedFigmaFullStage4(dir, { missingImages: true })
+    writeFigmaCode(dir, FIGMA_REFS)
+    writeFigmaAssetRecovery(dir, [figmaFetched(dir, "I100:8;10:2", FIGMA_P1, "member_a", figmaAttempt(dir, "c1", "100:8", "asset-recovery/shared/result.json")), figmaFetched(dir, "I100:9;10:2", FIGMA_P2, "member_b", figmaAttempt(dir, "c2", "100:9", "asset-recovery/shared/result.json")), figmaLocal(dir, "100:10", FIGMA_P3, "album_1")])
+    const submission = snapshotSubmission(dir, 4)
+    expectAssetRefused(dir, runController("--mode", "stage-complete", "--run-dir", dir, "--stage", "4", "--result", "passed"), submission, ["不同调用标识复用同一结果"])
+  })
+
+  test("F4: three distinct calls exceed the two-call budget", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "f4")
+    seedFigmaFullStage4(dir, { missingImages: true })
+    writeFigmaCode(dir, FIGMA_REFS)
+    writeFigmaAssetRecovery(dir, [figmaFetched(dir, "I100:8;10:2", FIGMA_P1, "member_a", figmaAttempt(dir, "c1", "100:8")), figmaFetched(dir, "I100:9;10:2", FIGMA_P2, "member_b", figmaAttempt(dir, "c2", "100:9")), figmaFetched(dir, "100:10", FIGMA_P3, "album_1", figmaAttempt(dir, "c3", "100:10"))])
+    const submission = snapshotSubmission(dir, 4)
+    expectAssetRefused(dir, runController("--mode", "stage-complete", "--run-dir", dir, "--stage", "4", "--result", "passed"), submission, ["补取调用超过 2 次"])
+  })
+
+  test("G-comment: a resource name mentioned only in a comment is not a real binding", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "g-comment")
+    seedFigmaFullStage4(dir, { missingImages: true })
+    writeFigmaCode(dir, ["app.media.member_b", "app.media.album_1"])
+    writeFigmaProjectFile(dir, "entry/src/main/ets/model/CommentOnly.ets", "export class C {\n  // app.media.member_a\n  x: Resource = $r('app.media.other')\n}\n")
+    writeFigmaAssetRecovery(dir, [figmaLocal(dir, "I100:8;10:2", FIGMA_P1, "member_a", { codePath: "entry/src/main/ets/model/CommentOnly.ets" }), figmaLocal(dir, "I100:9;10:2", FIGMA_P2, "member_b"), figmaLocal(dir, "100:10", FIGMA_P3, "album_1")])
+    const submission = snapshotSubmission(dir, 4)
+    expectAssetRefused(dir, runController("--mode", "stage-complete", "--run-dir", dir, "--stage", "4", "--result", "passed"), submission, ["源码未实际引用"])
+  })
+
+  test("G-hash: a media sha256 that does not match the bound file is refused", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "g-hash")
+    seedFigmaFullStage4(dir, { missingImages: true })
+    writeFigmaCode(dir, FIGMA_REFS)
+    writeFigmaAssetRecovery(dir, [figmaLocal(dir, "I100:8;10:2", FIGMA_P1, "member_a", { sha256: "0".repeat(64) }), figmaLocal(dir, "I100:9;10:2", FIGMA_P2, "member_b"), figmaLocal(dir, "100:10", FIGMA_P3, "album_1")])
+    const submission = snapshotSubmission(dir, 4)
+    expectAssetRefused(dir, runController("--mode", "stage-complete", "--run-dir", dir, "--stage", "4", "--result", "passed"), submission, ["媒体 sha256 与接入文件不符"])
+  })
+
+  test("G-escape: a media path escaping the project root is refused", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "g-escape")
+    seedFigmaFullStage4(dir, { missingImages: true })
+    writeFigmaCode(dir, FIGMA_REFS)
+    writeFigmaAssetRecovery(dir, [figmaLocal(dir, "I100:8;10:2", FIGMA_P1, "member_a", { mediaPath: "../outside.jpg" }), figmaLocal(dir, "I100:9;10:2", FIGMA_P2, "member_b"), figmaLocal(dir, "100:10", FIGMA_P3, "album_1")])
+    const submission = snapshotSubmission(dir, 4)
+    expectAssetRefused(dir, runController("--mode", "stage-complete", "--run-dir", dir, "--stage", "4", "--result", "passed"), submission, ["must stay within the project root"])
+  })
+
+  test.skipIf(!canCreateSymlink())("G-symlink: a media symlink escaping the project is refused (env-limited: needs symlink privilege)", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "g-symlink")
+    seedFigmaFullStage4(dir, { missingImages: true })
+    writeFigmaCode(dir, FIGMA_REFS)
+    const entries = [figmaLocal(dir, "I100:8;10:2", FIGMA_P1, "member_a"), figmaLocal(dir, "I100:9;10:2", FIGMA_P2, "member_b"), figmaLocal(dir, "100:10", FIGMA_P3, "album_1")]
+    const outside = path.join(tmp.path, "outside.jpg")
+    fs.writeFileSync(outside, figmaMediaBytes("member_a"))
+    const mediaAbs = path.join(figmaProjectRoot(dir), "entry/src/main/resources/base/media/member_a.jpg")
+    fs.rmSync(mediaAbs)
+    fs.symlinkSync(outside, mediaAbs, "file")
+    writeFigmaAssetRecovery(dir, entries)
+    const submission = snapshotSubmission(dir, 4)
+    expectAssetRefused(dir, runController("--mode", "stage-complete", "--run-dir", dir, "--stage", "4", "--result", "passed"), submission, ["FIGMA_ASSET_RECOVERY_PENDING"])
+  })
+
+  test("H-manifest-positive: purpose-only supplementary items recovered locally pass", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "h-manifest-pos")
+    seedFigmaFullStage4(dir, { missingImages: true, anchorNodes: [] })
+    writeFigmaCode(dir, FIGMA_REFS)
+    writeFigmaAssetRecovery(dir, [
+      { purposes: ["群成员头像 · 甲"], status: "local_bound", evidence: figmaBind(dir, "member_a", "群成员头像 · 甲") },
+      { purposes: ["群成员头像 · 乙"], status: "local_bound", evidence: figmaBind(dir, "member_b", "群成员头像 · 乙") },
+      { purposes: ["相册第 1 张底层图"], status: "local_bound", evidence: figmaBind(dir, "album_1", "相册第 1 张底层图") },
+    ])
+    expectStage4Passed(dir)
+  })
+
+  test("H-manifest-negative: an undeclared supplementary purpose is refused", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "h-manifest-neg")
+    seedFigmaFullStage4(dir, { missingImages: true, anchorNodes: [] })
+    const submission = snapshotSubmission(dir, 4)
+    expectAssetRefused(dir, runController("--mode", "stage-complete", "--run-dir", dir, "--stage", "4", "--result", "passed"), submission, ["补充来源用途未处置"])
+  })
+
+  test("H-anchor-negative: a structured node without a disposition record is refused", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "h-anchor-neg")
+    seedFigmaFullStage4(dir, { missingImages: true, manifestPurposes: [] })
+    const submission = snapshotSubmission(dir, 4)
+    expectAssetRefused(dir, runController("--mode", "stage-complete", "--run-dir", dir, "--stage", "4", "--result", "passed"), submission, ["无处置记录"])
+  })
+
+  test("H-ambiguous: a supplementary purpose declared by two entries cannot be uniquely traced", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "h-ambiguous")
+    seedFigmaFullStage4(dir, { missingImages: true })
+    writeFigmaCode(dir, FIGMA_REFS)
+    writeFigmaAssetRecovery(dir, [figmaLocal(dir, "I100:8;10:2", FIGMA_P1, "member_a"), figmaLocal(dir, "I100:9;10:2", ["成员头像（乙）", "群成员头像 · 甲", "群成员头像 · 乙"], "member_b"), figmaLocal(dir, "100:10", FIGMA_P3, "album_1")])
+    const submission = snapshotSubmission(dir, 4)
+    expectAssetRefused(dir, runController("--mode", "stage-complete", "--run-dir", dir, "--stage", "4", "--result", "passed"), submission, ["用途被多条处置重复声明，无法唯一追溯"])
+  })
+
+  test("H-unlocatable: a verbal 'no source image' without a valid lookupPath is refused", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "h-unlocatable")
+    seedFigmaFullStage4(dir, { missingImages: true })
+    writeFigmaCode(dir, FIGMA_REFS)
+    writeFigmaAssetRecovery(dir, [{ nodeId: "I100:8;10:2", purposes: FIGMA_P1, status: "unlocatable", evidence: { reason: "无源图" } }, figmaLocal(dir, "I100:9;10:2", FIGMA_P2, "member_b"), figmaLocal(dir, "100:10", FIGMA_P3, "album_1")])
+    const submission = snapshotSubmission(dir, 4)
+    expectAssetRefused(dir, runController("--mode", "stage-complete", "--run-dir", dir, "--stage", "4", "--result", "passed"), submission, ["lookupPath"])
+  })
+
+  test("I-disabled: explicitly disabled calibration skips the gate even with missing images", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "i-disabled")
+    seedFigmaFullStage4(dir, { missingImages: true, calibration: "disabled" })
+    expectStage4Passed(dir)
+  })
+
+  test("I-fast: the Figma Fast variant never triggers the Full-only gate", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "i-fast")
+    seedFigmaFullStage4(dir, { missingImages: true, variant: "fast" })
+    expectStage4Passed(dir)
+  })
+
+  test("I-replay: replaying an already-passed stage 4 does not re-trigger the gate", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "i-replay")
+    seedFigmaFullStage4(dir)
+    expectStage4Passed(dir)
+    runOk("--mode", "stage-complete", "--run-dir", dir, "--stage", "4", "--result", "passed")
+    expect(readState(dir).currentStage).toBe(5)
+  })
+
+  test("I-blocked: a blocked submission keeps the original behaviour and does not trigger the gate", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "i-blocked")
+    seedFigmaFullStage4(dir, { missingImages: true })
+    const result = runController("--mode", "stage-complete", "--run-dir", dir, "--stage", "4", "--result", "blocked", "--reason-code", "missing_asset")
+    expect(result.status).toBe(0)
+    expect(result.stderr).not.toContain("FIGMA_ASSET_RECOVERY_PENDING")
+    expect(JSON.parse(fs.readFileSync(gatePath(dir, 4), "utf8")).status).toBe("blocked")
+    expect(readState(dir).currentStage).toBe(4)
+  })
+
+  test("I-nonfigma: a non-Figma run is unaffected by the Figma-only gate", async () => {
+    await using tmp = await tmpdir()
+    const dir = path.join(tmp.path, "i-nonfigma")
+    seedOthersVisualRun(dir)
+    writeJson(dir, "source/figma/anchor-warnings.json", { degradations: [{ kind: "image-fill-placeholder", affectedNodes: [{ nodeId: "I100:8;10:2", purpose: "成员头像（甲）" }] }] })
+    runOk("--mode", "stage-complete", "--run-dir", dir, "--stage", "4", "--result", "passed")
+  })
+})

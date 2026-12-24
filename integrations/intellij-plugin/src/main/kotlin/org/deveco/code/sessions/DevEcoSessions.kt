@@ -40,6 +40,7 @@ import org.deveco.code.session.SessionStorage
 import org.deveco.code.session.SessionTitlePolicy
 import org.deveco.code.acp.AcpSessionUpdate
 import org.deveco.code.session.panel.SideChatControllers
+import org.deveco.code.session.panel.TerminalRuntimeRegistry
 import org.deveco.code.session.editor.SessionEditorRegistry
 import org.deveco.code.session.editor.SessionFileEditor
 import org.deveco.code.session.editor.SessionTabPolicy
@@ -410,6 +411,9 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
                     // Archived sessions leave the visible list; drop any cached controller
                     // so it is not re-attached with stale content later.
                     SessionControllerRegistry.getInstance(project).evict(id)
+                    // Archived conversations keep their terminal tabs for restore, but must
+                    // not keep shells/PTYs alive or occupy the project terminal capacity.
+                    TerminalRuntimeRegistry.getInstance(project).releaseSession(id)
                     state = state.copy(
                         sessions = state.sessions.filter { it.info.sessionId.value != id },
                         status = MyMessageBundle.message("toolwindow.deveco.status.connected", state.sessions.size - 1),
@@ -524,6 +528,8 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
                                         .forEach { mgr.closeFile(it) }
                                     val registry = SessionControllerRegistry.getInstance(project)
                                     ids.forEach { registry.evict(it) }
+                                    val terminals = TerminalRuntimeRegistry.getInstance(project)
+                                    ids.forEach { terminals.releaseSession(it) }
                                     val remaining = state.sessions.filter { it.info.sessionId.value !in ids }
                                     state = state.copy(
                                         sessions = remaining,
@@ -866,6 +872,8 @@ internal class SessionOps(
                 deleted.forEach { registry.evict(it) }
                 val sideChats = project.getService(SideChatControllers::class.java)
                 deleted.forEach { sideChats?.closeOwner(it) }
+                val terminals = TerminalRuntimeRegistry.getInstance(project)
+                deleted.forEach { terminals.releaseSession(it) }
                 onStateChange {
                     val remaining = it.sessions.filter { item -> item.info.sessionId.value !in deleted }
                     it.copy(
@@ -904,6 +912,7 @@ internal class SessionOps(
             // Drop the cached controller so a deleted session is never re-attached.
             SessionControllerRegistry.getInstance(project).evict(sessionId)
             project.getService(SideChatControllers::class.java)?.closeOwner(sessionId)
+            TerminalRuntimeRegistry.getInstance(project).releaseSession(sessionId)
             onStateChange {
                 it.copy(
                     sessions = it.sessions.filter { item -> item.info.sessionId.value != sessionId },

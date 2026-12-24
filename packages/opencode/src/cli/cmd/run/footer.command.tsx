@@ -259,6 +259,7 @@ function PanelShell(props: {
           placeholder={props.placeholder}
           placeholderColor={props.theme().muted}
           cursorColor={props.theme().highlight}
+          cursorStyle={{ style: "line", blinking: true }}
           onInput={props.onQuery}
           ref={(input) => {
             props.inputRef(input)

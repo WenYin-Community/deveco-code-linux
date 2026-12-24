@@ -273,6 +273,29 @@ class MentionPopupTest : LightPlatformTestCase() {
         assertEquals("terminal-1", checkNotNull(mentionContextPart(item)).mentionReference())
     }
 
+    fun testTerminalContextTailDoesNotSplitSurrogatePairs() {
+        // 6 + 18_000 + 1 - 16_000 lands on the low surrogate of an emoji pair.
+        val output = "prefix" + "\uD83D\uDE00".repeat(9_000) + "Z"
+
+        val item = checkNotNull(terminalsMentionItem("Terminal", output, "terminal-1"))
+        val payload = item.contextText.orEmpty().substringAfter("```text\n").substringBeforeLast("\n```")
+        val body = payload.removePrefix("…\n")
+
+        assertTrue(body.length <= 16_000)
+        assertFalse(body.first().isLowSurrogate())
+        assertFalse(body.last().isHighSurrogate())
+        assertEquals("Z", body.last().toString())
+    }
+
+    fun testSafeHeadAndTailKeepWholeSurrogates() {
+        val text = "a\uD83D\uDE00b"
+
+        assertEquals("\uD83D\uDE00b", safeTail(text, 3))
+        assertEquals("b", safeTail(text, 2))
+        assertEquals("a\uD83D\uDE00", safeHead(text, 3))
+        assertEquals("a", safeHead(text, 2))
+    }
+
     fun testMentionReferenceFallsBackForOlderMessages() {
         val task = PromptPart.Resource.Text(
             uri = mentionContextUri(MentionKind.TASK, "ses_target", "Target"),

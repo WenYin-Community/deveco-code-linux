@@ -63,6 +63,7 @@ internal object MarkdownLinkify {
 
         LinkifyPatterns.linkNoIpFuzzyGlobal.findAll(text).forEach { match ->
             val link = match.groups[2] ?: return@forEach
+            if (isLikelyBareFileName(link.value)) return@forEach
             fuzzyLinks.add(LinkifyCandidate("", link.range.first, match.range.last + 1))
         }
         LinkifyPatterns.emailFuzzyGlobal.findAll(text).forEach { match ->
@@ -127,6 +128,29 @@ internal object MarkdownLinkify {
         }
     }
 }
+
+/**
+ * Bare development file names such as `verify-concurrent-d.md` can also match
+ * the fuzzy host rule when their extension is a TLD. Keep explicit schemes and
+ * `www.` hosts on the URL path; this decision must not depend on the file
+ * existing, because a deleted file still remains a file reference.
+ */
+private fun isLikelyBareFileName(value: String): Boolean {
+    if (value.startsWith("www.", ignoreCase = true)) return false
+    val host = value.takeWhile { it != '/' && it != '\\' && it != '?' && it != '#' && it != ':' }
+    return host.substringAfterLast('.', "").lowercase() in FILE_LIKE_EXTENSIONS
+}
+
+private val FILE_LIKE_EXTENSIONS = setOf(
+    "md", "markdown", "mdx", "txt", "rst", "adoc", "log", "csv", "tsv",
+    "json", "jsonc", "yaml", "yml", "toml", "ini", "conf", "properties", "xml", "env", "lock",
+    "kt", "kts", "java", "js", "jsx", "mjs", "cjs", "ts", "tsx", "vue", "svelte",
+    "py", "pyi", "rb", "go", "rs", "c", "h", "cc", "cpp", "hpp", "cs", "swift",
+    "scala", "groovy", "php", "sql", "graphql", "proto", "css", "scss", "less",
+    "ps1", "bat", "cmd", "sh", "bash", "zsh",
+    "zip", "tar", "gz", "7z", "pdf", "docx", "xlsx", "pptx", "png", "jpg", "jpeg", "gif", "svg",
+    "webp", "jar", "class",
+)
 
 private object LinkifyPatterns {
     private const val TEXT_SEPARATORS = "[><\uFF5C]"

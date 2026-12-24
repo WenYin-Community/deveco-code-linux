@@ -26,6 +26,7 @@ const agentLayer = Layer.succeed(
     list: () => Effect.succeed([buildAgent]),
     defaultInfo: () => Effect.succeed(buildAgent),
     defaultAgent: () => Effect.succeed(buildAgent.name),
+    refresh: () => Effect.void,
     generate: () => Effect.die(new Error("generate is not used by this test")),
   }),
 )

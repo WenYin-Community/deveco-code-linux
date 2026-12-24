@@ -339,7 +339,7 @@ Two workflows are available: Fast generates the page right away; Full is recomme
 
 DevEco Code is compatible with OpenCode's Skill, MCP, and Plugin extension mechanisms.
 
-> After adding or changing Skill, MCP, or Plugin configuration, exit and run `deveco` again for changes to take effect.
+> After adding or changing MCP or Plugin configuration, exit and run `deveco` again for changes to take effect. After adding or changing skills, run `/reload-skills` in a session to apply them without restarting.
 
 ### Skills
 

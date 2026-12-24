@@ -24,10 +24,10 @@ function View(props: { api: TuiPluginApi; sessionID: string }) {
     const out = abbreviateHome(dir, paths.home)
     const branch = session?.directory === props.api.state.path.directory ? props.api.state.vcs?.branch : undefined
     const text = branch ? out + ":" + branch : out
-    const list = text.split("/")
+    const index = Math.max(text.lastIndexOf("/"), text.lastIndexOf("\\"))
     return {
-      parent: list.slice(0, -1).join("/"),
-      name: list.at(-1) ?? "",
+      parent: index >= 0 ? text.slice(0, index + 1) : "",
+      name: index >= 0 ? text.slice(index + 1) : text,
     }
   })
 
@@ -67,7 +67,7 @@ function View(props: { api: TuiPluginApi; sessionID: string }) {
         </box>
       </Show>
       <text>
-        <span style={{ fg: theme().textMuted }}>{path().parent}/</span>
+        <span style={{ fg: theme().textMuted }}>{path().parent}</span>
         <span style={{ fg: theme().text }}>{path().name}</span>
       </text>
       <box gap={1}>
@@ -75,9 +75,9 @@ function View(props: { api: TuiPluginApi; sessionID: string }) {
           <span style={{ fg: theme().text }}>{t("command.footer_help")}</span> <span style={{ fg: theme().textMuted }}>{t("command.footer_view_docs")}</span>
         </text>
         <text fg={theme().textMuted} wrapMode="word">
-          <span style={{ fg: theme().success }}>•</span> <b>DevEco </b>
+          <span style={{ fg: theme().success }}>•</span>{" "}
           <span style={{ fg: theme().text }}>
-            <b>Code</b>
+            <b>DevEco Code</b>
           </span>{" "}
           <span>{props.api.app.version}</span>
         </text>

@@ -70,6 +70,7 @@ export interface Interface {
   readonly list: () => Effect.Effect<Info[]>
   readonly defaultInfo: () => Effect.Effect<Info>
   readonly defaultAgent: () => Effect.Effect<string>
+  readonly refresh: () => Effect.Effect<void>
   readonly generate: (input: {
     description: string
     model?: { providerID: ProviderV2.ID; modelID: ModelV2.ID }
@@ -83,7 +84,7 @@ export interface Interface {
   >
 }
 
-type State = Omit<Interface, "generate">
+type State = Omit<Interface, "generate" | "refresh">
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Agent") {}
 
@@ -148,6 +149,7 @@ export const layer = Layer.effect(
           get_ui_verification_record: "deny",
           save_ui_screenshot: "deny",
           get_ui_verification_log: "deny",
+          ux_truncation_check: "deny",
           // mirrors github.com/github/gitignore Node.gitignore pattern for .env files
           read: {
             "*": "allow",
@@ -173,6 +175,7 @@ export const layer = Layer.effect(
               get_ui_verification_record: "allow",
               save_ui_screenshot: "allow",
               get_ui_verification_log: "allow",
+              ux_truncation_check: "allow",
             }),
             user,
           )
@@ -357,6 +360,7 @@ export const layer = Layer.effect(
                   "devecocli.cmd docs *>*": "deny",
                 },
                 websearch: "allow",
+                arkts_static_check: "allow",
               }),
               user,
             ),
@@ -427,9 +431,15 @@ export const layer = Layer.effect(
           item.permission = Permission.merge(item.permission, Permission.fromConfig(value.permission ?? {}))
           // S28: validate shape before assigning; cast needed because
           // validateSandboxShape returns readonly type, item.sandbox is mutable.
+          // S-MERGE-5: a rejected override is skipped with a warning — the agent
+          // falls back to the normal layer selection, never to an unrestricted run.
           if (value.sandbox) {
             const validated = ConfigSandbox.validateSandboxShape(value.sandbox)
-            if (validated) item.sandbox = validated as typeof item.sandbox
+            if (validated instanceof ConfigSandbox.SandboxConfigError) {
+              yield* Effect.logWarning(`agent "${key}" sandbox override rejected: ${validated.message}`)
+            } else {
+              item.sandbox = validated as typeof item.sandbox
+            }
           }
         }
 
@@ -511,6 +521,9 @@ export const layer = Layer.effect(
       }),
       defaultAgent: Effect.fn("Agent.defaultAgent")(function* () {
         return yield* InstanceState.useEffect(state, (s) => s.defaultAgent())
+      }),
+      refresh: Effect.fn("Agent.refresh")(function* () {
+        yield* InstanceState.invalidate(state)
       }),
       generate: Effect.fn("Agent.generate")(function* (input: {
         description: string

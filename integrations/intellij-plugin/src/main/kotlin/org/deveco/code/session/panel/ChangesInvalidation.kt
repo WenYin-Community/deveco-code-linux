@@ -10,6 +10,8 @@ internal data class ChangesInvalidation(
     val filters: Set<ChangesFilter>,
     /** HEAD/refs also change the repository identity and the branch base. */
     val refreshVcsInfo: Boolean,
+    /** Index/worktree content only: the previous rows can remain visible while refreshing. */
+    val keepStale: Boolean,
 )
 
 /** Ranges moved by the IDE's own change-list bookkeeping. */
@@ -33,9 +35,6 @@ internal val toolWriteFilters: Set<ChangesFilter> = setOf(
     ChangesFilter.UNCOMMITTED,
     ChangesFilter.UNSTAGED,
 )
-
-internal fun withSelected(filters: Set<ChangesFilter>, selected: ChangesFilter): Set<ChangesFilter> =
-    if (selected.isVcs) filters + selected else filters
 
 /** Path inside a `.git` metadata dir, unwrapping worktree/module git dirs. */
 internal fun gitMetadataRelative(path: String): String? {
@@ -63,15 +62,20 @@ internal fun changesInvalidation(path: String): ChangesInvalidation? {
     if (metadata != null) {
         val refs = metadata == "HEAD" || metadata == "packed-refs" || metadata.startsWith("refs/")
         if (refs) {
-            return ChangesInvalidation(ChangesFilter.entries.filter { it.isVcs }.toSet(), refreshVcsInfo = true)
+            return ChangesInvalidation(
+                ChangesFilter.entries.filter { it.isVcs }.toSet(),
+                refreshVcsInfo = true,
+                keepStale = false,
+            )
         }
         if (metadata == "index") {
-            return ChangesInvalidation(fileStatusFilters, refreshVcsInfo = false)
+            return ChangesInvalidation(fileStatusFilters, refreshVcsInfo = false, keepStale = true)
         }
         return null
     }
     return ChangesInvalidation(
         toolWriteFilters,
         refreshVcsInfo = false,
+        keepStale = true,
     )
 }

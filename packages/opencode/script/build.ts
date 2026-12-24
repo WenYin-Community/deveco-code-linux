@@ -18,6 +18,7 @@ const generated = await import("./generate.ts")
 import { Script } from "@opencode-ai/script"
 import { copyLicenses, licenseFiles } from "@opencode-ai/script/license"
 import pkg from "../package.json"
+import { harnessPackage } from "./prepare-harness"
 import { digestSkill, digestSkills, loadBuildSkills, validateSkills, type SkillsData } from "./skill-sources"
 
 const require = createRequire(import.meta.url)
@@ -32,6 +33,10 @@ const plugin = createSolidTransformPlugin()
 const skipEmbedWebUi = process.argv.includes("--skip-embed-web-ui")
 const skipAgreementFlag = process.argv.includes("--skip-agreement")
 const scope = process.env.DEVECO_SCOPE || "deveco"
+// Only Publish With Harness ships the plugin inside the npm main package.
+const platformPlugins = Object.fromEntries(
+  Object.entries(pkg.builtinPlugins).filter(([name]) => !process.env.DEVECO_HARNESS_DIR || name !== harnessPackage),
+)
 
 // Load migrations from migration directories
 const migrationDirs = (
@@ -361,7 +366,7 @@ for (const item of targets) {
         preferUnplugged: true,
         os: [item.os],
         cpu: [item.arch],
-        dependencies: pkg.builtinPlugins,
+        dependencies: Object.keys(platformPlugins).length ? platformPlugins : undefined,
         files: ["bin/**/*", "vendor/**/*", "CHANGELOG.md", "README.md", ...licenseFiles],
         ...(item.abi ? { libc: [item.abi] } : {}),
       },

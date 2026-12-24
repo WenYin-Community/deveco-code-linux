@@ -8,6 +8,19 @@ import { tmpdir } from "../fixture/fixture"
 const enabled = { disableDefaultPlugins: false, pure: false }
 
 describe("npm-installed built-in Harness", () => {
+  test("prefers production Harness after a Studio upgrade over an old test copy", async () => {
+    await using tmp = await tmpdir()
+    const root = path.join(tmp.path, "@deveco")
+    for (const scope of ["deveco-test", "deveco"]) {
+      const name = `@${scope}/deveco-harness`
+      const dir = path.join(root, "node_modules", name)
+      await Bun.write(path.join(dir, "package.json"), JSON.stringify({ name, exports: { "./server": "./index.js" } }))
+      const entry = path.join(dir, "index.js")
+      await Bun.write(entry, "export default {}")
+      expect(BuiltinHarness.origin({ ...enabled, root })?.spec).toBe(pathToFileURL(entry).href)
+    }
+  })
+
   test.each(["nested", "hoisted"])("resolves the %s dependency without plugin configuration", async (layout) => {
     await using tmp = await tmpdir()
     const install = path.join(tmp.path, "npm installation with spaces")

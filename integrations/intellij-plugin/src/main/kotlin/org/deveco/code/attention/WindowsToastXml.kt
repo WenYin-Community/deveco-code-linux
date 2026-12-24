@@ -41,7 +41,7 @@ internal fun buildWindowsToastXml(
 ): String {
     val actions = toastActions(launchUri.orEmpty(), choices)
     return buildString {
-        append("<toast duration=\"long\"")
+        append("<toast duration=\"short\"")
         launchUri?.takeIf { it.isNotBlank() }?.let { append(" launch=\"").append(escapeXmlText(it)).append('"') }
         append("><visual><binding template=\"ToastGeneric\">")
         title?.takeIf { it.isNotBlank() }?.let { append("<text>").append(escapeXmlText(it)).append("</text>") }

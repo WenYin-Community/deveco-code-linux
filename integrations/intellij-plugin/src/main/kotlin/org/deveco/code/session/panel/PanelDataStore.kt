@@ -102,6 +102,13 @@ internal class PanelDataStore(
     var changesFailed by mutableStateOf(false)
         private set
 
+    /** Rows below are the last successful snapshot and a refresh is still required. */
+    var changesStale by mutableStateOf(false)
+        private set
+
+    var changeCountsLoading by mutableStateOf(false)
+        private set
+
     /**
      * Range the list covers. The view owns the persisted value ([PanelTabState])
      * and pushes it here through [selectFilter]; only the selected range is ever
@@ -151,10 +158,11 @@ internal class PanelDataStore(
         log = log,
         cards = { controller.conversationThread.items().toList() },
         turnSnapshots = { turnChangesByPromptOrdinal },
+        historyLoading = { controller.sessionLoading },
+        vcsAvailable = { vcsAvailable },
     )
 
     private var disposed = false
-    private val diffInFlight = AtomicBoolean(false)
     private val vcsProbeInFlight = AtomicBoolean(false)
     private val diffGeneration = AtomicLong(0)
     private val detailGeneration = AtomicLong(0)
@@ -163,11 +171,7 @@ internal class PanelDataStore(
     // Latest summary per VCS range, guarded by a per-range invalidation epoch.
     // Never persisted and never given a TTL.
     private val summaryCache = ChangesSummaryCache()
-
-    // A refresh asked for while one is in flight must not be dropped: the
-    // debounce fires again once the current read lands (§9.2). The queued
-    // request also remembers whether it must bypass the cache.
-    private val diffPending = PendingChangesRefresh()
+    private val detailCache = ChangesDetailCache()
     private val vcsProbePending = AtomicBoolean(false)
     private val turnInFlight = AtomicBoolean(false)
     private val turnPending = AtomicBoolean(false)
@@ -302,17 +306,17 @@ internal class PanelDataStore(
     }
     private val changeListListener = object : ChangeListListener {
         override fun changeListUpdateDone() {
-            invalidateSummaries(*changeListUpdateFilters.toTypedArray())
+            invalidateSummaries(*changeListUpdateFilters.toTypedArray(), clearVisible = false)
             scheduleRefresh()
         }
 
         override fun changedFileStatusChanged() {
-            invalidateSummaries(*withSelected(fileStatusFilters, filter).toTypedArray())
+            markSummariesStale(*fileStatusFilters.toTypedArray())
             scheduleRefresh()
         }
 
         override fun unchangedFileStatusChanged() {
-            invalidateSummaries(*withSelected(fileStatusFilters, filter).toTypedArray())
+            markSummariesStale(*fileStatusFilters.toTypedArray())
             scheduleRefresh()
         }
     }
@@ -420,6 +424,9 @@ internal class PanelDataStore(
                     }
                     vcsAvailable = info.isGit
                     vcsProbeFailed = false
+                    if (previous != info.isGit && (previous != null || !info.isGit)) {
+                        artifacts.refreshIfActive()
+                    }
                     if (panelVisible &&
                         (previous == null || previous != info.isGit || (previousInfo != null && refsChanged))
                     ) {
@@ -459,12 +466,37 @@ internal class PanelDataStore(
             if (!fileIndex.isInContent(event.file) || fileIndex.isExcluded(event.file)) return
         }
         if (invalidation.refreshVcsInfo) scheduleVcsRefresh()
-        invalidateSummaries(*invalidation.filters.toTypedArray())
+        if (invalidation.keepStale) {
+            markSummariesStale(*invalidation.filters.toTypedArray())
+        } else {
+            invalidateSummaries(*invalidation.filters.toTypedArray())
+        }
         if (panelVisible && filter in invalidation.filters) scheduleRefresh()
     }
 
-    private fun invalidateSummaries(vararg filters: ChangesFilter) {
+    private fun invalidateSummaries(vararg filters: ChangesFilter, clearVisible: Boolean = true) {
         summaryCache.invalidate(*filters)
+        if (filter !in filters) return
+        changeCountsLoading = false
+        if (!clearVisible) {
+            if (changes.isNotEmpty()) changesStale = true
+            return
+        }
+        changesStale = false
+        changes = emptyList()
+        changesBase = null
+        changesLoaded = false
+        changeDetailLoading = null
+        changeDetailFailed = null
+        detailGeneration.incrementAndGet()
+    }
+
+    private fun markSummariesStale(vararg filters: ChangesFilter) {
+        summaryCache.markStale(*filters)
+        if (filter in filters && changes.isNotEmpty()) {
+            changesStale = true
+            changeCountsLoading = false
+        }
     }
 
     private fun refreshVcsViews() {
@@ -486,7 +518,7 @@ internal class PanelDataStore(
     }
 
     private fun refreshVcsIndexViews() {
-        invalidateSummaries(*fileStatusFilters.toTypedArray())
+        markSummariesStale(*fileStatusFilters.toTypedArray())
         if (panelVisible && filter in fileStatusFilters) scheduleRefresh()
     }
 
@@ -526,29 +558,42 @@ internal class PanelDataStore(
         return !ChangeListManager.getInstance(project).isIgnoredFile(event.file)
     }
 
-    /** Switches the listed range; clears the previous list so no stale rows stay. */
+    /** Switches the listed range, applying a cached snapshot before any read. */
     fun selectFilter(next: ChangesFilter) {
-        // The store loads the current range on its own (start/refresh); only a
-        // real change resets the list and reads again.
         if (next == filter) return
         filter = next
+        val cached = summaryCache.getWithEpoch(next, branchBaseRef)
         changes = emptyList()
         changesBase = null
         changeDetailLoading = null
         changeDetailFailed = null
         changesLoaded = false
         changesFailed = false
+        changesStale = false
+        changeCountsLoading = false
         vcsProbeFailed = false
-        // Enter the loading state before the read is queued. A range switch
-        // clears the list first, so leaving this false would let the view paint
-        // the cleared list as a failed read before the new request starts.
         changesLoading = true
-        // Invalidate an in-flight request immediately. Without this, a result for
-        // the previous range could land after the new range label was painted.
         diffGeneration.incrementAndGet()
         detailGeneration.incrementAndGet()
-        changeDetailEpoch++
-        if (panelVisible) refreshChanges()
+        if (cached != null) {
+            val (entry, epoch) = cached
+            val details = if (entry.stale) emptyMap() else detailCache.snapshot(next, branchBaseRef, epoch)
+            changes = summaryChangeEntries(entry.summary, details)
+            changesBase = entry.summary.base
+            changesLoaded = true
+            changesFailed = false
+            changesStale = entry.stale
+            changesLoading = entry.stale
+            changeCountsLoading = !entry.stale && entry.countsPending && panelVisible
+            if (!entry.stale) {
+                if (entry.countsPending && panelVisible) {
+                    requestChangeCounts(next, branchBaseRef, epoch, diffGeneration.get())
+                }
+                probeVcs()
+                return
+            }
+        }
+        if (panelVisible) refreshChanges(force = cached?.first?.stale == true)
         probeVcs()
     }
 
@@ -562,6 +607,8 @@ internal class PanelDataStore(
         changeDetailFailed = null
         changesLoaded = false
         changesFailed = false
+        changesStale = false
+        changeCountsLoading = false
         changesLoading = true
         diffGeneration.incrementAndGet()
         detailGeneration.incrementAndGet()
@@ -718,7 +765,7 @@ internal class PanelDataStore(
             ?: return
         // Tool writes can land before the IDE decides whether to emit a VFS
         // event. Invalidate here so [scheduleRefresh] cannot hit a stale entry.
-        invalidateSummaries(*withSelected(toolWriteFilters, filter).toTypedArray())
+        markSummariesStale(*toolWriteFilters.toTypedArray())
         scheduleRefresh()
     }
 
@@ -772,34 +819,36 @@ internal class PanelDataStore(
         // A cached summary is a completed read of this exact range. Only an
         // event or an explicit refresh clears it.
         if (!force && filter.isVcs) {
-            val cached = summaryCache.get(filter, branchBaseRef)
+            val cached = summaryCache.getWithEpoch(filter, branchBaseRef)
             if (cached != null) {
-                applyDiffSummary(cached)
-                changesLoading = false
-                changesFailed = false
-                return
+                val (entry, epoch) = cached
+                applyDiffSummary(entry.summary)
+                if (!entry.stale) {
+                    changesLoading = false
+                    changesFailed = false
+                    if (entry.countsPending) {
+                        changeCountsLoading = true
+                        requestChangeCounts(filter, branchBaseRef, epoch, diffGeneration.get())
+                    }
+                    return
+                }
+                changesStale = true
             }
-        }
-        // 「已暂存 / 已提交 / 分支」need the index or the history, which a project
-        // without git does not have: they simply list nothing. No entry is ever
-        // disabled and there is no "initialise a repository" detour.
-        if (!diffInFlight.compareAndSet(false, true)) {
-            diffPending.request(force)
-            // The queued read will start as soon as the current one lands; keep
-            // the cleared list in the loading state until then.
-            changesLoading = true
-            changesFailed = false
-            return
         }
         val request = diffGeneration.incrementAndGet()
         changesLoading = true
         changesFailed = false
+        changeCountsLoading = false
         // Tool cards are Compose state: read them here on the EDT, then let the
         // pooled thread do only the HTTP reads and the diff arithmetic.
         val cards = controller.conversationThread.items().toList()
         val turnSnapshots = turnChangesByPromptOrdinal
         val selected = filter
         val selectedBase = branchBaseRef
+        if (force && selected.isVcs) {
+            summaryCache.markStale(selected)
+            if (changes.isNotEmpty()) changesStale = true
+        }
         val summaryEpoch = summaryCache.epoch(selected)
         ApplicationManager.getApplication().executeOnPooledThread {
             // Without git there is no index, so "uncommitted" and "unstaged" both
@@ -808,7 +857,7 @@ internal class PanelDataStore(
             // worktree was never snapshotted). With git they read the repository.
             val fromSession = changeUsesSessionFallback(selected, vcsAvailable)
             val summary = if (!fromSession) {
-                runCatching { service.vcsDiffSummary(selected.vcsMode!!, selectedBase) }
+                runCatching { service.vcsDiffSummary(selected.vcsMode!!, selectedBase, counts = "deferred") }
                     .onFailure { log.debug("panel: ${selected.name} diff summary read failed", it) }
                     .getOrNull()
             } else {
@@ -832,51 +881,44 @@ internal class PanelDataStore(
                 emptyList()
             }
             onEdt {
-                // A result for a previous range must not touch the states owned
-                // by the current range. Check this before clearing `loading`, or
-                // the stale callback briefly turns the new request's loading off.
                 if (request == diffGeneration.get()) {
                     val invalidated = selected.isVcs && summaryCache.epoch(selected) != summaryEpoch
                     if (invalidated) {
-                        diffPending.request(force = true)
                         changesLoading = true
                         changesFailed = false
+                        scheduleRefresh()
                     } else if (failed) {
-                        if (diffPending.isPending()) {
-                            // A newer read is queued; stay in the loading state
-                            // instead of surfacing this superseded failure.
-                            changesLoading = true
-                            changesFailed = false
-                        } else {
-                            changesLoading = false
-                            changesFailed = true
-                        }
+                        changesLoading = false
+                        changesFailed = true
+                        changesStale = changes.isNotEmpty()
+                        changeCountsLoading = false
+                        changeDetailLoading = null
+                        if (changesStale) changeDetailEpoch++
                     } else {
                         changesLoading = false
                         changesFailed = false
                         if (summary != null) {
-                            // A completed repository read proves the repository
-                            // exists (covers a detached HEAD, where /vcs reports
-                            // no branch).
                             if (selected.isVcs && summary.files.isNotEmpty()) vcsAvailable = true
-                            // Publication stays atomic with a concurrent invalidation.
                             if (summaryCache.putIfCurrent(selected, summaryEpoch, summary, selectedBase)) {
-                                applyDiffSummary(summary)
+                                val invalidateDetails = changesStale
+                                applyDiffSummary(summary, invalidateDetails = invalidateDetails)
+                                changesStale = false
+                                changeCountsLoading = summary.counts == "deferred"
+                                if (summary.counts == "deferred") {
+                                    requestChangeCounts(selected, selectedBase, summaryEpoch, request)
+                                }
                             } else {
-                                diffPending.request(force = true)
                                 changesLoading = true
                                 changesFailed = false
+                                scheduleRefresh()
                             }
                         } else {
                             applyDiff(diffs.orEmpty(), fallback)
+                            changesStale = false
+                            changeCountsLoading = false
                         }
                     }
                 }
-                diffInFlight.set(false)
-                // Re-enter on the EDT after the callback above: the stale
-                // callback must be processed before the queued read starts.
-                val pendingForce = diffPending.take()
-                if (pendingForce != null) refreshChanges(pendingForce)
             }
         }
     }
@@ -924,31 +966,66 @@ internal class PanelDataStore(
      * The summary carries counts but no text, so [effectiveDiffCounts] keeps the
      * backend numbers and the list never runs an LCS pass over full files.
      */
-    private fun applyDiffSummary(summary: DevEcoHttpApi.VcsDiffSummary) {
+    private fun applyDiffSummary(summary: DevEcoHttpApi.VcsDiffSummary, invalidateDetails: Boolean = false) {
         val applied = applySummaryToEntries(changes, changesBase, summary)
-        // A cache hit or an unchanged refresh must leave loaded diff text and
-        // any in-flight detail read untouched; otherwise the Swing diff pane is
-        // torn down and rebuilt on every background tick.
-        if (!applied.materialChange) {
+        if (!applied.materialChange && !invalidateDetails) {
+            changes = applied.entries
             changesLoaded = true
             return
         }
-        // The list snapshot moved; any detail read started against the previous
-        // snapshot must not paste its text into this list.
         detailGeneration.incrementAndGet()
         changeDetailEpoch++
         changesBase = summary.base
         changeDetailLoading = null
         changeDetailFailed = null
-        changes = applied.entries
+        changes =
+            if (invalidateDetails) {
+                applied.entries.map { it.copy(beforeText = null, afterText = null) }
+            } else {
+                applied.entries
+            }
         changesLoaded = true
     }
 
-    /**
-     * Reads one file's full-context patch after selection. Details are not
-     * cached: every selection is a single request, and a late response for an
-     * older path or range is dropped by [detailGeneration].
-     */
+    private fun requestChangeCounts(
+        selected: ChangesFilter,
+        selectedBase: String?,
+        summaryEpoch: Long,
+        summaryRequest: Long,
+    ) {
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val counts = runCatching { service.vcsDiffSummary(selected.vcsMode!!, selectedBase, counts = "only") }
+                .onFailure { log.debug("panel: ${selected.name} diff counts read failed", it) }
+                .getOrNull()
+            onEdt {
+                if (disposed || !changeDetailResponseIsCurrent(
+                        summaryRequest,
+                        diffGeneration.get(),
+                        selected,
+                        filter,
+                        selectedBase,
+                        branchBaseRef,
+                    )
+                ) {
+                    return@onEdt
+                }
+                changeCountsLoading = false
+                if (!selected.isVcs ||
+                    summaryCache.epoch(selected) != summaryEpoch ||
+                    counts?.counts != "complete" ||
+                    counts.base != changesBase
+                ) {
+                    return@onEdt
+                }
+                if (summaryCache.applyCountsIfCurrent(selected, selectedBase, summaryEpoch, counts.files)) {
+                    summaryCache.settleCountsIfCurrent(selected, selectedBase, summaryEpoch)
+                }
+                changes = applyCountChanges(changes, counts.files)
+            }
+        }
+    }
+
+    /** Reads or reuses one bounded, data-versioned full-context patch. */
     fun requestChangeDetail(path: String) {
         if (disposed || !filter.isVcs || vcsAvailable == false) return
         // A summary refresh invalidates the in-flight generation and bumps
@@ -960,6 +1037,12 @@ internal class PanelDataStore(
         if (!entry.needsDetailRead()) return
         val selected = filter
         val selectedBase = branchBaseRef
+        val selectedEpoch = summaryCache.epoch(selected)
+        val cached = detailCache.get(selected, selectedBase, path, selectedEpoch)
+        if (cached != null) {
+            applyChangeDetail(path, cached)
+            return
+        }
         val request = detailGeneration.incrementAndGet()
         changeDetailLoading = path
         changeDetailFailed = null
@@ -980,28 +1063,27 @@ internal class PanelDataStore(
                 ) {
                     return@onEdt
                 }
+                if (summaryCache.epoch(selected) != selectedEpoch) {
+                    if (changeDetailLoading == path) changeDetailLoading = null
+                    return@onEdt
+                }
                 changeDetailLoading = null
                 if (diff == null) {
                     changeDetailFailed = path
                     return@onEdt
                 }
-                changes = changes.map { current ->
-                    if (current.path != path) {
-                        current
-                    } else {
-                        // Counts stay the backend summary's numbers; only text
-                        // is filled in, so selecting a file never re-runs LCS.
-                        current.copy(
-                            beforeText = diff.beforeText,
-                            afterText = diff.afterText,
-                            binary = diff.binary,
-                            truncated = diff.truncated,
-                            noTextDiff = diff.noTextDiff,
-                        )
-                    }
-                }
+                detailCache.put(selected, selectedBase, path, selectedEpoch, diff)
+                summaryCache.applyCountsIfCurrent(selected, selectedBase, selectedEpoch, listOf(diff))
+                applyChangeDetail(path, diff)
             }
         }
+    }
+
+    private fun applyChangeDetail(path: String, diff: DevEcoHttpApi.FileEditDiff) {
+        changes =
+            changes.map { current ->
+                if (current.path == path) current.withDetail(diff) else current
+            }
     }
 
     /**

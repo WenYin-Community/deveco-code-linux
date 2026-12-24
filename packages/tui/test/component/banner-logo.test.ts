@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import {
   useFullLettermark,
   logoRowsForWidth,
+  logoVariantForWidth,
   wordFull,
   wordDeveco,
   wordDevecoSmall,
@@ -9,6 +10,7 @@ import {
   LOGO_ROW_CAP,
   LOGO_WORD_FULL_MAX_COLS,
   LOGO_WORD_DEVECO_MAX_COLS,
+  LOGO_WORD_DEVECO_SMALL_MAX_COLS,
   thickTopLogoLine,
   thickTopLogoRows,
   scanCoverLogoLine,
@@ -119,6 +121,24 @@ describe("logoRowsForWidth", () => {
   test("returns wordDeveco for narrow viewports", () => {
     const rows = logoRowsForWidth(LOGO_WORD_FULL_MAX_COLS - 1)
     expect(rows).toBe(wordDeveco)
+  })
+
+  test("returns wordDevecoSmall when the deveco mark does not fit", () => {
+    expect(logoRowsForWidth(LOGO_WORD_DEVECO_MAX_COLS)).toBe(wordDeveco)
+    expect(logoRowsForWidth(LOGO_WORD_DEVECO_MAX_COLS - 1)).toBe(wordDevecoSmall)
+    expect(logoRowsForWidth(40)).toBe(wordDevecoSmall)
+    expect(logoRowsForWidth(LOGO_WORD_DEVECO_SMALL_MAX_COLS)).toBe(wordDevecoSmall)
+  })
+})
+
+describe("logoVariantForWidth", () => {
+  test("selects variant from available width", () => {
+    expect(logoVariantForWidth(LOGO_WORD_FULL_MAX_COLS)).toBe("full")
+    expect(logoVariantForWidth(LOGO_WORD_FULL_MAX_COLS - 1)).toBe("deveco")
+    expect(logoVariantForWidth(LOGO_WORD_DEVECO_MAX_COLS)).toBe("deveco")
+    expect(logoVariantForWidth(LOGO_WORD_DEVECO_MAX_COLS - 1)).toBe("devecoSmall")
+    expect(logoVariantForWidth(0)).toBe("devecoSmall")
+    expect(logoVariantForWidth(-5)).toBe("devecoSmall")
   })
 })
 

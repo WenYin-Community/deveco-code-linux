@@ -19,6 +19,11 @@
 1. 读取阶段 2/3 最终代码、组件分析、资源 manifest、初次构建报告和需求澄清。
 2. 根据项目依赖、设计语义和用户偏好写入 `hds-decision.json`。需要 HDS 时加载能力 `hmos-d2a-arkui2hds`（注册表 → references/capabilities/hmos-d2a-arkui2hds/INSTRUCTIONS.md），并完整执行并在 `<designToArktsRunDir>/capability-invocation-ledger.json` 记录 completed；不需要时记录可审计理由。
 3. 调用 ArkTS 代码质量 skill，修复类型、状态、生命周期、资源、路由和 API 使用问题，不得通过删除真实 UI、替换占位块或降级组件来通过构建。
+   仅 `designSource=figma` 且 `variant=full`：在下述已有审计中对照已确认方案与最终实现，核对重复安全区、原生或 HDS 默认内边距、默认背景及覆盖层。按页面选 2—3 个有证据的关键量（如首个业务元素起点、同类行起点差、弹层按钮到底边距离），在同一逻辑单位、同一锚点下对照设计值与实现推导值，区分固定、弹性及边缘锚定；推导值不当实测。按 JSX 槽位顺序对照资源 manifest、数据索引和工程绑定，优先主图、报警素材及易混的重复封面，查错序、误复用和近似替代。修正有证据的偏差；静态无法确定的项记入已有审计说明供校准复核，不猜数。不新增门禁、截图或构建，原有阻塞项照常执行。
+   仅 `designSource=figma` 且 `variant=full`：复用阶段 2 结论，不重跑图片脚本。针对被提示的槽位，在已有审计中对照 manifest、数据索引与实际组件引用，检查是否把不同图片误绑为同一资源。正确图已在本地时修绑定，不消耗补取额度；同图复用有设计证据则保留。设计明确要求相对整栏居中的标题，若左右操作区总宽不同，检查标题是否被两个等分空白推偏。可用独立居中层叠放左右操作区，或预留对称的侧区宽度；按较宽侧含边距限制标题最大宽度，长标题省略，不遮挡按钮、不吞点击。非居中设计不改。与既有最终构建合并，不增加门禁。
+   仅 `designSource=figma`、`variant=full` 且视觉校准未关闭：在本阶段最终构建前，逐项处理 `source/figma/anchor-warnings.json` 的 `image-fill-placeholder.affectedNodes` 与 `stage2/image-assets-manifest.json` 的 `missing-source-image.affected`。按节点及 JSX 槽位匹配，保留两个来源的用途别名。JSX 引用齐全、文字占位或已登记降级不能证明原图恢复。先查工程绑定和本 run 的 Anchor 缓存，本地正确图直接接入，纯裁切/缩放/遮挡只修展示。确实缺图且可唯一定位时，优先首屏主图与头像，立即按本目录 `05-visual-calibration.md` 中「Figma 素材补取」的取图与校验规则执行，只复用该段，不启动评分。使用独立工作目录；已确认缓存缺图时定向转换用 `useCache=false`。阶段 4、5 每页每次 run 合计最多 2 次补取，失败计入，同一节点不重复。接入合格素材后共用本阶段最终构建。
+
+   每次尝试后立即保存证据，更新 `stage4-quality-audit.json.assetRecovery` 数组，最终输出时保留。无已知缺图可省略。每项记录 `nodeId`（有则必填）、`purposes`（对应原始用途数组）、`status`、`evidence`。`local_bound` / `fetched_bound` 记录来源映射 `imageRef`（如有）、原图 `sourcePath`、工程 `mediaPath/codePath/resourceRef` 与媒体 `sha256`。前者不消耗调用。`fetched_bound` / `fetch_failed` 另附 `attempt={callId,tool,targetNodeId,resultPath}`，指向独立补取目录内可核验的实际返回或脱敏错误，不泄露签名 URL；无原生调用 ID 时明确用独立目录标识关联。`unlocatable` 提供 `evidence.reason/lookupPath`；`budget_exhausted` 须已有两次有效调用证据。源图、查找及结果路径相对 runDir，媒体、源码路径相对已确认工程根。恢复先核对已发起调用及其证据，不重复扣次或重发。未解决项如实保留，必需资源缺失沿用原阻塞条件。收到 `FIGMA_ASSET_RECOVERY_PENDING` 时按提示补做缺失的实际处置，工程有改动则按原规则重建复验，禁止删告警、仅改状态或重复提交空报告。
 4. 独立执行几何布局、HDS、系统 UI 沉浸、顶部碰撞、视口边界、安全区单位、输入法避让和坐标归一化审计。假状态栏、假 Home Indicator、整页绝对定位和缺失真实资源均视为阻塞问题。
    **「系统 UI 沉浸」按 `references/system-ui-decision.md` §3 的四情况逐行核对，不得只看口号**：
    - 读 `system-ui-policy.json` 的 D/A 与 `layering`，确认落在 T1–T4 中的哪一行；

@@ -112,8 +112,6 @@ private val TAB_CORNER_RADIUS = 8.dp
 private val TAB_SHAPE = RoundedCornerShape(TAB_CORNER_RADIUS)
 private val TAB_MIN_WIDTH = 88.dp
 private val TAB_MAX_WIDTH = 240.dp
-private val FULLSCREEN_EXIT_MIN_WIDTH = 88.dp
-private val FULLSCREEN_EXIT_HEIGHT = 28.dp
 private val TAB_WHEEL_STEP = 20.dp
 private const val TAB_WHEEL_SMOOTHING = 0.14f
 private val TAB_MENU_WIDTH = 200.dp
@@ -1016,89 +1014,95 @@ private fun PanelToggleAction(onClick: () -> Unit) {
     PanelSwingTooltip(MyMessageBundle.message("panel.entry.toggle.tooltip")) { button() }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PanelExitFullscreenAction(label: String, onClick: () -> Unit) {
-    val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
-    var hovered by remember { mutableStateOf(false) }
-    val active = hovered || focused
-    val color = if (active) DevEcoTheme.linkAccent else DevEcoTheme.foreground
-    val button = @Composable {
-        Row(
-            Modifier
-                .height(FULLSCREEN_EXIT_HEIGHT)
-                .widthIn(min = FULLSCREEN_EXIT_MIN_WIDTH)
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (active) DevEcoTheme.lightOverlay else DevEcoTheme.subtleOverlay)
-                .hoverable { hovered = it }
-                .focusable(interactionSource = interaction)
-                .semantics { role = Role.Button }
-                .clickable(
-                    interactionSource = interaction,
-                    indication = null,
-                    onClick = onClick,
-                )
-                .padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+    PanelSwingTooltip(label) {
+        ActionButton(
+            onClick = onClick,
+            tint = DevEcoTheme.foreground,
+            hoverTint = DevEcoTheme.linkAccent,
+            tooltipText = null,
+            contentDescription = label,
+            buttonSize = PANEL_ACTION_BUTTON_SIZE,
+        ) { color ->
             ExpandPanelGlyph(
                 fullscreen = true,
                 modifier = Modifier.size(PANEL_ACTION_ICON_SIZE),
                 tint = color,
             )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = label,
-                color = color,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-            )
         }
     }
-    PanelSwingTooltip(label) { button() }
 }
 
-/** Two diagonal corner brackets, matching the compact editor-toolbar expand affordance. */
+/** Two diagonal corner brackets for expanding the panel or returning from fullscreen. */
 @Composable
 private fun ExpandPanelGlyph(fullscreen: Boolean, modifier: Modifier, tint: Color) {
     Canvas(modifier) {
         val stroke = size.minDimension * 0.10f
+        if (fullscreen) {
+            val gap = size.minDimension * 0.12f
+            val arm = size.minDimension * 0.31f
+            val topRight = Offset(size.width / 2f + gap, size.height / 2f - gap)
+            val bottomLeft = Offset(size.width / 2f - gap, size.height / 2f + gap)
+            drawLine(
+                color = tint,
+                start = topRight,
+                end = topRight - Offset(0f, arm),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+            drawLine(
+                color = tint,
+                start = topRight,
+                end = topRight + Offset(arm, 0f),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+            drawLine(
+                color = tint,
+                start = bottomLeft,
+                end = bottomLeft - Offset(arm, 0f),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+            drawLine(
+                color = tint,
+                start = bottomLeft,
+                end = bottomLeft + Offset(0f, arm),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+            return@Canvas
+        }
         val inset = size.minDimension * 0.18f
         val arm = size.minDimension * 0.30f
-        val topLeft = if (fullscreen) Offset(inset, inset) else Offset(size.width - inset, inset)
-        val bottomRight = if (fullscreen) {
-            Offset(size.width - inset, size.height - inset)
-        } else {
-            Offset(inset, size.height - inset)
-        }
-        val horizontal = if (fullscreen) 1f else -1f
+        val topRight = Offset(size.width - inset, inset)
+        val bottomLeft = Offset(inset, size.height - inset)
         drawLine(
             color = tint,
-            start = topLeft,
-            end = topLeft + Offset(arm * horizontal, 0f),
+            start = topRight,
+            end = topRight - Offset(arm, 0f),
             strokeWidth = stroke,
             cap = StrokeCap.Round,
         )
         drawLine(
             color = tint,
-            start = topLeft,
-            end = topLeft + Offset(0f, arm),
+            start = topRight,
+            end = topRight + Offset(0f, arm),
             strokeWidth = stroke,
             cap = StrokeCap.Round,
         )
         drawLine(
             color = tint,
-            start = bottomRight,
-            end = bottomRight - Offset(arm * horizontal, 0f),
+            start = bottomLeft,
+            end = bottomLeft + Offset(arm, 0f),
             strokeWidth = stroke,
             cap = StrokeCap.Round,
         )
         drawLine(
             color = tint,
-            start = bottomRight,
-            end = bottomRight - Offset(0f, arm),
+            start = bottomLeft,
+            end = bottomLeft - Offset(0f, arm),
             strokeWidth = stroke,
             cap = StrokeCap.Round,
         )

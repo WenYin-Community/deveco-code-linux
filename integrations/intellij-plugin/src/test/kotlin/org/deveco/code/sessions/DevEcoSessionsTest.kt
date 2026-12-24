@@ -18,6 +18,7 @@ import org.deveco.code.session.editor.SessionFileEditor
 import org.deveco.code.session.editor.SessionVirtualFile
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.session.panel.SideChatControllers
+import org.deveco.code.session.panel.TerminalRuntimeRegistry
 import org.deveco.code.sessions.ui.SessionItem
 import org.deveco.code.sessions.ui.SessionsUiState
 import org.deveco.code.util.PluginStateFiles
@@ -91,6 +92,11 @@ class DevEcoSessionsTest : LightPlatformTestCase() {
         (project as ComponentManagerImpl).replaceServiceInstance(
             SessionEditorRegistry::class.java,
             SessionEditorRegistry(project),
+            testRootDisposable,
+        )
+        (project as ComponentManagerImpl).replaceServiceInstance(
+            TerminalRuntimeRegistry::class.java,
+            TerminalRuntimeRegistry(project),
             testRootDisposable,
         )
         actions = project.getService(DevEcoSessionActions::class.java)!!

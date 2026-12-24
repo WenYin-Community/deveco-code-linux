@@ -1,7 +1,9 @@
+import { stringWidth } from "./string-width"
+
 const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" })
 
 function terminalWidth(text: string) {
-  return Bun.stringWidth(text)
+  return stringWidth(text)
 }
 
 function graphemes(text: string) {

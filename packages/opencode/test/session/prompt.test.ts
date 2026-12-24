@@ -2,7 +2,7 @@ import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { Database } from "@opencode-ai/core/database/database"
 import { eq } from "drizzle-orm"
 import { EventV2Bridge } from "@/event-v2-bridge"
-import { afterAll, expect, spyOn } from "bun:test"
+import { afterAll, describe, expect, it as bunIt, spyOn } from "bun:test"
 import { Cause, Deferred, Duration, Effect, Exit, Fiber } from "effect"
 import path from "path"
 import { symlink } from "node:fs/promises"
@@ -30,6 +30,7 @@ import { reply } from "../lib/llm-server"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { SessionGoal } from "@/session/goal"
+import { SIDE_CHAT_SYSTEM_NOTE } from "@/session/side-chat"
 const usageReport = await import("@/plugin/deveco/usage-report")
 const reportSessionTitleCalls: Array<[string, string]> = []
 const reportSessionTitleSpy = spyOn(usageReport, "reportSessionTitle").mockImplementation(async (sessionID, title) => {
@@ -305,6 +306,33 @@ it.instance("loop calls LLM and returns assistant message", () =>
     const parts = result.parts.filter((p) => p.type === "text")
     expect(parts.some((p) => p.type === "text" && p.text === "world")).toBe(true)
     expect(yield* llm.hits).toHaveLength(1)
+  }),
+)
+
+it.instance("injects the side-chat policy once and keeps current user.system", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const chat = yield* sessions.create({
+      title: "Side chat",
+      metadata: { sideChat: { inheritedMessages: 0, parentThreadId: "ses_parent" } },
+      permission: [{ permission: "*", pattern: "*", action: "allow" }],
+    })
+    yield* prompt.prompt({
+      sessionID: chat.id,
+      agent: "build",
+      system: "current explicit system",
+      noReply: true,
+      parts: [{ type: "text", text: "hello" }],
+    })
+    yield* llm.text("world")
+    yield* prompt.loop({ sessionID: chat.id })
+
+    const serialized = JSON.stringify((yield* llm.hits)[0]!.body)
+    const note = JSON.stringify(SIDE_CHAT_SYSTEM_NOTE).slice(1, -1)
+    expect(serialized.split(note)).toHaveLength(2)
+    expect(serialized).toContain("current explicit system")
   }),
 )
 
@@ -3227,6 +3255,47 @@ it.instance("deliverBackground wakes the session immediately when it was not can
 
     yield* sessions.remove(chat.id)
   }),
+)
+
+describe("formatReloadSkillsSummary", () => {
+  bunIt("formats added and removed counts", () => {
+    expect(SessionPrompt.formatReloadSkillsSummary({ total: 5, added: ["a", "b"], removed: ["c"] })).toBe(
+      "已重载 skills：共 5 个（新增 2: a, b；移除 1: c）",
+    )
+    expect(SessionPrompt.formatReloadSkillsSummary({ total: 5, added: ["a"], removed: [] })).toBe(
+      "已重载 skills：共 5 个（新增 1: a）",
+    )
+    expect(SessionPrompt.formatReloadSkillsSummary({ total: 5, added: [], removed: ["c"] })).toBe(
+      "已重载 skills：共 5 个（移除 1: c）",
+    )
+    expect(SessionPrompt.formatReloadSkillsSummary({ total: 5, added: [], removed: [] })).toBe(
+      "已重载 skills：共 5 个（无变化）",
+    )
+  })
+})
+
+it.instance(
+  "/reload-skills echoes a summary without invoking the model",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig((url) => ({ ...providerCfg(url) }))
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const session = yield* sessions.create({ title: "Reload skills" })
+
+      const result = yield* prompt.command({
+        sessionID: session.id,
+        command: "reload-skills",
+        arguments: "",
+      })
+
+      expect(result.info.role).toBe("user")
+      expect(
+        result.parts.some((part) => part.type === "text" && part.text.includes("已重载 skills")),
+      ).toBe(true)
+      expect(yield* llm.calls).toBe(0)
+    }),
+  30_000,
 )
 
 // Provider/model/skill config changes refresh the instance's config-derived

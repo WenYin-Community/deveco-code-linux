@@ -53,7 +53,7 @@ private val CheckmarkIconKey = PathIconKey("/icons/checkmark.svg", DevEcoTheme::
 private val WrapIconKey = PathIconKey("/icons/wrap.svg", DevEcoTheme::class.java)
 
 private const val DEFAULT_VISIBLE_LINES = 5
-private const val EXPANDED_VISIBLE_LINES = 10
+private const val EXPANDED_VISIBLE_LINES = 20
 private const val CODE_BLOCK_PADDING_DP = 24f // 12dp top + 12dp bottom
 
 /**

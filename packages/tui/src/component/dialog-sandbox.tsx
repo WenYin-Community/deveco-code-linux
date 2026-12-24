@@ -1,5 +1,5 @@
 import { RGBA, TextAttributes } from "@opentui/core"
-import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js"
+import { createEffect, createMemo, createSignal, For, Match, on, Show, Switch } from "solid-js"
 import { Effect } from "effect"
 import { modify, applyEdits, parse, type ParseError } from "jsonc-parser"
 import { readFile, writeFile, mkdir } from "node:fs/promises"
@@ -7,6 +7,7 @@ import { existsSync } from "node:fs"
 import path from "node:path"
 import { Global } from "@opencode-ai/core/global"
 import { DialogSelect, type DialogSelectOption } from "../ui/dialog-select"
+import { useTerminalDimensions } from "@opentui/solid"
 import { useDialog } from "../ui/dialog"
 import { useSync } from "../context/sync"
 import { useTheme } from "../context/theme"
@@ -14,9 +15,10 @@ import { useBindings } from "../keymap"
 import { useTuiConfig } from "../config"
 import { useI18n } from "../i18n"
 import { SandboxResolver } from "@opencode-ai/core/config/sandbox-resolver"
-import { type SandboxConfig as CoreSandboxConfig, validateSandboxShape as validateSandboxConfigShape, BUILTIN_PROFILES } from "@opencode-ai/core/config/sandbox"
-import { setRuntimeSandbox, getRuntimeSandbox } from "@opencode-ai/core/config/runtime-sandbox"
+import { type SandboxConfig as CoreSandboxConfig, validateSandboxShape as validateSandboxConfigShape, BUILTIN_PROFILES, SandboxConfigError } from "@opencode-ai/core/config/sandbox"
+import { getRuntimeSandbox } from "@opencode-ai/core/config/runtime-sandbox"
 import { useProject } from "../context/project"
+import { useSDK } from "../context/sdk"
 import { setCurrentSandboxProfile } from "../context/sandbox-profile"
 
 // /sandbox dialog — tabbed UI (Mode / Custom)
@@ -205,6 +207,23 @@ async function writeSandboxProfile(profileId: string): Promise<string> {
   return filepath
 }
 
+const displayGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+
+// Truncate to a terminal display-column budget so multi-column graphemes
+// (CJK, emoji) keep the trailing "…" inside the visible width.
+function truncateDisplay(text: string, maxWidth: number): string {
+  if (Bun.stringWidth(text) <= maxWidth) return text
+  let out = ""
+  let width = 0
+  for (const part of displayGraphemes.segment(text)) {
+    const w = Bun.stringWidth(part.segment)
+    if (width + w > maxWidth - 1) break
+    out += part.segment
+    width += w
+  }
+  return out + "…"
+}
+
 export function DialogSandbox() {
   const { t } = useI18n()
   const dialog = useDialog()
@@ -213,6 +232,7 @@ export function DialogSandbox() {
   const tuiConfig = useTuiConfig()
   const snapshot = useSandboxSnapshot()
   const project = useProject()
+  const sdk = useSDK()
 
   const [activeTab, setActiveTab] = createSignal<SandboxTab>("mode")
 
@@ -250,6 +270,28 @@ export function DialogSandbox() {
   }
   void refreshConfigSource()
 
+  // S-MERGE-5: the sync snapshot is schema-decoded and strips unknown sandbox
+  // keys, so re-read the raw global config to surface strict-validation errors
+  // (unknown keys, type mismatches) the snapshot cannot see.
+  const [rawSandboxError, setRawSandboxError] = createSignal<SandboxConfigError | undefined>(undefined)
+  const refreshRawSandboxError = async () => {
+    try {
+      const text = await readFile(findGlobalConfigFile(), "utf-8")
+      const errors: ParseError[] = []
+      const parsed = parse(text, errors, { allowTrailingComma: true }) as { sandbox?: unknown } | undefined
+      if (errors.length) {
+        setRawSandboxError(new SandboxConfigError({ rule: "S-MERGE-5", message: "config file contains JSONC syntax errors" }))
+        return
+      }
+      const sandbox = parsed?.sandbox
+      const result = sandbox === undefined ? undefined : validateSandboxConfigShape(sandbox)
+      setRawSandboxError(result instanceof SandboxConfigError ? result : undefined)
+    } catch {
+      setRawSandboxError(undefined)
+    }
+  }
+  void refreshRawSandboxError()
+
   const effectiveProfile = createMemo(() => {
     const rt = runtimeOverride()
     // Priority: runtime override (session/env) > config layers > default
@@ -270,7 +312,7 @@ export function DialogSandbox() {
     }
     const cfg = sandboxConfig()
     if (!cfg || !cfg.profile) {
-      return { id: "workspace", isImplicit: true, sourceLabel: t("dialog.sandbox.config_source_default") }
+      return { id: "full-access", isImplicit: true, sourceLabel: t("dialog.sandbox.config_source_default") }
     }
     const source = configSource()
     return {
@@ -318,8 +360,11 @@ export function DialogSandbox() {
       return t("dialog.sandbox.disabled_not_in_whitelist")
     }
     if (process.platform !== "win32") return undefined
-    const validated = validateSandboxConfigShape(sandboxConfig())
-    if (!validated || SandboxResolver.validateAll(validated).length > 0) return undefined
+    const cfg = sandboxConfig()
+    if (!cfg) return undefined
+    const validated = validateSandboxConfigShape(cfg)
+    if (validated instanceof SandboxConfigError) return undefined
+    if (SandboxResolver.validateAll(validated).length > 0) return undefined
     const error = windowsProfileValidationError(validated, profileId, runtimeOverride())
     if (error) return t("dialog.sandbox.disabled_windows_unsupported", { reason: error.message })
     return undefined
@@ -333,11 +378,20 @@ export function DialogSandbox() {
 
     try {
       const filepath = await writeSandboxProfile(profileId)
-      // FR-CFG-009 (S-SESS-1): inject runtime override so current session uses
-      // the new profile immediately, without requiring a restart (S-MERGE-6).
-      await setRuntimeSandbox({ profile: profileId })
+      // FR-CFG-009 (S-SESS-1): apply runtime override via the server so the current
+      // session switches immediately; in attach mode the server is a separate process
+      // and must write its own per-PID override file (S-MERGE-6).
+      const headers = new Headers(sdk.headers)
+      headers.set("Content-Type", "application/json")
+      if (sdk.directory) headers.set("x-deveco-directory", encodeURIComponent(sdk.directory))
+      const response = await sdk.fetch(new URL("/config/sandbox/runtime", sdk.url), {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ profile: profileId }),
+      })
+      if (!response.ok) throw new Error(`Failed to apply sandbox profile: ${response.status}`)
+      setRuntimeOverride({ profile: profileId })
       setCurrentSandboxProfile(profileId)
-      void refreshRuntimeOverride()
       void refreshConfigSource()
       // UI-12: if project layer declares a profile, show override hint
       const projectResult = await readProjectSandboxProfile(project.instance.directory())
@@ -378,14 +432,16 @@ export function DialogSandbox() {
 
   // ── Custom tab: config validation ──
   const validationErrors = createMemo(() => {
+    // S-MERGE-5: the sync snapshot is schema-decoded, which strips unknown
+    // sandbox keys — the raw-file check is what surfaces them (FR-CFG-001).
+    const raw = rawSandboxError()
+    if (raw) return [raw]
     const cfg = sandboxConfig()
     if (!cfg) return []
     // S7: if shape validation fails, do not pass malformed config to validateAll
-    // (which assumes a well-formed SandboxConfig). Return a generic shape error.
+    // (which assumes a well-formed SandboxConfig). Return the shape error itself.
     const validated = validateSandboxConfigShape(cfg)
-    if (!validated) {
-      return [{ rule: "shape", message: "Sandbox config has an invalid shape and could not be validated", path: "sandbox" }]
-    }
+    if (validated instanceof SandboxConfigError) return [validated]
     const errors = SandboxResolver.validateAll(validated)
     if (errors.length > 0 || process.platform !== "win32") return errors
     const error = windowsProfileValidationError(validated, effectiveProfile().id, runtimeOverride())
@@ -399,20 +455,53 @@ export function DialogSandbox() {
     const cfg = sandboxConfig()
     if (!cfg) return []
     const validated = validateSandboxConfigShape(cfg)
-    if (!validated) return []
+    if (validated instanceof SandboxConfigError) return []
     return SandboxResolver.validateAllWarnings(validated)
   })
+
+  // Descriptions are unbounded user input: truncate to the row width by display
+  // columns (CJK chars are 2 wide; char-count truncation would overflow), and
+  // show the full text as detail lines while the row is highlighted.
+  // Row width: medium dialog (60, terminal-2) minus 15 columns of paddings
+  // (wrapper 2+2, scrollbox 1+1, row 3+3, text 3), minus id and its space.
+  const [focusedProfile, setFocusedProfile] = createSignal<string | undefined>()
+  const dimensions = useTerminalDimensions()
 
   const customOptions = createMemo<DialogSelectOption<string>[]>(() =>
     customProfiles().map((p) => {
       const disableReason = getDisableReason(p.id)
+      const full = disableReason ?? (p.extends ? `extends: ${p.extends}` : (p.description ?? ""))
+      const budget = Math.min(60, dimensions().width - 2) - 15 - Bun.stringWidth(p.id) - 1
+      const description = truncateDisplay(full, Math.max(4, budget))
       return {
         title: p.id,
         value: p.id,
-        description: disableReason ?? (p.extends ? `extends: ${p.extends}` : p.description),
+        description,
+        details: focusedProfile() === p.id && description !== full ? [full] : undefined,
         disabled: !!disableReason,
       }
     }),
+  )
+
+  // DialogSelect only fires onMove on mount when the active profile is listed;
+  // with a built-in profile active the default first-row selection stays
+  // unfocused. Seed focus to it, and reset on tab re-entry (the list remounts
+  // and resets its selection).
+  createEffect(
+    on([() => customProfiles(), focusedProfile], ([profiles, focused]) => {
+      if (focused !== undefined) return
+      const first = profiles[0]
+      if (first) setFocusedProfile(first.id)
+    }),
+  )
+  createEffect(
+    on(
+      activeTab,
+      (tab) => {
+        if (tab === "custom") setFocusedProfile(undefined)
+      },
+      { defer: true },
+    ),
   )
 
   // ── Tab navigation ──
@@ -600,6 +689,7 @@ export function DialogSandbox() {
                 hideHeader
                 options={customOptions()}
                 current={effectiveProfile().id}
+                onMove={(opt) => setFocusedProfile(opt.value)}
                 onSelect={(opt) => {
                   if (opt.disabled) return
                   void selectProfile(opt.value)

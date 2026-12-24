@@ -339,7 +339,7 @@ DevEco Code 集成了常用 HarmonyOS 开发工具能力：
 
 DevEco Code 兼容 OpenCode 的 Skill、MCP 和 Plugin 扩展方式。
 
-> 新增或修改 Skill、MCP、Plugin 配置后，需退出并重新执行 `deveco` 启动后才会生效。
+> 新增或修改 MCP、Plugin 配置后，需退出并重新执行 `deveco` 启动后才会生效。新增或修改 Skill 后，可在会话中执行 `/reload-skills` 立即生效，无需重启。
 
 ### Skills
 

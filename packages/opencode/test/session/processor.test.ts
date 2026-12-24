@@ -1173,3 +1173,93 @@ describe("process returns stop on error", () => {
     ),
   )
 })
+
+
+describe("assistant turn tag redaction", () => {
+  const eventsEnv = LayerNode.buildLayer(root, {
+    replacements: [
+      ...replacements,
+      LayerNode.replace(
+        LLM.node,
+        mockLLM([
+          LLMEvent.stepStart({ index: 0 }),
+          LLMEvent.reasoningStart({ id: "r1" }),
+          LLMEvent.reasoningDelta({ id: "r1", text: "think[turn_" }),
+          LLMEvent.reasoningDelta({ id: "r1", text: "a1b2c3]" }),
+          LLMEvent.reasoningEnd({ id: "r1" }),
+          LLMEvent.textStart({ id: "t1" }),
+          LLMEvent.textDelta({ id: "t1", text: "Hello " }),
+          LLMEvent.textDelta({ id: "t1", text: "world[turn_" }),
+          LLMEvent.textDelta({ id: "t1", text: "a1b2c3]" }),
+          LLMEvent.textDelta({ id: "t1", text: " [literal" }),
+          LLMEvent.textEnd({ id: "t1" }),
+          LLMEvent.stepFinish({ index: 0, reason: "stop" }),
+          LLMEvent.finish({ reason: "stop" }),
+        ]),
+      ),
+    ],
+  })
+  const it = testEffect(eventsEnv)
+
+  it.live("strips echoed turn markers from assistant streaming and stored text", () =>
+    provideTmpdirInstance(
+      (dir) =>
+        Effect.gen(function* () {
+          const { processors, session, provider } = yield* boot()
+          const events = yield* EventV2Bridge.Service
+          const chat = yield* session.create({})
+          const parent = yield* makeUser(chat.id, "test")()
+          const msg = yield* makeAssistant(chat.id, parent.id, path.resolve(dir))()
+          const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+          const deltas: string[] = []
+          const off = yield* events.listen((event) => {
+            if (event.type === SessionEvent.Text.Delta.type)
+              deltas.push((event.data as typeof SessionEvent.Text.Delta.data.Type).delta)
+            return Effect.void
+          })
+          const handle = yield* processors.create({
+            assistantMessage: msg,
+            sessionID: chat.id,
+            model: mdl,
+          })
+          yield* handle.process(makeStreamInput(parent, chat.id, mdl))
+          yield* off
+          const parts = yield* MessageV2.parts(msg.id)
+          const text = parts.find((p): p is SessionV1.TextPart => p.type === "text")
+          const reasoning = parts.find((p): p is SessionV1.ReasoningPart => p.type === "reasoning")
+          expect(text?.text).toBe("Hello world [literal")
+          expect(reasoning?.text).toBe("think")
+          expect(deltas.join("")).toBe("Hello world [literal")
+          expect(deltas.some((d) => d.includes("[turn_"))).toBe(false)
+        }),
+      { config: cfg },
+    ),
+  )
+
+  it.live("strips echoed turn markers from already-stored assistant history", () =>
+    provideTmpdirInstance(
+      (dir) =>
+        Effect.gen(function* () {
+          const { session } = yield* boot()
+          const chat = yield* session.create({})
+          const parent = yield* makeUser(chat.id, "test")()
+          const msg = yield* makeAssistant(chat.id, parent.id, path.resolve(dir))()
+          yield* session.updatePart({
+            id: PartID.ascending(),
+            messageID: msg.id,
+            sessionID: chat.id,
+            type: "text",
+            text: "legacy answer [turn_hf1vj3]",
+          })
+          const messages = yield* session.messages({ sessionID: chat.id })
+          const stored = messages.find((item) => item.info.id === msg.id)
+          const text = stored?.parts.find((p): p is SessionV1.TextPart => p.type === "text")
+          expect(text?.text).toBe("legacy answer ")
+          const loaded = yield* MessageV2.get({ sessionID: chat.id, messageID: msg.id })
+          const loadedText = loaded.parts.find((p): p is SessionV1.TextPart => p.type === "text")
+          expect(loadedText?.text).toBe("legacy answer ")
+        }),
+      { config: cfg },
+    ),
+  )
+})

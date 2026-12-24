@@ -30,6 +30,7 @@ import { editorSelectionKey, useEditorContext, type EditorSelection } from "../.
 import { normalizePromptContent, openEditor } from "../../editor"
 import { useExit } from "../../context/exit"
 import { promptOffsetWidth } from "../../prompt/display"
+import { attachTextareaSelectionSnap } from "../../util/textarea"
 import { createStore, produce, unwrap } from "solid-js/store"
 import { usePromptHistory, type PromptInfo } from "../../prompt/history"
 import { computePromptTraits } from "../../prompt/traits"
@@ -678,7 +679,7 @@ export function Prompt(props: PromptProps) {
             parts: updatedNonTextParts,
           })
           restoreExtmarksFromParts(updatedNonTextParts)
-          input.cursorOffset = Bun.stringWidth(normalized)
+          input.cursorOffset = promptOffsetWidth(normalized)
         },
       },
       {
@@ -1121,12 +1122,12 @@ export function Prompt(props: PromptProps) {
           title: t("command.next_prompt_history"),
           category: t("category.prompt"),
           run() {
-            if (input.cursorOffset !== input.plainText.length) {
+            if (input.cursorOffset !== promptOffsetWidth(input.plainText)) {
               if (
                 input.scrollY + input.visualCursor.visualRow ===
                 Math.max(0, input.editorView.getTotalVirtualLineCount() - 1)
               )
-                input.cursorOffset = input.plainText.length
+                input.cursorOffset = promptOffsetWidth(input.plainText)
               return false
             }
 
@@ -1136,7 +1137,7 @@ export function Prompt(props: PromptProps) {
             setStore("prompt", item)
             setStore("mode", item.mode ?? "normal")
             restoreExtmarksFromParts(item.parts)
-            input.cursorOffset = input.plainText.length
+            input.cursorOffset = promptOffsetWidth(input.plainText)
           },
         },
       ],
@@ -1507,7 +1508,7 @@ export function Prompt(props: PromptProps) {
       return x.mime.startsWith("image/")
     }).length
     const virtualText = pdf ? `[PDF ${count + 1}]` : `[Image ${count + 1}]`
-    const extmarkEnd = extmarkStart + virtualText.length
+    const extmarkEnd = extmarkStart + promptOffsetWidth(virtualText)
     const textToInsert = virtualText + " "
 
     input.insertText(textToInsert)
@@ -1774,6 +1775,7 @@ export function Prompt(props: PromptProps) {
                 Object.assign(r, {
                   getClipboardText: (text: string) => expandPastedTextPlaceholders(text, store.prompt.parts),
                 })
+                attachTextareaSelectionSnap(r)
                 setInputTarget(r)
                 if (promptPartTypeId === 0) {
                   promptPartTypeId = input.extmarks.registerType("prompt-part")
@@ -1788,6 +1790,7 @@ export function Prompt(props: PromptProps) {
               onMouseDown={(r: MouseEvent) => r.target?.focus()}
               focusedBackgroundColor={isHomeRoute() ? RGBA.fromInts(0, 0, 0, 0) : theme.backgroundElement}
               cursorColor={props.disabled ? theme.backgroundElement : theme.text}
+              cursorStyle={{ style: "line", blinking: true }}
               syntaxStyle={syntax()}
             />
             <box

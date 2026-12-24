@@ -1,3 +1,4 @@
+import { $ } from "bun"
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -7,16 +8,27 @@ import { PluginLoader } from "../../src/plugin/loader"
 import { tmpdir } from "../fixture/fixture"
 
 describe("Studio bundled Harness", () => {
-  test.each(["win32-x64", "darwin-arm64"])("installs a loadable offline plugin for %s", async (target) => {
+  test.each([
+    ["win32-x64", "manifest", "deveco-test"],
+    ["darwin-arm64", "manifest", "deveco-test"],
+    ["win32-x64", "source", "deveco"],
+    ["darwin-x64", "source", "deveco"],
+    ["darwin-arm64", "source", "deveco"],
+    ["win32-x64", "source", "deveco-test"],
+    ["darwin-x64", "source", "deveco-test"],
+    ["darwin-arm64", "source", "deveco-test"],
+  ])("installs a loadable offline plugin for %s from %s under @%s", async (target, mode, scope) => {
     await using tmp = await tmpdir()
+    const name = `@${scope}/deveco-harness`
+    const version = mode === "source" ? "26.1.0.434" : "0.0.0"
     const source = path.join(tmp.path, "package")
     const destination = path.join(tmp.path, "IDE system with spaces", "@deveco")
     const marker = path.join(tmp.path, "postinstall-ran")
     await Bun.write(
       path.join(source, "package.json"),
       JSON.stringify({
-        name: BuiltinHarness.PACKAGE,
-        version: "0.0.0",
+        name,
+        version,
         type: "module",
         exports: { "./server": "./dist/index.js" },
         scripts: { postinstall: "node postinstall.cjs" },
@@ -32,20 +44,20 @@ describe("Studio bundled Harness", () => {
     )
     await Bun.write(path.join(source, "dist/skill/example/SKILL.md"), "---\nname: example\n---\nExample skill")
     const archive = path.join(tmp.path, "harness.tgz")
-    const tar = Bun.spawn(["tar", "-czf", archive, "-C", tmp.path, "package"], { stderr: "pipe" })
-    expect(await tar.exited, await Bun.readableStreamToText(tar.stderr)).toBe(0)
+    await $`tar -czf ${archive} -C ${tmp.path} package`
     const manifest = {
-      name: "studio-cli",
+      name: `@${scope}/deveco-code-${target}`,
+      version,
       private: true,
       os: [target.startsWith("win32") ? "win32" : "darwin"],
       cpu: [target.endsWith("arm64") ? "arm64" : "x64"],
-      dependencies: { [BuiltinHarness.PACKAGE]: `file:${archive.replaceAll("\\", "/")}` },
+      dependencies: { [name]: mode === "source" ? version : `file:${archive.replaceAll("\\", "/")}` },
     }
     await Bun.write(path.join(destination, "package.json"), JSON.stringify(manifest))
 
-    await bundleBuiltinPlugins(destination, target)
+    await bundleBuiltinPlugins(destination, target, mode === "source" ? archive : undefined)
 
-    const harness = path.join(destination, "node_modules", "@deveco-test", "deveco-harness")
+    const harness = path.join(destination, "node_modules", name)
     const origin = BuiltinHarness.origin({
       root: destination,
       pure: false,
@@ -62,5 +74,38 @@ describe("Studio bundled Harness", () => {
     const loaded = await PluginLoader.load(resolved.value)
     if (!loaded.ok) throw loaded.error
     expect(loaded.value.mod.default).toMatchObject({ id: BuiltinHarness.ID })
+  })
+
+  test("a missing or mismatched source archive never falls back to npm", async () => {
+    await using tmp = await tmpdir()
+    const archive = path.join(tmp.path, "harness.tgz")
+    const file = Bun.file(path.join(tmp.path, "studio/package.json"))
+    const name = "@deveco/deveco-harness"
+    const manifest = JSON.stringify({
+      name: "@deveco/deveco-code-windows-x64",
+      private: true,
+      dependencies: { [name]: "1.0.0" },
+    })
+    await file.write(manifest)
+    const bundle = () => bundleBuiltinPlugins(path.join(tmp.path, "studio"), "win32-x64", archive)
+    await expect(bundle()).rejects.toThrow("Missing local Harness archive")
+    await Bun.write(path.join(tmp.path, "package/package.json"), JSON.stringify({ name, version: "0.9.0" }))
+    await $`tar -czf ${archive} -C ${tmp.path} package`
+    await expect(bundle()).rejects.toThrow(`Expected ${name}@1.0.0`)
+    expect(await file.text()).toBe(manifest)
+  })
+
+  test("rejects a test dependency on a production platform package before installation", async () => {
+    await using tmp = await tmpdir()
+    await Bun.write(
+      path.join(tmp.path, "package.json"),
+      JSON.stringify({
+        name: "@deveco/deveco-code-windows-x64",
+        dependencies: { "@deveco-test/deveco-harness": "1.0.0" },
+      }),
+    )
+    await expect(bundleBuiltinPlugins(tmp.path, "win32-x64", path.join(tmp.path, "harness.tgz"))).rejects.toThrow(
+      "Missing @deveco/deveco-harness version",
+    )
   })
 })

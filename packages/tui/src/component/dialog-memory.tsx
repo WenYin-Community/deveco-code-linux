@@ -405,7 +405,7 @@ function MemoryDetail(props: { file: string }) {
       // which also blocks the provider-level copy-on-select. Copy here, on the panel root,
       // before the event bubbles up and is cut — covers the metadata, the markdown body, and
       // the file path row alike.
-      onMouseUp={() => Selection.copy(renderer, toast, clipboard)}
+      onMouseUp={(event) => Selection.copyOnSelectRelease(event, renderer, toast, clipboard)}
     >
       <box flexDirection="row" justifyContent="space-between">
         <text attributes={TextAttributes.BOLD} fg={theme.text}>

@@ -544,6 +544,89 @@ class DevEcoHttpApiTest {
         assertFalse(request.body.contains("skipFiles"))
     }
 
+    @Test
+    fun sessionFinalAssistantMapsAFinalizedCleanAssistantMessage() {
+        server.stub(
+            "/session/s1/message",
+            body = """
+                [{"id":"m2","info":{"role":"assistant","time":{"created":20,"completed":21}},"parts":[{"type":"text","text":"all done"}]},
+                 {"id":"m1","info":{"role":"user","time":{"created":10,"completed":11}},"parts":[]}]
+            """.trimIndent(),
+        )
+
+        assertEquals(
+            DevEcoHttpApi.SubagentProbeOutcome.Finalized("completed", "all done"),
+            api.sessionFinalAssistant("s1", "/dir"),
+        )
+    }
+
+    @Test
+    fun sessionFinalAssistantMapsAFinalizedErrorToErrorWithReasonFallback() {
+        server.stub(
+            "/session/s1/message",
+            body = """
+                [{"id":"m1","info":{"role":"assistant","time":{"created":10,"completed":11},
+                 "error":{"name":"UnknownError","data":{"message":"model busy"}}},"parts":[]}]
+            """.trimIndent(),
+        )
+
+        assertEquals(
+            DevEcoHttpApi.SubagentProbeOutcome.Finalized("error", "model busy"),
+            api.sessionFinalAssistant("s1", "/dir"),
+        )
+    }
+
+    @Test
+    fun sessionFinalAssistantMapsMessageAbortedErrorToCancelled() {
+        server.stub(
+            "/session/s1/message",
+            body = """
+                [{"id":"m1","info":{"role":"assistant","time":{"created":10,"completed":11},
+                 "error":{"name":"MessageAbortedError","data":{}}},"parts":[{"type":"text","text":"partial"}]}]
+            """.trimIndent(),
+        )
+
+        assertEquals(
+            DevEcoHttpApi.SubagentProbeOutcome.Finalized("cancelled", "partial"),
+            api.sessionFinalAssistant("s1", "/dir"),
+        )
+    }
+
+    @Test
+    fun sessionFinalAssistantTreatsAnUnfinalizedMessageAsNotFinalized() {
+        // A live abort whose finalization stamp lags the idle event: the probe
+        // must produce no settle state, so neither settle path ever folds it.
+        server.stub(
+            "/session/s1/message",
+            body = """
+                [{"id":"m1","info":{"role":"assistant","time":{"created":10}},"parts":[{"type":"text","text":"partial"}]}]
+            """.trimIndent(),
+        )
+
+        assertEquals(DevEcoHttpApi.SubagentProbeOutcome.NotFinalized, api.sessionFinalAssistant("s1", "/dir"))
+    }
+
+    @Test
+    fun sessionFinalAssistantTreatsAMissingAssistantMessageAsNotFinalized() {
+        server.stub("/session/s1/message", body = "[]")
+        server.stub(
+            "/session/s2/message",
+            body = """[{"id":"m0","info":{"role":"user","time":{"created":10,"completed":11}},"parts":[]}]""",
+        )
+
+        assertEquals(DevEcoHttpApi.SubagentProbeOutcome.NotFinalized, api.sessionFinalAssistant("s1", "/dir"))
+        assertEquals(DevEcoHttpApi.SubagentProbeOutcome.NotFinalized, api.sessionFinalAssistant("s2", "/dir"))
+    }
+
+    @Test
+    fun sessionFinalAssistantMapsTransportFailureToProbeFailed() {
+        server.stub("/session/s1/message", status = 500)
+        server.stub("/session/s2/message", body = """{"not":"an array"}""")
+
+        assertEquals(DevEcoHttpApi.SubagentProbeOutcome.ProbeFailed, api.sessionFinalAssistant("s1", "/dir"))
+        assertEquals(DevEcoHttpApi.SubagentProbeOutcome.ProbeFailed, api.sessionFinalAssistant("s2", "/dir"))
+    }
+
     private class Recorded(
         val method: String,
         val path: String,

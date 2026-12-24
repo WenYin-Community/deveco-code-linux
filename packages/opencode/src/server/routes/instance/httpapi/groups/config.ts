@@ -1,4 +1,4 @@
-import { Config } from "@/config/config"
+import { Schema } from "effect"
 import { ConfigV1 } from "@opencode-ai/core/v1/config/config"
 import { Provider } from "@/provider/provider"
 import { HttpApi, HttpApiEndpoint, HttpApiError, HttpApiGroup, OpenApi } from "effect/unstable/httpapi"
@@ -8,6 +8,10 @@ import { WorkspaceRoutingMiddleware, WorkspaceRoutingQuery } from "../middleware
 import { described } from "./metadata"
 
 const root = "/config"
+
+const SandboxRuntimePayload = Schema.Struct({
+  profile: Schema.String,
+}).annotate({ identifier: "ConfigSandboxRuntimePayload" })
 
 export const ConfigApi = HttpApi.make("config")
   .add(
@@ -43,6 +47,18 @@ export const ConfigApi = HttpApi.make("config")
             identifier: "config.providers",
             summary: "List config providers",
             description: "Get a list of all configured AI providers and their default models.",
+          }),
+        ),
+        HttpApiEndpoint.post("sandboxRuntime", `${root}/sandbox/runtime`, {
+          query: WorkspaceRoutingQuery,
+          payload: SandboxRuntimePayload,
+          success: described(Schema.Boolean, "Runtime sandbox override applied"),
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "config.sandboxRuntime",
+            summary: "Set runtime sandbox override",
+            description:
+              "Persist a session-scoped sandbox profile override in the server process so the current session switches without a restart.",
           }),
         ),
       )

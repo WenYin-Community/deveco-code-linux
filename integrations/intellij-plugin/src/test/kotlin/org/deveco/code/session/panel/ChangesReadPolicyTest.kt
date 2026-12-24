@@ -44,6 +44,42 @@ internal class ChangesReadPolicyTest {
     }
 
     @Test
+    fun `cached range details restore text with the cached summary`() {
+        val summary = DevEcoHttpApi.VcsDiffSummary(
+            base = null,
+            files = listOf(
+                DevEcoHttpApi.FileEditDiff("a.txt", -1, -1, null, null, status = "modified"),
+            ),
+        )
+        val detail = DevEcoHttpApi.FileEditDiff("a.txt", 3, 1, "old", "new", status = "modified")
+
+        val entry = summaryChangeEntries(summary, mapOf("a.txt" to detail)).single()
+
+        assertEquals(3, entry.additions)
+        assertEquals(1, entry.deletions)
+        assertEquals("old", entry.beforeText)
+        assertEquals("new", entry.afterText)
+    }
+
+    @Test
+    fun `cached detail keeps counts already known from the summary`() {
+        val summary = DevEcoHttpApi.VcsDiffSummary(
+            base = null,
+            files = listOf(
+                DevEcoHttpApi.FileEditDiff("a.txt", 5, 2, null, null, status = "modified"),
+            ),
+        )
+        val detail = DevEcoHttpApi.FileEditDiff("a.txt", 0, 0, "old", "new", status = "modified")
+
+        val entry = summaryChangeEntries(summary, mapOf("a.txt" to detail)).single()
+
+        assertEquals(5, entry.additions)
+        assertEquals(2, entry.deletions)
+        assertEquals("old", entry.beforeText)
+        assertEquals("new", entry.afterText)
+    }
+
+    @Test
     fun `unchanged summary keeps loaded detail and reports no material change`() {
         val base = DevEcoHttpApi.VcsBase("ok", "develop", "refs/heads/develop", null)
         val summary = DevEcoHttpApi.VcsDiffSummary(
@@ -60,7 +96,7 @@ internal class ChangesReadPolicyTest {
     }
 
     @Test
-    fun `summary change keeps unchanged rows and clears detail only on changed rows`() {
+    fun `count change keeps loaded detail and reports no material change`() {
         val base = DevEcoHttpApi.VcsBase("ok", "develop", "refs/heads/develop", null)
         val loaded = listOf(
             ChangeEntry("same.txt", ChangeStatus.MODIFIED, 1, 1, "same-old", "same-new"),
@@ -76,13 +112,14 @@ internal class ChangesReadPolicyTest {
 
         val applied = applySummaryToEntries(loaded, base, summary)
 
-        assertTrue(applied.materialChange)
+        assertFalse(applied.materialChange)
         val same = applied.entries.first { it.path == "same.txt" }
         val changed = applied.entries.first { it.path == "changed.txt" }
         assertEquals("same-old", same.beforeText)
         assertEquals("same-new", same.afterText)
-        assertEquals(null, changed.beforeText)
-        assertEquals(null, changed.afterText)
+        assertEquals("old", changed.beforeText)
+        assertEquals("new", changed.afterText)
+        assertEquals(2, changed.additions)
     }
 
     @Test
@@ -110,6 +147,78 @@ internal class ChangesReadPolicyTest {
         assertTrue(vcsIdentityChanged(info, info.copy(defaultBranch = "develop")))
         assertTrue(vcsIdentityChanged(info, info.copy(isGit = false)))
         assertTrue(vcsIdentityChanged(null, info))
+    }
+
+    @Test
+    fun `late counts update rows without dropping text or changing structure`() {
+        val loaded = listOf(
+            ChangeEntry("a.txt", ChangeStatus.MODIFIED, -1, -1, "old", "new"),
+            ChangeEntry("binary.bin", ChangeStatus.MODIFIED, 1, 1, null, null),
+        )
+
+        val next = applyCountChanges(
+            loaded,
+            listOf(
+                DevEcoHttpApi.FileEditDiff("a.txt", 4, 2, null, null),
+                DevEcoHttpApi.FileEditDiff("binary.bin", 0, 0, null, null, binary = true),
+            ),
+        )
+
+        assertEquals(4, next[0].additions)
+        assertEquals(2, next[0].deletions)
+        assertEquals("old", next[0].beforeText)
+        assertTrue(next[1].binary)
+        assertTrue(changeCountsComplete(next))
+    }
+
+    @Test
+    fun `metadata refresh does not replace a known count with unknown`() {
+        val base = DevEcoHttpApi.VcsBase("ok", "develop", "refs/heads/develop", null)
+        val loaded = listOf(ChangeEntry("a.txt", ChangeStatus.MODIFIED, 7, 2, "old", "new"))
+        val metadata = DevEcoHttpApi.VcsDiffSummary(
+            base = base,
+            files = listOf(DevEcoHttpApi.FileEditDiff("a.txt", -1, -1, null, null, status = "modified")),
+        )
+
+        val applied = applySummaryToEntries(loaded, base, metadata)
+
+        assertFalse(applied.materialChange)
+        assertEquals(7, applied.entries.single().additions)
+        assertEquals("old", applied.entries.single().beforeText)
+    }
+
+    @Test
+    fun `status change is material and clears loaded detail`() {
+        val base = DevEcoHttpApi.VcsBase("ok", "develop", "refs/heads/develop", null)
+        val loaded = listOf(ChangeEntry("a.txt", ChangeStatus.MODIFIED, 1, 1, "old", "new"))
+        val summary = DevEcoHttpApi.VcsDiffSummary(
+            base = base,
+            files = listOf(DevEcoHttpApi.FileEditDiff("a.txt", 1, 1, null, null, status = "added")),
+        )
+
+        val applied = applySummaryToEntries(loaded, base, summary)
+
+        assertTrue(applied.materialChange)
+        assertEquals(null, applied.entries.single().beforeText)
+        assertEquals(null, applied.entries.single().afterText)
+    }
+
+    @Test
+    fun `late unknown counts keep existing values and ignore missing rows`() {
+        val loaded = listOf(ChangeEntry("a.txt", ChangeStatus.MODIFIED, 4, 2, "old", "new"))
+
+        val next = applyCountChanges(
+            loaded,
+            listOf(
+                DevEcoHttpApi.FileEditDiff("a.txt", -1, -1, null, null),
+                DevEcoHttpApi.FileEditDiff("missing.txt", 3, 1, null, null),
+            ),
+        )
+
+        assertEquals(1, next.size)
+        assertEquals(4, next.single().additions)
+        assertEquals(2, next.single().deletions)
+        assertEquals("old", next.single().beforeText)
     }
 
     @Test

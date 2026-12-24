@@ -17,6 +17,7 @@ import { InvalidTool } from "./invalid"
 import { SkillTool } from "./skill"
 import { CompareImagesTool } from "./design-tools/image-compare/image-compare-tool"
 import { RecognizeUIComponentsTool } from "./design-tools/component-recognition/component-recognition-tool"
+import { UxTruncationCheckTool } from "./ux-truncation-check/ux-truncation-check-tool"
 import * as Tool from "./tool"
 import { Config } from "@/config/config"
 import { type ToolContext as PluginToolContext, type ToolDefinition } from "@opencode-ai/plugin"
@@ -54,6 +55,7 @@ import { RuntimeFlags } from "@/effect/runtime-flags"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { DebugExitTool } from "./debug-exit"
+import { ArktsStaticCheckTool } from "./arkts_static_check"
 import { SessionDebugState } from "@/session/debug-state"
 import { UpdateGoalTool } from "./goal"
 import { SessionGoal } from "@/session/goal"
@@ -113,8 +115,10 @@ export const layer = Layer.effect(
     const patchtool = yield* ApplyPatchTool
     const skilltool = yield* SkillTool
     const debugexit = yield* DebugExitTool
+    const arktsstaticcheck = yield* ArktsStaticCheckTool
     const compareimages = yield* CompareImagesTool
     const recognizeuicomponents = yield* RecognizeUIComponentsTool
+    const uxtruncationcheck = yield* UxTruncationCheckTool
     const updategoal = yield* UpdateGoalTool
     const listchatsessions = yield* ListChatSessionsTool
     const readchatsession = yield* ReadChatSessionTool
@@ -230,7 +234,9 @@ export const layer = Layer.effect(
           lsp: Tool.init(lsptool),
           compare_images: Tool.init(compareimages),
           recognize_ui_components: Tool.init(recognizeuicomponents),
+          ux_truncation_check: Tool.init(uxtruncationcheck),
           debugexit: Tool.init(debugexit),
+          arktsstaticcheck: Tool.init(arktsstaticcheck),
           updategoal: Tool.init(updategoal),
           list_chat_sessions: Tool.init(listchatsessions),
           read_chat_session: Tool.init(readchatsession),
@@ -256,7 +262,9 @@ export const layer = Layer.effect(
             ...(flags.experimentalLspTool ? [tool.lsp] : []),
             tool.compare_images,
             tool.recognize_ui_components,
+            tool.ux_truncation_check,
             tool.debugexit,
+            tool.arktsstaticcheck,
             tool.updategoal,
             tool.list_chat_sessions,
             tool.read_chat_session,
@@ -295,6 +303,8 @@ export const layer = Layer.effect(
     const tools: Interface["tools"] = Effect.fn("ToolRegistry.tools")(function* (input) {
       const filtered = (yield* all()).filter((tool) => {
         if (tool.id === DebugExitTool.id) return input.agent.name === "debug"
+        // The one-shot static check belongs to the ask knowledge-answer flow only.
+        if (tool.id === ArktsStaticCheckTool.id) return input.agent.name === "ask"
         // Only the agent running the session's goal loop may report its outcome.
         if (tool.id === UpdateGoalTool.id) return input.goal?.agent === input.agent.name
 

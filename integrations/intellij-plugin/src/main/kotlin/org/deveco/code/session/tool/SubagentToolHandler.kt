@@ -51,18 +51,32 @@ internal class SubagentToolHandler(
         mergeBackgroundCard(childSessionId, finalText, state)
     }
 
+    /**
+     * Collects the task cards that need a final-state probe: cards still
+     * pending or running (background by their job wrapper, foreground by
+     * their child session link — the orphan repair, a backend lost across an
+     * IDE restart freezes a running foreground part forever), plus settled
+     * background cards that a snapshot restore re-landed at their durable
+     * running receipt with no fold or transcript load having recorded the
+     * terminal outcome yet. For those the child session is the only
+     * remaining source of the truth.
+     */
     fun reconcileActiveCards() {
-        val stale = chatSession.conversation.items()
+        val conversation = chatSession.conversation
+        val stale = conversation.items()
             .filterIsInstance<ConversationItem.Assistant.ToolItem.Subagent>()
             .filter {
                 !it.backgroundMerged &&
                     (it.status() == ToolCallStatus.PENDING || it.status() == ToolCallStatus.IN_PROGRESS)
             }
-            .mapNotNull { AcpToolInputParser.backgroundJobId(it.rawOutput()) }
+            .mapNotNull { card ->
+                AcpToolInputParser.backgroundJobId(card.rawOutput()) ?: conversation.childSessionIdOf(card)
+            }
             .toSet()
-        if (stale.isNotEmpty()) {
-            log.info("Reconciling ${stale.size} stale background card(s): ${stale.joinToString()}")
-            service.reconcileBackgroundCards(stale)
+        val probe = stale + unprobedBackgroundCards(conversation.items(), conversation.subagentOutcomes)
+        if (probe.isNotEmpty()) {
+            log.info("Reconciling ${probe.size} stale subagent card(s): ${probe.joinToString()}")
+            service.reconcileBackgroundCards(probe)
         }
     }
 
@@ -103,7 +117,15 @@ internal class SubagentToolHandler(
     private fun mergeBackgroundCard(id: String, body: String?, state: String) {
         updateUi {
             val items = chatSession.conversation.items()
-            val index = mergeBackgroundCardInto(items, id, body, state) ?: return@updateUi
+            val index =
+                mergeBackgroundCardInto(
+                    items,
+                    id,
+                    body,
+                    state,
+                    outcomes = chatSession.conversation.subagentOutcomes,
+                    childLinkOf = { chatSession.conversation.childSessionIdOf(it) },
+                ) ?: return@updateUi
             log.info(
                 "mergeBackgroundCard: id=$id state=$state index=$index card=${items[index].id}",
             )
@@ -114,10 +136,29 @@ internal class SubagentToolHandler(
 }
 
 /**
- * Folds a background settle notice into its task card: terminal status, merged
- * body and the settle stamp. The completedAt write matters beyond the card
- * itself: the completion banner slots at this stamp, so without it a live
- * settled subagent would surface at its creation position.
+ * Folds a settle notice into its task card: terminal status, merged body and
+ * the settle stamp. Background cards match their job wrapper; foreground cards
+ * match their child session link — the rawOutput metadata a running foreground
+ * part already carries, extended by [childLinkOf] to the wrapper text and the
+ * dispatch side table — so a card orphaned by a backend restart converges here
+ * instead of spinning forever.
+ *
+ * The fold is in-memory only: a later snapshot restore re-lands the card at
+ * its durable running receipt. Terminal outcomes therefore also land in
+ * [outcomes] — the owner's ledger that survives restores — so a failed display
+ * stays sticky instead of reverting to "completed, result returned", while a
+ * completed fold lifts a stale failure: a task resume reuses the same child
+ * session id, and the resumed run's success must not inherit the earlier
+ * run's ledger entry.
+ *
+ * [childLinkOf] supplies the same three-source child link the reconcile
+ * collect uses (rawOutput metadata, task wrapper, dispatch side table); with
+ * it, cards whose metadata dropped but whose wrapper or side table still
+ * carries the child converge too. Null keeps the rawOutput-only match.
+ *
+ * The completedAt write matters beyond the card itself: the completion banner
+ * slots at this stamp, so without it a live settled subagent would surface at
+ * its creation position.
  */
 internal fun mergeBackgroundCardInto(
     items: List<ConversationItem>,
@@ -125,16 +166,24 @@ internal fun mergeBackgroundCardInto(
     body: String?,
     state: String,
     now: Long = System.currentTimeMillis(),
+    outcomes: MutableMap<String, Boolean>? = null,
+    childLinkOf: ((ConversationItem) -> String?)? = null,
 ): Int? {
     val matches = items.indices.filter {
         val item = items[it] as? ConversationItem.Assistant.ToolItem.Subagent
-        item != null && AcpToolInputParser.backgroundJobId(item.rawOutput()) == id
+        item != null &&
+            (
+                AcpToolInputParser.backgroundJobId(item.rawOutput()) == id ||
+                    AcpToolInputParser.childSessionId(item.rawOutput()) == id ||
+                    childLinkOf?.invoke(item) == id
+                )
     }
     val index = matches.firstOrNull {
         val item = items[it] as? ToolItem
         item?.status() == ToolCallStatus.PENDING || item?.status() == ToolCallStatus.IN_PROGRESS
     } ?: matches.lastOrNull() ?: return null
-    (items[index] as? ToolItem)?.apply {
+    val card = items[index] as? ToolItem ?: return null
+    card.apply {
         native = native.copy(
             status = if (state == "completed") ToolCallStatus.COMPLETED else ToolCallStatus.FAILED,
             content = body
@@ -147,5 +196,26 @@ internal fun mergeBackgroundCardInto(
             backgroundMerged = true,
         )
     }
+    if (state == "completed") outcomes?.remove(id) else outcomes?.put(id, true)
     return index
+}
+
+/**
+ * Background child ids whose completed cards never recorded a terminal
+ * outcome. A settle fold leaves the merged stamp, and a child transcript load
+ * leaves a ledger entry; a card with neither is one a snapshot restore
+ * re-landed at its durable running receipt (or a settle notice that never
+ * arrived), so the child session still holds the only truth and the card
+ * needs one final-state probe.
+ */
+internal fun unprobedBackgroundCards(items: List<ConversationItem>, outcomes: Map<String, Boolean>): Set<String> {
+    val probe = mutableSetOf<String>()
+    for (item in items) {
+        val card = item as? ConversationItem.Assistant.ToolItem.Subagent ?: continue
+        if (card.backgroundMerged || card.status() != ToolCallStatus.COMPLETED) continue
+        val job = AcpToolInputParser.backgroundJobId(card.rawOutput()) ?: continue
+        if (job in outcomes) continue
+        probe.add(job)
+    }
+    return probe
 }

@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -18,6 +19,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextLinkStyles
@@ -52,21 +54,15 @@ internal data class MarkdownInlineText(
     val inlineContent: Map<String, InlineTextContent>,
 )
 
-private const val CHIP_GAP_TEXT = " "
-private const val CHIP_HUG_GAP_TEXT = "\u2009"
 private const val CHIP_ICON_SLOT_TEXT = " "
 private const val ABBREVIATION_TITLE_TAG = "deveco.markdown.abbreviation.title"
 
-private val CHIP_GAP_STYLE = SpanStyle(letterSpacing = 4.sp)
-private val CHIP_HUG_GAP_STYLE = SpanStyle(letterSpacing = 1.sp)
+private val CHIP_GAP = AnnotatedString(" ", SpanStyle(letterSpacing = 4.sp))
+private val CHIP_HUG_GAP = AnnotatedString("\u2009", SpanStyle(letterSpacing = 1.sp))
 private val CHIP_ICON_SLOT_STYLE = SpanStyle(letterSpacing = 10.sp)
 
 private const val LEFT_HUG_NEIGHBOURS = "([{\"'（《「『【、。，,；;：:！!？?…"
 private const val RIGHT_HUG_NEIGHBOURS = ")]}\"'）》」』】、。，,；;：:！!？?…%"
-
-private data class InlinePart(val text: AnnotatedString, val kind: String?)
-
-private enum class ChipGap { NORMAL, HUG }
 
 @Composable
 internal fun MarkdownInlineContent(
@@ -172,7 +168,7 @@ internal fun MarkdownInlineContent(
 }
 
 @Composable
-private fun buildMarkdownInline(
+internal fun buildMarkdownInline(
     inlines: List<MarkdownInlineNode>,
     onUrlClick: ((String) -> Unit)?,
     chips: Boolean,
@@ -191,44 +187,43 @@ private fun renderSequence(
 ): AnnotatedString {
     if (nodes.isEmpty()) return AnnotatedString("")
 
-    val parts = mutableListOf<InlinePart>()
-    nodes.forEach { node ->
-        parts.add(
-            InlinePart(
-                renderNode(node, chips, onUrlClick, inlineContent),
-                if (chips) chipKind(node) else null,
-            ),
-        )
+    // LinkAnnotation equality includes the listener. Keep it stable when only the callback changes.
+    val currentOnUrlClick by rememberUpdatedState(onUrlClick)
+    val fileListener = if (onUrlClick == null) null else remember {
+        LinkInteractionListener { link ->
+            if (link is LinkAnnotation.Clickable) currentOnUrlClick?.invoke(link.tag)
+        }
     }
-
-    val trimmed = parts.map { it.text }.toMutableList()
-    val gaps = arrayOfNulls<ChipGap>(parts.size)
-    for (index in 0 until parts.lastIndex) {
-        val leftChip = parts[index].kind != null
-        val rightChip = parts[index + 1].kind != null
+    val trimmed = nodes.mapTo(ArrayList(nodes.size)) { node ->
+        renderNode(node, chips, onUrlClick, fileListener, inlineContent)
+    }
+    val gaps = arrayOfNulls<AnnotatedString>(nodes.size)
+    for (index in 0 until nodes.lastIndex) {
+        val leftChip = chips && nodes[index].isChip()
+        val rightChip = chips && nodes[index + 1].isChip()
         if (!leftChip && !rightChip) continue
 
         if (rightChip) {
             when (val neighbour = trimmed[index].text.lastOrNull()) {
                 null, '\n' -> Unit
-                in LEFT_HUG_NEIGHBOURS -> gaps[index] = ChipGap.HUG
+                in LEFT_HUG_NEIGHBOURS -> gaps[index] = CHIP_HUG_GAP
                 ' ', '\t' -> {
                     trimmed[index] = trimmed[index].trimTrailingSpaces()
-                    gaps[index] = ChipGap.NORMAL
+                    gaps[index] = CHIP_GAP
                 }
-                else -> gaps[index] = ChipGap.NORMAL
+                else -> gaps[index] = CHIP_GAP
             }
         }
 
         if (leftChip) {
             when (val neighbour = trimmed[index + 1].text.firstOrNull()) {
                 null, '\n' -> Unit
-                in RIGHT_HUG_NEIGHBOURS -> gaps[index] = ChipGap.HUG
+                in RIGHT_HUG_NEIGHBOURS -> gaps[index] = CHIP_HUG_GAP
                 ' ', '\t' -> {
                     trimmed[index + 1] = trimmed[index + 1].trimLeadingSpaces()
-                    gaps[index] = ChipGap.NORMAL
+                    gaps[index] = CHIP_GAP
                 }
-                else -> gaps[index] = ChipGap.NORMAL
+                else -> gaps[index] = CHIP_GAP
             }
         }
     }
@@ -236,23 +231,7 @@ private fun renderSequence(
     return buildAnnotatedString {
         trimmed.forEachIndexed { index, part ->
             append(part)
-            if (index < trimmed.lastIndex) {
-                when (gaps[index]) {
-                    ChipGap.NORMAL -> {
-                        pushStyle(CHIP_GAP_STYLE)
-                        append(CHIP_GAP_TEXT)
-                        pop()
-                    }
-
-                    ChipGap.HUG -> {
-                        pushStyle(CHIP_HUG_GAP_STYLE)
-                        append(CHIP_HUG_GAP_TEXT)
-                        pop()
-                    }
-
-                    null -> Unit
-                }
-            }
+            gaps[index]?.let { append(it) }
         }
     }
 }
@@ -262,10 +241,11 @@ private fun renderNode(
     node: MarkdownInlineNode,
     chips: Boolean,
     onUrlClick: ((String) -> Unit)?,
+    fileListener: LinkInteractionListener?,
     inlineContent: MutableMap<String, InlineTextContent>,
 ): AnnotatedString = when (node) {
     is MarkdownInlineNode.Text -> AnnotatedString(node.text)
-    is MarkdownInlineNode.Code -> renderCode(node, chips, onUrlClick)
+    is MarkdownInlineNode.Code -> buildInlineCode(node.content, chips, fileListener, LocalMarkdownTheme.current)
     is MarkdownInlineNode.Math -> renderMathInline(node, inlineContent)
     is MarkdownInlineNode.Emphasis -> styleInline(
         node.children,
@@ -403,17 +383,10 @@ private fun baselineInline(
     }
 }
 
-@Composable
-private fun renderCode(
-    node: MarkdownInlineNode.Code,
-    chips: Boolean,
-    onUrlClick: ((String) -> Unit)?,
-): AnnotatedString = buildInlineCode(node.content, chips, onUrlClick, LocalMarkdownTheme.current)
-
 internal fun buildInlineCode(
     content: String,
     chips: Boolean,
-    onUrlClick: ((String) -> Unit)?,
+    fileListener: LinkInteractionListener?,
     theme: MarkdownTheme,
 ): AnnotatedString {
     val target = localFileTarget(content)
@@ -430,12 +403,12 @@ internal fun buildInlineCode(
             }
         }
 
-        val link = if (target != null && onUrlClick != null) {
+        val link = if (target != null && fileListener != null) {
             pushLink(
                 LinkAnnotation.Clickable(
                     tag = target,
                     styles = TextLinkStyles(style = SpanStyle(color = theme.linkColor)),
-                    linkInteractionListener = { onUrlClick(target) },
+                    linkInteractionListener = fileListener,
                 ),
             )
         } else {
@@ -533,11 +506,7 @@ internal fun buildImageFallback(
     }
 }
 
-private fun chipKind(node: MarkdownInlineNode): String? = when (node) {
-    is MarkdownInlineNode.Code -> if (localFileTarget(node.content) != null) CHIP_KIND_FILE else CHIP_KIND_CODE
-    is MarkdownInlineNode.Link -> if (localFileTarget(node.destination) != null) CHIP_KIND_FILE else CHIP_KIND_LINK
-    else -> null
-}
+private fun MarkdownInlineNode.isChip() = this is MarkdownInlineNode.Code || this is MarkdownInlineNode.Link
 
 private fun AnnotatedString.trimTrailingSpaces(): AnnotatedString {
     val keep = text.length - text.takeLastWhile { it == ' ' || it == '\t' }.length

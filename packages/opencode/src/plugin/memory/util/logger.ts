@@ -105,12 +105,13 @@ function formatMessage(level: LogLevel, tag: string | undefined, args: unknown[]
 }
 
 function output(level: LogLevel, formatted: string): void {
+  if (logFileStream) {
+    logFileStream.write(formatted + '\n').catch(() => {});
+    return;
+  }
   if (level === 'error') { console.error(formatted) }
   else if (level === 'warn') { console.warn(formatted) }
   else { console.log(formatted) }
-  if (logFileStream) {
-    logFileStream.write(formatted + '\n').catch(() => {});
-  }
 }
 
 // ============================================================================

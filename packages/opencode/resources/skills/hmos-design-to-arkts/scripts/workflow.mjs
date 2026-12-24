@@ -6296,6 +6296,266 @@ function collectDesignBaselineIssues(runDir, catalog, ctx = {}) {
   return issues;
 }
 
+// Figma Full stage 4 must not pass known missing design images on the strength of
+// a text placeholder or a "resources complete" summary. The pending list comes
+// only from the structured stage-1/2 degradation records, never from assetRecovery
+// itself; every pending item needs an independent, file-backed disposition in
+// stage4-quality-audit.json.assetRecovery. Read-only: no MCP, no model, no writes.
+const FIGMA_ASSET_RECOVERY_STATUSES = new Set(['local_bound', 'fetched_bound', 'fetch_failed', 'unlocatable', 'budget_exhausted']);
+const FIGMA_FETCH_TOOLS = new Set(['figma_to_code_convert', 'figma_to_code_fetch_screenshot']);
+const FIGMA_ASSET_RECOVERY_MAX_CALLS = 2;
+
+function figmaRecoveryRegularFileWithin(path, root) {
+  if (!existsSync(path)) return false;
+  let real;
+  let realRoot;
+  try {
+    real = realpathSync(path);
+    realRoot = realpathSync(root);
+  } catch {
+    return false;
+  }
+  const rel = relative(realRoot, real);
+  if (rel.startsWith('..') || isAbsolute(rel)) return false;
+  const stat = statSync(real);
+  return stat.isFile() && stat.size > 0;
+}
+
+function collectFigmaAssetRecoveryIssues(runDir) {
+  const issues = [];
+  const clarification = readJsonIfExistsQuietly(join(runDir, 'requirement-clarification.json'));
+  if (clarification?.visualCalibration?.enabled === false) return issues;
+  const pending = (label, reason) => issues.push(`FIGMA_ASSET_RECOVERY_PENDING: ${label} ${reason}`);
+
+  const pendingNodes = new Map();
+  const pendingPurposes = new Set();
+  const loadSource = (rel) => {
+    const path = join(runDir, ...rel.split('/'));
+    if (!existsSync(path)) return null;
+    try {
+      return readJsonFile(path);
+    } catch (error) {
+      pending(rel, `存在但解析失败 (${error.message})`);
+      return undefined;
+    }
+  };
+  const warnings = loadSource('source/figma/anchor-warnings.json');
+  if (warnings === undefined) return issues;
+  for (const degradation of Array.isArray(warnings?.degradations) ? warnings.degradations : []) {
+    if (degradation?.kind !== 'image-fill-placeholder') continue;
+    for (const node of Array.isArray(degradation.affectedNodes) ? degradation.affectedNodes : []) {
+      const nodeId = typeof node?.nodeId === 'string' ? node.nodeId : '';
+      const purpose = typeof node?.purpose === 'string' ? node.purpose : '';
+      if (nodeId) {
+        if (!pendingNodes.has(nodeId)) pendingNodes.set(nodeId, new Set());
+        if (purpose) pendingNodes.get(nodeId).add(purpose);
+      } else if (purpose) {
+        pendingPurposes.add(purpose);
+      }
+    }
+  }
+  const manifest = loadSource('stage2/image-assets-manifest.json');
+  if (manifest === undefined) return issues;
+  for (const degradation of Array.isArray(manifest?.degradations) ? manifest.degradations : []) {
+    if (degradation?.kind !== 'missing-source-image') continue;
+    for (const affected of Array.isArray(degradation.affected) ? degradation.affected : []) {
+      if (typeof affected === 'string' && affected.length > 0) pendingPurposes.add(affected);
+    }
+  }
+  if (pendingNodes.size === 0 && pendingPurposes.size === 0) return issues;
+
+  const auditPath = join(runDir, 'stage4-quality-audit.json');
+  let audit = null;
+  if (existsSync(auditPath)) {
+    try {
+      audit = readJsonFile(auditPath);
+    } catch (error) {
+      pending('stage4-quality-audit.json', `存在但解析失败 (${error.message})`);
+      return issues;
+    }
+  }
+  if (audit?.assetRecovery !== undefined && !Array.isArray(audit.assetRecovery)) {
+    pending('assetRecovery', '必须为数组');
+    return issues;
+  }
+  const entries = Array.isArray(audit?.assetRecovery) ? audit.assetRecovery : [];
+  const inputs = readJsonIfExistsQuietly(join(runDir, 'inputs-manifest.json'));
+  const projectRootValue = inputs?.integrationSnapshot?.projectRootPath;
+  const projectRoot = typeof projectRootValue === 'string' && projectRootValue.length > 0
+    ? resolveLockedProjectRoot(runDir, projectRootValue, 'assetRecovery 工程根', issues)
+    : null;
+
+  const bindingValid = (entry, label) => {
+    const evidence = entry.evidence ?? {};
+    if (!projectRoot) {
+      pending(label, '缺少已确认工程根，无法核对绑定');
+      return false;
+    }
+    const mediaPath = resolveProjectFile(projectRoot, evidence.mediaPath, `${label} mediaPath`, issues);
+    if (!mediaPath || !figmaRecoveryRegularFileWithin(mediaPath, projectRoot)) {
+      pending(label, 'mediaPath 越界/非文件/空');
+      return false;
+    }
+    const mediaHash = hashFile(mediaPath);
+    if (evidence.sha256 !== mediaHash) {
+      pending(label, '媒体 sha256 与接入文件不符');
+      return false;
+    }
+    const resourceRef = evidence.resourceRef;
+    if (typeof resourceRef !== 'string' || resourceRef.length === 0) {
+      pending(label, '缺 resourceRef');
+      return false;
+    }
+    const code = readProjectFile(projectRoot, evidence.codePath, `${label} codePath`, issues);
+    if (!code.content || !stripArkTsComments(code.content).includes(resourceRef)) {
+      pending(label, `源码未实际引用 ${resourceRef}`);
+      return false;
+    }
+    const sourcePath = resolveEvidencePath(runDir, evidence.sourcePath, `${label} sourcePath`, issues);
+    if (!sourcePath || !figmaRecoveryRegularFileWithin(sourcePath, runDir)) {
+      pending(label, 'sourcePath 越界/非文件/空');
+      return false;
+    }
+    const imageRef = typeof evidence.imageRef === 'string' ? evidence.imageRef : '';
+    if (hashFile(sourcePath) !== mediaHash && imageRef.length === 0) {
+      pending(label, '原图与接入文件哈希不同且缺 imageRef 转换映射');
+      return false;
+    }
+    return true;
+  };
+
+  const attemptValid = (entry, label) => {
+    const attempt = entry.attempt;
+    if (!attempt || typeof attempt !== 'object') {
+      pending(label, '缺 attempt');
+      return null;
+    }
+    const { callId, tool, targetNodeId, resultPath } = attempt;
+    if (typeof callId !== 'string' || callId.length === 0) {
+      pending(label, 'attempt.callId 缺失');
+      return null;
+    }
+    if (!FIGMA_FETCH_TOOLS.has(tool)) {
+      pending(label, `attempt.tool 非法: ${tool}`);
+      return null;
+    }
+    if (typeof targetNodeId !== 'string' || targetNodeId.length === 0) {
+      pending(label, 'attempt.targetNodeId 缺失');
+      return null;
+    }
+    const resolved = resolveEvidencePath(runDir, resultPath, `${label} resultPath`, issues);
+    if (!resolved || !figmaRecoveryRegularFileWithin(resolved, runDir)) {
+      pending(label, 'attempt.resultPath 越界/非文件/空');
+      return null;
+    }
+    return { callId, tool, targetNodeId, resultPath: resolved };
+  };
+
+  const byNode = new Map();
+  const purposeClaims = new Map();
+  const attempts = [];
+  entries.forEach((entry, index) => {
+    const label = typeof entry?.nodeId === 'string' && entry.nodeId
+      ? entry.nodeId
+      : (Array.isArray(entry?.purposes) && typeof entry.purposes[0] === 'string' ? entry.purposes[0] : `assetRecovery[${index}]`);
+    if (!entry || typeof entry !== 'object') {
+      pending(label, '条目非法');
+      return;
+    }
+    const status = entry.status;
+    if (!FIGMA_ASSET_RECOVERY_STATUSES.has(status)) {
+      pending(label, `status 非法: ${status}`);
+      return;
+    }
+    if (typeof entry.nodeId === 'string' && entry.nodeId) {
+      if (byNode.has(entry.nodeId)) pending(entry.nodeId, '同一节点重复处置');
+      byNode.set(entry.nodeId, entry);
+    }
+    for (const purpose of Array.isArray(entry.purposes) ? entry.purposes : []) {
+      if (typeof purpose !== 'string' || purpose.length === 0) continue;
+      if (!purposeClaims.has(purpose)) purposeClaims.set(purpose, []);
+      purposeClaims.get(purpose).push(index);
+    }
+    if (status === 'local_bound') {
+      if (entry.attempt !== undefined) pending(label, 'local_bound 不得有远程尝试');
+      bindingValid(entry, label);
+    } else if (status === 'fetched_bound') {
+      const attempt = attemptValid(entry, label);
+      if (attempt) attempts.push(attempt);
+      bindingValid(entry, label);
+    } else if (status === 'fetch_failed') {
+      const attempt = attemptValid(entry, label);
+      if (attempt) {
+        attempts.push(attempt);
+        if (!readFileSync(attempt.resultPath, 'utf8').includes(attempt.targetNodeId)) {
+          pending(label, '失败结果未含对应目标节点的工具错误');
+        }
+      }
+    } else if (status === 'unlocatable') {
+      const evidence = entry.evidence ?? {};
+      if (typeof evidence.reason !== 'string' || evidence.reason.length === 0) pending(label, 'unlocatable 缺 evidence.reason');
+      const lookup = resolveEvidencePath(runDir, evidence.lookupPath, `${label} lookupPath`, issues);
+      if (!lookup || !figmaRecoveryRegularFileWithin(lookup, runDir)) pending(label, 'unlocatable lookupPath 无效');
+    }
+  });
+
+  // Validate the whole attempt set before judging budget_exhausted so the verdict
+  // never depends on array order. An identical call+target+result counts once;
+  // conflicting reuse or a third independent call is rejected. Failures count too.
+  const byCall = new Map();
+  const byResult = new Map();
+  const byTarget = new Map();
+  for (const attempt of attempts) {
+    if (byCall.has(attempt.callId)) {
+      const prev = byCall.get(attempt.callId);
+      if (prev.targetNodeId !== attempt.targetNodeId || prev.resultPath !== attempt.resultPath) {
+        pending(attempt.callId, '同一调用标识指向不同目标或结果');
+      }
+    } else {
+      byCall.set(attempt.callId, attempt);
+    }
+    if (byResult.has(attempt.resultPath) && byResult.get(attempt.resultPath) !== attempt.callId) {
+      pending(attempt.resultPath, '不同调用标识复用同一结果');
+    } else {
+      byResult.set(attempt.resultPath, attempt.callId);
+    }
+    if (byTarget.has(attempt.targetNodeId) && byTarget.get(attempt.targetNodeId) !== attempt.callId) {
+      pending(attempt.targetNodeId, '重复调用同一节点');
+    } else {
+      byTarget.set(attempt.targetNodeId, attempt.callId);
+    }
+  }
+  const distinctCalls = byCall.size;
+  if (distinctCalls > FIGMA_ASSET_RECOVERY_MAX_CALLS) {
+    pending('assetRecovery', `补取调用超过 ${FIGMA_ASSET_RECOVERY_MAX_CALLS} 次（${distinctCalls}）`);
+  }
+  entries.forEach((entry, index) => {
+    if (entry?.status !== 'budget_exhausted') return;
+    const label = typeof entry.nodeId === 'string' && entry.nodeId ? entry.nodeId : `assetRecovery[${index}]`;
+    if (distinctCalls < FIGMA_ASSET_RECOVERY_MAX_CALLS) {
+      pending(label, `budget_exhausted 需已有 ${FIGMA_ASSET_RECOVERY_MAX_CALLS} 次有效补取（当前 ${distinctCalls}）`);
+    }
+  });
+
+  for (const [nodeId, purposes] of pendingNodes) {
+    const entry = byNode.get(nodeId);
+    if (!entry) {
+      pending(nodeId, '无处置记录');
+      continue;
+    }
+    const claimed = Array.isArray(entry.purposes) ? entry.purposes : [];
+    if (purposes.size > 0 && ![...purposes].some((purpose) => claimed.includes(purpose))) {
+      pending(nodeId, 'purposes 未含原始用途，不可追溯');
+    }
+  }
+  for (const purpose of pendingPurposes) {
+    const claims = purposeClaims.get(purpose) ?? [];
+    if (claims.length === 0) pending(purpose, '补充来源用途未处置');
+    else if (claims.length > 1) pending(purpose, '用途被多条处置重复声明，无法唯一追溯');
+  }
+  return issues;
+}
+
 function collectStageEvidenceIssues(runDir, catalog, stage, ctx = {}) {
   const issues = [];
   const designSource = catalog.designSource ?? 'pixso';
@@ -6344,6 +6604,9 @@ function collectStageEvidenceIssues(runDir, catalog, stage, ctx = {}) {
     issues.push(...collectComponentRecognitionEvidenceIssues(runDir));
     issues.push(...collectPageRegistrationEvidenceIssues(runDir, ctx));
     issues.push(...collectSystemUiPolicyIssues(runDir, 'figma'));
+  }
+  if (designSource === 'figma' && catalog.variant === 'full' && stage === 4 && ctx.live === true) {
+    issues.push(...collectFigmaAssetRecoveryIssues(runDir));
   }
   if (designSource === 'mastergo' && stage === 1) {
     issues.push(...collectMasterGoInputIssues(runDir));

@@ -52,6 +52,7 @@ import com.intellij.ide.util.treeView.AbstractTreeNode
 import com.intellij.ide.util.treeView.AbstractTreeStructure
 import com.intellij.ide.util.treeView.NodeDescriptor
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
@@ -404,10 +405,15 @@ private fun ProjectTreeToggle(treeVisible: Boolean, onToggle: () -> Unit) {
 private class ProjectFileTree(project: Project, private val onPreview: (String) -> Unit) {
     val host = JPanel(BorderLayout())
     private val anchor = Disposer.newDisposable("DevEco panel project files")
-    private val root: PsiDirectory? = project.basePath
-        ?.let { LocalFileSystem.getInstance().findFileByPath(it.replace('\\', '/')) }
-        ?.let { PsiManager.getInstance(project).findDirectory(it) }
-    private val structure = root?.let { FilteredProjectStructure(it.virtualFile, it) }
+    // Constructed during composition, where PSI access still requires a read action.
+    private val root = ReadAction.compute<PsiDirectory?, RuntimeException> {
+        project.basePath
+            ?.let { LocalFileSystem.getInstance().findFileByPath(it.replace('\\', '/')) }
+            ?.let { PsiManager.getInstance(project).findDirectory(it) }
+    }
+    private val structure = ReadAction.compute<FilteredProjectStructure?, RuntimeException> {
+        root?.let { FilteredProjectStructure(it.virtualFile, it) }
+    }
     private val comparator = GroupByTypeComparator(project, ProjectViewPane.ID)
     private var tree: ProjectViewTree? = null
     private var model: StructureTreeModel<FilteredProjectStructure>? = null

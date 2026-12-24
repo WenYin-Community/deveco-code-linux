@@ -59,6 +59,7 @@
     <projectService serviceImplementation="org.deveco.code.session.SessionCompletionNotifier" />
     <projectService serviceImplementation="org.deveco.code.session.SessionViewStateStore" />
     <projectService serviceImplementation="org.deveco.code.session.panel.SideChatControllers" />
+    <projectService serviceImplementation="org.deveco.code.session.panel.TerminalRuntimeRegistry" />
     <applicationService serviceImplementation="org.deveco.code.session.panel.JcefBrowserService" />
     <fileEditorProvider implementation="org.deveco.code.session.editor.SessionFileEditorProvider" />
     <fileIconProvider implementation="org.deveco.code.session.editor.SessionFileIconProvider" />
