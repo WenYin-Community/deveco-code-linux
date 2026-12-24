@@ -51,6 +51,7 @@ internal fun panelMentionItems(
     state: PanelState,
     hosts: PanelTabHosts,
     projectPath: String? = null,
+    terminalOutput: (String) -> String = { "" },
 ): MentionExternalItems {
     val web = state.tabs.mapNotNull { tab ->
         if (tab.type != PanelTabType.BROWSER) return@mapNotNull null
@@ -61,7 +62,7 @@ internal fun panelMentionItems(
     }
     val terminals = state.tabs.mapNotNull { tab ->
         if (tab.type != PanelTabType.TERMINAL) return@mapNotNull null
-        terminalsMentionItem(tab.title, hosts.terminalText(tab.id).orEmpty(), tab.id, projectPath)
+        terminalsMentionItem(tab.title, terminalOutput(tab.id), tab.id, projectPath)
     }
     return MentionExternalItems(web = web, terminals = terminals)
 }
@@ -276,7 +277,25 @@ internal val MentionKind.isNavigableReference: Boolean
         this == MentionKind.SUBAGENT
 
 private fun tail(value: String, maxChars: Int): String =
-    if (value.length <= maxChars) value else "…\n${value.takeLast(maxChars)}"
+    if (value.length <= maxChars) value else "…\n${safeTail(value, maxChars)}"
 
 private fun head(value: String, maxChars: Int): String =
-    if (value.length <= maxChars) value else "${value.take(maxChars)}\n…"
+    if (value.length <= maxChars) value else "${safeHead(value, maxChars)}\n…"
+
+/** Keeps at most [maxChars] UTF-16 units from the end without leaving a lone surrogate. */
+internal fun safeTail(value: String, maxChars: Int): String {
+    if (maxChars <= 0) return ""
+    if (value.length <= maxChars) return value
+    var start = value.length - maxChars
+    if (value[start].isLowSurrogate() && value[start - 1].isHighSurrogate()) start++
+    return value.substring(start)
+}
+
+/** Keeps at most [maxChars] UTF-16 units from the start without leaving a lone surrogate. */
+internal fun safeHead(value: String, maxChars: Int): String {
+    if (maxChars <= 0) return ""
+    if (value.length <= maxChars) return value
+    var end = maxChars
+    if (value[end - 1].isHighSurrogate() && value[end].isLowSurrogate()) end--
+    return value.substring(0, end)
+}

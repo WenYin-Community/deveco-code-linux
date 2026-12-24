@@ -52,13 +52,16 @@ import org.deveco.code.session.panel.PanelState
 import org.deveco.code.session.panel.PanelStateMachine
 import org.deveco.code.session.panel.PanelTabHosts
 import org.deveco.code.session.panel.PanelTabType
+import org.deveco.code.session.panel.PanelWidthStore
 import org.deveco.code.session.panel.SideChatControllers
+import org.deveco.code.session.panel.TerminalRuntimeRegistry
 import org.deveco.code.session.panel.localFileBrowserUrl
 import org.deveco.code.session.panel.openFilePanelTab
 import org.deveco.code.session.panel.openPanelLocation
 import org.deveco.code.session.panel.panelPath
 import org.deveco.code.session.panel.resolvePanelPreviewPath
 import org.deveco.code.session.panel.routePanelView
+import org.deveco.code.session.panel.withRememberedWidth
 import org.deveco.code.session.ui.LocalOpenChatSession
 import org.deveco.code.session.ui.SessionFindBar
 import org.deveco.code.session.ui.SessionFindState
@@ -175,7 +178,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
     // Extension panel (§7): live mirror of the session's PanelState. Every
     // mutation goes through the pure state machine and is written back to the
     // per-session view state atomically, so a session switch restores it.
-    private val panelState = mutableStateOf(restoredViewState?.panel ?: PanelState())
+    private val panelState = mutableStateOf((restoredViewState?.panel ?: PanelState()).withRememberedWidth())
 
     // Keeps the outgoing panel mounted while its width animates to zero. The
     // persisted panelState flips immediately; the visual state follows only
@@ -187,6 +190,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
     // detaches them; an in-flight turn keeps running until its tab is closed.
     private val sideChats = SideChatControllers.getInstance(project)
     private val panelHosts = mutableStateOf(newPanelHosts())
+    private val terminalRuntime = TerminalRuntimeRegistry.getInstance(project)
 
     // Created eagerly (not during composition) so no listener registration or
     // HTTP read happens on a Compose render pass. Its lifetime is the bound
@@ -207,6 +211,19 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         com.intellij.openapi.editor.colors.EditorColorsManager.getInstance().globalScheme.defaultBackground
 
     private fun newPanelId(): String = "tab-" + java.util.UUID.randomUUID().toString()
+
+    private fun notifyTerminalReferenceClosed() {
+        runCatching {
+            com.intellij.notification.NotificationGroupManager.getInstance()
+                .getNotificationGroup("DevEco Code Sessions")
+                ?.createNotification(
+                    MyMessageBundle.message("panel.terminal.closed.title"),
+                    MyMessageBundle.message("panel.terminal.closed.body"),
+                    com.intellij.notification.NotificationType.INFORMATION,
+                )
+                ?.notify(project)
+        }.onFailure { log.warn("panel: terminal reference notice failed", it) }
+    }
 
     private fun newPanelHosts(): PanelTabHosts = PanelTabHosts().also { Disposer.register(this, it) }
 
@@ -247,11 +264,14 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
      */
     private fun updatePanel(transform: (PanelState) -> PanelState) {
         val previous = panelState.value
-        val next = transform(previous)
+        // Panel width is global: every transition keeps the snapshot on the
+        // last width the user dragged, regardless of the session it came from.
+        val next = transform(previous).withRememberedWidth()
         if (next == previous) return
         val sessionId = boundSessionId
         val hosts = panelHosts.value
         releaseClosedSideChats(previous, next)
+        terminalRuntime.releaseRemoved(sessionId, previous.tabs, next.tabs)
         hosts.retain(next.tabs)
         panelState.value = next
         viewStateStore.update(sessionId) { existing ->
@@ -359,16 +379,18 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
 
                         MentionKind.WEB -> if (reference.isNotBlank()) openWebReference(reference)
 
-                        MentionKind.TERMINAL -> updatePanel { state ->
-                            val tab = state.tabs.firstOrNull {
-                                it.type == PanelTabType.TERMINAL &&
-                                    (it.id == reference || (reference.isBlank() && it.title == title))
+                        MentionKind.TERMINAL -> {
+                            // Only an exact, still-present tab id is a valid jump target. Never
+                            // start a replacement shell for a reference whose terminal was closed.
+                            var target: String? = null
+                            updatePanel { state ->
+                                val tab = reference.takeIf { it.isNotBlank() }?.let { id ->
+                                    state.tabs.firstOrNull { it.type == PanelTabType.TERMINAL && it.id == id }
+                                }
+                                target = tab?.id
+                                if (tab == null) state else state.copy(opened = true, activeTabId = tab.id)
                             }
-                            if (tab != null) {
-                                state.copy(opened = true, activeTabId = tab.id)
-                            } else {
-                                PanelStateMachine.openView(state, PanelTabType.TERMINAL, ::newPanelId)
-                            }
+                            if (target == null) notifyTerminalReferenceClosed()
                         }
 
                         MentionKind.SUBAGENT -> updatePanel { state ->
@@ -389,7 +411,14 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                     }
                 },
                 LocalMentionExternalItems provides {
-                    panelMentionItems(panelState.value, panelHosts.value, project.basePath)
+                    panelMentionItems(
+                        panelState.value,
+                        panelHosts.value,
+                        project.basePath,
+                        terminalOutput = { tabId ->
+                            terminalRuntime.snapshot(boundSessionId, tabId).orEmpty()
+                        },
+                    )
                 },
             ) {
                 Column(Modifier.fillMaxSize()) {
@@ -530,6 +559,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                         sideChats = sideChats,
                         sideChatStore = { id -> sideChats.store(id.takeIf { it.isNotBlank() }) },
                         hosts = panelHosts.value,
+                        terminals = terminalRuntime,
                         state = state,
                         onState = ::updatePanel,
                         onOpenFile = { location -> controller.openFileAtLine(location.path, location.line ?: 0) },
@@ -574,6 +604,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                 if (clamped != current) {
                     this.proportion = clamped
                 } else {
+                    PanelWidthStore.write(current)
                     updatePanel { PanelStateMachine.resize(it, current, this@apply.width) }
                 }
             }
@@ -824,7 +855,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
             restoredViewState?.followTail ?: true,
         )
         resetPreview()
-        panelState.value = restoredViewState?.panel ?: PanelState()
+        panelState.value = (restoredViewState?.panel ?: PanelState()).withRememberedWidth()
         panelRenderState.value = panelState.value
         controller = registry.acquire(sessionId) {
             createController(sessionId, restoredViewState)
@@ -904,11 +935,14 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         // R2: a session that had the panel open restores its tabs verbatim.
         val panel = state?.panel
         if (panel != null && panel.tabs.isNotEmpty()) {
-            // Route through updatePanel so the store, splitter and fullscreen
-            // side effects run exactly as they do for a user action.
-            val previous = panelState.value
-            panelState.value = panel
-            applyPanelLayout(previous, panel, animate = false)
+            // A restore is always a collapsed -> visible transition: switchTo
+            // has already reset the layout, and the session's own snapshot may
+            // even equal the target state. Passing PanelState() forces the
+            // splitter (and fullscreen side effects) to be reapplied, so the
+            // panel does not stay stuck at the collapsed proportion.
+            val restored = panel.withRememberedWidth()
+            panelState.value = restored
+            applyPanelLayout(PanelState(), restored, animate = false)
             return
         }
         // A panel-less or never-visited session must never inherit the outgoing
@@ -1100,7 +1134,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         // cancel a side chat the other pane still renders.
         val stillOpen = editors?.editors()?.any { it.boundSession == boundSessionId } == true
         if (!stillOpen) {
-            project.getService(SideChatControllers::class.java)?.closeOwner(boundSessionId)
+            project.getService(SideChatControllers::class.java)?.releaseOwner(boundSessionId)
         }
         // Release, not dispose: stays headless in the registry while still generating.
         // Null-safe lookup: during a plugin unload/disable the registry service may already

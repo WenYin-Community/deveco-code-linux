@@ -421,6 +421,38 @@ class MarkdownDocumentParserTest {
     }
 
     @Test
+    fun `does not linkify bare file names while explicit urls and file links remain`() {
+        val fileNames = "已删除 verify-concurrent-d.md。README.MD foo.sh foo.py foo.rs archive.zip foo.md:12 foo.md#L12"
+        val fileNameInlines = MarkdownDocumentParser.parse("$fileNames\n")
+            .single().let { (it as MarkdownBlockNode.Paragraph).inlines }
+
+        assertTrue(flattenInlines(fileNameInlines).none { it is MarkdownInlineNode.Link })
+        assertEquals(fileNames, plainText(fileNameInlines))
+
+        val urls = "https://example.md http://foo.sh www.example.md example.com example.org foo.io"
+        val urlInlines = MarkdownDocumentParser.parse("$urls\n")
+            .single().let { (it as MarkdownBlockNode.Paragraph).inlines }
+        assertEquals(
+            listOf(
+                "https://example.md",
+                "http://foo.sh",
+                "http://www.example.md",
+                "http://example.com",
+                "http://example.org",
+                "http://foo.io",
+            ),
+            flattenInlines(urlInlines).filterIsInstance<MarkdownInlineNode.Link>().map { it.destination },
+        )
+
+        val explicitFile = MarkdownDocumentParser.parse("[verify-concurrent-d.md](verify-concurrent-d.md)\n")
+            .single().let { (it as MarkdownBlockNode.Paragraph).inlines }
+        assertEquals(
+            "verify-concurrent-d.md",
+            flattenInlines(explicitFile).filterIsInstance<MarkdownInlineNode.Link>().single().destination,
+        )
+    }
+
+    @Test
     fun `survives deep nesting and incomplete input`() {
         val blocks = MarkdownDocumentParser.parse(
             "> ".repeat(150) + "nested\n\n" + "[".repeat(150) + "x\n",

@@ -90,8 +90,9 @@ internal data class PanelState(
     val opened: Boolean = false,
     val tabs: List<PanelTab> = emptyList(),
     val activeTabId: String? = null,
-    // Splitter proportion (share of the editor width the conversation keeps),
-    // stored exactly as OnePixelSplitter reports it so restoring is lossless.
+    // Splitter proportion (share of the editor width the conversation keeps).
+    // Layout uses the application-wide PanelWidthStore; this copy keeps the
+    // persisted state shape compatible.
     val proportion: Float = PanelMetrics.DEFAULT_PROPORTION,
     val fullscreen: Boolean = false,
     val tabStates: Map<String, PanelTabState> = emptyMap(),

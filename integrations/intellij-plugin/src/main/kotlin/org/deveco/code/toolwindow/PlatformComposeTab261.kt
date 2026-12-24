@@ -11,6 +11,7 @@ import org.deveco.code.action.DevEcoSessionActions
 import org.deveco.code.session.ui.composer.installComposerPasteDispatcher
 import org.deveco.code.sessions.DevEcoSessions
 import org.jetbrains.jewel.bridge.JewelComposePanel
+import org.jetbrains.skia.ColorFilter
 import java.awt.Dimension
 import java.awt.LayoutManager
 import java.util.concurrent.CompletableFuture
@@ -19,6 +20,19 @@ import javax.swing.SwingConstants
 
 private const val MIN_WIDTH = 420
 private val log = Logger.getInstance(DevEcoToolWindowFactory::class.java)
+
+private val skikoColorFilterPreload by lazy {
+    CompletableFuture.runAsync(
+        {
+            val startedAt = System.currentTimeMillis()
+            ColorFilter.luma
+            log.info(
+                "Initialized Skiko color filters off the EDT in ${System.currentTimeMillis() - startedAt} ms",
+            )
+        },
+        AppExecutorUtil.getAppExecutorService(),
+    )
+}
 
 internal fun ToolWindow.addDevEcoComposeTab(project: Project) {
     val wrapper = JPanel(object : LayoutManager {
@@ -54,7 +68,11 @@ internal fun ToolWindow.addDevEcoComposeTab(project: Project) {
         AppExecutorUtil.getAppExecutorService(),
     )
 
-    CompletableFuture.allOf(ToolWindowPreloader.schedule(), servicePreload).whenComplete { _, failure ->
+    CompletableFuture.allOf(
+        ToolWindowPreloader.schedule(),
+        servicePreload,
+        skikoColorFilterPreload,
+    ).whenComplete { _, failure ->
         if (failure != null) {
             log.warn("Tool window preload failed", failure)
         }

@@ -153,10 +153,11 @@ private fun BranchBaseMenu(
         popup = created
     }
 
-    // Reopen only when the popup height changed; the hosted Compose content
-    // already recomposes on option changes.
+    // The hosted Compose content already recomposes on option changes; follow the
+    // row count by resizing the shown popup instead of cancelling and rebuilding it.
     LaunchedEffect(itemCount) {
-        if (popup != null) openPopup()
+        val current = popup ?: return@LaunchedEffect
+        resizePanelPopup(current, BRANCH_MENU_WIDTH, branchBaseMenuHeight(itemCount))
     }
     // Options were cleared or never loaded while the menu is open: fetch them
     // automatically instead of leaving an empty popup behind.
@@ -256,6 +257,29 @@ internal fun branchBasePopupBounds(
         popupContentSize = IntSize(width, height),
     )
     return Rectangle(offset.x, offset.y, width, height)
+}
+
+internal fun changesRangePopupBounds(
+    anchor: Rect,
+    density: Float,
+    hostWidth: Int,
+    hostHeight: Int,
+    width: Int,
+    height: Int,
+): Rectangle {
+    val scale = density.takeIf { it > 0f } ?: 1f
+    val left = (anchor.left / scale).roundToInt()
+    val top = (anchor.top / scale).roundToInt()
+    val bottom = (anchor.bottom / scale).roundToInt()
+    val below = bottom + 4
+    val above = top - height - 4
+    val y = if (below + height <= hostHeight || above < 0) below else above
+    return Rectangle(
+        left.coerceIn(0, maxOf(0, hostWidth - width)),
+        y.coerceIn(0, maxOf(0, hostHeight - height)),
+        width,
+        height,
+    )
 }
 
 @Composable

@@ -1,4 +1,6 @@
 <idea-plugin>
-  <!-- Nothing to register: the dependency only guarantees the Terminal plugin's
-       classes are visible to the panel's terminal tab. -->
+  <extensions defaultExtensionNs="com.intellij">
+    <projectService serviceInterface="org.deveco.code.session.panel.TerminalPlatform"
+      serviceImplementation="org.deveco.code.session.panel.IntellijTerminalPlatform" />
+  </extensions>
 </idea-plugin>

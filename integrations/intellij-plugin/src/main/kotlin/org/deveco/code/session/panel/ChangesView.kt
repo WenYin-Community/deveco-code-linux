@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -20,7 +19,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,17 +33,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import com.intellij.diff.DiffContentFactory
 import com.intellij.diff.DiffContext
 import com.intellij.diff.requests.SimpleDiffRequest
@@ -61,10 +60,12 @@ import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.editor.colors.EditorColors
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.popup.JBPopup
+import com.intellij.openapi.ui.popup.JBPopupListener
+import com.intellij.openapi.ui.popup.LightweightWindowEvent
 import com.intellij.ui.JBColor
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
-import org.deveco.code.session.ui.composer.DropdownPositionProvider
 import org.deveco.code.session.ui.messages.FileIcon
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Icon
@@ -106,6 +107,15 @@ internal fun ChangesView(
     }
 }
 
+private const val RANGE_MENU_WIDTH = 176
+private const val RANGE_MENU_ROW_HEIGHT = 28
+private const val RANGE_MENU_VERTICAL_PADDING = 8
+private const val RANGE_MENU_SEPARATORS = 2
+
+internal fun changesRangeMenuHeight(): Int =
+    ChangesFilter.entries.size * RANGE_MENU_ROW_HEIGHT +
+        RANGE_MENU_SEPARATORS + RANGE_MENU_VERTICAL_PADDING
+
 /**
  * Range selector, mirroring the reference implementation: the current range on
  * the left, the range's total additions/deletions on the right. Only the selected
@@ -117,14 +127,63 @@ private fun ChangesRangeBar(
     tabState: PanelTabState,
     onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    val host = LocalPanelSwingHost.current
+    val density = LocalDensity.current
+    var anchor by remember { mutableStateOf<Rect?>(null) }
+    var popup by remember { mutableStateOf<JBPopup?>(null) }
     var hovered by remember { mutableStateOf(false) }
     val changes = store.changes
     val additions = remember(changes) { changes.sumOf { it.additions.coerceAtLeast(0) } }
     val deletions = remember(changes) { changes.sumOf { it.deletions.coerceAtLeast(0) } }
     val countsComplete = remember(changes) { changeCountsComplete(changes) }
+
+    fun closeMenu() {
+        val current = popup
+        popup = null
+        current?.cancel()
+    }
+
+    fun openMenu() {
+        val hostComponent = host ?: return
+        val anchorBounds = anchor ?: return
+        closeMenu()
+        val bounds = changesRangePopupBounds(
+            anchor = anchorBounds,
+            density = density.density,
+            hostWidth = hostComponent.width,
+            hostHeight = hostComponent.height,
+            width = RANGE_MENU_WIDTH,
+            height = changesRangeMenuHeight(),
+        )
+        lateinit var created: JBPopup
+        created = showPanelPopup(hostComponent, bounds) { dismiss ->
+            ChangesRangeMenuContent(
+                tabState = tabState,
+                onTabState = onTabState,
+                onDismiss = {
+                    if (popup === created) {
+                        popup = null
+                    }
+                    dismiss()
+                },
+            )
+        }
+        created.addListener(object : JBPopupListener {
+            override fun onClosed(event: LightweightWindowEvent) {
+                if (popup === created) {
+                    popup = null
+                }
+            }
+        })
+        popup = created
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { popup?.cancel() }
+    }
+
     Column(Modifier.fillMaxWidth()) {
-        Box {
+        Box(Modifier.onGloballyPositioned { anchor = it.boundsInWindow() }) {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -138,7 +197,7 @@ private fun ChangesRangeBar(
                         .weight(1f)
                         // Never disabled: an unavailable range must stay switchable,
                         // otherwise the user would be trapped in it.
-                        .clickable { expanded = true }
+                        .clickable { openMenu() }
                         .padding(start = 10.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -181,39 +240,41 @@ private fun ChangesRangeBar(
                     tooltip = MyMessageBundle.message("panel.changes.refresh"),
                 ) { store.refreshChanges(force = true) }
             }
-            if (expanded) {
-                Popup(
-                    popupPositionProvider = DropdownPositionProvider(flipOnOverflow = true),
-                    onDismissRequest = { expanded = false },
-                    properties = PopupProperties(focusable = true, dismissOnBackPress = true, dismissOnClickOutside = true),
+        }
+        VcsRangeContext(store, tabState, onTabState)
+    }
+}
+
+@Composable
+private fun ChangesRangeMenuContent(
+    tabState: PanelTabState,
+    onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Row(Modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .width(RANGE_MENU_WIDTH.dp)
+                .height(changesRangeMenuHeight().dp)
+                .background(DevEcoTheme.popupBackground, RoundedCornerShape(6.dp))
+                .border(1.dp, DevEcoTheme.popupBorder, RoundedCornerShape(6.dp))
+                .padding(vertical = 4.dp),
+        ) {
+            ChangesFilter.entries.forEach { option ->
+                ChangesRangeItem(
+                    option = option,
+                    selected = option == tabState.changesFilter,
                 ) {
-                    Column(
-                        Modifier
-                            .width(IntrinsicSize.Max)
-                            .widthIn(min = 150.dp)
-                            .background(DevEcoTheme.popupBackground, RoundedCornerShape(6.dp))
-                            .border(1.dp, DevEcoTheme.popupBorder, RoundedCornerShape(6.dp))
-                            .padding(vertical = 4.dp),
-                    ) {
-                        ChangesFilter.entries.forEach { option ->
-                            ChangesRangeItem(
-                                option = option,
-                                selected = option == tabState.changesFilter,
-                            ) {
-                                expanded = false
-                                onTabState { it.copy(changesFilter = option) }
-                            }
-                            // Same grouping as the reference menu: the turn range
-                            // alone, the worktree states, then the history states.
-                            if (option == ChangesFilter.LAST_TURN || option == ChangesFilter.STAGED) {
-                                Box(Modifier.fillMaxWidth().height(1.dp).background(DevEcoTheme.popupBorder))
-                            }
-                        }
-                    }
+                    onDismiss()
+                    onTabState { it.copy(changesFilter = option) }
+                }
+                // Same grouping as the reference menu: the turn range
+                // alone, the worktree states, then the history states.
+                if (option == ChangesFilter.LAST_TURN || option == ChangesFilter.STAGED) {
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(DevEcoTheme.popupBorder))
                 }
             }
         }
-        VcsRangeContext(store, tabState, onTabState)
     }
 }
 
@@ -241,7 +302,8 @@ private fun ChangesRangeItem(
             )
             .hoverable { hovered = it }
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            .height(RANGE_MENU_ROW_HEIGHT.dp)
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(

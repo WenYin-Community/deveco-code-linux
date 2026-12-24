@@ -18,6 +18,7 @@ import org.deveco.code.session.model.FileReference
 import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.model.prompt.pathToPromptUri
 import org.deveco.code.session.panel.SideChatControllers
+import org.deveco.code.session.panel.TerminalRuntimeRegistry
 import org.deveco.code.util.PluginStateFiles
 import java.nio.file.Files
 import java.nio.file.Paths
@@ -81,6 +82,11 @@ class SessionEditorTest : LightPlatformTestCase() {
         (project as ComponentManagerImpl).replaceServiceInstance(
             SessionEditorRegistry::class.java,
             SessionEditorRegistry(project),
+            testRootDisposable,
+        )
+        (project as ComponentManagerImpl).replaceServiceInstance(
+            TerminalRuntimeRegistry::class.java,
+            TerminalRuntimeRegistry(project),
             testRootDisposable,
         )
     }
@@ -202,6 +208,22 @@ class SessionEditorTest : LightPlatformTestCase() {
         val state = viewStateStore.get("s1")
         assertNotNull(state)
         assertTrue(state!!.followTail)
+    }
+
+    fun testDisposeDetachesRunningSideChatInsteadOfCancellingIt() {
+        val sideChats = getProject().getService(SideChatControllers::class.java)
+        val sideChat = sideChats.acquire("s1", "side-1", 0)
+        val loadSucceeded = sideChat::class.java.getDeclaredField("loadSucceeded")
+        loadSucceeded.isAccessible = true
+        loadSucceeded.setBoolean(sideChat, true)
+        val editor = SessionFileEditor(getProject(), sessionFile("s1"))
+
+        editor.dispose()
+        UIUtil.dispatchAllInvocationEvents()
+
+        assertSame(sideChat, sideChats.controller("side-1"))
+        assertEquals("s1", sideChats.ownerOf("side-1"))
+        assertNotNull(sideChats.store("side-1"))
     }
 
     fun testDisposeAndReopenRestoresDraftContextParts() {
