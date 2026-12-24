@@ -699,6 +699,9 @@ describe("entry.source preserves raw cloud fields through decode", () => {
       const reader = await loadFresh()
       const provider = await reader.getDevecoProviderConfig("token", { cachedOnly: true })
       expect((provider?.models["cached-model"] as Record<string, unknown> | undefined)?.thinking_mode).toBe("on")
+      globalThis.fetch = mockFetch(async () => Response.json(makeValidApiResponse({ models: [{ model_id: "fresh-model" }] })))
+      const fresh = await reader.getDevecoProviderConfig("token")
+      expect(Object.keys(fresh?.models ?? {})).toEqual(["fresh-model"])
     } finally {
       Global.Path.cache = cache
     }

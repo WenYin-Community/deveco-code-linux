@@ -383,7 +383,7 @@ export async function getDevEcoModelCatalog(accessToken: string): Promise<DevEco
     const provider = catalogToProvider(catalog)
 
     if (catalog.groups.every((group) => group.models.length === 0)) {
-      await log(Effect.logWarning("API returned empty models, no fallback provided", { service: "deveco-models" }))
+      await log(Effect.logWarning("API returned empty models", { service: "deveco-models" }))
       return null
     }
 
@@ -400,7 +400,7 @@ export async function getDevEcoModelCatalog(accessToken: string): Promise<DevEco
     )
     return catalog
   } catch (err) {
-    await log(Effect.logWarning("Failed to fetch models, no fallback provided", { service: "deveco-models", error: String(err) }))
+    await log(Effect.logWarning("Failed to fetch models", { service: "deveco-models", error: String(err) }))
     return null
   }
 }
@@ -415,7 +415,8 @@ export async function getDevecoProviderConfig(accessToken: string, options?: { c
     try {
       const catalog = toCatalog(decodeResponse(stored, { onExcessProperty: "preserve" }))
       const provider = catalogToProvider(catalog)
-      cachedAccess = accessToken
+      // Disk data supplies task defaults but must not suppress the next cloud request.
+      cachedAccess = undefined
       cachedCatalog = catalog
       cachedProvider = provider
       return cachedProvider

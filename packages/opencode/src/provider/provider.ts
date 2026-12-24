@@ -1446,18 +1446,23 @@ export const layer = Layer.effect(
           const otherEnv = Object.values(database).some((p) => p.id !== "deveco" && p.env.some((name) => process.env[name]))
           const useBuiltIn = cfg.model?.startsWith("deveco/") || (!cfg.model && !otherCredentials && !otherConfig && !otherEnv)
           const { getDevecoProviderConfig } = yield* Effect.promise(() => import("@/plugin/deveco-models"))
-          const cached = useBuiltIn
-            ? null
-            : yield* Effect.promise(() => getDevecoProviderConfig(devecoAuth.access, { cachedOnly: true }))
-          const { ensureValidToken } = yield* Effect.promise(() => import("@/plugin/deveco"))
-          // Third-party startup must not refresh expired Huawei credentials.
-          // A still-valid login may load a missing catalog so CLI sign-in remains discoverable.
-          const accessToken = cached ? undefined : useBuiltIn
+          const { ensureValidToken, pendingAccessToken } = yield* Effect.promise(() => import("@/plugin/deveco/token-refresh"))
+          // Login reporting can still be renewing the expired token when the provider list loads.
+          // Third-party startup may join that refresh, but must not start one.
+          const accessToken = useBuiltIn
             ? yield* Effect.promise(() => ensureValidToken())
-            : devecoAuth.expires > Date.now() ? devecoAuth.access : undefined
-          const config = cached ?? (accessToken
+            : devecoAuth.expires > Date.now()
+              ? devecoAuth.access
+              : yield* Effect.promise(() => pendingAccessToken(devecoAuth.access)).pipe(
+                  // Bound only this caller's wait. The shared refresh can still finish in the background.
+                  Effect.timeoutOrElse({ duration: "2 seconds", orElse: () => Effect.succeed(null) }),
+                )
+          const cloud = accessToken
             ? yield* Effect.promise(() => getDevecoProviderConfig(accessToken))
-            : null)
+            : null
+          const config = cloud ?? (yield* Effect.promise(() =>
+            getDevecoProviderConfig(accessToken ?? devecoAuth.access, { cachedOnly: true }),
+          ))
           if (config) {
             // The user's `provider.deveco` entry is ignored above, so a model that
             // only existed there cannot resolve any more. Drop the config model

@@ -254,6 +254,12 @@ export async function ensureValidToken(options?: { expectedAccess: string }): Pr
   }
 }
 
+/** Join a refresh already started by login reporting without initiating one. */
+export async function pendingAccessToken(access: string) {
+  if (refreshAccess !== access) return null
+  return refreshPromise
+}
+
 /** Test-only: reset module-level refresh state so unit tests can isolate cooldown behavior. */
 export function __resetTokenRefreshState() {
   refreshAccess = undefined
