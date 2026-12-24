@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.intellij.openapi.fileEditor.impl.EditorHistoryManager
@@ -386,9 +387,16 @@ internal fun MentionPopupContent(
     onHoverIndexChange: (Int) -> Unit,
 ) {
     var hoveredItem by remember { mutableStateOf<MentionItem?>(null) }
+    val maxWidth = LocalComposerPopupMaxWidth.current
+    val showDetail = maxWidth == Dp.Unspecified || maxWidth >= MENTION_POPUP_TOTAL_WIDTH
+    val rowWidth = when {
+        showDetail -> MENTION_POPUP_TOTAL_WIDTH
+        maxWidth == Dp.Unspecified -> MENTION_POPUP_WIDTH
+        else -> minOf(MENTION_POPUP_WIDTH, maxWidth)
+    }
     Row(
         Modifier
-            .width(MENTION_POPUP_TOTAL_WIDTH)
+            .width(rowWidth)
             .height(MENTION_POPUP_HEIGHT),
     ) {
         MentionListCard(
@@ -405,8 +413,10 @@ internal fun MentionPopupContent(
             onHoverItem = { hoveredItem = it },
             onHoverIndex = onHoverIndexChange,
         )
-        Spacer(Modifier.width(MENTION_DETAIL_GAP))
-        MentionDetailCard(hoveredItem, background, muted)
+        if (showDetail) {
+            Spacer(Modifier.width(MENTION_DETAIL_GAP))
+            MentionDetailCard(hoveredItem, background, muted)
+        }
     }
 }
 
@@ -443,9 +453,11 @@ private fun MentionListCard(
         }
     }
 
+    val maxWidth = LocalComposerPopupMaxWidth.current
+    val listWidth = if (maxWidth == Dp.Unspecified) MENTION_POPUP_WIDTH else minOf(MENTION_POPUP_WIDTH, maxWidth)
     Column(
         Modifier
-            .width(MENTION_POPUP_WIDTH)
+            .width(listWidth)
             .height(MENTION_TAB_HEIGHT + MENTION_LIST_BODY_HEIGHT + MENTION_FOOTER_HEIGHT)
             .clip(MENTION_CARD_SHAPE)
             .background(background)

@@ -1,11 +1,18 @@
 package org.deveco.code.platform
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposePanel
 import com.intellij.util.ui.UIUtil
+import org.deveco.code.session.ui.composer.ComposerPopupOverlayHost
+import org.deveco.code.session.ui.composer.ComposerPopupOverlayState
+import org.deveco.code.session.ui.composer.LocalComposerPopupOverlay
+import org.deveco.code.session.ui.composer.composerPopupOutsidePressModifier
 import org.deveco.code.session.ui.composer.installComposerPasteDispatcher
 import org.jetbrains.jewel.bridge.JewelComposePanel
 import java.awt.BorderLayout
@@ -42,11 +49,20 @@ private fun createDevEcoComposePanel(content: @Composable () -> Unit, disposeOnR
         composePanel = this
         isDisposeOnRemove = disposeOnRemove
     }) {
+        // One overlay state per panel: composer completion popups render inside
+        // this panel instead of their own top-level window, which on Windows
+        // would capture the AWT input method context and starve the composer's
+        // IME while a popup is open.
+        val popupOverlay = androidx.compose.runtime.remember { ComposerPopupOverlayState() }
         CompositionLocalProvider(
             LocalDevEcoComposeFocusLost provides false,
             LocalComposePanel provides composePanel,
+            LocalComposerPopupOverlay provides popupOverlay,
         ) {
-            content()
+            Box(Modifier.fillMaxSize().then(composerPopupOutsidePressModifier(popupOverlay))) {
+                content()
+                ComposerPopupOverlayHost()
+            }
         }
     }
     installComposerPasteDispatcher(panel)

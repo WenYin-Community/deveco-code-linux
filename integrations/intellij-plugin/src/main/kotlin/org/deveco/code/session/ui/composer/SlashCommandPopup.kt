@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.intellij.ide.util.PropertiesComponent
@@ -362,9 +363,16 @@ internal fun SlashCommandPopupContent(
     var hoveredItem by remember { mutableStateOf<SlashItem?>(null) }
     // Keep the detail pane populated before the pointer enters the list.
     val detailItem = hoveredItem ?: items.getOrNull(selectedIndex)
+    val maxWidth = LocalComposerPopupMaxWidth.current
+    val showDetail = maxWidth == Dp.Unspecified || maxWidth >= SLASH_POPUP_TOTAL_WIDTH
+    val rowWidth = when {
+        showDetail -> SLASH_POPUP_TOTAL_WIDTH
+        maxWidth == Dp.Unspecified -> SLASH_POPUP_WIDTH
+        else -> minOf(SLASH_POPUP_WIDTH, maxWidth)
+    }
     Row(
         Modifier
-            .width(SLASH_POPUP_TOTAL_WIDTH)
+            .width(rowWidth)
             .height(SLASH_POPUP_HEIGHT),
     ) {
         SlashListCard(
@@ -382,8 +390,10 @@ internal fun SlashCommandPopupContent(
             onHoverItem = { hoveredItem = it },
             onHoverIndex = onHoverIndexChange,
         )
-        Spacer(Modifier.width(SLASH_DETAIL_GAP))
-        SlashDetailCard(detailItem, background, muted)
+        if (showDetail) {
+            Spacer(Modifier.width(SLASH_DETAIL_GAP))
+            SlashDetailCard(detailItem, background, muted)
+        }
     }
 }
 
@@ -426,9 +436,11 @@ private fun SlashListCard(
         }
     }
 
+    val maxWidth = LocalComposerPopupMaxWidth.current
+    val listWidth = if (maxWidth == Dp.Unspecified) SLASH_POPUP_WIDTH else minOf(SLASH_POPUP_WIDTH, maxWidth)
     Column(
         Modifier
-            .width(SLASH_POPUP_WIDTH)
+            .width(listWidth)
             .height(SLASH_POPUP_HEIGHT)
             .clip(SLASH_CARD_SHAPE)
             .background(background)
