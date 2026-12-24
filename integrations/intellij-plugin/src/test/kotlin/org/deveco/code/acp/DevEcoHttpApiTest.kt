@@ -609,7 +609,10 @@ class DevEcoHttpApiTest {
     @Test
     fun sessionFinalAssistantTreatsAMissingAssistantMessageAsNotFinalized() {
         server.stub("/session/s1/message", body = "[]")
-        server.stub("/session/s2/message", body = """[{"id":"m0","info":{"role":"user","time":{"created":10,"completed":11}},"parts":[]}]""")
+        server.stub(
+            "/session/s2/message",
+            body = """[{"id":"m0","info":{"role":"user","time":{"created":10,"completed":11}},"parts":[]}]""",
+        )
 
         assertEquals(DevEcoHttpApi.SubagentProbeOutcome.NotFinalized, api.sessionFinalAssistant("s1", "/dir"))
         assertEquals(DevEcoHttpApi.SubagentProbeOutcome.NotFinalized, api.sessionFinalAssistant("s2", "/dir"))

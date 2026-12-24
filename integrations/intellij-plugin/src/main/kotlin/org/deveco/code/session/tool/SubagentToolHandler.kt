@@ -172,9 +172,11 @@ internal fun mergeBackgroundCardInto(
     val matches = items.indices.filter {
         val item = items[it] as? ConversationItem.Assistant.ToolItem.Subagent
         item != null &&
-            (AcpToolInputParser.backgroundJobId(item.rawOutput()) == id ||
-                AcpToolInputParser.childSessionId(item.rawOutput()) == id ||
-                childLinkOf?.invoke(item) == id)
+            (
+                AcpToolInputParser.backgroundJobId(item.rawOutput()) == id ||
+                    AcpToolInputParser.childSessionId(item.rawOutput()) == id ||
+                    childLinkOf?.invoke(item) == id
+                )
     }
     val index = matches.firstOrNull {
         val item = items[it] as? ToolItem
@@ -206,10 +208,7 @@ internal fun mergeBackgroundCardInto(
  * arrived), so the child session still holds the only truth and the card
  * needs one final-state probe.
  */
-internal fun unprobedBackgroundCards(
-    items: List<ConversationItem>,
-    outcomes: Map<String, Boolean>,
-): Set<String> {
+internal fun unprobedBackgroundCards(items: List<ConversationItem>, outcomes: Map<String, Boolean>): Set<String> {
     val probe = mutableSetOf<String>()
     for (item in items) {
         val card = item as? ConversationItem.Assistant.ToolItem.Subagent ?: continue

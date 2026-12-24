@@ -321,8 +321,8 @@ class GeneralSettingsConfigurable : Configurable {
 
     private enum class AttentionMode(private val labelKey: String) {
         NEVER("settings.attention.mode.never"),
-        UNFOCUSED("settings.attention.mode.unfocused"),
         ALWAYS("settings.attention.mode.always"),
+        UNFOCUSED("settings.attention.mode.unfocused"),
         ;
 
         override fun toString(): String = MyMessageBundle.message(labelKey)

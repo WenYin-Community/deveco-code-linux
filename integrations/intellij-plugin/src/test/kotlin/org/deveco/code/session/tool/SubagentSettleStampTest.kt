@@ -207,7 +207,9 @@ internal class SubagentSettleStampTest {
             status = ToolCallStatus.IN_PROGRESS,
             content = listOf(
                 ToolCallContent.Content(
-                    ContentBlock.Text("<task id=\"$childSessionId\" state=\"running\"><task_result>started</task_result></task>"),
+                    ContentBlock.Text(
+                        "<task id=\"$childSessionId\" state=\"running\"><task_result>started</task_result></task>",
+                    ),
                 ),
             ),
             locations = emptyList(),
