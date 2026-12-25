@@ -14,14 +14,20 @@ import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Semantics of the per-project migration future: exactly-once get-or-create,
- * marker short-circuit, settled-even-on-failure, bounded fail-open await.
+ * Semantics of the per-project migration gate: exactly-once get-or-create,
+ * marker short-circuit, settled-even-on-failure, bounded fail-open await —
+ * exercised against a directly-constructed registry (production resolves it
+ * as an application service keyed by the project path).
  */
 class ProjectSkillMigrationStateTest {
 
+    private fun newState(
+        registry: ProjectSkillMigrationRegistry = ProjectSkillMigrationRegistry(),
+    ): ProjectSkillMigrationState = ProjectSkillMigrationState(registry, "/test-project")
+
     @Test
     fun `get-or-create runs the migration exactly once under concurrency`() {
-        val state = ProjectSkillMigrationState()
+        val state = newState()
         val starts = AtomicInteger()
         val release = CountDownLatch(1)
         val joiners = (1..16).map {
@@ -47,10 +53,10 @@ class ProjectSkillMigrationStateTest {
 
     @Test
     fun `a settled failure still counts as settled so the gate releases`() {
-        val state = ProjectSkillMigrationState()
+        val state = newState()
         // e.g. a failed pass settles the future without setting the marker.
         state.migrationFuture { it.complete(Unit) }
-        assertFalse(state.isMigrated)
+        assertFalse(state.isMigrated())
         assertTrue(state.isSettled())
         // The next get-or-create joins the settled future instead of re-running.
         assertTrue(state.migrationFuture { fail("must not re-run a settled attempt") }.isDone)
@@ -58,8 +64,8 @@ class ProjectSkillMigrationStateTest {
 
     @Test
     fun `marker short-circuits without running and reports settled`() {
-        val state = ProjectSkillMigrationState()
-        state.isMigrated = true
+        val state = newState()
+        state.markMigrated()
         val future = state.migrationFuture { fail("marker must short-circuit") }
         assertTrue(future.isDone)
         assertTrue(state.isSettled())
@@ -67,7 +73,7 @@ class ProjectSkillMigrationStateTest {
 
     @Test
     fun `await times out on a hung migration - the fail-open primitive`() {
-        val state = ProjectSkillMigrationState()
+        val state = newState()
         // The runner never settles the future: a wedged migration (hung file IO).
         val hung = state.migrationFuture { }
         try {
@@ -80,32 +86,47 @@ class ProjectSkillMigrationStateTest {
     }
 
     @Test
-    fun `two state instances are independent - the multi-project shape`() {
-        // One state instance per project (project service): each project's
-        // migration runs and settles independently against the shared backend.
-        val projectA = ProjectSkillMigrationState()
-        val projectB = ProjectSkillMigrationState()
+    fun `two projects share one registry but keep independent markers and gates`() {
+        // One registry for the whole IDE: each project's key carries its own
+        // marker, and each project session holds its own runtime future.
+        val registry = ProjectSkillMigrationRegistry()
+        val projectA = ProjectSkillMigrationState(registry, "/projects/a")
+        val projectB = ProjectSkillMigrationState(registry, "/projects/b")
         val futureA = projectA.migrationFuture { }
         val futureB = projectB.migrationFuture { it.complete(Unit) }
         assertNotSame(futureA, futureB)
         assertTrue(projectB.isSettled())
         assertFalse(projectA.isSettled())
         // B settling never marks A migrated; A still looks unsettled to its gate.
-        assertFalse(projectA.isMigrated)
+        projectB.markMigrated()
+        assertFalse(projectA.isMigrated())
         assertFalse(projectA.isSettled())
     }
 
     @Test
-    fun `loadState carries the persisted flags and drops runtime state`() {
-        val persisted = ProjectSkillMigrationState().apply {
-            isMigrated = true
-            failureNotified = true
+    fun `registry loadState carries the persisted markers`() {
+        val registry = ProjectSkillMigrationRegistry().apply {
+            markMigrated("/projects/persisted")
         }
-        val reloaded = ProjectSkillMigrationState()
-        reloaded.loadState(persisted)
-        assertTrue(reloaded.isMigrated)
-        assertTrue(reloaded.failureNotified)
+        val reloaded = ProjectSkillMigrationRegistry()
+        reloaded.loadState(registry.getState())
+        assertTrue(reloaded.isMigrated("/projects/persisted"))
+        assertFalse(reloaded.isMigrated("/projects/other"))
         // A migrated project is settled before any future exists.
-        assertTrue(reloaded.isSettled())
+        val state = ProjectSkillMigrationState(reloaded, "/projects/persisted")
+        assertTrue(state.isSettled())
+        assertTrue(state.migrationFuture { fail("must short-circuit") }.isDone)
+    }
+
+    @Test
+    fun `claimFailureNotification fires exactly once per project`() {
+        val registry = ProjectSkillMigrationRegistry()
+        val projectA = ProjectSkillMigrationState(registry, "/projects/a")
+        val projectB = ProjectSkillMigrationState(registry, "/projects/b")
+        assertTrue(projectA.claimFailureNotification())
+        // Retries stay silent for the same project...
+        assertFalse(projectA.claimFailureNotification())
+        // ...while another project still gets its single balloon.
+        assertTrue(projectB.claimFailureNotification())
     }
 }

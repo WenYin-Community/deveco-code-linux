@@ -206,8 +206,8 @@ private val settingsCatalog = listOf(
         order = 40,
         pageTitleKey = "settings.skill.displayName",
     ),
-    // No project-level entry: the settings page no longer manages project skills
-    // (manual placement under <project>/.deveco/skills/ remains the supported path).
+    // The project-scope search entry is gone with the migration: PROJECT management
+    // is retired and the settings page no longer renders that section.
     SearchSettingDescriptor(
         id = "ai.coding.skill",
         icon = GlobalSearchSettingIcon.SKILL,

@@ -2,13 +2,18 @@ package org.deveco.code.skill.market
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Assume
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
+import java.util.zip.ZipFile
 
 /** Migrator tests: moves, conflict renaming, same-dir no-op, D9 report rule. */
 class ProjectSkillMigratorTest {
@@ -60,22 +65,33 @@ class ProjectSkillMigratorTest {
     }
 
     @Test
-    fun `conflicts rename the migrated item and write the notice report`() {
+    fun `conflicts archive the migrated directory as an inert zip and write the notice report`() {
         writeSkill(legacySource, "dup")
         writeSkill(target, "dup")
 
         val report = ProjectSkillMigrator.migrate(listOf(legacySource), target)
 
         assertTrue(report.allSucceeded)
-        // The migrated item is renamed (.bak), the target's copy untouched.
-        assertTrue(Files.isRegularFile(target.resolve("dup.bak").resolve("SKILL.md")))
+        // The incoming directory is archived as a file; the target's copy untouched.
+        assertTrue(Files.isRegularFile(target.resolve("dup.bak.zip")))
+        assertFalse(Files.exists(target.resolve("dup.bak")))
         assertEquals("name: dup", Files.readString(target.resolve("dup").resolve("SKILL.md")).lines()[1])
         val item = report.items.single { it.name == "dup" }
         assertEquals(ProjectSkillMigrator.MigrationOutcome.MOVED_RENAMED, item.outcome)
+        // The incoming skill left the legacy source, archived intact.
+        assertFalse(Files.exists(legacySource.resolve("dup")))
+        ZipFile(target.resolve("dup.bak.zip").toFile(), Charsets.UTF_8).use { zip ->
+            val manifest = zip.getEntry("dup/SKILL.md")
+            assertNotNull(manifest)
+            assertEquals(
+                "---\nname: dup\ndescription: d\n---\n\nbody\n",
+                zip.getInputStream(manifest).readBytes().decodeToString(),
+            )
+        }
         // D9: conflict ⇒ short notice report mentioning the new name.
         val reportText = Files.readString(report.reportFile!!)
         assertTrue(reportText.contains("迁移冲突提示"))
-        assertTrue(reportText.contains("dup.bak"))
+        assertTrue(reportText.contains("dup.bak.zip"))
     }
 
     @Test
@@ -147,8 +163,8 @@ class ProjectSkillMigratorTest {
         // Skipped items stay in the source, untouched.
         assertTrue(Files.isDirectory(legacySource.resolve("no-skill-md-dir")))
         assertTrue(Files.isDirectory(legacySource.resolve(".hmos-skill.import-abc123")))
-        // Conflict: the incoming item lands renamed, target content intact.
-        assertTrue(Files.isRegularFile(target.resolve("hmos-conflict-skill.bak").resolve("SKILL.md")))
+        // Conflict: the incoming item lands archived, target content intact.
+        assertTrue(Files.isRegularFile(target.resolve("hmos-conflict-skill.bak.zip")))
         assertEquals(
             "pre-existing target file",
             Files.readString(target.resolve("hmos-conflict-skill").resolve("SKILL.md")).lines()[4],
@@ -179,7 +195,7 @@ class ProjectSkillMigratorTest {
 
         val first = ProjectSkillMigrator.migrate(listOf(legacySource), target)
         assertTrue(first.allSucceeded)
-        assertTrue(Files.isRegularFile(target.resolve("mover.bak").resolve("SKILL.md")))
+        assertTrue(Files.isRegularFile(target.resolve("mover.bak.zip")))
         assertEquals(2, first.items.count { it.outcome == ProjectSkillMigrator.MigrationOutcome.MOVED_RENAMED })
 
         // Second pass (retry semantics): sources are empty now, so it is a
@@ -211,4 +227,137 @@ class ProjectSkillMigratorTest {
         assertEquals(2.toByte(), Files.readAllBytes(guide)[1])
         assertFalse(Files.exists(source))
     }
+
+    @Test
+    fun `recursive fallback copies symlinks as links and never deletes their targets`() {
+        Assume.assumeTrue(symbolicLinksSupported())
+        writeSkill(legacySource, "linked")
+        val external = tmp.newFolder("external").toPath()
+        Files.writeString(external.resolve("keep.txt"), "precious")
+        Files.createSymbolicLink(legacySource.resolve("linked").resolve("shared"), external)
+        val source = legacySource.resolve("linked")
+
+        ProjectSkillMigrator.moveRecursively(source, target.resolve("linked"))
+
+        assertTrue(Files.isSymbolicLink(target.resolve("linked").resolve("shared")))
+        // Deleting the source never followed the link: external content survived.
+        assertEquals("precious", Files.readString(external.resolve("keep.txt")))
+        assertFalse(Files.exists(source))
+    }
+
+    @Test
+    fun `a failed staged move leaves no partial destination behind`() {
+        writeSkill(legacySource, "partial")
+        Files.createDirectories(target)
+        // Occupy the final name with a file: the staged directory cannot land there.
+        Files.write(target.resolve("partial"), byteArrayOf(7))
+        val source = legacySource.resolve("partial")
+        val destination = target.resolve("partial")
+
+        try {
+            ProjectSkillMigrator.moveRecursively(source, destination)
+            fail("expected the staged move onto an existing file to fail")
+        } catch (expected: Exception) {
+            // Rollback contract: no staging leftovers, source and blocker intact.
+        }
+        val leftovers = Files.list(target).use { stream ->
+            stream.filter { it.fileName.toString().startsWith(".skill-migration-staging-") }.count()
+        }
+        assertEquals(0L, leftovers)
+        assertTrue(Files.isRegularFile(source.resolve("SKILL.md")))
+        assertEquals(7.toByte(), Files.readAllBytes(destination)[0])
+    }
+
+    @Test
+    fun `the recursive fallback preserves posix permissions`() {
+        Assume.assumeTrue(posixSupported())
+        writeSkill(legacySource, "scripted")
+        val script = legacySource.resolve("scripted").resolve("run.sh")
+        Files.writeString(script, "#!/bin/sh\n")
+        Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwxr-xr-x"))
+
+        ProjectSkillMigrator.moveRecursively(legacySource.resolve("scripted"), target.resolve("scripted"))
+
+        assertEquals(
+            "rwxr-xr-x",
+            PosixFilePermissions.toString(Files.getPosixFilePermissions(target.resolve("scripted").resolve("run.sh"))),
+        )
+    }
+
+    @Test
+    fun `an aliased source that IS the target is a no-op even when path strings differ`() {
+        Assume.assumeTrue(symbolicLinksSupported())
+        writeSkill(target, "already-there")
+        // A symlink alias of the target: normalize() cannot collapse it, but
+        // isSameFile must — otherwise the migration would list the target's own
+        // entries and archive/delete them in place.
+        val alias = tmp.newFolder("alias-parent").toPath().resolve("target-alias")
+        Files.createSymbolicLink(alias, target)
+
+        val report = ProjectSkillMigrator.migrate(listOf(alias), target)
+
+        assertEquals(1, report.items.size)
+        assertEquals(
+            ProjectSkillMigrator.MigrationOutcome.SKIPPED_SAME_DIR,
+            report.items.single().outcome,
+        )
+        assertTrue(Files.isDirectory(target.resolve("already-there")))
+        assertFalse(Files.exists(target.resolve("already-there.bak.zip")))
+    }
+
+    @Test
+    fun `an entry that IS the target entry through a link skips instead of archiving`() {
+        Assume.assumeTrue(symbolicLinksSupported())
+        writeSkill(legacySource, "dup")
+        Files.createDirectories(target)
+        // The target's same-named entry is a link to the legacy skill: the root
+        // trees genuinely differ, so only the entry-level guard sees the alias.
+        Files.createSymbolicLink(target.resolve("dup"), legacySource.resolve("dup"))
+
+        val report = ProjectSkillMigrator.migrate(listOf(legacySource), target)
+
+        val item = report.items.single { it.name == "dup" }
+        assertEquals(ProjectSkillMigrator.MigrationOutcome.SKIPPED_SAME_DIR, item.outcome)
+        // The legacy skill stays put — no archive, no deletion through the link.
+        assertTrue(Files.isRegularFile(legacySource.resolve("dup").resolve("SKILL.md")))
+        assertFalse(Files.exists(target.resolve("dup.bak.zip")))
+    }
+
+    @Test
+    fun `a symlinked conflicting skill is backed up outside the scan root with a report notice`() {
+        Assume.assumeTrue(symbolicLinksSupported())
+        writeSkill(legacySource, "dup")
+        writeSkill(target, "dup")
+        Files.createSymbolicLink(legacySource.resolve("dup").resolve("link"), target)
+
+        val report = ProjectSkillMigrator.migrate(listOf(legacySource), target)
+
+        val item = report.items.single { it.name == "dup" }
+        assertEquals(ProjectSkillMigrator.MigrationOutcome.SKIPPED_SYMLINK, item.outcome)
+        // Terminal success: the one-shot marker lands — no retry loop.
+        assertTrue(report.allSucceeded)
+        // The source is no longer in skills/ (it would shadow the target — the
+        // projectConfig scan runs after the target scan, so later wins).
+        assertFalse(Files.exists(legacySource.resolve("dup")))
+        // The backup sits beside skills/, outside the {skill,skills} scan pattern.
+        val backup = legacySource.parent.resolve("skill-migration-backup").resolve("dup")
+        assertTrue(Files.isRegularFile(backup.resolve("SKILL.md")))
+        assertTrue(Files.isSymbolicLink(backup.resolve("link")))
+        // No zip archive at the target (symlinks can't be stored in a zip).
+        assertFalse(Files.exists(target.resolve("dup.bak.zip")))
+        // The report shows the ACTUAL backup path (not a misleading relative path).
+        val reportText = Files.readString(report.reportFile!!)
+        assertTrue(reportText.contains(backup.toAbsolutePath().toString()))
+        assertTrue(reportText.contains("符号链接"))
+    }
+
+    private fun symbolicLinksSupported(): Boolean = try {
+        val probe = tmp.newFolder("link-probe").toPath()
+        Files.createSymbolicLink(probe.resolve("link"), probe)
+        true
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun posixSupported(): Boolean = Files.getFileStore(tmp.root.toPath()).supportsFileAttributeView("posix")
 }

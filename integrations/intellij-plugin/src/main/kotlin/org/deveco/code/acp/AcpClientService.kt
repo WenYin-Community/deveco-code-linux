@@ -23,8 +23,8 @@ import org.deveco.code.session.model.prompt.Prompt
 import org.deveco.code.session.replay.latestTerminalAssistantAfter
 import org.deveco.code.settings.ImprovementConsentSync
 import org.deveco.code.sidebar.SessionStatusTracker
-import org.deveco.code.skill.market.SkillMarketAutoUpdater
 import org.deveco.code.skill.market.ProjectSkillMigration
+import org.deveco.code.skill.market.SkillMarketAutoUpdater
 import java.io.IOException
 import java.nio.file.Path
 import java.time.Duration
@@ -286,12 +286,12 @@ class AcpClientService(val project: Project) : Disposable {
             // A privacy choice made while signed out is retried here once an account
             // is readable; off the caller thread so connect() never blocks the EDT.
             ApplicationManager.getApplication().executeOnPooledThread { ImprovementConsentSync.flush() }
-            // Skill-market background chain (design §5): once per IDE session after
-            // the first successful connect — pooled and throttled.
-            SkillMarketAutoUpdater.onFirstBackendReady(project)
             // One-shot project-skill migration starts when THIS project confirms the
             // backend is usable (a global connection event would miss later projects).
             ProjectSkillMigration.ensureStarted(project)
+            // Skill-market background chain (design §5): once per IDE session after
+            // the first successful connect — pooled and throttled.
+            SkillMarketAutoUpdater.onFirstBackendReady(project)
         }
         return connected
     }

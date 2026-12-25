@@ -2,12 +2,15 @@ package org.deveco.code.skill.market
 
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.PersistentStateComponent
+import com.intellij.openapi.components.RoamingType
 import com.intellij.openapi.components.State
 import com.intellij.openapi.components.Storage
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Disposer
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.AcpClientService
 import org.deveco.code.acp.DevEcoHttpApi
@@ -15,6 +18,7 @@ import org.deveco.code.skill.SkillStore
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -64,8 +68,24 @@ object ProjectSkillMigration {
             ApplicationManager.getApplication().executeOnPooledThread { runMigration(project, state, future) }
         }
 
-    private fun stateOf(project: Project): ProjectSkillMigrationState? =
-        if (project.isDisposed) null else runCatching { ProjectSkillMigrationState.getInstance(project) }.getOrNull()
+    /**
+     * One gate per project session, keyed by the project path; the entry is
+     * dropped when the project is disposed, so a reopened project whose
+     * marker never landed (transient failure) gets a fresh future and re-runs.
+     */
+    private val states = ConcurrentHashMap<String, ProjectSkillMigrationState>()
+
+    private fun stateOf(project: Project): ProjectSkillMigrationState? = if (project.isDisposed) {
+        null
+    } else {
+        runCatching {
+            val projectKey = project.basePath ?: project.name
+            states.computeIfAbsent(projectKey) { key ->
+                Disposer.register(project, Disposable { states.remove(key) })
+                ProjectSkillMigrationState(ProjectSkillMigrationRegistry.getInstance(), key)
+            }
+        }.getOrNull()
+    }
 
     /**
      * The migration pass, run at most once per project lifetime; [future] is
@@ -73,10 +93,10 @@ object ProjectSkillMigration {
      */
     private fun runMigration(project: Project, state: ProjectSkillMigrationState, future: CompletableFuture<Unit>) {
         try {
-            if (project.isDisposed || state.isMigrated) return
+            if (project.isDisposed || state.isMigrated()) return
             val base = project.basePath
             if (base == null) {
-                state.isMigrated = true
+                state.markMigrated()
                 return
             }
             val service = project.getService(AcpClientService::class.java)
@@ -89,12 +109,9 @@ object ProjectSkillMigration {
                 return
             }
             val target = Path.of(base, ".deveco", "skills")
-            val sources = buildList {
-                paths.projectConfig?.let { add(Path.of(it).resolve("skills")) }
-                paths.worktree?.let { add(Path.of(it).resolve(".deveco").resolve("skills")) }
-            }.filter { Files.isDirectory(it) }
+            val sources = buildSources(paths, base)
             if (sources.isEmpty()) {
-                state.isMigrated = true
+                state.markMigrated()
                 // Self-heal: a previous run may have moved the files but failed its
                 // refresh; with nothing left to move, settle the backend cache now.
                 refreshAfterSettled(project, service)
@@ -121,7 +138,7 @@ object ProjectSkillMigration {
         report: ProjectSkillMigrator.MigrationReport,
     ) {
         if (report.allSucceeded) {
-            state.isMigrated = true
+            state.markMigrated()
             notifyMigrated(project, report)
         } else {
             notifyFailedOnce(project, state)
@@ -137,6 +154,27 @@ object ProjectSkillMigration {
         return null
     }
 
+    /**
+     * Legacy skill sources for [base]: the backend's projectConfig, plus the
+     * worktree-based location only while the project IS the worktree root (its
+     * skills then equal the migration target already and resolve to a same-dir
+     * skip). A repository-root `.deveco/skills` is the shared discovery location:
+     * when a subdirectory is open it must stay in place — every project in the
+     * repo keeps finding it by walking up to the worktree root.
+     *
+     * Known limitation: clones of the same remote share one backend projectConfig
+     * (the projectID hashes the git remote), so the first clone to migrate moves the
+     * shared skills into its own repository; siblings pick them up through git.
+     */
+    internal fun buildSources(paths: DevEcoHttpApi.CodePaths, base: String): List<Path> = buildList {
+        paths.projectConfig?.let { add(Path.of(it).resolve("skills")) }
+        paths.worktree?.let { worktree ->
+            if (ProjectSkillMigrator.isSameDirectory(Path.of(worktree), Path.of(base))) {
+                add(Path.of(worktree).resolve(".deveco").resolve("skills"))
+            }
+        }
+    }.filter { Files.isDirectory(it) }
+
     private fun refreshAfterSettled(project: Project, service: AcpClientService) {
         runCatching { service.refreshInstanceConfig() }
             .onFailure { LOG.warn("Skill instance refresh failed after project skill migration", it) }
@@ -144,24 +182,23 @@ object ProjectSkillMigration {
             .onFailure { LOG.warn("Skill store refresh failed after project skill migration", it) }
     }
 
-    /** One-shot completion balloon; only when something actually moved (marker guarantees once). */
+    /** One-shot completion balloon; fires when anything was moved or backed up. */
     private fun notifyMigrated(project: Project, report: ProjectSkillMigrator.MigrationReport) {
         val moved = report.items.count {
             it.outcome == ProjectSkillMigrator.MigrationOutcome.MOVED ||
                 it.outcome == ProjectSkillMigrator.MigrationOutcome.MOVED_RENAMED
         }
-        if (moved == 0) return
+        val backedUp = report.items.count { it.outcome == ProjectSkillMigrator.MigrationOutcome.SKIPPED_SYMLINK }
+        if (moved == 0 && backedUp == 0) return
         val body = MyMessageBundle.message("skill.migration.done.body", moved) +
-            if (report.reportFile != null) " " + MyMessageBundle.message("skill.migration.done.report") else ""
+            (if (backedUp > 0) " " + MyMessageBundle.message("skill.migration.done.backedup", backedUp) else "") +
+            (if (report.reportFile != null) " " + MyMessageBundle.message("skill.migration.done.report") else "")
         notify(project, MyMessageBundle.message("skill.migration.done.title"), body, NotificationType.INFORMATION)
     }
 
     /** Failure balloon at most once per project; the retries themselves stay silent. */
     private fun notifyFailedOnce(project: Project, state: ProjectSkillMigrationState) {
-        synchronized(state) {
-            if (state.failureNotified) return
-            state.failureNotified = true
-        }
+        if (!state.claimFailureNotification()) return
         notify(
             project,
             MyMessageBundle.message("skill.migration.failed.title"),
@@ -180,23 +217,71 @@ object ProjectSkillMigration {
     }
 }
 
-/** Per-project one-shot marker and runtime future holder for [ProjectSkillMigration]. */
-@State(name = "DevEcoProjectSkillMigration", storages = [Storage("deveco-skill-migration.xml")])
-class ProjectSkillMigrationState : PersistentStateComponent<ProjectSkillMigrationState> {
-    var isMigrated: Boolean = false
+/**
+ * Machine-local persisted markers for [ProjectSkillMigration], keyed by project path.
+ *
+ * The migration fact derives from per-IDE data (the backend derives its projectConfig
+ * under `PathManager.getConfigPath()`), so the marker must never travel with a project
+ * through VCS or IDE settings sync: storage stays at the application level with
+ * roaming disabled, never under a project's `.idea/`.
+ */
+@State(
+    name = "DevEcoProjectSkillMigration",
+    storages = [Storage("deveco-skill-migration.xml", roamingType = RoamingType.DISABLED)],
+)
+internal class ProjectSkillMigrationRegistry : PersistentStateComponent<ProjectSkillMigrationRegistry.Persistent> {
+    internal class Persistent {
+        var migratedProjects: MutableMap<String, Boolean> = java.util.concurrent.ConcurrentHashMap()
+        var failureNotifiedProjects: MutableMap<String, Boolean> = java.util.concurrent.ConcurrentHashMap()
+    }
 
-    /** Failure balloon shown at most once per project (persisted). */
-    var failureNotified: Boolean = false
+    private var state = Persistent()
 
-    /**
-     * Runtime-only future (no bean accessor, so the XML serializer never persists
-     * it); a closed and reopened project gets a fresh future and re-runs.
-     */
+    fun isMigrated(projectKey: String): Boolean = synchronized(state) { state.migratedProjects[projectKey] == true }
+
+    fun markMigrated(projectKey: String) {
+        synchronized(state) { state.migratedProjects[projectKey] = true }
+    }
+
+    /** Test-and-set: true only for the first caller, driving the once-per-project failure balloon. */
+    fun claimFailureNotification(projectKey: String): Boolean = synchronized(state) {
+        if (state.failureNotifiedProjects[projectKey] == true) return false
+        state.failureNotifiedProjects[projectKey] = true
+        true
+    }
+
+    override fun getState(): Persistent = state
+
+    override fun loadState(loaded: Persistent) {
+        state = loaded
+    }
+
+    companion object {
+        fun getInstance(): ProjectSkillMigrationRegistry =
+            ApplicationManager.getApplication().getService(ProjectSkillMigrationRegistry::class.java)
+    }
+}
+
+/**
+ * Per-project runtime gate for [ProjectSkillMigration]; persisted markers live in
+ * [ProjectSkillMigrationRegistry]. Lives for one project session — a closed and
+ * reopened project gets a fresh future and re-runs if the marker never landed.
+ */
+internal class ProjectSkillMigrationState(
+    private val registry: ProjectSkillMigrationRegistry,
+    private val projectKey: String,
+) {
     private var migrationFuture: CompletableFuture<Unit>? = null
+
+    fun isMigrated(): Boolean = registry.isMigrated(projectKey)
+
+    fun markMigrated() = registry.markMigrated(projectKey)
+
+    fun claimFailureNotification(): Boolean = registry.claimFailureNotification(projectKey)
 
     /** True when nothing is left to wait for: migrated, or the attempt settled (even failed). */
     fun isSettled(): Boolean = synchronized(this) {
-        isMigrated || migrationFuture?.isDone == true
+        isMigrated() || migrationFuture?.isDone == true
     }
 
     /**
@@ -204,7 +289,7 @@ class ProjectSkillMigrationState : PersistentStateComponent<ProjectSkillMigratio
      * starts the work (settling on every path), later callers join the future.
      */
     fun migrationFuture(runner: (CompletableFuture<Unit>) -> Unit): CompletableFuture<Unit> = synchronized(this) {
-        if (isMigrated) return COMPLETED
+        if (isMigrated()) return COMPLETED
         migrationFuture?.let { return it }
         val created = CompletableFuture<Unit>()
         migrationFuture = created
@@ -218,17 +303,7 @@ class ProjectSkillMigrationState : PersistentStateComponent<ProjectSkillMigratio
         created
     }
 
-    override fun getState(): ProjectSkillMigrationState = this
-
-    override fun loadState(loaded: ProjectSkillMigrationState) {
-        isMigrated = loaded.isMigrated
-        failureNotified = loaded.failureNotified
-    }
-
     companion object {
         private val COMPLETED: CompletableFuture<Unit> = CompletableFuture.completedFuture(Unit)
-
-        fun getInstance(project: Project): ProjectSkillMigrationState =
-            project.getService(ProjectSkillMigrationState::class.java)
     }
 }
