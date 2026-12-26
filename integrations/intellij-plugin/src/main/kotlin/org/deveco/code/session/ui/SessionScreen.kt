@@ -86,6 +86,7 @@ import org.deveco.code.session.model.conversation.isTodoTool
 import org.deveco.code.session.model.conversation.promptAnchorsByGroupId
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.resolveConversationRowPosition
+import org.deveco.code.session.model.conversation.standaloneSystemId
 import org.deveco.code.session.model.conversation.status
 import org.deveco.code.session.model.conversation.turnFooterAnchors
 import org.deveco.code.session.model.interaction.InteractionState
@@ -362,11 +363,7 @@ private fun SessionContent(
             groups.mapNotNullTo(mutableSetOf()) { group ->
                 val system = group.parent as? ConversationItem.System ?: return@mapNotNullTo null
                 val permissionState = controller.permissionInteraction(system.id)?.state
-                system.id.takeIf {
-                    system.creditExhausted ||
-                        permissionState == InteractionState.PENDING ||
-                        permissionState == InteractionState.REJECTED
-                }
+                standaloneSystemId(system, permissionState)
             }
         }
     }

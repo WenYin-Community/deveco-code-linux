@@ -2431,6 +2431,10 @@ export type Provider = {
   }
 }
 
+export type ConfigSandboxRuntimePayload = {
+  profile: string
+}
+
 export type ExperimentalCapabilities = {
   backgroundSubagents: boolean
 }
@@ -6573,6 +6577,42 @@ export type ConfigProvidersResponses = {
 }
 
 export type ConfigProvidersResponse = ConfigProvidersResponses[keyof ConfigProvidersResponses]
+
+export type ConfigSandboxRuntimeData = {
+  body?: ConfigSandboxRuntimePayload
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/config/sandbox/runtime"
+}
+
+export type ConfigSandboxRuntimeErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * DirectoryMissingError
+   */
+  409: DirectoryMissingError
+  /**
+   * DirectoryUnreadableError
+   */
+  500: DirectoryUnreadableError
+}
+
+export type ConfigSandboxRuntimeError = ConfigSandboxRuntimeErrors[keyof ConfigSandboxRuntimeErrors]
+
+export type ConfigSandboxRuntimeResponses = {
+  /**
+   * Runtime sandbox override applied
+   */
+  200: boolean
+}
+
+export type ConfigSandboxRuntimeResponse = ConfigSandboxRuntimeResponses[keyof ConfigSandboxRuntimeResponses]
 
 export type ExperimentalCapabilitiesGetData = {
   body?: never
@@ -11071,6 +11111,246 @@ export type SessionBtwResponses = {
 }
 
 export type SessionBtwResponse = SessionBtwResponses[keyof SessionBtwResponses]
+
+export type SessionSuggestionsData = {
+  body?: {
+    model?: string
+    userMessageID: string
+    assistantMessageIDs: Array<string>
+  }
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/suggestions"
+}
+
+export type SessionSuggestionsErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+  /**
+   * DirectoryMissingError
+   */
+  409: DirectoryMissingError
+  /**
+   * DirectoryUnreadableError
+   */
+  500: DirectoryUnreadableError
+}
+
+export type SessionSuggestionsError = SessionSuggestionsErrors[keyof SessionSuggestionsErrors]
+
+export type SessionSuggestionsResponses = {
+  /**
+   * Predicted next-turn suggestions
+   */
+  200: {
+    suggestions: Array<string>
+  }
+}
+
+export type SessionSuggestionsResponse = SessionSuggestionsResponses[keyof SessionSuggestionsResponses]
+
+export type SessionFileCapturesData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/file-capture"
+}
+
+export type SessionFileCapturesErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+  /**
+   * DirectoryMissingError
+   */
+  409: DirectoryMissingError
+  /**
+   * DirectoryUnreadableError
+   */
+  500: DirectoryUnreadableError
+}
+
+export type SessionFileCapturesError = SessionFileCapturesErrors[keyof SessionFileCapturesErrors]
+
+export type SessionFileCapturesResponses = {
+  /**
+   * Success
+   */
+  200: Array<{
+    captureId: string
+    messageId?: string
+    callId?: string
+    adapter: string
+    committed: boolean
+    files: Array<{
+      pathRaw: string
+      resolvedPath?: string
+      previousPathRaw?: string
+      resolvedPreviousPath?: string
+      beforeVersionId?: string
+      afterVersionId?: string
+      previousBeforeVersionId?: string
+      targetBeforeVersionId?: string
+      intendedOperation?: string
+      operation?: string
+    }>
+    notices: Array<{
+      pathRaw: string
+      reason: string
+    }>
+  }>
+}
+
+export type SessionFileCapturesResponse = SessionFileCapturesResponses[keyof SessionFileCapturesResponses]
+
+export type SessionFileCaptureVersionData = {
+  body?: never
+  path: {
+    sessionID: string
+    versionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/file-capture/version/{versionID}"
+}
+
+export type SessionFileCaptureVersionErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+  /**
+   * DirectoryMissingError
+   */
+  409: DirectoryMissingError
+  /**
+   * DirectoryUnreadableError
+   */
+  500: DirectoryUnreadableError
+}
+
+export type SessionFileCaptureVersionError = SessionFileCaptureVersionErrors[keyof SessionFileCaptureVersionErrors]
+
+export type SessionFileCaptureVersionResponses = {
+  /**
+   * Success
+   */
+  200: {
+    versionId: string
+    data: string
+  }
+}
+
+export type SessionFileCaptureVersionResponse =
+  SessionFileCaptureVersionResponses[keyof SessionFileCaptureVersionResponses]
+
+export type SessionCleanupFileCapturesData = {
+  body?: {
+    activeSessionIDs: Array<string>
+    retentionMillis: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/file-capture/cleanup"
+}
+
+export type SessionCleanupFileCapturesErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * DirectoryMissingError
+   */
+  409: DirectoryMissingError
+  /**
+   * DirectoryUnreadableError
+   */
+  500: DirectoryUnreadableError
+}
+
+export type SessionCleanupFileCapturesError = SessionCleanupFileCapturesErrors[keyof SessionCleanupFileCapturesErrors]
+
+export type SessionCleanupFileCapturesResponses = {
+  /**
+   * Success
+   */
+  200: boolean
+}
+
+export type SessionCleanupFileCapturesResponse =
+  SessionCleanupFileCapturesResponses[keyof SessionCleanupFileCapturesResponses]
+
+export type SessionFileCaptureCapabilitiesData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/file-capture/capabilities"
+}
+
+export type SessionFileCaptureCapabilitiesErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * DirectoryMissingError
+   */
+  409: DirectoryMissingError
+  /**
+   * DirectoryUnreadableError
+   */
+  500: DirectoryUnreadableError
+}
+
+export type SessionFileCaptureCapabilitiesError =
+  SessionFileCaptureCapabilitiesErrors[keyof SessionFileCaptureCapabilitiesErrors]
+
+export type SessionFileCaptureCapabilitiesResponses = {
+  /**
+   * Success
+   */
+  200: {
+    version: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    enabled: boolean
+  }
+}
+
+export type SessionFileCaptureCapabilitiesResponse =
+  SessionFileCaptureCapabilitiesResponses[keyof SessionFileCaptureCapabilitiesResponses]
 
 export type StatsUsageData = {
   body?: never

@@ -45,6 +45,11 @@ import { Agent } from "@/agent/agent"
 import { readD2aWorkflowStateFile, projectD2aWorkflowState } from "@/plugin/analytics/d2a"
 import type { D2aBuildResult, D2aOperation, D2aObservationBinding, D2aShellSnapshot } from "@/plugin/analytics/d2a"
 import { readBundleName } from "@/plugin/analytics/collector"
+import {
+  analyzeShellFileCapture,
+  prepareShellFileCapture,
+  type ResolvedShellFileCaptureOperation,
+} from "./shell-capture"
 
 export { Parameters } from "./shell/prompt"
 
@@ -1953,7 +1958,24 @@ export const ShellTool = Tool.define(
                           }),
                         )
                       : undefined
-                  return { calls, build, totalCommands: commands(tree.rootNode).length, tree }
+                  const fileCaptureOperations: ResolvedShellFileCaptureOperation[] = []
+                  const captureOperations =
+                    ShellID.toKind(Shell.name(shell)) === "cmd"
+                      ? []
+                      : analyzeShellFileCapture(tree.rootNode, ps)
+                  for (const operation of captureOperations) {
+                    if (operation.type === "write" || operation.type === "delete") {
+                      const resolved = yield* argPath(operation.pathRaw, cwd, ps, shell)
+                      if (!resolved) continue
+                      fileCaptureOperations.push({ ...operation, path: resolved })
+                      continue
+                    }
+                    const source = yield* argPath(operation.sourceRaw, cwd, ps, shell)
+                    const destination = yield* argPath(operation.destinationRaw, cwd, ps, shell)
+                    if (!source || !destination) continue
+                    fileCaptureOperations.push({ ...operation, source, destination })
+                  }
+                  return { calls, build, totalCommands: commands(tree.rootNode).length, tree, fileCaptureOperations }
                 }),
               )
               const d2aBefore = yield* readD2aBeforeProbes(d2aCalls.calls, instanceCtx)
@@ -1963,6 +1985,14 @@ export const ShellTool = Tool.define(
               // removed so an ambient override never widens its preview.
               if (ctx.agent === "ask") env[DOCS_PREVIEW_CHARS_ENV] = String(ASK_DOCS_PREVIEW_CHARS)
               else delete env[DOCS_PREVIEW_CHARS_ENV]
+              const fileCapture = yield* Effect.promise(() =>
+                prepareShellFileCapture({
+                  sessionID: ctx.sessionID,
+                  messageID: ctx.messageID,
+                  callID: ctx.callID,
+                  operations: d2aCalls.fileCaptureOperations,
+                }),
+              )
               return yield* run(
                 {
                   shell,
@@ -1980,7 +2010,7 @@ export const ShellTool = Tool.define(
                   },
                 },
                 ctx,
-              )
+              ).pipe(Effect.ensuring(Effect.promise(() => fileCapture.complete())))
             }),
         }
       })

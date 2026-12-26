@@ -28,6 +28,10 @@ import org.deveco.code.search.GlobalSearchSessionHit
 import org.deveco.code.search.GlobalSearchTotals
 import org.deveco.code.search.SearchArtifactKind
 import org.deveco.code.session.model.configuration.ModelDetails
+import org.deveco.code.session.ledger.ExternalFileCapture
+import org.deveco.code.session.ledger.FileCaptureProtocol
+import org.deveco.code.session.ledger.FileLedgerNotice
+import org.deveco.code.session.ledger.FileLedgerNoticeReason
 import java.io.IOException
 import java.io.InputStream
 import java.net.Proxy
@@ -331,6 +335,103 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
             .orEmpty()
         return RevertResult(revert != null, snapshot, files, filesField != null)
+    }
+
+    fun fileCaptures(sessionId: String, directory: String): List<ExternalFileCapture> {
+        val path = "session/${encode(sessionId)}/file-capture?directory=${encQuery(directory)}"
+        val body = try {
+            get(path)
+        } catch (failure: HttpStatusException) {
+            if (failure.statusCode == 404) return emptyList()
+            throw failure
+        }
+        val items = Json.parseToJsonElement(body) as? JsonArray ?: return emptyList()
+        return items.mapNotNull { element ->
+            val item = element as? JsonObject ?: return@mapNotNull null
+            val captureId = item.str("captureId") ?: return@mapNotNull null
+            val files = (item["files"] as? JsonArray).orEmpty().mapNotNull { fileElement ->
+                val file = fileElement as? JsonObject ?: return@mapNotNull null
+                val pathRaw = file.str("pathRaw") ?: return@mapNotNull null
+                org.deveco.code.session.ledger.CaptureFileRecord(
+                    pathRaw = pathRaw,
+                    resolvedPath = file.str("resolvedPath"),
+                    previousPathRaw = file.str("previousPathRaw"),
+                    resolvedPreviousPath = file.str("resolvedPreviousPath"),
+                    beforeVersionId = file.str("beforeVersionId"),
+                    previousBeforeVersionId = file.str("previousBeforeVersionId"),
+                    intendedOperation = file.str("intendedOperation"),
+                    operation = file.str("operation"),
+                    afterVersionId = file.str("afterVersionId"),
+                    targetBeforeVersionId = file.str("targetBeforeVersionId"),
+                )
+            }
+            val notices = (item["notices"] as? JsonArray).orEmpty().mapNotNull { noticeElement ->
+                val notice = noticeElement as? JsonObject ?: return@mapNotNull null
+                val reason = when (notice.str("reason")) {
+                    "FILE_TOO_LARGE" -> FileLedgerNoticeReason.FILE_TOO_LARGE
+                    "SESSION_QUOTA" -> FileLedgerNoticeReason.SESSION_QUOTA
+                    "UNSAFE_PATH" -> FileLedgerNoticeReason.UNSAFE_PATH
+                    "IO_FAILURE" -> FileLedgerNoticeReason.IO_FAILURE
+                    else -> return@mapNotNull null
+                }
+                FileLedgerNotice(notice.str("pathRaw").orEmpty(), reason)
+            }
+            ExternalFileCapture(
+                captureId = captureId,
+                messageId = item.str("messageId"),
+                callId = item.str("callId"),
+                adapter = item.str("adapter") ?: "unknown",
+                files = files,
+                notices = notices,
+                committed = item["committed"]?.jsonPrimitive?.booleanOrNull == true,
+            )
+        }
+    }
+
+    fun fileCaptureVersion(sessionId: String, versionId: String, directory: String): ByteArray? {
+        val path = "session/${encode(sessionId)}/file-capture/version/${encode(versionId)}" +
+            "?directory=${encQuery(directory)}"
+        val response = try {
+            get(path)
+        } catch (failure: HttpStatusException) {
+            if (failure.statusCode == 404) return null
+            throw failure
+        }
+        val encoded = (Json.parseToJsonElement(response) as? JsonObject)?.str("data") ?: return null
+        return runCatching { Base64.getDecoder().decode(encoded) }.getOrNull()
+    }
+
+    fun fileCaptureCapabilities(directory: String): FileCaptureProtocol {
+        val path = "file-capture/capabilities?directory=${encQuery(directory)}"
+        val response = try {
+            get(path)
+        } catch (failure: HttpStatusException) {
+            if (failure.statusCode == 404) {
+                return FileCaptureProtocol(known = false, reachable = true)
+            }
+            throw failure
+        }
+        val item = Json.parseToJsonElement(response) as? JsonObject ?: return FileCaptureProtocol()
+        val version = item.str("version")?.toIntOrNull() ?: 0
+        val enabled = item["enabled"]?.jsonPrimitive?.booleanOrNull == true
+        return FileCaptureProtocol.fromCapabilities(version, enabled)
+    }
+
+    fun cleanupFileCaptureHistory(activeSessionIds: Set<String>, retentionMillis: Long, directory: String) {
+        val body = buildJsonObject {
+            put("activeSessionIDs", buildJsonArray { activeSessionIds.forEach { add(JsonPrimitive(it)) } })
+            put("retentionMillis", retentionMillis)
+        }
+        try {
+            sendJson(
+                "file-capture/cleanup?directory=${encQuery(directory)}",
+                "POST",
+                body,
+                "file capture cleanup",
+            )
+        } catch (failure: HttpStatusException) {
+            if (failure.statusCode != 404) throw failure
+        }
     }
 
     fun unrevertSession(sessionId: String, directory: String) {

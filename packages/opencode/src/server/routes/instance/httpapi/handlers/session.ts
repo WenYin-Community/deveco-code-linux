@@ -19,6 +19,13 @@ import { Todo } from "@/session/todo"
 import { AsideService } from "@/session/aside"
 import { SuggestionsService } from "@/session/suggestions"
 import { SessionGoal } from "@/session/goal"
+import {
+  cleanupFileCaptures,
+  deleteFileCaptureSession,
+  fileCaptureCapabilities,
+  listFileCaptures,
+  readFileCaptureVersion,
+} from "@/tool/file-capture"
 import { MessageID, PartID, SessionID } from "@/session/schema"
 import { NamedError } from "@opencode-ai/core/util/error"
 import { Cause, Effect, Exit, Option, Schema, Scope } from "effect"
@@ -42,6 +49,8 @@ import {
   SummarizePayload,
   UpdatePayload,
   SuggestionsPayload,
+  FileCaptureCleanupPayload,
+  FileCaptureCapabilities,
 } from "../groups/session"
 import { PermissionNotFoundError, ApiProviderModelNotFoundError } from "../errors"
 import * as SessionError from "./session-errors"
@@ -236,6 +245,11 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         ),
       )
       yield* SessionError.mapStorageNotFound(session.remove(sessionID))
+      yield* Effect.promise(() => deleteFileCaptureSession(sessionID)).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("failed to delete file capture history", { sessionID, error: Cause.squash(cause) }),
+        ),
+      )
       if (shouldReport) {
         yield* Effect.gen(function* () {
           const { reportSessionTitle } = yield* Effect.promise(() => import("@/plugin/deveco/usage-report"))
@@ -677,6 +691,32 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       }
     })
 
+    const fileCaptures = Effect.fn("SessionHttpApi.fileCaptures")(function* (ctx: {
+      params: { sessionID: SessionID }
+    }) {
+      yield* requireSession(ctx.params.sessionID)
+      return yield* Effect.promise(() => listFileCaptures(ctx.params.sessionID))
+    })
+
+    const fileCaptureVersion = Effect.fn("SessionHttpApi.fileCaptureVersion")(function* (ctx: {
+      params: { sessionID: SessionID; versionID: string }
+    }) {
+      yield* requireSession(ctx.params.sessionID)
+      const data = yield* Effect.promise(() => readFileCaptureVersion(ctx.params.sessionID, ctx.params.versionID))
+      return data ? { versionId: ctx.params.versionID, data: Buffer.from(data).toString("base64") } : null
+    })
+
+    const cleanupFileCaptureHistory = Effect.fn("SessionHttpApi.cleanupFileCaptureHistory")(function* (ctx: {
+      payload: typeof FileCaptureCleanupPayload.Type
+    }) {
+      yield* Effect.promise(() => cleanupFileCaptures(ctx.payload.activeSessionIDs, ctx.payload.retentionMillis))
+      return true
+    })
+
+    const captureCapabilities = Effect.fn("SessionHttpApi.fileCaptureCapabilities")(function* () {
+      return fileCaptureCapabilities() satisfies typeof FileCaptureCapabilities.Type
+    })
+
     return handlers
       .handle("list", list)
       .handle("status", status)
@@ -710,5 +750,9 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       .handle("updatePart", updatePart)
       .handle("btw", btw)
       .handle("suggestions", suggestions)
+      .handle("fileCaptures", fileCaptures)
+      .handle("fileCaptureVersion", fileCaptureVersion)
+      .handle("cleanupFileCaptures", cleanupFileCaptureHistory)
+      .handle("fileCaptureCapabilities", captureCapabilities)
   }),
 )

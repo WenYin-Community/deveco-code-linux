@@ -33,6 +33,7 @@ internal class SessionViewStateStore(private val project: Project) : Disposable 
     ) {}
     private val slots = HashMap<String, SessionSlot>()
     private val sessions = LinkedHashMap<String, IndexedSession>()
+    private val removedSessions = HashSet<String>()
     private val sideChatOwners = LinkedHashMap<String, String>()
     private var indexDirty = false
     private var indexFlushTask: ScheduledFuture<*>? = null
@@ -46,7 +47,7 @@ internal class SessionViewStateStore(private val project: Project) : Disposable 
     }
 
     fun get(sessionId: String): SessionViewState? = synchronized(lock) {
-        if (sessionId.isBlank() || disposed) return null
+        if (sessionId.isBlank() || disposed || sessionId in removedSessions) return null
         lru[sessionId]?.let { state ->
             touchLocked(sessionId, state)
             return state
@@ -72,7 +73,7 @@ internal class SessionViewStateStore(private val project: Project) : Disposable 
      */
     fun update(sessionId: String, transform: (SessionViewState?) -> SessionViewState?) {
         synchronized(lock) {
-            if (sessionId.isBlank() || disposed) return
+            if (sessionId.isBlank() || disposed || sessionId in removedSessions) return
             val slot = slotLocked(sessionId)
             val previous = lru[sessionId] ?: loadStateLocked(sessionId)
             val next = transform(previous) ?: run {
@@ -117,6 +118,7 @@ internal class SessionViewStateStore(private val project: Project) : Disposable 
     fun remove(sessionId: String) {
         synchronized(lock) {
             if (sessionId.isBlank()) return
+            removedSessions.add(sessionId)
             removeLocked(sessionId, slotLocked(sessionId))
         }
     }

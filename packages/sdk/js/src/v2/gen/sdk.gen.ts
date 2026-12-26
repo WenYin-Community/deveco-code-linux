@@ -31,6 +31,9 @@ import type {
   ConfigGetResponses,
   ConfigProvidersErrors,
   ConfigProvidersResponses,
+  ConfigSandboxRuntimeErrors,
+  ConfigSandboxRuntimePayload,
+  ConfigSandboxRuntimeResponses,
   ConfigUpdateErrors,
   ConfigUpdateResponses,
   EventSubscribeErrors,
@@ -216,6 +219,8 @@ import type {
   SessionBtwResponses,
   SessionChildrenErrors,
   SessionChildrenResponses,
+  SessionCleanupFileCapturesErrors,
+  SessionCleanupFileCapturesResponses,
   SessionCommandErrors,
   SessionCommandResponses,
   SessionCreateErrors,
@@ -228,6 +233,12 @@ import type {
   SessionDeleteResponses,
   SessionDiffErrors,
   SessionDiffResponses,
+  SessionFileCaptureCapabilitiesErrors,
+  SessionFileCaptureCapabilitiesResponses,
+  SessionFileCapturesErrors,
+  SessionFileCapturesResponses,
+  SessionFileCaptureVersionErrors,
+  SessionFileCaptureVersionResponses,
   SessionForkErrors,
   SessionForkResponses,
   SessionGetErrors,
@@ -256,6 +267,8 @@ import type {
   SessionStatusResponses,
   SessionSteerErrors,
   SessionSteerResponses,
+  SessionSuggestionsErrors,
+  SessionSuggestionsResponses,
   SessionSummarizeErrors,
   SessionSummarizeResponses,
   SessionTodoErrors,
@@ -1745,6 +1758,47 @@ export class Config2 extends HeyApiClient {
       url: "/config/providers",
       ...options,
       ...params,
+    })
+  }
+
+  /**
+   * Set runtime sandbox override
+   *
+   * Persist a session-scoped sandbox profile override in the server process so the current session switches without a restart.
+   */
+  public sandboxRuntime<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      configSandboxRuntimePayload?: ConfigSandboxRuntimePayload
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { key: "configSandboxRuntimePayload", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      ConfigSandboxRuntimeResponses,
+      ConfigSandboxRuntimeErrors,
+      ThrowOnError
+    >({
+      url: "/config/sandbox/runtime",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
     })
   }
 }
@@ -5228,6 +5282,176 @@ export class Session2 extends HeyApiClient {
         ...options?.headers,
         ...params.headers,
       },
+    })
+  }
+
+  /**
+   * Predict next user prompts
+   *
+   * Predict up to three next prompts from the specified user message and its assistant replies. Does NOT write to session history or change session status.
+   */
+  public suggestions<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      model?: string
+      userMessageID?: string
+      assistantMessageIDs?: Array<string>
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "model" },
+            { in: "body", key: "userMessageID" },
+            { in: "body", key: "assistantMessageIDs" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<SessionSuggestionsResponses, SessionSuggestionsErrors, ThrowOnError>({
+      url: "/session/{sessionID}/suggestions",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  public fileCaptures<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<SessionFileCapturesResponses, SessionFileCapturesErrors, ThrowOnError>({
+      url: "/session/{sessionID}/file-capture",
+      ...options,
+      ...params,
+    })
+  }
+
+  public fileCaptureVersion<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      versionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "path", key: "versionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<
+      SessionFileCaptureVersionResponses,
+      SessionFileCaptureVersionErrors,
+      ThrowOnError
+    >({
+      url: "/session/{sessionID}/file-capture/version/{versionID}",
+      ...options,
+      ...params,
+    })
+  }
+
+  public cleanupFileCaptures<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      activeSessionIDs?: Array<string>
+      retentionMillis?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "activeSessionIDs" },
+            { in: "body", key: "retentionMillis" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      SessionCleanupFileCapturesResponses,
+      SessionCleanupFileCapturesErrors,
+      ThrowOnError
+    >({
+      url: "/file-capture/cleanup",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  public fileCaptureCapabilities<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<
+      SessionFileCaptureCapabilitiesResponses,
+      SessionFileCaptureCapabilitiesErrors,
+      ThrowOnError
+    >({
+      url: "/file-capture/capabilities",
+      ...options,
+      ...params,
     })
   }
 }

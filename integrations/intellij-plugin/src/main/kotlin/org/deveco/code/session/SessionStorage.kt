@@ -5,6 +5,7 @@ import com.agentclientprotocol.model.SessionInfo
 import com.google.gson.reflect.TypeToken
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
+import org.deveco.code.session.ledger.FileChangeLedger
 import org.deveco.code.session.model.FileReference
 import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.model.prompt.pathToPromptUri
@@ -13,8 +14,13 @@ import org.deveco.code.session.model.prompt.promptName
 import org.deveco.code.session.model.prompt.promptPath
 import org.deveco.code.session.model.prompt.promptUriToPath
 import org.deveco.code.session.panel.ChangeEntry
+import org.deveco.code.session.panel.ChangeEvidence
+import org.deveco.code.session.panel.ChangeEvidenceBasis
+import org.deveco.code.session.panel.ChangeEvidenceConfidence
+import org.deveco.code.session.panel.ChangeEvidenceSource
 import org.deveco.code.session.panel.ChangeStatus
 import org.deveco.code.session.panel.TurnChangeSnapshot
+import org.deveco.code.session.panel.normalizedChangeEvidence
 import org.deveco.code.util.PluginStateFiles
 import java.util.Base64
 
@@ -577,6 +583,9 @@ object SessionStorage {
     }
 
     fun deleteLocalSession(project: Project, sessionId: String) {
+        if (lastActiveSessionId(project) == sessionId) {
+            setLastActiveSessionId(project, null)
+        }
         unarchive(project, sessionId)
         removePinned(project, sessionId)
         removeCustomTitle(project, sessionId)
@@ -586,6 +595,7 @@ object SessionStorage {
         removeFileRefs(project, sessionId)
         removeOriginalTexts(project, sessionId)
         removeTurnChanges(project, sessionId)
+        FileChangeLedger.deleteSession(project, sessionId)
         putValue(project, "$INTERRUPTED_KEY.$sessionId", null)
         putValue(project, "$BACKEND_MSG_COUNT_KEY.$sessionId", null)
         runCatching { project.getService(SessionModelStore::class.java)?.removeSession(sessionId) }
@@ -726,6 +736,19 @@ private data class StoredTurnChange(
     val beforeExists: Boolean? = null,
     val afterExists: Boolean? = null,
     val isMove: Boolean? = null,
+    val previousPath: String? = null,
+    val evidence: List<StoredChangeEvidence>? = null,
+    val ledgerManaged: Boolean? = null,
+    val ledgerReversible: Boolean? = null,
+    val historyDiscontinuous: Boolean? = null,
+)
+
+private data class StoredChangeEvidence(
+    val source: String? = null,
+    val confidence: String? = null,
+    val basis: String? = null,
+    val callId: String? = null,
+    val turnId: String? = null,
 )
 
 private fun ChangeEntry.toStored() = StoredTurnChange(
@@ -739,6 +762,13 @@ private fun ChangeEntry.toStored() = StoredTurnChange(
     beforeExists = beforeExists,
     afterExists = afterExists,
     isMove = isMove,
+    previousPath = previousPath,
+    ledgerManaged = ledgerManaged,
+    ledgerReversible = ledgerReversible,
+    historyDiscontinuous = historyDiscontinuous,
+    evidence = evidence.map {
+        StoredChangeEvidence(it.source.name, it.confidence.name, it.basis.name, it.callId, it.turnId)
+    },
 )
 
 private fun StoredTurnChange.toChangeEntry(): ChangeEntry? {
@@ -754,5 +784,38 @@ private fun StoredTurnChange.toChangeEntry(): ChangeEntry? {
         beforeExists = beforeExists,
         afterExists = afterExists,
         isMove = isMove == true,
+        previousPath = previousPath,
+        ledgerManaged = ledgerManaged == true,
+        ledgerReversible = ledgerReversible == true,
+        historyDiscontinuous = historyDiscontinuous == true,
+        evidence = normalizedChangeEvidence(
+            evidence.orEmpty().mapNotNull { stored ->
+                val source = runCatching { ChangeEvidenceSource.valueOf(stored.source.orEmpty()) }.getOrNull()
+                    ?: return@mapNotNull null
+                val confidence =
+                    runCatching { ChangeEvidenceConfidence.valueOf(stored.confidence.orEmpty()) }.getOrNull()
+                        ?: return@mapNotNull null
+                val basis = runCatching { ChangeEvidenceBasis.valueOf(stored.basis.orEmpty()) }.getOrNull()
+                    ?: return@mapNotNull null
+                ChangeEvidence(source, confidence, basis, stored.callId, stored.turnId)
+            } + if (
+                evidence?.isNotEmpty() == true &&
+                evidence.any { stored ->
+                    runCatching { ChangeEvidenceSource.valueOf(stored.source.orEmpty()) }.isFailure ||
+                        runCatching { ChangeEvidenceConfidence.valueOf(stored.confidence.orEmpty()) }.isFailure ||
+                        runCatching { ChangeEvidenceBasis.valueOf(stored.basis.orEmpty()) }.isFailure
+                }
+            ) {
+                listOf(
+                    ChangeEvidence(
+                        source = ChangeEvidenceSource.WORKSPACE,
+                        confidence = ChangeEvidenceConfidence.INFERRED,
+                        basis = ChangeEvidenceBasis.UNPARSED_STORED,
+                    ),
+                )
+            } else {
+                emptyList()
+            },
+        ),
     )
 }

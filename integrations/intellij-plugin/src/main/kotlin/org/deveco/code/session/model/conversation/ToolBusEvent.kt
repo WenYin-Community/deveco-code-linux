@@ -16,6 +16,7 @@ internal sealed interface ToolBusEvent {
     data class Updated(
         override val sessionId: String,
         val activityId: String?,
+        val turnId: String?,
         val toolCallId: String,
         val before: ToolItem?,
         val after: ToolItem,
@@ -25,6 +26,7 @@ internal sealed interface ToolBusEvent {
     data class PermissionRequested(
         override val sessionId: String,
         val activityId: String?,
+        val turnId: String? = null,
         val toolCallId: String,
         val toolCall: SessionUpdate.ToolCallUpdate,
         override val replay: Boolean = false,

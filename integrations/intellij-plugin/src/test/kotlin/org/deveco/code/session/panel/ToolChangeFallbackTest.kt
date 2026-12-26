@@ -189,14 +189,8 @@ internal class ToolChangeFallbackTest {
 
         val aggregated = toolChangeEntries(cards).single()
         val rebuilt = reconstructTurnChangeSnapshots(cards, basePath = null).getValue(0).single()
-        val lastTurn = lastChangedTurnChangeEntries(
-            cards,
-            turnActive = false,
-            turnChanges = emptyMap(),
-            basePath = null,
-        ).single()
 
-        listOf(aggregated, rebuilt, lastTurn).forEach { entry ->
+        listOf(aggregated, rebuilt).forEach { entry ->
             assertEquals(ChangeStatus.ADDED, entry.status)
             assertEquals(5, entry.additions)
             assertEquals(0, entry.deletions)
@@ -442,7 +436,21 @@ internal class ToolChangeFallbackTest {
             editCard("note2.md", buildJsonObject { put("filePath", "note2.md") }, null, 11L, id = "t2"),
         )
 
-        val window = lastChangedTurnChangeEntries(cards, turnActive = true, turnChanges = emptyMap(), basePath = null)
+        val window = lastChangedTurnChangeEntries(
+            cards,
+            turnActive = true,
+            turnChanges = mapOf(
+                0 to TurnChangeSnapshot(
+                    listOf(
+                        change("note1.md", "before", "after").copy(
+                            ledgerManaged = true,
+                            ledgerReversible = true,
+                        ),
+                    ),
+                    fromTools = true,
+                ),
+            ),
+        )
 
         assertEquals(listOf("note1.md"), window.map { it.path })
     }
@@ -729,7 +737,7 @@ internal class ToolChangeFallbackTest {
     }
 
     @Test
-    fun `a failed file tool without a snapshot exposes no writable side`() {
+    fun `a failed file tool without a tracker snapshot does not invent a card entry`() {
         val card = failedCard(
             path = "entry/Index.ets",
             rawInput = buildJsonObject {
@@ -739,17 +747,7 @@ internal class ToolChangeFallbackTest {
             rawOutput = fileDiffOutput("entry/Index.ets", "@@ -1 +1 @@\n-a\n+b\n", 1, 1),
         )
 
-        val entry = toolChangeEntriesForItem(card).single()
-
-        assertEquals("entry/Index.ets", entry.path)
-        assertNull(entry.beforeText)
-        assertNull(entry.afterText)
-        assertFalse(entry.hasReversibleSides())
-        assertFalse(entry.hasFullSnapshot)
-        // Nothing proves what the failed call left on disk, so its counts stay
-        // unknown instead of reporting the intended diff.
-        assertEquals(-1, entry.additions)
-        assertEquals(-1, entry.deletions)
+        assertTrue(toolChangeEntriesForItem(card).isEmpty())
     }
 
     @Test

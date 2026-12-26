@@ -16,11 +16,13 @@ internal class TurnWorkspaceObserver {
     private val changes = ConcurrentHashMap<String, ObservedWorkspaceChange>()
     private val beforeSnapshots = ConcurrentHashMap<String, ChangeFileSide>()
 
+    @Synchronized
     fun captureBefore(path: String, before: ChangeFileSide) {
         beforeSnapshots.putIfAbsent(path, before)
     }
 
-    fun record(path: String, status: ChangeStatus) {
+    @Synchronized
+    fun record(path: String, status: ChangeStatus, evidence: List<ChangeEvidence> = emptyList()) {
         val before = beforeSnapshots.remove(path)
         changes.compute(path) { _, previous ->
             val nextStatus = nextObservedStatus(previous?.status, status) ?: return@compute null
@@ -28,16 +30,13 @@ internal class TurnWorkspaceObserver {
                 status = nextStatus,
                 before = previous?.before ?: before
                     ?: ChangeFileSide(false, null).takeIf { nextStatus == ChangeStatus.ADDED },
+                evidence = normalizedChangeEvidence(previous?.evidence.orEmpty() + evidence),
             )
         }
     }
 
-    /** Keep before-events for the first write of a new turn, but drop older records. */
-    fun startNewObservation() {
-        changes.clear()
-    }
-
     /** Snapshot and reset in one step so the next turn does not inherit these. */
+    @Synchronized
     fun drain(): Map<String, ObservedWorkspaceChange> {
         beforeSnapshots.clear()
         if (changes.isEmpty()) return emptyMap()
@@ -46,13 +45,18 @@ internal class TurnWorkspaceObserver {
         return drained
     }
 
+    @Synchronized
     fun clear() {
         changes.clear()
         beforeSnapshots.clear()
     }
 }
 
-internal data class ObservedWorkspaceChange(val status: ChangeStatus, val before: ChangeFileSide? = null)
+internal data class ObservedWorkspaceChange(
+    val status: ChangeStatus,
+    val before: ChangeFileSide? = null,
+    val evidence: List<ChangeEvidence> = emptyList(),
+)
 
 /** IDE project metadata is not a model edit and must not block turn undo. */
 internal fun isTurnWorkspaceMetadataPath(path: String): Boolean = path.split('/').any { it == ".git" || it == ".idea" }
@@ -135,7 +139,7 @@ internal fun mergeWorkspaceTurnChanges(
  * downgrading the card to non-reversible.
  */
 private fun ChangeEntry.withRefreshedSnapshot(fresh: ChangeEntry, current: ChangeFileSide?): ChangeEntry {
-    if (isMove || fresh.isMove) return fresh
+    if (isMove || fresh.isMove) return fresh.withEvidence(*evidence.toTypedArray())
     val before = beforeSide() ?: return fresh
     val after = when {
         fresh.status == ChangeStatus.DELETED -> ChangeFileSide(false, null)
@@ -151,6 +155,7 @@ private fun ChangeEntry.withRefreshedSnapshot(fresh: ChangeEntry, current: Chang
         beforeExists = before.exists,
         afterExists = after.exists,
         isMove = isMove,
+        evidence = normalizedChangeEvidence(evidence + fresh.evidence),
     ).normalizedTurnCounts()
 }
 
@@ -160,15 +165,16 @@ private fun ChangeEntry.withRefreshedSnapshot(fresh: ChangeEntry, current: Chang
  * diff may repair counts but must never be promoted to a snapshot.
  */
 private fun ChangeEntry.withDiff(diff: DevEcoHttpApi.FileEditDiff, current: ChangeFileSide?): ChangeEntry {
+    val withEvidence = withEvidence(turnDiffEvidence())
     val withCounts = if (!needsTurnCountRecovery()) {
-        this
+        withEvidence
     } else {
         val additions = diff.additions
         val deletions = diff.deletions
         if (additions < 0 || deletions < 0 || (additions == 0 && deletions == 0)) {
-            this
+            withEvidence
         } else {
-            copy(additions = additions, deletions = deletions)
+            withEvidence.copy(additions = additions, deletions = deletions)
         }
     }
     if (!diff.fullContext) return withCounts
@@ -187,8 +193,26 @@ private fun ChangeEntry.withDiff(diff: DevEcoHttpApi.FileEditDiff, current: Chan
 private fun ChangeEntry.withObservedSnapshot(observed: ChangeEntry): ChangeEntry {
     // A later capture of this same turn has the authoritative VFS before/
     // after. Never let an older hunk or identical sides hide it.
-    if (!observed.hasReversibleSides() || observed.hasIdenticalSides()) return this
-    return copy(
+    val withEvidence = withEvidence(*observed.evidence.toTypedArray())
+    if (!observed.hasReversibleSides() || observed.hasIdenticalSides()) return withEvidence
+    val existingAfter = afterSide()
+    val observedBefore = observed.beforeSide()
+    if (evidenceConfidence == ChangeEvidenceConfidence.AUTHORITATIVE &&
+        existingAfter?.exists == true &&
+        observed.status == ChangeStatus.MODIFIED
+    ) {
+        val continuous = observedBefore != null &&
+            existingAfter.exists == observedBefore.exists &&
+            existingAfter.text != null &&
+            existingAfter.text == observedBefore.text
+        if (!continuous) return withEvidence
+        return withEvidence.copy(
+            afterText = observed.afterText,
+            afterExists = observed.afterExists,
+            hasFullSnapshot = true,
+        ).normalizedTurnCounts()
+    }
+    return withEvidence.copy(
         status = observed.status,
         additions = observed.additions,
         deletions = observed.deletions,
@@ -221,6 +245,7 @@ private fun entryFromDiff(path: String, diff: DevEcoHttpApi.FileEditDiff, curren
                 hasFullSnapshot = after != null,
                 beforeExists = false,
                 afterExists = true,
+                evidence = listOf(turnDiffEvidence()),
             )
         }
 
@@ -239,6 +264,7 @@ private fun entryFromDiff(path: String, diff: DevEcoHttpApi.FileEditDiff, curren
                 hasFullSnapshot = fullBefore,
                 beforeExists = true,
                 afterExists = false,
+                evidence = listOf(turnDiffEvidence()),
             )
         }
 
@@ -254,6 +280,7 @@ private fun entryFromDiff(path: String, diff: DevEcoHttpApi.FileEditDiff, curren
                 hasFullSnapshot = diff.fullContext && diff.beforeText != null && diff.afterText != null,
                 beforeExists = true,
                 afterExists = current?.exists ?: true,
+                evidence = listOf(turnDiffEvidence()),
             )
         }
     }
@@ -281,6 +308,7 @@ private fun entryFromObserved(
             hasFullSnapshot = before != null,
             beforeExists = observed.before?.exists ?: true,
             afterExists = false,
+            evidence = observed.evidence,
         )
     }
     return when (observed.status) {
@@ -297,6 +325,7 @@ private fun entryFromObserved(
                 hasFullSnapshot = after != null,
                 beforeExists = false,
                 afterExists = true,
+                evidence = observed.evidence,
             )
         }
 
@@ -320,6 +349,7 @@ private fun entryFromObserved(
                 hasFullSnapshot = complete,
                 beforeExists = observed.before?.exists ?: true,
                 afterExists = current?.exists ?: true,
+                evidence = observed.evidence,
             )
         }
     }

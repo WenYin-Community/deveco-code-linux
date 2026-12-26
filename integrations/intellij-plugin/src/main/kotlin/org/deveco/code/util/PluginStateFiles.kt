@@ -22,6 +22,17 @@ internal object PluginStateFiles {
 
     fun globalPath(name: String): Path = devecoStorageRoot.resolve("state/plugin/global").resolve(name)
 
+    fun projectPaths(name: String): List<Path> {
+        val projects = devecoStorageRoot.resolve("state/plugin/projects")
+        if (!Files.isDirectory(projects)) return emptyList()
+        return Files.list(projects).use { entries ->
+            entries.filter(Files::isDirectory)
+                .map { it.resolve(name) }
+                .filter(Files::isDirectory)
+                .toList()
+        }
+    }
+
     fun <T> readJson(project: Project, name: String, type: Class<T>): T? = runCatching {
         val file = path(project, name)
         if (!Files.isRegularFile(file)) null else gson.fromJson(Files.readString(file), type)

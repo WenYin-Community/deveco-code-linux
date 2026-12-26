@@ -716,8 +716,10 @@ private fun ChangeRow(entry: ChangeEntry, selected: Boolean, onClick: () -> Unit
     ) {
         FileIcon(filePath = entry.path, modifier = Modifier.padding(top = 1.dp).size(16.dp))
         Spacer(Modifier.width(6.dp))
-        StatusBadge(entry.status)
-        Spacer(Modifier.width(6.dp))
+        if (!entry.ledgerManaged) {
+            StatusBadge(entry.status)
+            Spacer(Modifier.width(6.dp))
+        }
         Column(Modifier.weight(1f)) {
             Text(
                 entry.name,
@@ -730,7 +732,13 @@ private fun ChangeRow(entry: ChangeEntry, selected: Boolean, onClick: () -> Unit
             )
             Spacer(Modifier.height(2.dp))
             Row {
-                if (entry.binary) {
+                if (entry.historyDiscontinuous) {
+                    Text(
+                        MyMessageBundle.message("session.turn.changes.discontinuous"),
+                        color = DevEcoTheme.muted,
+                        fontSize = 10.sp,
+                    )
+                } else if (entry.binary) {
                     Text(MyMessageBundle.message("panel.changes.binary"), color = DevEcoTheme.muted, fontSize = 10.sp)
                 } else {
                     DiffCounts(

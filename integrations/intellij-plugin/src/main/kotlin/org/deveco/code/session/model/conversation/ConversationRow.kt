@@ -1,5 +1,7 @@
 package org.deveco.code.session.model.conversation
 
+import org.deveco.code.session.model.interaction.InteractionState
+
 /** One visible transcript row after folding a turn's intermediate agent activity. */
 internal sealed interface ConversationRow {
     val id: String
@@ -77,6 +79,16 @@ internal fun resolveConversationRowPosition(
  */
 internal fun conversationRows(groups: List<MessageGroup>): List<ConversationRow> =
     conversationRows(groups, expandedTurnStartIndex = null)
+
+/** System rows that must stay visible as standalone transcript rows instead of being folded. */
+internal fun standaloneSystemId(
+    system: ConversationItem.System,
+    permissionState: InteractionState?,
+): String? = system.id.takeIf {
+    system.creditExhausted ||
+        permissionState == InteractionState.PENDING ||
+        permissionState == InteractionState.REJECTED
+}
 
 /**
  * Projects visible rows. Groups at or after [expandedTurnStartIndex] belong to

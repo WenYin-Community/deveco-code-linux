@@ -182,6 +182,7 @@ export interface Interface {
   readonly statusOf: (name: string) => Effect.Effect<Status | undefined>
   readonly clients: () => Effect.Effect<Record<string, MCPClient>>
   readonly tools: () => Effect.Effect<Record<string, Tool>>
+  readonly toolCollections: () => Effect.Effect<readonly ToolCollection[]>
   readonly prompts: () => Effect.Effect<Record<string, PromptInfo & { client: string }>>
   readonly resources: () => Effect.Effect<Record<string, ResourceInfo & { client: string }>>
   readonly add: (name: string, mcp: ConfigMCPV1.Info) => Effect.Effect<{ status: Record<string, Status> | Status }>
@@ -212,6 +213,11 @@ export interface Interface {
   readonly supportsOAuth: (mcpName: string) => Effect.Effect<boolean, NotFoundError>
   readonly hasStoredTokens: (mcpName: string) => Effect.Effect<boolean>
   readonly getAuthStatus: (mcpName: string) => Effect.Effect<AuthStatus>
+}
+
+export interface ToolCollection {
+  readonly client: string
+  readonly tools: Record<string, Tool>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/MCP") {}
@@ -949,8 +955,8 @@ export const layer = Layer.effect(
       return s.config[name]?.timeout ?? staticTimeout ?? fallback
     }
 
-    const tools = Effect.fn("MCP.tools")(function* () {
-      const result: Record<string, Tool> = {}
+    const toolCollections = Effect.fn("MCP.toolCollections")(function* () {
+      const result: ToolCollection[] = []
       const s = yield* settledState()
 
       const cfg = yield* cfgSvc.get()
@@ -966,10 +972,20 @@ export const layer = Layer.effect(
           continue
         }
         const timeout = requestTimeout(s, clientName, mcpConfig, defaultTimeout)
+        const tools: Record<string, Tool> = {}
         for (const mcpTool of listed) {
           const key = McpCatalog.toolKey(clientName, mcpTool.name)
-          result[key] = McpCatalog.convertTool(mcpTool, client, timeout)
+          tools[key] = McpCatalog.convertTool(mcpTool, client, timeout)
         }
+        result.push({ client: clientName, tools })
+      }
+      return result
+    })
+
+    const tools = Effect.fn("MCP.tools")(function* () {
+      const result: Record<string, Tool> = {}
+      for (const collection of yield* toolCollections()) {
+        Object.assign(result, collection.tools)
       }
       return result
     })
@@ -1556,6 +1572,7 @@ export const layer = Layer.effect(
       statusOf,
       clients,
       tools,
+      toolCollections,
       prompts,
       resources,
       add,

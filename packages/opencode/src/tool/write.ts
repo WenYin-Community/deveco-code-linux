@@ -11,6 +11,7 @@ import { trimDiff } from "./edit"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import * as Bom from "@/util/bom"
 import { fileWriteNotifier } from "./file-write"
+import { prepareFileCapture } from "./file-capture"
 
 export const Parameters = Schema.Struct({
   content: Schema.String.annotate({ description: "The content to write to the file" }),
@@ -55,11 +56,22 @@ export const WriteTool = Tool.define(
             },
           })
 
-          yield* fs.writeWithDirs(filepath, Bom.join(contentNew, desiredBom))
-          if (yield* format.file(filepath)) {
-            yield* Bom.syncFile(fs, filepath, desiredBom)
-          }
-          const notification = yield* notifyFileChange({ file: filepath, event: exists ? "change" : "add" })
+          const capture = yield* Effect.promise(() =>
+            prepareFileCapture({
+              sessionID: ctx.sessionID,
+              messageID: ctx.messageID,
+              callID: ctx.callID,
+              adapter: "write",
+              targets: [{ pathRaw: params.filePath, path: filepath, kind: exists ? "update" : "add" }],
+            }),
+          )
+          const notification = yield* Effect.gen(function* () {
+            yield* fs.writeWithDirs(filepath, Bom.join(contentNew, desiredBom))
+            if (yield* format.file(filepath)) {
+              yield* Bom.syncFile(fs, filepath, desiredBom)
+            }
+            return yield* notifyFileChange({ file: filepath, event: exists ? "change" : "add" })
+          }).pipe(Effect.ensuring(Effect.promise(() => capture.complete())))
 
           return {
             title: path.relative(instance.worktree, filepath),

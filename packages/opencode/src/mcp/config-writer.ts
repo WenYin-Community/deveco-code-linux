@@ -73,7 +73,7 @@ export const validate = Effect.fn("McpConfigWriter.validate")(function* (name: s
   // the same name would be indistinguishable from that runtime override
   // (design doc §0 v1.11 / architect SE doc §2.3). Applies to add and rename,
   // since rename goes through the same PUT.
-  if (name === "ide") {
+  if (name.trim().toLowerCase() === "ide") {
     return yield* Effect.fail(
       new ValidationError("Invalid MCP configuration", ["name: 'ide' is reserved for the built-in IDE MCP"]),
     )

@@ -161,6 +161,7 @@ const mcp = Layer.succeed(
     statusOf: () => Effect.succeed(undefined),
     clients: () => Effect.succeed({}),
     tools: () => Effect.succeed({}),
+    toolCollections: () => Effect.succeed([]),
     prompts: () => Effect.succeed({}),
     resources: () => Effect.succeed({}),
     add: () => Effect.succeed({ status: { status: "disabled" as const } }),

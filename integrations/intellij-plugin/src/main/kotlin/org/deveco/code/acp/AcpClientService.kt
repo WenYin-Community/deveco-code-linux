@@ -18,6 +18,8 @@ import org.deveco.code.search.GlobalSearchResult
 import org.deveco.code.session.SESSION_REFRESH_TOPIC
 import org.deveco.code.session.SessionStorage
 import org.deveco.code.session.SessionTitlePolicy
+import org.deveco.code.session.ledger.ExternalFileCapture
+import org.deveco.code.session.ledger.FileCaptureProtocol
 import org.deveco.code.session.model.conversation.ActivityResult
 import org.deveco.code.session.model.prompt.Prompt
 import org.deveco.code.session.replay.latestTerminalAssistantAfter
@@ -541,6 +543,23 @@ class AcpClientService(val project: Project) : Disposable {
 
     internal fun sessionDiff(sessionId: String): List<DevEcoHttpApi.FileEditDiff> =
         shared.httpApi()?.sessionDiff(sessionId, workingDirectory()).orEmpty()
+
+    internal fun fileCaptureProtocol(): FileCaptureProtocol {
+        val api = shared.httpApi() ?: return FileCaptureProtocol(known = false, reachable = false)
+        return runCatching { api.fileCaptureCapabilities(workingDirectory()) }.getOrElse {
+            FileCaptureProtocol(known = false, reachable = false)
+        }
+    }
+
+    internal fun fileCaptures(sessionId: String): List<ExternalFileCapture> =
+        requireHttpApi().fileCaptures(sessionId, workingDirectory())
+
+    internal fun fileCaptureVersion(sessionId: String, versionId: String): ByteArray? =
+        requireHttpApi().fileCaptureVersion(sessionId, versionId, workingDirectory())
+
+    internal fun cleanupFileCaptureHistory(activeSessionIds: Set<String>, retentionMillis: Long) {
+        shared.httpApi()?.cleanupFileCaptureHistory(activeSessionIds, retentionMillis, workingDirectory())
+    }
 
     /** One prompt's diff, used to repair historic turn-card counts. */
     internal fun sessionTurnDiff(sessionId: String, messageId: String): List<DevEcoHttpApi.FileEditDiff> =
