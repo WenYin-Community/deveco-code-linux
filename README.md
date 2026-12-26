@@ -44,11 +44,11 @@ export DEVECO_CLI_CLT_PATH=/path/to/command-line-tools
 
 ### 2. 安装并启动
 
-从 [Releases](https://github.com/WenYin-Community/deveco-code-linux/releases) 下载最新 Linux x64 压缩包，解压后运行安装脚本：
+从 [Releases](https://github.com/WenYin-Community/deveco-code-linux/releases) 下载最新 Linux 压缩包（x64 或 arm64，按本机架构选择），解压后运行安装脚本：
 
 ```bash
-tar -xzf deveco-linux-x64-<日期>.tar.gz -C deveco-linux-x64
-cd deveco-linux-x64
+tar -xzf deveco-linux-<架构>-<日期>.tar.gz -C deveco-linux-<架构>
+cd deveco-linux-<架构>
 ./install.sh
 deveco
 ```
@@ -75,7 +75,7 @@ DevEco Code 基于开源项目 OpenCode 扩展开发，保留了 OpenCode 的终
 
 | 平台 | 架构 | 说明 |
 | --- | --- | --- |
-| Linux | x64 | 官方 Command Line Tools（无需 IDE） |
+| Linux | x64 / arm64 | 官方 Command Line Tools（无需 IDE） |
 
 > Windows 与 macOS 版本请前往上游仓库：[https://atomgit.com/openharmony-sig/deveco-code](https://atomgit.com/openharmony-sig/deveco-code)
 
@@ -131,13 +131,13 @@ node -v
 
 ### 安装
 
-1. 从 [Releases](https://github.com/WenYin-Community/deveco-code-linux/releases) 下载 `deveco-linux-x64-<日期>.tar.gz` 与 `.sha256`。GitHub 访问不便时，可先手动下载再拷贝到本机。
+1. 从 [Releases](https://github.com/WenYin-Community/deveco-code-linux/releases) 下载对应架构的 `deveco-linux-x64-<日期>.tar.gz` 或 `deveco-linux-arm64-<日期>.tar.gz` 与 `.sha256`（`uname -m` 为 `aarch64` 选 arm64，其余选 x64）。GitHub 访问不便时，可先手动下载再拷贝到本机。
 2. 校验并解压：
 
 ```bash
-sha256sum -c deveco-linux-x64-<日期>.tar.gz.sha256
-tar -xzf deveco-linux-x64-<日期>.tar.gz -C deveco-linux-x64
-cd deveco-linux-x64
+sha256sum -c deveco-linux-<架构>-<日期>.tar.gz.sha256
+tar -xzf deveco-linux-<架构>-<日期>.tar.gz -C deveco-linux-<架构>
+cd deveco-linux-<架构>
 ```
 
 3. 安装：
@@ -152,11 +152,11 @@ cd deveco-linux-x64
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-`install.sh` 不会联网，它会从脚本目录、当前目录或 `packages/opencode/dist/deveco-linux-x64` 查找已解压的 `bin/`、`vendor/` 与 `node_modules/`。也支持直接传入目录或 `.tar.gz`：
+`install.sh` 不会联网，它会从脚本目录、当前目录或 `packages/opencode/dist/deveco-linux-<架构>` 查找已解压的 `bin/`、`vendor/` 与 `node_modules/`。也支持直接传入目录或 `.tar.gz`：
 
 ```bash
 ./install.sh /path/to/deveco-linux-x64
-./install.sh /path/to/deveco-linux-x64-2026-11-15.tar.gz
+./install.sh /path/to/deveco-linux-arm64-2026-11-15.tar.gz
 ```
 
 版本相同时安装会被跳过，`--force` 可强制重装。
@@ -192,8 +192,8 @@ git clone https://github.com/WenYin-Community/deveco-code-linux.git
 cd deveco-code-linux
 bun install
 cd packages/opencode
-bun run script/build.ts --target=linux-x64 --skip-install
-cd dist/deveco-linux-x64
+bun run script/build.ts --target=linux-$(uname -m | sed 's/x86_64/x64/;s/aarch64/arm64/') --skip-install
+cd dist/deveco-linux-$(uname -m | sed 's/x86_64/x64/;s/aarch64/arm64/')
 npm install --omit=dev --ignore-scripts --no-audit --no-fund
 cd ../../../..
 ./install.sh

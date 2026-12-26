@@ -11,8 +11,16 @@ permissions:
 
 jobs:
   build:
-    name: build-linux-x64
-    runs-on: ubuntu-latest
+    name: build-linux-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -34,21 +42,21 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
           restore-keys: |
-            bun-${{ runner.os }}-
+            bun-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Build linux-x64
+      - name: Build linux-${{ matrix.arch }}
         run: |
           cd packages/opencode
-          bun run script/build.ts --target=linux-x64 --skip-install
+          bun run script/build.ts --target=linux-${{ matrix.arch }} --skip-install
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: deveco-linux-x64
-          path: packages/opencode/dist/deveco-linux-x64/
+          name: deveco-linux-${{ matrix.arch }}
+          path: packages/opencode/dist/deveco-linux-${{ matrix.arch }}/
           if-no-files-found: error

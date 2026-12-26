@@ -7,9 +7,17 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    name: package-linux-x64
-    runs-on: ubuntu-latest
+  package:
+    name: package-linux-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
       - name: Checkout
@@ -31,48 +39,69 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
           restore-keys: |
-            bun-${{ runner.os }}-
+            bun-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Build linux-x64
+      - name: Build linux-${{ matrix.arch }}
         run: |
           cd packages/opencode
-          bun run script/build.ts --target=linux-x64 --skip-install
+          bun run script/build.ts --target=linux-${{ matrix.arch }} --skip-install
 
       - name: Install Harness dependencies
         run: |
-          cd packages/opencode/dist/deveco-linux-x64
+          cd packages/opencode/dist/deveco-linux-${{ matrix.arch }}
           npm install --omit=dev --ignore-scripts --no-audit --no-fund
 
       - name: Package
         id: package
         run: |
           TAG="$(TZ=Asia/Shanghai date +%Y-%m-%d)"
-          ASSET="deveco-linux-x64-${TAG}.tar.gz"
-          DIST="packages/opencode/dist/deveco-linux-x64"
+          ASSET="deveco-linux-${{ matrix.arch }}-${TAG}.tar.gz"
+          DIST="packages/opencode/dist/deveco-linux-${{ matrix.arch }}"
           cp install.sh update.sh uninstall.sh "$DIST/"
           echo "$TAG" > "$DIST/VERSION"
           tar -czf "$ASSET" -C "$DIST" .
           sha256sum "$ASSET" > "$ASSET.sha256"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "asset=$ASSET" >> "$GITHUB_OUTPUT"
           ls -lh "$ASSET" "$ASSET.sha256"
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: |
+            deveco-linux-${{ matrix.arch }}-*.tar.gz
+            deveco-linux-${{ matrix.arch }}-*.tar.gz.sha256
+
+  publish:
+    name: publish-release
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download package artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-linux-*
+          path: assets
+          merge-multiple: true
 
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.package.outputs.tag }}
-          ASSET: ${{ steps.package.outputs.asset }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$ASSET" "$ASSET.sha256" --clobber
+          TAG="$(TZ=Asia/Shanghai date +%Y-%m-%d)"
+          FILES=$(ls assets/deveco-linux-*.tar.gz assets/deveco-linux-*.tar.gz.sha256)
+          ls -lh $FILES
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" $FILES --repo "${{ github.repository }}" --clobber
           else
-            gh release create "$TAG" "$ASSET" "$ASSET.sha256" \
-              --target "$GITHUB_SHA" \
+            gh release create "$TAG" $FILES \
+              --repo "${{ github.repository }}" \
+              --target "${{ github.sha }}" \
               --title "$TAG" \
-              --notes "DevEco Code Linux x64 build (${TAG}). Extract and run \`./bin/deveco\`."
+              --notes "DevEco Code Linux x64 and arm64 builds (${TAG}). Extract and run \`./bin/deveco\`."
           fi

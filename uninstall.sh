@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Remove a DevEco Code Linux x64 installation. The Command Line Tools are not
+# Remove a DevEco Code Linux installation. The Command Line Tools are not
 # touched; remove those separately if needed.
 set -euo pipefail
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Update an existing DevEco Code Linux x64 installation from a local release
+# Update an existing DevEco Code Linux installation from a local release
 # archive or directory. Never downloads anything.
 set -euo pipefail
 

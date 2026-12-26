@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install DevEco Code Linux x64 from a local release archive or directory.
+# Install DevEco Code Linux (x64 or arm64) from a local release archive or directory.
 # This script never downloads anything: get the release archive manually.
 set -euo pipefail
 
@@ -15,13 +15,13 @@ usage() {
   cat <<'EOF'
 Usage: install.sh [options] [source]
 
-Install DevEco Code Linux x64 from a local directory or .tar.gz archive.
+Install DevEco Code Linux (x64 or arm64) from a local directory or .tar.gz archive.
 No network access is performed.
 
 source may be:
   - a directory containing bin/deveco and vendor/
   - a .tar.gz release archive
-  - omitted: this script's directory, its packages/opencode/dist/deveco-linux-x64,
+  - omitted: this script's directory, its packages/opencode/dist/deveco-linux-<arch>,
     or the current directory, whichever contains bin/deveco
 
 Options:
@@ -69,7 +69,11 @@ if [ -n "$SOURCE" ] && [ -f "$SOURCE" ]; then
 fi
 
 if [ -z "$SOURCE" ]; then
-  for candidate in "$SCRIPT_DIR" "$SCRIPT_DIR/packages/opencode/dist/deveco-linux-x64" "$PWD"; do
+  case "$(uname -m)" in
+    aarch64|arm64) HOST_ARCH="arm64" ;;
+    *) HOST_ARCH="x64" ;;
+  esac
+  for candidate in "$SCRIPT_DIR" "$SCRIPT_DIR/packages/opencode/dist/deveco-linux-${HOST_ARCH}" "$PWD"; do
     if [ -x "$candidate/bin/deveco" ] && [ -d "$candidate/vendor" ]; then
       SOURCE="$candidate"
       break

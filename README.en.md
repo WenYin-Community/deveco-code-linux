@@ -44,11 +44,11 @@ Verify the CLT:
 
 ### 2. Install and launch
 
-Download the latest Linux x64 archive from [Releases](https://github.com/WenYin-Community/deveco-code-linux/releases), extract it, and run the installer:
+Download the latest Linux archive for your architecture (x64 or arm64) from [Releases](https://github.com/WenYin-Community/deveco-code-linux/releases), extract it, and run the installer:
 
 ```bash
-tar -xzf deveco-linux-x64-<date>.tar.gz -C deveco-linux-x64
-cd deveco-linux-x64
+tar -xzf deveco-linux-<arch>-<date>.tar.gz -C deveco-linux-<arch>
+cd deveco-linux-<arch>
 ./install.sh
 deveco
 ```
@@ -75,7 +75,7 @@ DevEco Code extends the open-source project [OpenCode](https://opencode.ai), kee
 
 | Platform | Architecture | Notes |
 | --- | --- | --- |
-| Linux | x64 | Official Command Line Tools (no IDE required) |
+| Linux | x64 / arm64 | Official Command Line Tools (no IDE required) |
 
 > For Windows and macOS, use the upstream repository: [https://atomgit.com/openharmony-sig/deveco-code](https://atomgit.com/openharmony-sig/deveco-code)
 
@@ -131,13 +131,13 @@ node -v
 
 ### Install
 
-1. Download `deveco-linux-x64-<date>.tar.gz` and `.sha256` from [Releases](https://github.com/WenYin-Community/deveco-code-linux/releases). If GitHub is slow to reach, download manually and copy the files to the target machine.
+1. Download the archive for your architecture (`deveco-linux-x64-<date>.tar.gz` or `deveco-linux-arm64-<date>.tar.gz`) and its `.sha256` from [Releases](https://github.com/WenYin-Community/deveco-code-linux/releases). Pick arm64 when `uname -m` prints `aarch64`, otherwise x64. If GitHub is slow to reach, download manually and copy the files to the target machine.
 2. Verify and extract:
 
 ```bash
-sha256sum -c deveco-linux-x64-<date>.tar.gz.sha256
-tar -xzf deveco-linux-x64-<date>.tar.gz -C deveco-linux-x64
-cd deveco-linux-x64
+sha256sum -c deveco-linux-<arch>-<date>.tar.gz.sha256
+tar -xzf deveco-linux-<arch>-<date>.tar.gz -C deveco-linux-<arch>
+cd deveco-linux-<arch>
 ```
 
 3. Install:
@@ -152,11 +152,11 @@ The installation lives in `~/.local/share/deveco`, with the command linked to `~
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-`install.sh` never downloads anything. It looks for the extracted `bin/`, `vendor/` and `node_modules/` in the script directory, the current directory, or `packages/opencode/dist/deveco-linux-x64`. You can also pass a directory or `.tar.gz` explicitly:
+`install.sh` never downloads anything. It looks for the extracted `bin/`, `vendor/` and `node_modules/` in the script directory, the current directory, or `packages/opencode/dist/deveco-linux-<arch>`. You can also pass a directory or `.tar.gz` explicitly:
 
 ```bash
 ./install.sh /path/to/deveco-linux-x64
-./install.sh /path/to/deveco-linux-x64-2026-11-15.tar.gz
+./install.sh /path/to/deveco-linux-arm64-2026-11-15.tar.gz
 ```
 
 Installing the same version is skipped; use `--force` to reinstall.
@@ -192,8 +192,8 @@ git clone https://github.com/WenYin-Community/deveco-code-linux.git
 cd deveco-code-linux
 bun install
 cd packages/opencode
-bun run script/build.ts --target=linux-x64 --skip-install
-cd dist/deveco-linux-x64
+bun run script/build.ts --target=linux-$(uname -m | sed 's/x86_64/x64/;s/aarch64/arm64/') --skip-install
+cd dist/deveco-linux-$(uname -m | sed 's/x86_64/x64/;s/aarch64/arm64/')
 npm install --omit=dev --ignore-scripts --no-audit --no-fund
 cd ../../../..
 ./install.sh
