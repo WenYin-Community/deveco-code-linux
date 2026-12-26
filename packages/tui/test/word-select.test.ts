@@ -242,6 +242,55 @@ describe("selectWordAt", () => {
     expect(calls[1]!.args[1]).toBe(4)
   })
 
+  test("maps clicks on soft-wrapped visual rows via lineInfo", () => {
+    const { renderer, calls } = createTrackingRenderer()
+    // Logical line wraps after "alpha beta gamma " (17 cols); row 1 starts at "delta ..."
+    const target = {
+      plainText: "alpha beta gamma delta epsilon zeta",
+      lineInfo: { lineStartCols: [0, 17], lineWidthCols: [17, 18] },
+    }
+
+    // Click column 8 of visual row 1 → 's' in "epsilon"
+    const result = selectWordAt(renderer, target, 8, 1)
+    expect(result).toBe(true)
+    expect(calls[0]!.args[1]).toBe(6) // "epsilon" starts at row 1 col 6
+    expect(calls[0]!.args[2]).toBe(1)
+    expect(calls[1]!.args[1]).toBe(13) // exclusive end
+    expect(calls[1]!.args[2]).toBe(1)
+  })
+
+  test("selects a word spanning multiple soft-wrapped visual rows", () => {
+    const { renderer, calls } = createTrackingRenderer()
+    const target = {
+      plainText: "abcdefghijklmno",
+      lineInfo: { lineStartCols: [0, 5, 10], lineWidthCols: [5, 5, 5] },
+    }
+
+    const result = selectWordAt(renderer, target, 1, 1)
+    expect(result).toBe(true)
+    expect(calls[0]!.args[1]).toBe(0)
+    expect(calls[0]!.args[2]).toBe(0)
+    expect(calls[1]!.args[1]).toBe(5)
+    expect(calls[1]!.args[2]).toBe(2)
+  })
+
+  test("combines lineInfo with scrollY", () => {
+    const { renderer, calls } = createTrackingRenderer()
+    const target = {
+      plainText: "aaaa bbbb cccc dddd eeee ffff",
+      lineInfo: { lineStartCols: [0, 10, 20], lineWidthCols: [10, 10, 9] },
+      scrollY: 1,
+    }
+
+    // Viewport row 0 is document row 1 ("cccc dddd "); click col 6 → "dddd"
+    const result = selectWordAt(renderer, target, 6, 0)
+    expect(result).toBe(true)
+    expect(calls[0]!.args[1]).toBe(5)
+    expect(calls[0]!.args[2]).toBe(0)
+    expect(calls[1]!.args[1]).toBe(9)
+    expect(calls[1]!.args[2]).toBe(0)
+  })
+
   test("strips zero-width characters before mapping", () => {
     const { renderer, calls } = createTrackingRenderer()
     // U+FE0E (variation selector) + space + "AI-generated"

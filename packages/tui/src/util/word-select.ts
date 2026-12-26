@@ -42,12 +42,21 @@ export function wordBounds(
   return { start, end }
 }
 
+// OpenTUI's LineInfo: one entry per soft-wrapped visual line of the whole
+// renderable. `lineStartCols` is the display column in the full text where the
+// visual line starts (newlines count as one column, tabs as two).
+type LineInfo = {
+  lineStartCols?: number[]
+  lineWidthCols?: number[]
+}
+
 type SelectableRenderable = {
   plainText?: string
   content?: string
   scrollY?: number
   x?: number
   y?: number
+  lineInfo?: LineInfo
 }
 
 type SelectionAPI = {
@@ -69,41 +78,84 @@ function getTextAndSource(target: unknown): { text: string; source: SelectableRe
   return null
 }
 
-function displayWidth(line: string, from: number, to: number): number {
-  return stringWidth(line.slice(from, to))
+// Display columns follow OpenTUI's lineInfo: newlines count as one column and tabs as two.
+function displayWidthOf(ch: string): number {
+  if (ch === "\n") return 1
+  if (ch === "\t") return 2
+  return stringWidth(ch)
 }
 
-function colToCharIndex(line: string, col: number): number {
-  let w = 0
-  for (let i = 0; i < line.length; i++) {
-    if (w >= col) return i
-    w += displayWidth(line, i, i + 1)
+function lineDisplayWidth(line: string): number {
+  let width = 0
+  for (const ch of line) width += displayWidthOf(ch)
+  return width
+}
+
+// Display column of every UTF-16 index; a low surrogate shares its code point's column.
+function buildColumnOffsets(text: string): number[] {
+  const offsets: number[] = new Array(text.length + 1)
+  let col = 0
+  for (let i = 0; i < text.length; ) {
+    const cp = text.codePointAt(i)!
+    const size = cp > 0xffff ? 2 : 1
+    offsets[i] = col
+    if (size === 2) offsets[i + 1] = col
+    col += displayWidthOf(text.slice(i, i + size))
+    i += size
   }
-  return line.length
+  offsets[text.length] = col
+  return offsets
 }
 
-function charIndexToCol(line: string, charIndex: number): number {
-  return displayWidth(line, 0, Math.min(charIndex, line.length))
-}
-
-function charIndexToPosition(
-  lines: string[],
-  charIndex: number,
-  scrollY: number,
-): { col: number; row: number } {
-  let offset = 0
-  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
-    const lineLen = lines[lineIdx]!.length
-    if (charIndex <= offset + lineLen) {
-      return {
-        col: charIndexToCol(lines[lineIdx]!, charIndex - offset),
-        row: lineIdx - scrollY,
-      }
-    }
-    offset += lineLen + 1
+function charIndexAtColumn(text: string, offsets: number[], col: number): number {
+  for (let i = 0; i < text.length; ) {
+    const cp = text.codePointAt(i)!
+    const next = i + (cp > 0xffff ? 2 : 1)
+    if (col < offsets[next]!) return i
+    i = next
   }
-  const lastLine = lines[lines.length - 1]!
-  return { col: charIndexToCol(lastLine, lastLine.length), row: lines.length - 1 - scrollY }
+  return text.length
+}
+
+type LineLayout = {
+  starts: number[]
+  widths: number[]
+}
+
+// Textareas and text renderables expose their real soft-wrapped visual lines via
+// lineInfo. Anything else falls back to one visual line per "\n".
+function resolveLineLayout(source: SelectableRenderable, text: string): LineLayout {
+  const starts = source.lineInfo?.lineStartCols
+  const widths = source.lineInfo?.lineWidthCols
+  if (starts?.length && widths && widths.length === starts.length) return { starts, widths }
+
+  const fallbackStarts: number[] = []
+  const fallbackWidths: number[] = []
+  let col = 0
+  for (const line of text.split("\n")) {
+    fallbackStarts.push(col)
+    const width = lineDisplayWidth(line)
+    fallbackWidths.push(width)
+    col += width + 1
+  }
+  return { starts: fallbackStarts, widths: fallbackWidths }
+}
+
+// A column strictly inside a visual line resolves to that line. A column at the
+// end of a visual line (newline cell or end of text) owns the last cell before
+// it, unless the next visual line starts at that same column (soft wrap).
+function positionAtColumn(layout: LineLayout, col: number): { row: number; col: number } | null {
+  for (let row = 0; row < layout.starts.length; row++) {
+    const start = layout.starts[row]!
+    const width = layout.widths[row]!
+    if (col >= start && col < start + width) return { row, col: col - start }
+  }
+  for (let row = 0; row < layout.starts.length; row++) {
+    const start = layout.starts[row]!
+    const width = layout.widths[row]!
+    if (col === start + width) return { row, col: width }
+  }
+  return null
 }
 
 export function selectWordAt(
@@ -127,43 +179,31 @@ export function selectWordAt(
   const localY = y - renderableY
   const visualRow = localY + scrollY
 
-  const lines = text.split("\n")
-  if (visualRow < 0 || visualRow >= lines.length) return false
+  const layout = resolveLineLayout(result.source, text)
+  if (visualRow < 0 || visualRow >= layout.starts.length) return false
 
-  let charIndex = 0
-  for (let i = 0; i < visualRow; i++) {
-    charIndex += lines[i]!.length + 1
-  }
-  charIndex += colToCharIndex(lines[visualRow]!, localX)
+  const lineStart = layout.starts[visualRow]!
+  const lineWidth = layout.widths[visualRow]!
+  const columnOffsets = buildColumnOffsets(text)
+  const clickCol = lineStart + Math.max(0, Math.min(localX, lineWidth))
 
-  if (charIndex >= text.length) charIndex = text.length - 1
-  if (charIndex < 0) return false
-
+  const charIndex = Math.min(charIndexAtColumn(text, columnOffsets, clickCol), text.length - 1)
   const bounds = wordBounds(text, charIndex)
   if (!bounds) return false
 
-  const startPos = charIndexToPosition(lines, bounds.start, scrollY)
+  const startPos = positionAtColumn(layout, columnOffsets[bounds.start]!)
+  const endPos = positionAtColumn(layout, columnOffsets[Math.min(bounds.end + 1, text.length)]!)
+  if (!startPos || !endPos) return false
 
-  let endLineOffset = 0
-  let endRow = 0
-  let endCol = 0
-  for (let i = 0; i < lines.length; i++) {
-    if (bounds.end <= endLineOffset + lines[i]!.length) {
-      endCol = charIndexToCol(lines[i]!, bounds.end - endLineOffset + 1)
-      endRow = i - scrollY
-      break
-    }
-    endLineOffset += lines[i]!.length + 1
-  }
+  const startRow = startPos.row - scrollY
+  const endRow = endPos.row - scrollY
+  if (startRow < 0 && endRow < 0) return false
 
-  if (startPos.row < 0 && endRow < 0) return false
-  if (startPos.row < 0) {
-    startPos.col = 0
-    startPos.row = 0
-  }
+  const clampedStartRow = Math.max(startRow, 0)
+  const clampedStartCol = startRow < 0 ? 0 : startPos.col
 
-  renderer.startSelection(result.source, startPos.col + renderableX, startPos.row + renderableY)
-  renderer.updateSelection(result.source, endCol + renderableX, endRow + renderableY)
+  renderer.startSelection(result.source, clampedStartCol + renderableX, clampedStartRow + renderableY)
+  renderer.updateSelection(result.source, endPos.col + renderableX, endRow + renderableY)
 
   return true
 }
