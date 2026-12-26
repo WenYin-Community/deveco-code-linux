@@ -803,6 +803,17 @@ function commandElements(command: Node): Node[] | undefined {
   return elements
 }
 
+function takePsValue(
+  elements: readonly Node[],
+  index: number,
+  inline: string | undefined,
+): { value: PsValue; nextIndex: number } | undefined {
+  if (inline !== undefined) return { value: { text: inline }, nextIndex: index }
+  const next = elements[index + 1]
+  if (!next || next.type === "command_parameter") return undefined
+  return { value: { text: next.text }, nextIndex: index + 1 }
+}
+
 function parsePs(elements: readonly Node[], spec: PsSpec): ParsedPs | undefined {
   const values = new Map<string, PsValue[]>()
   const positional: PsValue[] = []
@@ -827,17 +838,11 @@ function parsePs(elements: readonly Node[], spec: PsSpec): ParsedPs | undefined 
     }
     const valueName = spec.values[parameter]
     if (!valueName) return undefined
-    let value: PsValue | undefined
-    if (inline !== undefined) {
-      value = { text: inline }
-    } else {
-      const next = elements[index + 1]
-      if (!next || next.type === "command_parameter") return undefined
-      value = { text: next.text }
-      index++
-    }
+    const taken = takePsValue(elements, index, inline)
+    if (!taken) return undefined
+    index = taken.nextIndex
     const list = values.get(valueName) ?? []
-    list.push(value)
+    list.push(taken.value)
     values.set(valueName, list)
   }
 
