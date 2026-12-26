@@ -323,8 +323,17 @@ internal class MarketTabPanel(private val project: Project, private val listener
     private fun maybeAutoUpdate() {
         if (!SkillMarketSettings.getInstance().autoUpdate) return
         if (chainLoading || opRunner.hasOps()) return
-        val pending = pendingSnapshot.firstOrNull()
+        val pending = nextPendingToAutoConsume(pendingSnapshot, autoUpdateTried)
         if (pending != null) {
+            // A background download holding the op would only return IN_PROGRESS here.
+            if (SkillMarketManager.isRunningOp(pending.enName) ||
+                SkillMarketAutoUpdater.isDownloading(pending.enName)
+            ) {
+                return
+            }
+            // One attempt per reload: a failed pending retries only after a reload or
+            // an explicit user action — never from its own completion callback.
+            autoUpdateTried.add(pending.enName)
             opRunner.run(pending.enName, MarketBusyOp.UPDATE, silent = true) {
                 SkillMarketManager.installPending(project, pending)
             }
@@ -336,7 +345,9 @@ internal class MarketTabPanel(private val project: Project, private val listener
             }
                 ?: return
         autoUpdateTried.add(next.enName)
-        opRunner.run(next.enName, MarketBusyOp.UPDATE, silent = true) { SkillMarketManager.installOrUpdate(project, next) }
+        opRunner.run(next.enName, MarketBusyOp.UPDATE, silent = true) {
+            SkillMarketManager.installOrUpdate(project, next)
+        }
     }
 
     /** Pooled→EDT handoff with the modal-Settings ModalityState rule. */
@@ -396,7 +407,9 @@ internal class MarketTabPanel(private val project: Project, private val listener
             Messages.getQuestionIcon(),
         )
         if (confirmed != Messages.YES) return
-        opRunner.run(item.skill.enName, MarketBusyOp.DELETE) { SkillMarketManager.removeSkill(project, item.skill.enName) }
+        opRunner.run(item.skill.enName, MarketBusyOp.DELETE) {
+            SkillMarketManager.removeSkill(project, item.skill.enName)
+        }
     }
 
     companion object {
@@ -406,6 +419,14 @@ internal class MarketTabPanel(private val project: Project, private val listener
         /** §5.9 footer rule: the "loading more" line shows only for a user-scrolled append under existing cards. */
         internal fun footerLoadingVisible(userTriggered: Boolean, itemsEmpty: Boolean): Boolean =
             userTriggered && !itemsEmpty
+
+        /**
+         * Auto-consume candidate: the first pending NOT yet attempted this load —
+         * a failed install keeps the package but never re-enters this selection
+         * until a reload (or an explicit user action) clears the tried set.
+         */
+        internal fun nextPendingToAutoConsume(pendings: List<PendingMeta>, tried: Set<String>): PendingMeta? =
+            pendings.firstOrNull { it.enName !in tried }
 
         /** Auto-update candidate: the first updatable, non-builtin, untried skill of the converged cache. */
         internal fun autoUpdateCandidate(

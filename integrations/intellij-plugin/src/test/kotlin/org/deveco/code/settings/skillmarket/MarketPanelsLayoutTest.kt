@@ -10,7 +10,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
+import org.junit.Before
 import org.junit.Test
+import java.awt.GraphicsEnvironment
 import javax.swing.JButton
 import javax.swing.JFrame
 import javax.swing.JLabel
@@ -19,10 +22,17 @@ import javax.swing.JScrollPane
 import javax.swing.JTable
 
 /**
- * Real-layout tests: the panels are packed into a frame (the test JVM is
- * non-headless) and the visible geometry asserted (331px detail, chips, background).
+ * Real-layout tests: the panels are packed into a frame and the visible
+ * geometry asserted (331px detail, chips, background). Packing needs a
+ * display peer, so the suite skips on headless JVMs (CI runners); run it
+ * locally for the geometry assertions.
  */
 class MarketPanelsLayoutTest {
+
+    @Before
+    fun requireDisplay() {
+        assumeFalse("real-layout assertions need a display peer", GraphicsEnvironment.isHeadless())
+    }
 
     private fun skill(): MarketSkill = MarketSkill(
         id = "id-1",
@@ -401,8 +411,13 @@ class MarketPanelsLayoutTest {
     @Test
     fun `same-name skills with different ids refresh the detail`() {
         val panel = MarketSkillDetailPanel({}, {})
-        val first = MarketSkillItem(skill().copy(id = "id-a", description = "first description"), SkillMarketStatus.INSTALLABLE)
-        val second = MarketSkillItem(skill().copy(id = "id-b", description = "second description"), SkillMarketStatus.INSTALLABLE)
+        val first =
+            MarketSkillItem(skill().copy(id = "id-a", description = "first description"), SkillMarketStatus.INSTALLABLE)
+        val second =
+            MarketSkillItem(
+                skill().copy(id = "id-b", description = "second description"),
+                SkillMarketStatus.INSTALLABLE,
+            )
         panel.show(first)
         val frame = packInCenter(panel, 700, 600)
         try {

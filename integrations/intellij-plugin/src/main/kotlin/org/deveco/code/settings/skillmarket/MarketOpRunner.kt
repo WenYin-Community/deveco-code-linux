@@ -50,7 +50,15 @@ internal class MarketOpRunner(
             SkillOpResult.Failure(enName, SkillOpError.IO, e.message ?: e.javaClass.simpleName)
         }
         runCatching { refreshState() }
-        if (settled.compareAndSet(false, true)) renderCompletion(enName, result, silent) else renderLateCompletion(result)
+        if (settled.compareAndSet(
+                false,
+                true,
+            )
+        ) {
+            renderCompletion(enName, result, silent)
+        } else {
+            renderLateCompletion(result)
+        }
     }
 
     /** Releases the UI after the op budget; runs off the EDT. */

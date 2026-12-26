@@ -419,23 +419,19 @@ private fun rowBackground(table: JTable, row: Int, isSelected: Boolean): java.aw
     }
 }
 
-private fun makeAction(
-    icon: Icon?,
-    tooltipKey: String,
-    enabledCheck: () -> Boolean,
-    action: () -> Unit,
-): AnAction = object : AnAction() {
-    init {
-        if (icon != null) templatePresentation.icon = icon
-        templatePresentation.text = MyMessageBundle.message(tooltipKey)
-        templatePresentation.description = MyMessageBundle.message(tooltipKey)
+private fun makeAction(icon: Icon?, tooltipKey: String, enabledCheck: () -> Boolean, action: () -> Unit): AnAction =
+    object : AnAction() {
+        init {
+            if (icon != null) templatePresentation.icon = icon
+            templatePresentation.text = MyMessageBundle.message(tooltipKey)
+            templatePresentation.description = MyMessageBundle.message(tooltipKey)
+        }
+        override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
+        override fun actionPerformed(e: AnActionEvent) = action()
+        override fun update(e: AnActionEvent) {
+            e.presentation.isEnabled = enabledCheck()
+        }
     }
-    override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
-    override fun actionPerformed(e: AnActionEvent) = action()
-    override fun update(e: AnActionEvent) {
-        e.presentation.isEnabled = enabledCheck()
-    }
-}
 
 private const val LAST_IMPORT_DIR_KEY = "deveco.code.skill.import.lastDir"
 private const val SKILL_TABLE_ROW_HEIGHT = 28

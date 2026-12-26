@@ -12,6 +12,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import org.deveco.code.util.opencodeConfigDir
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
@@ -128,6 +129,29 @@ internal object SkillMarketPendingStore {
     }
 
     /**
+     * Strict variant of [remove] for invalidate-before-install paths: a delete
+     * failure THROWS instead of being swallowed — a superseded package that
+     * survives here can roll a newer install back after a crash (a locked file
+     * surfaces to the user as a clear IO error to resolve and retry).
+     */
+    fun removeStrict(enName: String) {
+        val root = cacheRoot
+        val failures = mutableListOf<String>()
+        for (suffix in listOf(".zip", ".json", ".zip.tmp", ".json.tmp")) {
+            try {
+                Files.deleteIfExists(root.resolve("${safe(enName)}$suffix"))
+            } catch (e: Exception) {
+                failures.add("$enName$suffix (${e.message})")
+            }
+        }
+        if (failures.isNotEmpty()) {
+            throw IOException(
+                "Could not invalidate the superseded pending package for '$enName': ${failures.joinToString()}",
+            )
+        }
+    }
+
+    /**
      * Deletes the rollback keepsake — UNINSTALL paths only (consuming a
      * pending just rotated a fresh keepsake into place).
      */
@@ -169,15 +193,22 @@ internal object SkillMarketPendingStore {
                     val name = file.fileName.toString()
                     when {
                         name.endsWith(".tmp") -> runCatching { Files.deleteIfExists(file) }
+
                         name.endsWith(".zip") -> {
                             val enName = name.removeSuffix(".zip")
                             if (readMeta(enName) == null) {
                                 runCatching { Files.deleteIfExists(file) }
                             }
                         }
+
                         name.endsWith(".json") -> {
                             val enName = name.removeSuffix(".json")
-                            if (enName !in setOf(BUILTIN_SNAPSHOT.removeSuffix(".json"), LAST_CHECK.removeSuffix(".json"), ROOTS.removeSuffix(".json")) &&
+                            if (enName !in
+                                setOf(
+                                    BUILTIN_SNAPSHOT.removeSuffix(".json"),
+                                    LAST_CHECK.removeSuffix(".json"),
+                                    ROOTS.removeSuffix(".json"),
+                                ) &&
                                 !Files.isRegularFile(zipPath(enName), LinkOption.NOFOLLOW_LINKS)
                             ) {
                                 runCatching { Files.deleteIfExists(file) }
@@ -263,19 +294,28 @@ internal object SkillMarketPendingStore {
         }
     }
 
+    /**
+     * The last skills root a download or install actually ran against
+     * ([ROOTS]), or null when never written/unreadable. The one root authority
+     * available BEFORE the backend is up.
+     */
+    fun rememberedRoot(): Path? = try {
+        val file = cacheRoot.resolve(ROOTS)
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            null
+        } else {
+            Json.parseToJsonElement(Files.readString(file)).jsonObject.str("skillsRoot")?.let { Path.of(it) }
+        }
+    } catch (e: Exception) {
+        log.warn("Could not read the persisted skills root", e)
+        null
+    }
+
     /** Roots the sweep can use: every pending meta's root plus the remembered one. */
     fun knownRoots(): List<Path> {
         val roots = mutableListOf<Path>()
         list().forEach { runCatching { roots.add(Path.of(it.skillsRoot)) } }
-        try {
-            val file = cacheRoot.resolve(ROOTS)
-            if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
-                val value = Json.parseToJsonElement(Files.readString(file)).jsonObject.str("skillsRoot")
-                if (!value.isNullOrBlank()) runCatching { roots.add(Path.of(value)) }
-            }
-        } catch (e: Exception) {
-            log.warn("Could not read the persisted skills root", e)
-        }
+        rememberedRoot()?.let { roots.add(it) }
         return roots.distinct()
     }
 
@@ -291,7 +331,10 @@ internal object SkillMarketPendingStore {
     }
 
     /** Throttle: true when the last background check lies beyond [throttleMs]. */
-    fun shouldCheck(nowMillis: Long = System.currentTimeMillis(), throttleMs: Long = SkillMarketConfig.CHECK_THROTTLE_MS): Boolean {
+    fun shouldCheck(
+        nowMillis: Long = System.currentTimeMillis(),
+        throttleMs: Long = SkillMarketConfig.CHECK_THROTTLE_MS,
+    ): Boolean {
         if (throttleMs <= 0) return true
         return try {
             val file = cacheRoot.resolve(LAST_CHECK)
@@ -316,6 +359,9 @@ internal object SkillMarketPendingStore {
     /** Deny-list captured at download time (the pre-spawn apply cannot ask the backend). */
     fun saveBuiltinSnapshot(names: Set<String>) {
         try {
+            // The CLI always ships built-ins, so an empty set means the fetch failed;
+            // persisting it would arm the offline guard with nothing.
+            if (names.isEmpty()) return
             Files.createDirectories(cacheRoot)
             writeJson(
                 BUILTIN_SNAPSHOT,
@@ -375,7 +421,8 @@ internal object SkillMarketPendingStore {
             sha256 = root.str("sha256") ?: "",
             size = root.long("size") ?: 0L,
             skillsRoot = root.str("skillsRoot") ?: "",
-            downloadedAt = root.str("downloadedAt") ?: OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+            downloadedAt =
+            root.str("downloadedAt") ?: OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
         )
     }
 

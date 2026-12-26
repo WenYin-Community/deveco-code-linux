@@ -77,6 +77,7 @@ enum class SkillOpError {
     IO,
     DELETE_FAILED,
     IN_PROGRESS,
+
     /** The pending package was deliberately not installed (guard rejected) and was removed. */
     SKIPPED,
 }

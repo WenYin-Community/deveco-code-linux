@@ -11,12 +11,15 @@ import org.junit.rules.TemporaryFolder
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
+import java.time.OffsetDateTime
+import java.time.format.DateTimeFormatter
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 /**
  * Pending consumption flow (SkillMarketManager.installPending — the shared
- * checkpoint): guards reject and DELETE, ≠ semantics, corrupt drops, happy path.
+ * checkpoint): guards reject and DELETE, ≠ semantics, superseded-pending
+ * timestamps, corrupt drops, happy path.
  */
 class SkillMarketPendingFlowTest {
 
@@ -50,18 +53,17 @@ class SkillMarketPendingFlowTest {
         return zip
     }
 
-    private fun sha(file: Path): String =
-        MessageDigest.getInstance("SHA-256").let { digest ->
-            Files.newInputStream(file).use { input ->
-                val buffer = ByteArray(8192)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    digest.update(buffer, 0, read)
-                }
+    private fun sha(file: Path): String = MessageDigest.getInstance("SHA-256").let { digest ->
+        Files.newInputStream(file).use { input ->
+            val buffer = ByteArray(8192)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
             }
-            digest.digest().joinToString("") { "%02x".format(it) }
         }
+        digest.digest().joinToString("") { "%02x".format(it) }
+    }
 
     private fun installOld(enName: String, version: String) {
         val dir = Files.createDirectories(skillsRoot.resolve(enName))
@@ -69,7 +71,14 @@ class SkillMarketPendingFlowTest {
         SkillMarketManager.stateServiceForTest!!.record(enName, version, "old-sha")
     }
 
-    private fun pendingOf(enName: String, version: String, sha: String? = null): PendingMeta {
+    private fun pendingOf(
+        enName: String,
+        version: String,
+        sha: String? = null,
+        // "Just downloaded": strictly after any record this test wrote moments earlier,
+        // which is the normal update channel's temporal order.
+        downloadedAt: String = OffsetDateTime.now().plusSeconds(1).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+    ): PendingMeta {
         val zip = skillZip(enName, "new body $version")
         Files.copy(zip, SkillMarketPendingStore.downloadSlot(enName), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         val m = PendingMeta(
@@ -78,7 +87,7 @@ class SkillMarketPendingFlowTest {
             sha256 = sha ?: sha(zip),
             size = Files.size(zip),
             skillsRoot = skillsRoot.toAbsolutePath().normalize().toString(),
-            downloadedAt = "2026-12-21T00:00:00+08:00",
+            downloadedAt = downloadedAt,
         )
         SkillMarketPendingStore.commit(enName, m)
         return m
@@ -129,6 +138,19 @@ class SkillMarketPendingFlowTest {
         val result = SkillMarketManager.installPending(null, m)
         assertTrue("expected success, got $result", result is SkillOpResult.Success)
         assertEquals("2.0.0", SkillMarketManager.stateServiceForTest!!.recordOf("rolled-back")!!.version)
+    }
+
+    @Test
+    fun `guard 3b - a pending downloaded before the install is skipped (crash window after a manual update)`() {
+        // A manual update installed 3.0.0 but crashed (or failed cleanup) before
+        // removing the 2.0.0 package: applying it now would roll the skill back.
+        installOld("leftover", "3.0.0")
+        val m = pendingOf("leftover", "2.0.0", downloadedAt = "2000-01-01T00:00:00+08:00")
+        val (kind, _) = resultOf(SkillMarketManager.installPending(null, m))
+        assertEquals(SkillOpError.SKIPPED, kind)
+        // The record keeps the newer version and the stale package is deleted.
+        assertEquals("3.0.0", SkillMarketManager.stateServiceForTest!!.recordOf("leftover")!!.version)
+        assertTrue(SkillMarketPendingStore.list().isEmpty())
     }
 
     @Test

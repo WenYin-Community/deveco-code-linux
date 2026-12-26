@@ -2,6 +2,7 @@ package org.deveco.code.settings.skillmarket
 
 import org.deveco.code.skill.market.MarketSkill
 import org.deveco.code.skill.market.MarketTagFilter
+import org.deveco.code.skill.market.PendingMeta
 import org.deveco.code.skill.market.SkillMarketSettings
 import org.deveco.code.skill.market.SkillMarketStatus
 import org.junit.Assert.assertEquals
@@ -71,6 +72,39 @@ class MarketTabPanelLogicTest {
         assertNull(MarketTabPanel.autoUpdateCandidate(listOf(a, b), updatable, setOf("beta"), { false }))
         // Built-ins are skipped even when updatable.
         assertNull(MarketTabPanel.autoUpdateCandidate(listOf(b), updatable, emptySet(), { it == "beta" }))
+    }
+
+    private fun pending(enName: String): PendingMeta = PendingMeta(
+        enName = enName,
+        version = "2.0.0",
+        sha256 = "sha",
+        size = 1L,
+        skillsRoot = "/tmp/skills",
+        downloadedAt = "2026-12-24T00:00:00+08:00",
+    )
+
+    @Test
+    fun `auto consume picks the first pending not yet attempted`() {
+        val a = pending("alpha")
+        val b = pending("beta")
+        assertEquals("alpha", MarketTabPanel.nextPendingToAutoConsume(listOf(a, b), emptySet())?.enName)
+    }
+
+    @Test
+    fun `auto consume skips an attempted pending and moves to the next`() {
+        val a = pending("alpha")
+        val b = pending("beta")
+        // alpha's install failed and kept the package: the next selection is beta,
+        // never alpha again within the same catalog load.
+        assertEquals("beta", MarketTabPanel.nextPendingToAutoConsume(listOf(a, b), setOf("alpha"))?.enName)
+    }
+
+    @Test
+    fun `auto consume yields null once every pending was attempted`() {
+        val a = pending("alpha")
+        val b = pending("beta")
+        assertNull(MarketTabPanel.nextPendingToAutoConsume(listOf(a, b), setOf("alpha", "beta")))
+        assertNull(MarketTabPanel.nextPendingToAutoConsume(emptyList(), emptySet()))
     }
 
     @Test

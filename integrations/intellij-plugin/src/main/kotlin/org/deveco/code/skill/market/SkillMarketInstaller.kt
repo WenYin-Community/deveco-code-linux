@@ -43,7 +43,15 @@ internal object SkillMarketInstaller {
             return null
         }
         try {
-            SkillMarketClient.downloadZip(skill.enName, target)
+            SkillMarketClient.downloadZip(skill.enName, target, maxBytes)
+        } catch (e: SkillMarketClient.PackageOverCapException) {
+            // Same quiet-skip semantics as the checksum cap: the response carries
+            // more than the cap (declared or streamed), so clean up any partial
+            // file and skip quietly (Windows may keep the channel open mid-subscriber).
+            runCatching { Files.deleteIfExists(target) }
+                .onFailure { log.warn("Could not clean up the over-cap partial package for '${skill.enName}'", it) }
+            log.info("Skill market auto-update skips '${skill.enName}': ${e.message}")
+            return null
         } catch (e: Exception) {
             throw SkillMarketInstallException(SkillOpError.NETWORK, downloadMessage(e))
         }
@@ -163,7 +171,9 @@ internal object SkillMarketInstaller {
                 Files.move(backup, rollback, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
             }
         }
-            .recoverCatching { if (Files.isDirectory(backup)) Files.move(backup, rollback, StandardCopyOption.REPLACE_EXISTING) }
+            .recoverCatching {
+                if (Files.isDirectory(backup)) Files.move(backup, rollback, StandardCopyOption.REPLACE_EXISTING)
+            }
             .onFailure {
                 log.warn("Could not rotate the rollback keepsake for '${targetDir.fileName}'", it)
                 runCatching { deleteTree(backup) }

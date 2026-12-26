@@ -2,9 +2,9 @@ package org.deveco.code.skill.market
 
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
+import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
-import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
@@ -26,7 +26,9 @@ internal object SkillMarketAutoUpdater {
     private val once = AtomicBoolean(false)
 
     /** enNames with an in-flight background download (the market tab hints instead of erroring). */
-    private val downloading = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+    private val downloading = java.util.Collections.newSetFromMap(
+        java.util.concurrent.ConcurrentHashMap<String, Boolean>(),
+    )
 
     /** Whether a background download is currently running for [enName]. */
     fun isDownloading(enName: String): Boolean = enName in downloading
@@ -107,8 +109,9 @@ internal object SkillMarketAutoUpdater {
         if (record.version == skill.latestVersion) return null
         if (!SkillMarketManager.tryBeginOp(skill.enName)) return null
         downloading.add(skill.enName)
-        val slot = SkillMarketPendingStore.downloadSlot(skill.enName)
         try {
+            // Inside the try: an illegal name must not skip the finally and leak the op slot.
+            val slot = SkillMarketPendingStore.downloadSlot(skill.enName)
             val meta = SkillMarketInstaller.download(
                 skill,
                 liveRoot,
@@ -126,7 +129,7 @@ internal object SkillMarketAutoUpdater {
             return meta
         } catch (e: Exception) {
             log.warn("Skill market background download failed for '${skill.enName}'", e)
-            runCatching { Files.deleteIfExists(slot) }
+            runCatching { Files.deleteIfExists(SkillMarketPendingStore.downloadSlot(skill.enName)) }
                 .onFailure { log.warn("Could not clean up the download slot for '${skill.enName}'", it) }
             return null
         } finally {
@@ -155,10 +158,13 @@ internal object SkillMarketAutoUpdater {
                             if (project.isDisposed) return@executeOnPooledThread
                             when (val result = SkillMarketManager.installPending(project, meta)) {
                                 is SkillOpResult.Success -> Unit
+
                                 is SkillOpResult.Failure ->
                                     // Guard rejections stay silent; a real failure deserves a balloon.
                                     if (result.kind != SkillOpError.SKIPPED) {
-                                        log.warn("Skill market install-from-notification failed for '${meta.enName}': ${result.message}")
+                                        log.warn(
+                                            "Skill market install-from-notification failed for '${meta.enName}': ${result.message}",
+                                        )
                                         showInstallFailed(project, meta, result)
                                     }
                             }

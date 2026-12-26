@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -82,6 +83,33 @@ class SkillMarketPendingStoreTest {
         SkillMarketPendingStore.remove("my-skill")
         assertTrue(SkillMarketPendingStore.list().isEmpty())
         assertNull(SkillMarketPendingStore.readMeta("my-skill"))
+        assertFalse(Files.exists(SkillMarketPendingStore.zipPath("my-skill")))
+    }
+
+    @Test
+    fun `removeStrict succeeds silently for a normal package`() {
+        commit(meta())
+        SkillMarketPendingStore.removeStrict("my-skill")
+        assertTrue(SkillMarketPendingStore.list().isEmpty())
+        assertFalse(Files.exists(SkillMarketPendingStore.zipPath("my-skill")))
+    }
+
+    @Test
+    fun `removeStrict throws when a file cannot be deleted`() {
+        // The sidecar path made into a NON-EMPTY DIRECTORY: deleteIfExists fails
+        // on both Windows and Linux — a portable stand-in for a locked file.
+        commit(meta())
+        val sidecar = cache.resolve("my-skill.json")
+        Files.deleteIfExists(sidecar)
+        val blocker = Files.createDirectory(sidecar)
+        Files.writeString(blocker.resolve("child"), "keeps the directory non-empty")
+        try {
+            SkillMarketPendingStore.removeStrict("my-skill")
+            fail("removeStrict should have thrown")
+        } catch (e: java.io.IOException) {
+            assertTrue("message should name the failing file", e.message!!.contains("my-skill.json"))
+        }
+        // The strict delete is best-effort across the four files before throwing.
         assertFalse(Files.exists(SkillMarketPendingStore.zipPath("my-skill")))
     }
 

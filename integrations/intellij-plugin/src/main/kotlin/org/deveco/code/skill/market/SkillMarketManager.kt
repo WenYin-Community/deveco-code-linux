@@ -9,6 +9,7 @@ import org.deveco.code.acp.DevEcoHttpApi
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.time.OffsetDateTime
 
 /**
  * Marketplace orchestration: catalog loading, three-state, install/update/delete scheduling.
@@ -266,10 +267,18 @@ object SkillMarketManager {
             // No size cap on the manual path, so null is unreachable; degrade quietly anyway.
             val meta = SkillMarketInstaller.download(skill, root, temp)
                 ?: return SkillOpResult.Failure(skill.enName, SkillOpError.SKIPPED, "Download skipped")
+            // A manual install supersedes any cached pending BEFORE it starts: a crash
+            // between the install and the record write must not leave an older package
+            // to roll back to at the next restart (guard 3b only covers the window
+            // AFTER the record write). Losing an older package is harmless — the
+            // background chain re-downloads when the record still differs. STRICT:
+            // if the old package cannot be removed, abort the install rather than
+            // keep the rollback risk (a locked file surfaces as a clear IO error).
+            SkillMarketPendingStore.removeStrict(skill.enName)
             val installed = SkillMarketInstaller.installFromPackage(meta, temp, root, replace)
             stateService().record(skill.enName, installed.version, meta.sha256)
             SkillMarketInstaller.refreshBackends()
-            // A manual update supersedes any pending package (else the next restart would roll it back).
+            // Also drop a package a background download may have committed meanwhile.
             SkillMarketPendingStore.remove(skill.enName)
             return SkillOpResult.Success(skill.enName, installed.version, installed.skillDir.toString())
         } catch (e: SkillMarketInstaller.SkillMarketInstallException) {
@@ -348,6 +357,13 @@ object SkillMarketManager {
         if (record.version == meta.version) {
             return skipped(meta, "already at the package version")
         }
+        // Guard 3b: a pending downloaded BEFORE the current install is a superseded
+        // leftover (crash window or failed cleanup after a manual update) — installing
+        // it would roll the skill back. A pending downloaded after the install is
+        // the normal channel and still propagates (e.g. a server-side rollback).
+        if (installedAfterDownloaded(record, meta)) {
+            return skipped(meta, "a newer version was installed after this package was downloaded")
+        }
         // Guard 4: the pre-spawn path has no backend, so the offline snapshot decides.
         val denyList = if (project != null) activeBuiltinNames() else SkillMarketPendingStore.builtinSnapshot()
         if (meta.enName in denyList) {
@@ -363,6 +379,11 @@ object SkillMarketManager {
         log.info("Skill market pending '${meta.enName}' skipped: $reason")
         return SkillOpResult.Failure(meta.enName, SkillOpError.SKIPPED, reason)
     }
+
+    /** True when the install postdates the pending download; unparsable stamps never reject. */
+    private fun installedAfterDownloaded(record: InstalledSkillRecord, meta: PendingMeta): Boolean = runCatching {
+        OffsetDateTime.parse(record.installedAt).isAfter(OffsetDateTime.parse(meta.downloadedAt))
+    }.getOrDefault(false)
 
     /** Deletes an installed marketplace skill (confirm dialog handled by the UI). */
     fun removeSkill(project: Project, enName: String): SkillOpResult {

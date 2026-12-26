@@ -26,7 +26,9 @@ import javax.swing.border.EmptyBorder
 
 /**
  * "AI > Skill" settings page: segmented My / Skill Market shell; project-level skills are
- * retired (legacy on-disk skills migrate on first startup after the upgrade).
+ * retired — manage them by hand under <project>/.deveco/skills/ (the backend still
+ * discovers them; #2096 migrates legacy on-disk skills on the first startup after the
+ * upgrade).
  */
 class SkillSettingsConfigurable(private val project: com.intellij.openapi.project.Project) : Configurable {
     private val log = Logger.getInstance(SkillSettingsConfigurable::class.java)

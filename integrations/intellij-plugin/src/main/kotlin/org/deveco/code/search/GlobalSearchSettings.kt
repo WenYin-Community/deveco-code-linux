@@ -206,15 +206,8 @@ private val settingsCatalog = listOf(
         order = 40,
         pageTitleKey = "settings.skill.displayName",
     ),
-    SearchSettingDescriptor(
-        id = "ai.coding.skill",
-        icon = GlobalSearchSettingIcon.SKILL,
-        titleKey = "skill.section.project",
-        descriptionKey = "skill.description.project",
-        keywordsKey = "search.global.settings.skillProject.keywords",
-        order = 41,
-        pageTitleKey = "settings.skill.displayName",
-    ),
+    // No project-level entry: the settings page no longer manages project skills
+    // (manual placement under <project>/.deveco/skills/ remains the supported path).
     SearchSettingDescriptor(
         id = "ai.coding.skill",
         icon = GlobalSearchSettingIcon.SKILL,
