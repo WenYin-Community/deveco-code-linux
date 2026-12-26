@@ -87,7 +87,19 @@ internal fun cardOptions(
     expandedThoughts = expandedThoughts, cardInputs = cardInputs,
 )
 internal fun changeEntry(path: String, additions: Int = 1, deletions: Int = 0, status: ChangeStatus = ChangeStatus.MODIFIED): ChangeEntry =
-    ChangeEntry(path, status, additions, deletions, null, null)
+    ChangeEntry(
+        path = path,
+        status = status,
+        additions = additions,
+        deletions = deletions,
+        beforeText = "",
+        afterText = "",
+        hasFullSnapshot = true,
+        beforeExists = status != ChangeStatus.ADDED,
+        afterExists = status != ChangeStatus.DELETED,
+        ledgerManaged = true,
+        ledgerReversible = true,
+    )
 internal fun goldenMarkdown(): String =
     "# Head\n\nPara \$x+1\$ and [Main.kt](/repo/src/Main.kt)\n\n- item\n  - child\n- [x] task\n\n> [!NOTE]\n> Alert body\n\n" +
         "| A |  |\n| --- | --- |\n| 1 |  |\n\nTerm\n: Definition\n\n<details>\n<summary>Sum</summary>\n\nHidden body\n</details>\n\n" +

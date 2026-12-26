@@ -11,6 +11,8 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -63,7 +65,10 @@ internal class FileLedgerStore(
     private var cachedJournalModified = -1L
     private var cachedMaxSequence = 0L
     private var storedBytes = 0L
-    private var storedBytesModified = -2L
+    private var storedBytesStamp: VersionDirectoryStamp? = null
+    private var storedBytesAnchor: String? = null
+
+    private data class VersionDirectoryStamp(val fileKey: Any?, val modified: FileTime)
 
     fun readEvents(): List<LedgerEvent> {
         val stamp = journalStamp()
@@ -300,7 +305,8 @@ internal class FileLedgerStore(
             Files.deleteIfExists(temporary)
         }
         storedBytes = occupied + bytes.size
-        storedBytesModified = runCatching { Files.getLastModifiedTime(versions).toMillis() }.getOrDefault(-1L)
+        storedBytesStamp = versionDirectoryStamp()
+        storedBytesAnchor = versionId
         return versionId
     }
 
@@ -338,11 +344,10 @@ internal class FileLedgerStore(
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
     private fun storedBytes(): Long {
-        val modified = runCatching {
-            if (!Files.isDirectory(versions)) -1L else Files.getLastModifiedTime(versions).toMillis()
-        }.getOrDefault(-1L)
-        if (storedBytesModified == modified) return storedBytes
-        val bytes = if (modified < 0) {
+        val stamp = versionDirectoryStamp()
+        val anchorPresent = storedBytesAnchor?.let { Files.isRegularFile(versions.resolve(it)) } == true
+        if (stamp != null && stamp == storedBytesStamp && anchorPresent) return storedBytes
+        val bytes = if (stamp == null) {
             0L
         } else {
             Files.list(versions).use { entries ->
@@ -352,8 +357,16 @@ internal class FileLedgerStore(
             }
         }
         storedBytes = bytes
-        storedBytesModified = modified
+        storedBytesStamp = stamp
         return bytes
+    }
+
+    private fun versionDirectoryStamp(): VersionDirectoryStamp? {
+        if (!Files.isDirectory(versions)) return null
+        val attributes = runCatching {
+            Files.readAttributes(versions, BasicFileAttributes::class.java)
+        }.getOrNull() ?: return null
+        return VersionDirectoryStamp(attributes.fileKey(), attributes.lastModifiedTime())
     }
 
     private fun journalStamp(): Pair<Long, Long> {

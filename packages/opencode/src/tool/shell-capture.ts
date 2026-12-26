@@ -474,13 +474,19 @@ function collectBashArguments(
 
 function parseBashTeeArgument(text: string, endOptions: boolean): BashArgumentToken {
   if (!endOptions && text === "--") return BASH_END_OPTIONS
-  if (!endOptions && text.startsWith("-") && text !== "-") {
-    if (BASH_TEE_IGNORED_OPTIONS.has(text)) return BASH_SKIP
-    if (text === "--output-error") return { type: "skip", consumeNext: true }
-    if (BASH_TEE_WARN_OUTPUT_OPTIONS.has(text)) return BASH_SKIP
-    return BASH_INVALID
-  }
+  if (!endOptions && text.startsWith("-") && text !== "-") return parseBashTeeOption(text)
   if (text === "-") return BASH_SKIP
+  return parseBashTeeOperand(text)
+}
+
+function parseBashTeeOption(text: string): BashArgumentToken {
+  if (BASH_TEE_IGNORED_OPTIONS.has(text)) return BASH_SKIP
+  if (text === "--output-error") return { type: "skip", consumeNext: true }
+  if (BASH_TEE_WARN_OUTPUT_OPTIONS.has(text)) return BASH_SKIP
+  return BASH_INVALID
+}
+
+function parseBashTeeOperand(text: string): BashArgumentToken {
   const value = literalPath(text, false)
   if (!value || nonFileSink(value, false)) return BASH_INVALID
   return { type: "operand", value }
@@ -494,21 +500,23 @@ function bashTee(args: readonly Node[]): ShellFileCaptureOperation[] | undefined
 
 function parseBashRemoveArgument(text: string, endOptions: boolean): BashArgumentToken {
   if (!endOptions && text === "--") return BASH_END_OPTIONS
-  if (!endOptions && text.startsWith("--")) {
+  if (!endOptions && text.startsWith("-") && text !== "-") return parseBashRemoveOption(text)
+  const value = literalPath(text, false)
+  if (!value || nonFileSink(value, false)) return BASH_INVALID
+  return { type: "operand", value }
+}
+
+function parseBashRemoveOption(text: string): BashArgumentToken {
+  if (text.startsWith("--")) {
     if (BASH_REMOVE_DIRECTORY_OPTIONS.has(text)) return BASH_INVALID
     if (BASH_REMOVE_IGNORED_LONG_OPTIONS.has(text)) return BASH_SKIP
     return BASH_INVALID
   }
-  if (!endOptions && text.startsWith("-") && text !== "-") {
-    for (const flag of text.slice(1)) {
-      if (BASH_REMOVE_REJECTED_FLAGS.has(flag)) return BASH_INVALID
-      if (!BASH_REMOVE_ALLOWED_FLAGS.has(flag)) return BASH_INVALID
-    }
-    return BASH_SKIP
+  for (const flag of text.slice(1)) {
+    if (BASH_REMOVE_REJECTED_FLAGS.has(flag)) return BASH_INVALID
+    if (!BASH_REMOVE_ALLOWED_FLAGS.has(flag)) return BASH_INVALID
   }
-  const value = literalPath(text, false)
-  if (!value || nonFileSink(value, false)) return BASH_INVALID
-  return { type: "operand", value }
+  return BASH_SKIP
 }
 
 function bashRemove(args: readonly Node[]): ShellFileCaptureOperation[] | undefined {
@@ -519,18 +527,20 @@ function bashRemove(args: readonly Node[]): ShellFileCaptureOperation[] | undefi
 
 function parseBashCopyMoveArgument(text: string, endOptions: boolean): BashArgumentToken {
   if (!endOptions && text === "--") return BASH_END_OPTIONS
-  if (!endOptions && text.startsWith("--")) {
+  if (!endOptions && text.startsWith("-") && text !== "-") return parseBashCopyMoveOption(text)
+  return { type: "operand", value: text }
+}
+
+function parseBashCopyMoveOption(text: string): BashArgumentToken {
+  if (text.startsWith("--")) {
     if (BASH_COPY_MOVE_IGNORED_OPTIONS.has(text)) return BASH_SKIP
     return BASH_INVALID
   }
-  if (!endOptions && text.startsWith("-") && text !== "-") {
-    for (const flag of text.slice(1)) {
-      if (BASH_COPY_MOVE_REJECTED_FLAGS.has(flag)) return BASH_INVALID
-      if (!BASH_COPY_MOVE_ALLOWED_FLAGS.has(flag)) return BASH_INVALID
-    }
-    return BASH_SKIP
+  for (const flag of text.slice(1)) {
+    if (BASH_COPY_MOVE_REJECTED_FLAGS.has(flag)) return BASH_INVALID
+    if (!BASH_COPY_MOVE_ALLOWED_FLAGS.has(flag)) return BASH_INVALID
   }
-  return { type: "operand", value: text }
+  return BASH_SKIP
 }
 
 function bashCopyMove(args: readonly Node[], type: "copy" | "move"): ShellFileCaptureOperation[] | undefined {
@@ -773,12 +783,13 @@ function powershellNewItemOperation(
 function isFileNewItem(parsed: ParsedPs): boolean {
   const itemTypes = parsed.values.get("itemtype")
   if (itemTypes?.length !== 1) return false
-  return (
-    itemTypes[0]!.text
-      .trim()
-      .replace(/^['"]|['"]$/g, "")
-      .toLowerCase() === "file"
-  )
+  return unquoteEdge(itemTypes[0]!.text.trim()).toLowerCase() === "file"
+}
+
+function unquoteEdge(text: string): string {
+  const leading = text.startsWith("'") || text.startsWith('"') ? 1 : 0
+  const trailing = text.endsWith("'") || text.endsWith('"') ? 1 : 0
+  return text.slice(leading, text.length - trailing)
 }
 
 function commandElements(command: Node): Node[] | undefined {
@@ -895,13 +906,17 @@ function unquoteLiteralPath(raw: string): { text: string; quoted: boolean } | un
   const text = quoted ? raw.slice(1, -1) : raw
   if (!quoted && text !== text.trim()) return undefined
   if (!text || text.trim() === "") return undefined
-  if (/["']/.test(text)) return undefined
-  if (/[$`]/.test(text)) return undefined
+  if (hasLiteralForbiddenChars(text)) return undefined
   if (/[*?[\]{}]/.test(text)) return undefined
   if (/^~[^/\\]/.test(text)) return undefined
   if (text === "~user") return undefined
   if (!quoted && /[();|&<>!]/.test(text)) return undefined
   return { text, quoted }
+}
+
+function hasLiteralForbiddenChars(text: string): boolean {
+  if (text.includes("'") || text.includes('"')) return true
+  return text.includes("$") || text.includes("`")
 }
 
 function posixLiteralPath(text: string): string | undefined {
@@ -925,7 +940,7 @@ function powershellLiteralPath(text: string, quoted: boolean): string | undefine
 }
 
 function dynamicText(text: string): boolean {
-  return /[$`*?[\]{}();|&<>\r\n]/.test(text)
+  return text.includes("`") || /[$*?[\]{}();|&<>\r\n]/.test(text)
 }
 
 function nonFileSink(value: string, ps: boolean): boolean {

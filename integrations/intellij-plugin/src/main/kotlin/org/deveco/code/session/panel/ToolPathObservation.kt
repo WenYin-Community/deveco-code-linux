@@ -20,6 +20,7 @@ internal data class ToolPathHint(val path: String, val kind: ToolPathHintKind)
 private val windowsPathSystem = System.getProperty("os.name").orEmpty().contains("windows", ignoreCase = true)
 private val commandPathLike = Regex("""(?:\..{1,12}$|[\\/])""")
 private val commandToken = Regex(""""([^"]+)"|'([^']+)'|(\S+)""")
+private val windowsAbsolutePath = Regex("""^[A-Za-z]:[\\/]""")
 
 internal fun turnEvidencePathKey(path: String, caseInsensitive: Boolean = windowsPathSystem): String {
     val slashed = path.replace('\\', '/')
@@ -120,6 +121,9 @@ private fun looksLikeCommandPath(token: String): Boolean {
 private fun resolveHintPath(raw: String, basePath: String?): String? {
     val unquoted = raw.trim().trim('"', '\'').removePrefix("file:///")
     if (unquoted.isBlank() || unquoted.contains('\u0000')) return null
+    if (windowsAbsolutePath.containsMatchIn(unquoted)) return normalizeWindowsPath(unquoted)
+    val windowsBase = basePath?.takeIf { windowsAbsolutePath.containsMatchIn(it) }
+    if (windowsBase != null) return normalizeWindowsPath("$windowsBase/$unquoted")
     val parsed = runCatching { Path.of(unquoted) }.getOrNull() ?: return null
     val resolved = if (parsed.isAbsolute) {
         parsed
@@ -130,6 +134,20 @@ private fun resolveHintPath(raw: String, basePath: String?): String? {
         base.resolve(parsed)
     }
     return resolved.toAbsolutePath().normalize().toString().replace('\\', '/')
+}
+
+private fun normalizeWindowsPath(path: String): String {
+    val slashed = path.replace('\\', '/')
+    val segments = ArrayDeque<String>()
+    for (part in slashed.substring(2).split('/')) {
+        when (part) {
+            "", "." -> Unit
+            ".." -> if (segments.isNotEmpty()) segments.removeLast()
+            else -> segments.addLast(part)
+        }
+    }
+    val prefix = slashed.substring(0, 2)
+    return if (segments.isEmpty()) "$prefix/" else "$prefix/" + segments.joinToString("/")
 }
 
 internal data class ProbedPathChange(
