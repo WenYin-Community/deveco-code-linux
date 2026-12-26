@@ -204,3 +204,17 @@ authoring convention.
 - Keep the System Context algebra, registry, and built-ins in `src/system-context`; keep Context Source producers with their observed domains, and keep Session History selection plus Context Epoch persistence Session-owned.
 
 Harness ships the DFX companion file list in the skill's `FILES.md`. The host reads it through the generic skill loader.
+
+## 构建缓存清理（每次更新项目后必须执行）
+
+每次完成代码更新、依赖变更或构建后，必须清理构建缓存与产物，避免陈旧缓存导致异常。在项目根执行：
+
+```bash
+rm -rf .turbo packages/*/.turbo packages/sdk/js/.turbo
+rm -rf packages/sdk/js/dist
+find . -name '*.tsbuildinfo' -not -path './node_modules/*' -delete
+rm -rf node_modules/.cache
+```
+
+- 只清理构建产物与缓存（`dist`、`.turbo`、`*.tsbuildinfo`、`node_modules/.cache`），**不要删除** `node_modules` 依赖；如需重装依赖用 `bun install`。
+- 清理后按需重新构建或类型检查，以重新生成产物。
