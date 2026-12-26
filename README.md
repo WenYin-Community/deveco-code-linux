@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <img alt="platform" src="https://img.shields.io/badge/platform-Linux%20x64-blue.svg" />
+  <img alt="platform" src="https://img.shields.io/badge/platform-Linux%20x64%20%7C%20arm64-blue.svg" />
   <img alt="Node.js" src="https://img.shields.io/badge/Node.js-%3E%3D22-green.svg" />
   <img alt="Command Line Tools" src="https://img.shields.io/badge/Command%20Line%20Tools-%3E%3D26.0.0-orange.svg" />
   <a href="https://github.com/WenYin-Community/deveco-code-linux/blob/develop/LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-green.svg" /></a>
@@ -21,7 +21,7 @@
 
 ## 快速开始
 
-> 本仓库只提供 **Linux x64** 版本。Windows 与 macOS 版本请前往上游仓库：
+> 本仓库只提供 **Linux x64 / arm64** 版本。Windows 与 macOS 版本请前往上游仓库：
 > [https://atomgit.com/openharmony-sig/deveco-code](https://atomgit.com/openharmony-sig/deveco-code)
 
 ### 1. 手动安装 Command Line Tools
@@ -85,7 +85,7 @@ DevEco Code 基于开源项目 OpenCode 扩展开发，保留了 OpenCode 的终
 
 **操作系统**
 
-- **Linux x64**：Fedora、Ubuntu 等主流发行版
+- **Linux x64 / arm64**：Fedora、Ubuntu 等主流发行版
 
 **硬件**
 

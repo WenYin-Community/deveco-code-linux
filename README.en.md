@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <img alt="platform" src="https://img.shields.io/badge/platform-Linux%20x64-blue.svg" />
+  <img alt="platform" src="https://img.shields.io/badge/platform-Linux%20x64%20%7C%20arm64-blue.svg" />
   <img alt="Node.js" src="https://img.shields.io/badge/Node.js-%3E%3D22-green.svg" />
   <img alt="Command Line Tools" src="https://img.shields.io/badge/Command%20Line%20Tools-%3E%3D26.0.0-orange.svg" />
   <a href="https://github.com/WenYin-Community/deveco-code-linux/blob/develop/LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-green.svg" /></a>
@@ -21,7 +21,7 @@
 
 ## Quick Start
 
-> This repository provides the **Linux x64** build only. For Windows and macOS, use the upstream repository:
+> This repository provides the **Linux x64 / arm64** build only. For Windows and macOS, use the upstream repository:
 > [https://atomgit.com/openharmony-sig/deveco-code](https://atomgit.com/openharmony-sig/deveco-code)
 
 ### 1. Install the Command Line Tools manually
@@ -85,7 +85,7 @@ DevEco Code extends the open-source project [OpenCode](https://opencode.ai), kee
 
 **Operating system**
 
-- **Linux x64**: Fedora, Ubuntu, and other mainstream distributions
+- **Linux x64 / arm64**: Fedora, Ubuntu, and other mainstream distributions
 
 **Hardware**
 
