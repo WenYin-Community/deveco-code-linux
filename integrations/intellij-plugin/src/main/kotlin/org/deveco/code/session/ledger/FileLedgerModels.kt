@@ -138,8 +138,4 @@ internal data class MessageRestorePlan(
     val items: List<MessageRestoreItem>,
 )
 
-internal data class TurnLedgerView(
-    val changes: List<ChangeEntry>,
-    val undone: Boolean?,
-    val ledgerBacked: Boolean,
-)
+internal data class TurnLedgerView(val changes: List<ChangeEntry>, val undone: Boolean?, val ledgerBacked: Boolean)

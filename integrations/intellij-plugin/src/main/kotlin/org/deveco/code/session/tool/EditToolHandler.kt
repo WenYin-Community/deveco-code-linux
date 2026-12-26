@@ -162,10 +162,7 @@ internal class EditToolHandler(
         }
     }
 
-    private fun completeLedger(
-        tool: ConversationItem.Assistant.ToolItem.FileMutation,
-        turnId: String?,
-    ) {
+    private fun completeLedger(tool: ConversationItem.Assistant.ToolItem.FileMutation, turnId: String?) {
         fileLedger?.completeToolCall(
             callId = tool.callId(),
             turnId = turnId,

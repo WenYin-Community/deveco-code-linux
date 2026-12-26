@@ -244,8 +244,7 @@ internal class FileLedgerStore(
         )
     }
 
-    fun hasVersion(versionId: String): Boolean =
-        versionId == MISSING_FILE_VERSION || readVersion(versionId).exists
+    fun hasVersion(versionId: String): Boolean = versionId == MISSING_FILE_VERSION || readVersion(versionId).exists
 
     fun snapshot(path: Path): FileContentVersion? =
         (snapshot(path, persist = false) as? FileSnapshotResult.Ready)?.version
@@ -271,8 +270,11 @@ internal class FileLedgerStore(
         val versionId = storeVersion(bytes)
             ?: return FileSnapshotResult.Failed(FileLedgerNoticeReason.SESSION_QUOTA)
         val version = readVersion(versionId)
-        if (!hasVersion(versionId)) FileSnapshotResult.Failed(FileLedgerNoticeReason.IO_FAILURE)
-        else FileSnapshotResult.Ready(version)
+        if (!hasVersion(versionId)) {
+            FileSnapshotResult.Failed(FileLedgerNoticeReason.IO_FAILURE)
+        } else {
+            FileSnapshotResult.Ready(version)
+        }
     }.getOrElse { FileSnapshotResult.Failed(FileLedgerNoticeReason.IO_FAILURE) }
 
     @Synchronized
@@ -330,10 +332,7 @@ internal class FileLedgerStore(
         return RemoteVersionRead(bytes = bytes)
     }
 
-    private data class RemoteVersionRead(
-        val bytes: ByteArray? = null,
-        val failure: FileLedgerNoticeReason? = null,
-    )
+    private data class RemoteVersionRead(val bytes: ByteArray? = null, val failure: FileLedgerNoticeReason? = null)
 
     private fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
@@ -343,10 +342,14 @@ internal class FileLedgerStore(
             if (!Files.isDirectory(versions)) -1L else Files.getLastModifiedTime(versions).toMillis()
         }.getOrDefault(-1L)
         if (storedBytesModified == modified) return storedBytes
-        val bytes = if (modified < 0) 0L else Files.list(versions).use { entries ->
-            entries.filter { Files.isRegularFile(it) && !it.fileName.toString().startsWith(".") }
-                .mapToLong(Files::size)
-                .sum()
+        val bytes = if (modified < 0) {
+            0L
+        } else {
+            Files.list(versions).use { entries ->
+                entries.filter { Files.isRegularFile(it) && !it.fileName.toString().startsWith(".") }
+                    .mapToLong(Files::size)
+                    .sum()
+            }
         }
         storedBytes = bytes
         storedBytesModified = modified
@@ -360,8 +363,7 @@ internal class FileLedgerStore(
         }.getOrDefault(-1L to -1L)
     }
 
-    private fun sequenceOf(event: LedgerEvent): Long =
-        maxOf(event.sequence, event.mutation?.sequence ?: 0L)
+    private fun sequenceOf(event: LedgerEvent): Long = maxOf(event.sequence, event.mutation?.sequence ?: 0L)
 
     private companion object {
         val VERSION_ID = Regex("^[a-f0-9]{64}$")

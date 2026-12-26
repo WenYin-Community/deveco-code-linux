@@ -127,7 +127,13 @@ internal class FileCaptureImportTest {
             .filter { it.state == FileMutationState.COMMITTED }
         assertEquals(2, imported.size)
         assertEquals(1, imported.map { it.transactionId }.distinct().size)
-        assertEquals(1L, imported.sortedBy { it.sequence }.zipWithNext().single().let { (a, b) -> b.sequence - a.sequence })
+        assertEquals(
+            1L,
+            imported.sortedBy { it.sequence }.zipWithNext().single().let { (a, b) ->
+                b.sequence -
+                    a.sequence
+            },
+        )
     }
 
     @Test
@@ -218,10 +224,12 @@ internal class FileCaptureImportTest {
 
         assertEquals(setOf("old.txt"), ledger.projectTurn("main", "turn").map { it.path }.toSet())
         val events = store(root).readEvents()
-        assertTrue(events.none { event ->
-            val mutation = event.mutation ?: return@none false
-            mutation.callId == "old" && mutation.state == FileMutationState.COMPENSATED
-        })
+        assertTrue(
+            events.none { event ->
+                val mutation = event.mutation ?: return@none false
+                mutation.callId == "old" && mutation.state == FileMutationState.COMPENSATED
+            },
+        )
     }
 
     @Test
@@ -290,11 +298,9 @@ internal class FileCaptureImportTest {
         root: Path,
         source: FileCaptureSource,
         limits: FileLedgerLimits = FileLedgerLimits.configured(),
-    ): FileChangeLedger =
-        FileChangeLedger.forDirectory(root.resolve("ledger"), "session", root, source, limits)
+    ): FileChangeLedger = FileChangeLedger.forDirectory(root.resolve("ledger"), "session", root, source, limits)
 
-    private fun store(root: Path): FileLedgerStore =
-        FileLedgerStore(root.resolve("ledger"), LIMIT, LIMIT)
+    private fun store(root: Path): FileLedgerStore = FileLedgerStore(root.resolve("ledger"), LIMIT, LIMIT)
 
     private fun capture(
         callId: String,
@@ -316,19 +322,16 @@ internal class FileCaptureImportTest {
         adapter,
     )
 
-    private fun capture(
-        callId: String,
-        files: List<CaptureFileRecord>,
-        adapter: String = "apply_patch",
-    ) = ExternalFileCapture(
-        captureId = "capture-$callId",
-        messageId = "message",
-        callId = callId,
-        adapter = adapter,
-        files = files,
-        notices = emptyList(),
-        committed = true,
-    )
+    private fun capture(callId: String, files: List<CaptureFileRecord>, adapter: String = "apply_patch") =
+        ExternalFileCapture(
+            captureId = "capture-$callId",
+            messageId = "message",
+            callId = callId,
+            adapter = adapter,
+            files = files,
+            notices = emptyList(),
+            committed = true,
+        )
 
     private fun edit(path: String) = ToolEditTracker.FileEdit(path, 0, 0)
 

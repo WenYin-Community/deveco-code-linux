@@ -85,6 +85,81 @@ type ParsedPs = {
   switches: Set<string>
 }
 
+type BashArgumentToken =
+  | { type: "invalid" }
+  | { type: "end-options" }
+  | { type: "skip"; consumeNext?: true }
+  | { type: "operand"; value: string }
+
+type BashSedState = {
+  inPlace: boolean
+  explicitScript: boolean
+  scripts: string[]
+  operands: string[]
+}
+
+type BashSedToken =
+  | { type: "invalid" }
+  | { type: "end-options" }
+  | { type: "in-place" }
+  | { type: "skip" }
+  | { type: "operand"; value: string }
+  | { type: "script"; value: string; consumeNext?: true }
+
+const BASH_INVALID: BashArgumentToken = { type: "invalid" }
+const BASH_END_OPTIONS: BashArgumentToken = { type: "end-options" }
+const BASH_SKIP: BashArgumentToken = { type: "skip" }
+const SED_INVALID: BashSedToken = { type: "invalid" }
+const SED_END_OPTIONS: BashSedToken = { type: "end-options" }
+const SED_IN_PLACE: BashSedToken = { type: "in-place" }
+const SED_SKIP: BashSedToken = { type: "skip" }
+
+const BASH_SED_IGNORED_LONG_OPTIONS = new Set([
+  "--quiet",
+  "--silent",
+  "--regexp-extended",
+  "--separate",
+  "--unbuffered",
+  "--null-data",
+])
+const BASH_SED_IGNORED_SHORT_OPTIONS = new Set(["n", "E", "r", "u"])
+const BASH_TEE_IGNORED_OPTIONS = new Set(["-a", "--append", "-i", "-p", "--ignore-interrupts"])
+const BASH_TEE_WARN_OUTPUT_OPTIONS = new Set(["--output-error=warn", "--output-error=warn-nopipe"])
+const BASH_REMOVE_DIRECTORY_OPTIONS = new Set(["--recursive", "--dir"])
+const BASH_REMOVE_IGNORED_LONG_OPTIONS = new Set([
+  "--force",
+  "--interactive",
+  "--interactive=once",
+  "--interactive=always",
+  "--one-file-system",
+  "--preserve-root",
+  "--no-preserve-root",
+  "--verbose",
+])
+const BASH_REMOVE_REJECTED_FLAGS = new Set(["r", "R", "d"])
+const BASH_REMOVE_ALLOWED_FLAGS = new Set(["f", "F", "i", "I", "p", "v"])
+const BASH_COPY_MOVE_IGNORED_OPTIONS = new Set([
+  "--force",
+  "--interactive",
+  "--no-clobber",
+  "--preserve",
+  "--verbose",
+  "--update",
+])
+const BASH_COPY_MOVE_REJECTED_FLAGS = new Set(["r", "R", "a", "b", "S", "t", "T"])
+const BASH_COPY_MOVE_ALLOWED_FLAGS = new Set(["f", "i", "n", "p", "u", "v"])
+const POSIX_NON_FILE_SINKS = new Set([
+  "/dev/null",
+  "/dev/zero",
+  "/dev/full",
+  "/dev/random",
+  "/dev/urandom",
+  "/dev/stdin",
+  "/dev/stdout",
+  "/dev/stderr",
+  "/dev/tty",
+])
+
 const PS_COMMON_SWITCHES = {
   confirm: "confirm",
   debug: "debug",
@@ -170,24 +245,8 @@ export function analyzeShellFileCapture(root: Node, ps: boolean): ShellFileCaptu
   if (root.hasError || hasBackgroundOperator(root)) return []
 
   const commands = executableCommands(root, ps)
-  if (commands.some((command) => CWD_COMMANDS.has(commandName(command, ps) ?? ""))) return []
-
-  const operations: ShellFileCaptureOperation[] = []
-  const redirects = root.descendantsOfType(ps ? "redirection" : "file_redirect")
-  for (const redirect of redirects) {
-    if (!redirect || deferred(redirect, ps)) continue
-    const operation = ps ? powershellRedirect(redirect) : bashRedirect(redirect)
-    if (!operation || !safeRedirectContext(redirect, ps)) continue
-    operations.push(operation)
-  }
-
-  for (const command of commands) {
-    const operation = ps ? powershellCommand(command) : bashCommand(command)
-    if (!operation) continue
-    operations.push(...operation)
-  }
-
-  return dedupeOperations(operations)
+  if (hasCwdCommand(commands, ps)) return []
+  return dedupeOperations([...redirectOperations(root, ps), ...commandOperations(commands, ps)])
 }
 
 export async function prepareShellFileCapture(input: {
@@ -198,67 +257,129 @@ export async function prepareShellFileCapture(input: {
 }): Promise<FileCaptureSession> {
   if (!input.callID) return noopCapture()
   try {
-    if (hasMoveCollision(input.operations)) return noopCapture()
-
-    const targets: FileCaptureTarget[] = []
-
-    for (const operation of input.operations) {
-      if (operation.type === "write") {
-        const kind = await fileKind(operation.path)
-        if (kind === "directory" || kind === "other") continue
-        targets.push({ pathRaw: operation.pathRaw, path: operation.path, kind: "update" })
-        continue
-      }
-
-      if (operation.type === "delete") {
-        if ((await fileKind(operation.path)) !== "file") continue
-        targets.push({ pathRaw: operation.pathRaw, path: operation.path, kind: "delete" })
-        continue
-      }
-
-      const sourceKind = await fileKind(operation.source)
-      const destinationKind = await fileKind(operation.destination)
-      if (sourceKind !== "file" || destinationKind === "directory" || destinationKind === "other") continue
-      if (pathKey(operation.source) === pathKey(operation.destination)) continue
-
-      if (operation.type === "move") {
-        targets.push({
-          pathRaw: operation.destinationRaw,
-          path: operation.destination,
-          previousPathRaw: operation.sourceRaw,
-          previousPath: operation.source,
-          kind: "move",
-        })
-        continue
-      }
-
-      targets.push({
-        pathRaw: operation.destinationRaw,
-        path: operation.destination,
-        kind: "update",
-      })
-    }
-
-    const simple = new Set<string>()
-    const unique = targets.filter((target) => {
-      if (target.kind === "move") return true
-      const key = pathKey(target.path)
-      if (simple.has(key)) return false
-      simple.add(key)
-      return true
-    })
-    if (unique.length === 0) return noopCapture()
-
-    return await prepareFileCapture({
-      sessionID: input.sessionID,
-      messageID: input.messageID,
-      callID: input.callID,
-      adapter: "shell",
-      targets: unique,
-    })
+    return await prepareResolvedShellCapture(input, input.callID)
   } catch {
     return noopCapture()
   }
+}
+
+function hasCwdCommand(commands: readonly Node[], ps: boolean): boolean {
+  return commands.some((command) => CWD_COMMANDS.has(commandName(command, ps) ?? ""))
+}
+
+function redirectOperations(root: Node, ps: boolean): ShellFileCaptureOperation[] {
+  const operations: ShellFileCaptureOperation[] = []
+  const redirects = root.descendantsOfType(ps ? "redirection" : "file_redirect")
+  for (const redirect of redirects) {
+    if (!redirect || deferred(redirect, ps)) continue
+    const operation = ps ? powershellRedirect(redirect) : bashRedirect(redirect)
+    if (!operation || !safeRedirectContext(redirect, ps)) continue
+    operations.push(operation)
+  }
+  return operations
+}
+
+function commandOperations(commands: readonly Node[], ps: boolean): ShellFileCaptureOperation[] {
+  const operations: ShellFileCaptureOperation[] = []
+  for (const command of commands) {
+    const operation = ps ? powershellCommand(command) : bashCommand(command)
+    if (!operation) continue
+    operations.push(...operation)
+  }
+  return operations
+}
+
+async function prepareResolvedShellCapture(
+  input: {
+    sessionID: string
+    messageID: string
+    operations: readonly ResolvedShellFileCaptureOperation[]
+  },
+  callID: string,
+): Promise<FileCaptureSession> {
+  if (hasMoveCollision(input.operations)) return noopCapture()
+  const targets = await resolvedShellCaptureTargets(input.operations)
+  if (targets.length === 0) return noopCapture()
+  return prepareFileCapture({
+    sessionID: input.sessionID,
+    messageID: input.messageID,
+    callID,
+    adapter: "shell",
+    targets,
+  })
+}
+
+async function resolvedShellCaptureTargets(
+  operations: readonly ResolvedShellFileCaptureOperation[],
+): Promise<FileCaptureTarget[]> {
+  const targets: FileCaptureTarget[] = []
+  for (const operation of operations) {
+    const target = await resolveShellCaptureTarget(operation)
+    if (target) targets.push(target)
+  }
+  return uniqueSimpleTargets(targets)
+}
+
+async function resolveShellCaptureTarget(
+  operation: ResolvedShellFileCaptureOperation,
+): Promise<FileCaptureTarget | undefined> {
+  if (operation.type === "write") return resolveWriteTarget(operation)
+  if (operation.type === "delete") return resolveDeleteTarget(operation)
+  return resolveCopyMoveTarget(operation)
+}
+
+async function resolveWriteTarget(
+  operation: Extract<ResolvedShellFileCaptureOperation, { type: "write" }>,
+): Promise<FileCaptureTarget | undefined> {
+  const kind = await fileKind(operation.path)
+  if (kind === "directory" || kind === "other") return undefined
+  return { pathRaw: operation.pathRaw, path: operation.path, kind: "update" }
+}
+
+async function resolveDeleteTarget(
+  operation: Extract<ResolvedShellFileCaptureOperation, { type: "delete" }>,
+): Promise<FileCaptureTarget | undefined> {
+  if ((await fileKind(operation.path)) !== "file") return undefined
+  return { pathRaw: operation.pathRaw, path: operation.path, kind: "delete" }
+}
+
+async function resolveCopyMoveTarget(
+  operation: Extract<ResolvedShellFileCaptureOperation, { type: "copy" | "move" }>,
+): Promise<FileCaptureTarget | undefined> {
+  const sourceKind = await fileKind(operation.source)
+  const destinationKind = await fileKind(operation.destination)
+  if (sourceKind !== "file" || destinationKind === "directory" || destinationKind === "other") return undefined
+  if (pathKey(operation.source) === pathKey(operation.destination)) return undefined
+  if (operation.type === "move") {
+    return {
+      pathRaw: operation.destinationRaw,
+      path: operation.destination,
+      previousPathRaw: operation.sourceRaw,
+      previousPath: operation.source,
+      kind: "move",
+    }
+  }
+  return {
+    pathRaw: operation.destinationRaw,
+    path: operation.destination,
+    kind: "update",
+  }
+}
+
+function uniqueSimpleTargets(targets: readonly FileCaptureTarget[]): FileCaptureTarget[] {
+  const simple = new Set<string>()
+  const unique: FileCaptureTarget[] = []
+  for (const target of targets) {
+    if (target.kind === "move") {
+      unique.push(target)
+      continue
+    }
+    const key = pathKey(target.path)
+    if (simple.has(key)) continue
+    simple.add(key)
+    unique.push(target)
+  }
+  return unique
 }
 
 function executableCommands(root: Node, ps: boolean): Node[] {
@@ -279,14 +400,15 @@ function deferred(node: Node, ps: boolean): boolean {
 }
 
 function hasBackgroundOperator(root: Node): boolean {
-  const visit = (node: Node): boolean => {
-    if (node.type === "&" && node.parent?.type !== "file_redirect") return true
-    for (const child of node.children) {
-      if (child && visit(child)) return true
-    }
-    return false
+  return hasBackgroundNode(root)
+}
+
+function hasBackgroundNode(node: Node): boolean {
+  if (node.type === "&" && node.parent?.type !== "file_redirect") return true
+  for (const child of node.children) {
+    if (child && hasBackgroundNode(child)) return true
   }
-  return visit(root)
+  return false
 }
 
 function commandName(command: Node, ps: boolean): string | undefined {
@@ -294,7 +416,7 @@ function commandName(command: Node, ps: boolean): string | undefined {
     command.childForFieldName("name") ??
     command.children.find((child) => child?.type === "command_name" || child?.type === "command_name_expr")
   const text = name?.text
-  if (!text || dynamicText(text)) return
+  if (!text || dynamicText(text)) return undefined
   if (ps) {
     const leaf = text.split("\\").at(-1)?.toLowerCase()
     return leaf || undefined
@@ -304,15 +426,16 @@ function commandName(command: Node, ps: boolean): string | undefined {
 
 function bashCommand(command: Node): ShellFileCaptureOperation[] | undefined {
   const name = commandName(command, false)
-  if (!name) return
+  if (!name) return undefined
   const args = bashArguments(command)
-  if (!args) return
+  if (!args) return undefined
 
   if (name === "tee") return bashTee(args)
   if (name === "rm") return bashRemove(args)
   if (name === "cp") return bashCopyMove(args, "copy")
   if (name === "mv") return bashCopyMove(args, "move")
   if (name === "sed") return bashSed(args)
+  return undefined
 }
 
 function bashArguments(command: Node): Node[] | undefined {
@@ -321,202 +444,200 @@ function bashArguments(command: Node): Node[] | undefined {
     if (!child || !child.isNamed) continue
     if (child.type === "command_name" || child.type === "command_name_expr") continue
     if (child.type === "file_redirect" || child.type === "heredoc_redirect") continue
-    if (child.type === "variable_assignment") return
+    if (child.type === "variable_assignment") return undefined
     args.push(child)
   }
   return args
 }
 
-function bashTee(args: readonly Node[]): ShellFileCaptureOperation[] | undefined {
-  const paths: string[] = []
+function collectBashArguments(
+  args: readonly Node[],
+  parse: (text: string, endOptions: boolean) => BashArgumentToken,
+): string[] | undefined {
+  const operands: string[] = []
   let endOptions = false
   for (let index = 0; index < args.length; index++) {
-    const text = args[index]!.text
-    if (!endOptions && text === "--") {
+    const token = parse(args[index]!.text, endOptions)
+    if (token.type === "invalid") return undefined
+    if (token.type === "end-options") {
       endOptions = true
       continue
     }
-    if (!endOptions && text.startsWith("-") && text !== "-") {
-      if (text === "-a" || text === "--append" || text === "-i" || text === "-p" || text === "--ignore-interrupts")
-        continue
-      if (text === "--output-error" || text === "--output-error=warn" || text === "--output-error=warn-nopipe") {
-        if (text === "--output-error") index++
-        continue
-      }
-      return
+    if (token.type === "skip") {
+      index += token.consumeNext ? 1 : 0
+      continue
     }
-    if (text === "-") continue
-    const value = literalPath(text, false)
-    if (!value || nonFileSink(value, false)) return
-    paths.push(value)
+    operands.push(token.value)
   }
-  return paths.map((pathRaw) => ({ type: "write", pathRaw }))
+  return operands
+}
+
+function parseBashTeeArgument(text: string, endOptions: boolean): BashArgumentToken {
+  if (!endOptions && text === "--") return BASH_END_OPTIONS
+  if (!endOptions && text.startsWith("-") && text !== "-") {
+    if (BASH_TEE_IGNORED_OPTIONS.has(text)) return BASH_SKIP
+    if (text === "--output-error") return { type: "skip", consumeNext: true }
+    if (BASH_TEE_WARN_OUTPUT_OPTIONS.has(text)) return BASH_SKIP
+    return BASH_INVALID
+  }
+  if (text === "-") return BASH_SKIP
+  const value = literalPath(text, false)
+  if (!value || nonFileSink(value, false)) return BASH_INVALID
+  return { type: "operand", value }
+}
+
+function bashTee(args: readonly Node[]): ShellFileCaptureOperation[] | undefined {
+  const operands = collectBashArguments(args, parseBashTeeArgument)
+  if (!operands) return undefined
+  return operands.map((pathRaw) => ({ type: "write", pathRaw }))
+}
+
+function parseBashRemoveArgument(text: string, endOptions: boolean): BashArgumentToken {
+  if (!endOptions && text === "--") return BASH_END_OPTIONS
+  if (!endOptions && text.startsWith("--")) {
+    if (BASH_REMOVE_DIRECTORY_OPTIONS.has(text)) return BASH_INVALID
+    if (BASH_REMOVE_IGNORED_LONG_OPTIONS.has(text)) return BASH_SKIP
+    return BASH_INVALID
+  }
+  if (!endOptions && text.startsWith("-") && text !== "-") {
+    for (const flag of text.slice(1)) {
+      if (BASH_REMOVE_REJECTED_FLAGS.has(flag)) return BASH_INVALID
+      if (!BASH_REMOVE_ALLOWED_FLAGS.has(flag)) return BASH_INVALID
+    }
+    return BASH_SKIP
+  }
+  const value = literalPath(text, false)
+  if (!value || nonFileSink(value, false)) return BASH_INVALID
+  return { type: "operand", value }
 }
 
 function bashRemove(args: readonly Node[]): ShellFileCaptureOperation[] | undefined {
-  const operands: string[] = []
-  let endOptions = false
-  for (const node of args) {
-    const text = node.text
-    if (!endOptions && text === "--") {
-      endOptions = true
-      continue
-    }
-    if (!endOptions && text.startsWith("--")) {
-      if (text === "--recursive" || text === "--dir") return
-      if (
-        text === "--force" ||
-        text === "--interactive" ||
-        text === "--interactive=once" ||
-        text === "--interactive=always" ||
-        text === "--one-file-system" ||
-        text === "--preserve-root" ||
-        text === "--no-preserve-root" ||
-        text === "--verbose"
-      ) {
-        continue
-      }
-      return
-    }
-    if (!endOptions && text.startsWith("-") && text !== "-") {
-      for (const flag of text.slice(1)) {
-        if (flag === "r" || flag === "R" || flag === "d") return
-        if (!"fFiIPv".includes(flag)) return
-      }
-      continue
-    }
-    const value = literalPath(text, false)
-    if (!value || nonFileSink(value, false)) return
-    operands.push(value)
-  }
+  const operands = collectBashArguments(args, parseBashRemoveArgument)
+  if (!operands) return undefined
   return operands.map((pathRaw) => ({ type: "delete", pathRaw }))
 }
 
-function bashCopyMove(args: readonly Node[], type: "copy" | "move"): ShellFileCaptureOperation[] | undefined {
-  const operands: Node[] = []
-  let endOptions = false
-  for (const node of args) {
-    const text = node.text
-    if (!endOptions && text === "--") {
-      endOptions = true
-      continue
-    }
-    if (!endOptions && text.startsWith("--")) {
-      if (
-        text === "--force" ||
-        text === "--interactive" ||
-        text === "--no-clobber" ||
-        text === "--preserve" ||
-        text === "--verbose" ||
-        text === "--update"
-      ) {
-        continue
-      }
-      return
-    }
-    if (!endOptions && text.startsWith("-") && text !== "-") {
-      for (const flag of text.slice(1)) {
-        if (
-          flag === "r" ||
-          flag === "R" ||
-          flag === "a" ||
-          flag === "b" ||
-          flag === "S" ||
-          flag === "t" ||
-          flag === "T"
-        ) {
-          return
-        }
-        if (!"finpuv".includes(flag)) return
-      }
-      continue
-    }
-    operands.push(node)
+function parseBashCopyMoveArgument(text: string, endOptions: boolean): BashArgumentToken {
+  if (!endOptions && text === "--") return BASH_END_OPTIONS
+  if (!endOptions && text.startsWith("--")) {
+    if (BASH_COPY_MOVE_IGNORED_OPTIONS.has(text)) return BASH_SKIP
+    return BASH_INVALID
   }
-  if (operands.length !== 2) return
-  const sourceRaw = literalPath(operands[0]!.text, false)
-  const destinationRaw = literalPath(operands[1]!.text, false)
-  if (!sourceRaw || !destinationRaw) return
-  if (nonFileSink(sourceRaw, false) || nonFileSink(destinationRaw, false)) return
+  if (!endOptions && text.startsWith("-") && text !== "-") {
+    for (const flag of text.slice(1)) {
+      if (BASH_COPY_MOVE_REJECTED_FLAGS.has(flag)) return BASH_INVALID
+      if (!BASH_COPY_MOVE_ALLOWED_FLAGS.has(flag)) return BASH_INVALID
+    }
+    return BASH_SKIP
+  }
+  return { type: "operand", value: text }
+}
+
+function bashCopyMove(args: readonly Node[], type: "copy" | "move"): ShellFileCaptureOperation[] | undefined {
+  const operands = collectBashArguments(args, parseBashCopyMoveArgument)
+  if (!operands || operands.length !== 2) return undefined
+  const sourceRaw = literalPath(operands[0]!, false)
+  const destinationRaw = literalPath(operands[1]!, false)
+  if (!sourceRaw || !destinationRaw) return undefined
+  if (nonFileSink(sourceRaw, false) || nonFileSink(destinationRaw, false)) return undefined
   return [{ type, sourceRaw, destinationRaw }]
 }
 
-function bashSed(args: readonly Node[]): ShellFileCaptureOperation[] | undefined {
-  let inPlace = false
-  let explicitScript = false
-  const scripts: string[] = []
-  const operands: string[] = []
+function parseBashSedArguments(args: readonly Node[]): BashSedState | undefined {
+  const state: BashSedState = { inPlace: false, explicitScript: false, scripts: [], operands: [] }
   let endOptions = false
-
   for (let index = 0; index < args.length; index++) {
-    const text = args[index]!.text
-    if (!endOptions && text === "--") {
+    const token = parseBashSedArgument(args, index, endOptions)
+    if (token.type === "invalid") return undefined
+    if (token.type === "end-options") {
       endOptions = true
       continue
     }
-    if (!endOptions && text.startsWith("--")) {
-      if (text === "--in-place") {
-        inPlace = true
-        continue
-      }
-      if (text.startsWith("--in-place=")) return
-      if (text === "--quiet" || text === "--silent" || text === "--regexp-extended" || text === "--separate") continue
-      if (text === "--unbuffered" || text === "--null-data") continue
-      if (text === "--expression") {
-        const script = args[++index]?.text
-        if (!script) return
-        const value = literalPath(script, false)
-        if (!value || !safeSedSubstitution(value)) return
-        scripts.push(value)
-        explicitScript = true
-        continue
-      }
-      if (text.startsWith("--expression=")) {
-        const value = literalPath(text.slice("--expression=".length), false)
-        if (!value || !safeSedSubstitution(value)) return
-        scripts.push(value)
-        explicitScript = true
-        continue
-      }
-      return
+    if (token.type === "in-place") {
+      state.inPlace = true
+      continue
     }
-    if (!endOptions && text.startsWith("-") && text !== "-") {
-      if (text === "-i") {
-        inPlace = true
-        continue
-      }
-      if (text.startsWith("-i")) return
-      if (text === "-e") {
-        const script = args[++index]?.text
-        if (!script) return
-        const value = literalPath(script, false)
-        if (!value || !safeSedSubstitution(value)) return
-        scripts.push(value)
-        explicitScript = true
-        continue
-      }
-      if ("nEru".includes(text.slice(1)) && text.length === 2) continue
-      return
+    if (token.type === "skip") continue
+    if (token.type === "script") {
+      state.scripts.push(token.value)
+      state.explicitScript = true
+      index += token.consumeNext ? 1 : 0
+      continue
     }
-    operands.push(text)
+    state.operands.push(token.value)
   }
+  return state
+}
 
-  if (!inPlace || operands.length === 0) return
-  if (!explicitScript) {
-    const script = literalPath(operands.shift()!, false)
-    if (!script || !safeSedSubstitution(script)) return
+function parseBashSedArgument(args: readonly Node[], index: number, endOptions: boolean): BashSedToken {
+  const text = args[index]!.text
+  if (!endOptions && text === "--") return SED_END_OPTIONS
+  if (!endOptions && text.startsWith("--")) return parseBashSedLongArgument(args, index, text)
+  if (!endOptions && text.startsWith("-") && text !== "-") return parseBashSedShortArgument(args, index, text)
+  return { type: "operand", value: text }
+}
+
+function parseBashSedLongArgument(args: readonly Node[], index: number, text: string): BashSedToken {
+  if (text === "--in-place") return SED_IN_PLACE
+  if (text.startsWith("--in-place=")) return SED_INVALID
+  if (BASH_SED_IGNORED_LONG_OPTIONS.has(text)) return SED_SKIP
+  if (text === "--expression") return sedScriptToken(args[index + 1]?.text, true)
+  if (text.startsWith("--expression=")) return sedScriptToken(text.slice("--expression=".length), false)
+  return SED_INVALID
+}
+
+function parseBashSedShortArgument(args: readonly Node[], index: number, text: string): BashSedToken {
+  if (text === "-i") return SED_IN_PLACE
+  if (text.startsWith("-i")) return SED_INVALID
+  if (text === "-e") return sedScriptToken(args[index + 1]?.text, true)
+  if (text.length === 2 && BASH_SED_IGNORED_SHORT_OPTIONS.has(text.slice(1))) return SED_SKIP
+  return SED_INVALID
+}
+
+function sedScriptToken(raw: string | undefined, consumeNext: boolean): BashSedToken {
+  const value = safeSedScript(raw)
+  if (!value) return SED_INVALID
+  if (consumeNext) return { type: "script", value, consumeNext: true }
+  return { type: "script", value }
+}
+
+function bashSed(args: readonly Node[]): ShellFileCaptureOperation[] | undefined {
+  const parsed = parseBashSedArguments(args)
+  if (!parsed) return undefined
+  return resolveBashSedOperations(parsed)
+}
+
+function resolveBashSedOperations(state: BashSedState): ShellFileCaptureOperation[] | undefined {
+  if (!state.inPlace || state.operands.length === 0) return undefined
+  const operands = [...state.operands]
+  const scripts = [...state.scripts]
+  if (!state.explicitScript) {
+    const script = safeSedScript(operands.shift())
+    if (!script) return undefined
     scripts.push(script)
   }
-  if (scripts.length === 0 || operands.length === 0) return
+  if (scripts.length === 0 || operands.length === 0) return undefined
+  const paths = sedPaths(operands)
+  if (!paths) return undefined
+  return paths.map((pathRaw) => ({ type: "write", pathRaw }))
+}
 
+function sedPaths(operands: readonly string[]): string[] | undefined {
   const paths: string[] = []
   for (const operand of operands) {
-    if (operand === "-") return
+    if (operand === "-") return undefined
     const value = literalPath(operand, false)
-    if (!value || nonFileSink(value, false)) return
+    if (!value || nonFileSink(value, false)) return undefined
     paths.push(value)
   }
-  return paths.map((pathRaw) => ({ type: "write", pathRaw }))
+  return paths
+}
+
+function safeSedScript(raw: string | undefined): string | undefined {
+  if (!raw) return undefined
+  const value = literalPath(raw, false)
+  if (!value || !safeSedSubstitution(value)) return undefined
+  return value
 }
 
 function safeSedSubstitution(script: string): boolean {
@@ -525,10 +646,16 @@ function safeSedSubstitution(script: string): boolean {
   const delimiter = text[1]!
   if (delimiter === "\\" || /[A-Za-z0-9\s]/.test(delimiter)) return false
 
+  const end = substitutionEnd(text, delimiter)
+  if (end === undefined) return false
+  const flags = text.slice(end)
+  return flags.length === 0 || /^[gpiImM0-9]+$/.test(flags)
+}
+
+function substitutionEnd(text: string, delimiter: string): number | undefined {
   let escaped = false
   let sections = 0
-  let index = 2
-  for (; index < text.length; index++) {
+  for (let index = 2; index < text.length; index++) {
     const char = text[index]!
     if (escaped) {
       escaped = false
@@ -540,94 +667,118 @@ function safeSedSubstitution(script: string): boolean {
     }
     if (char === delimiter) {
       sections++
-      if (sections === 2) {
-        index++
-        break
-      }
+      if (sections === 2) return index + 1
     }
   }
-  if (sections !== 2) return false
-  const flags = text.slice(index)
-  return flags.length === 0 || /^[gpiImM0-9]+$/.test(flags)
+  return undefined
 }
 
 function powershellCommand(command: Node): ShellFileCaptureOperation[] | undefined {
   const name = commandName(command, true)
-  if (!name) return
+  if (!name) return undefined
   const elements = commandElements(command)
-  if (!elements) return
+  if (!elements) return undefined
 
-  if (name === "set-content" || name === "add-content") {
-    const parsed = parsePs(elements, PS_WRITE_SPEC)
-    if (!parsed || parsed.switches.has("whatif")) return
-    const pathRaw = psPath(parsed, 0)
-    if (!pathRaw || nonFileSink(pathRaw, true)) return
-    return [{ type: "write", pathRaw }]
+  if (name === "set-content" || name === "add-content")
+    return powershellWriteOperation(elements, PS_WRITE_SPEC)
+  if (name === "out-file") return powershellWriteOperation(elements, PS_OUT_FILE_SPEC)
+  if (name === "remove-item") return powershellRemoveOperation(elements)
+  if (name === "copy-item" || name === "move-item") return powershellCopyMoveOperation(elements, name)
+  if (name === "new-item") return powershellNewItemOperation(elements)
+  return undefined
+}
+
+function powershellWriteOperation(elements: readonly Node[], spec: PsSpec): ShellFileCaptureOperation[] | undefined {
+  const parsed = parsePs(elements, spec)
+  if (!parsed || parsed.switches.has("whatif")) return undefined
+  const pathRaw = psPath(parsed, 0)
+  if (!pathRaw || nonFileSink(pathRaw, true)) return undefined
+  return [{ type: "write", pathRaw }]
+}
+
+function powershellRemoveOperation(
+  elements: readonly Node[],
+): ShellFileCaptureOperation[] | undefined {
+  const parsed = parsePs(elements, PS_REMOVE_SPEC)
+  if (!parsed || parsed.switches.has("whatif")) return undefined
+  const named = parsed.values.get("path")
+  if (named && parsed.positional.length > 0) return undefined
+  const values = named ?? parsed.positional
+  if (values.length === 0) return undefined
+  const paths = literalPaths(values)
+  if (!paths) return undefined
+  return paths.map((pathRaw) => ({ type: "delete", pathRaw }))
+}
+
+function literalPaths(values: readonly PsValue[]): string[] | undefined {
+  const paths: string[] = []
+  for (const value of values) {
+    const pathRaw = literalPath(value.text, true)
+    if (!pathRaw || nonFileSink(pathRaw, true)) return undefined
+    paths.push(pathRaw)
   }
+  return paths
+}
 
-  if (name === "out-file") {
-    const parsed = parsePs(elements, PS_OUT_FILE_SPEC)
-    if (!parsed || parsed.switches.has("whatif")) return
-    const pathRaw = psPath(parsed, 0)
-    if (!pathRaw || nonFileSink(pathRaw, true)) return
-    return [{ type: "write", pathRaw }]
+function powershellCopyMoveOperation(
+  elements: readonly Node[],
+  name: "copy-item" | "move-item",
+): ShellFileCaptureOperation[] | undefined {
+  const parsed = parsePs(elements, name === "copy-item" ? PS_COPY_SPEC : PS_MOVE_SPEC)
+  if (!parsed || parsed.switches.has("whatif")) return undefined
+  const paths = powershellCopyMovePaths(parsed)
+  if (!paths) return undefined
+  if (nonFileSink(paths.source, true) || nonFileSink(paths.destination, true)) return undefined
+  return [
+    {
+      type: name === "copy-item" ? "copy" : "move",
+      sourceRaw: paths.source,
+      destinationRaw: paths.destination,
+    },
+  ]
+}
+
+function powershellCopyMovePaths(
+  parsed: ParsedPs,
+): { source: string; destination: string } | undefined {
+  const sourceValues = parsed.values.get("path")
+  const destinationValues = parsed.values.get("destination")
+  if (sourceValues?.length === 1 && destinationValues?.length === 1 && parsed.positional.length === 0) {
+    return literalPathPair(sourceValues[0]!, destinationValues[0]!)
   }
+  if (sourceValues || destinationValues || parsed.positional.length !== 2) return undefined
+  return literalPathPair(parsed.positional[0]!, parsed.positional[1]!)
+}
 
-  if (name === "remove-item") {
-    const parsed = parsePs(elements, PS_REMOVE_SPEC)
-    if (!parsed || parsed.switches.has("whatif")) return
-    const named = parsed.values.get("path")
-    if (named && parsed.positional.length > 0) return
-    const values = named ?? parsed.positional
-    if (values.length === 0) return
-    const paths: string[] = []
-    for (const value of values) {
-      const pathRaw = literalPath(value.text, true)
-      if (!pathRaw || nonFileSink(pathRaw, true)) return
-      paths.push(pathRaw)
-    }
-    return paths.map((pathRaw) => ({ type: "delete", pathRaw }))
-  }
+function literalPathPair(
+  source: PsValue,
+  destination: PsValue,
+): { source: string; destination: string } | undefined {
+  const sourcePath = literalPath(source.text, true)
+  const destinationPath = literalPath(destination.text, true)
+  if (!sourcePath || !destinationPath) return undefined
+  return { source: sourcePath, destination: destinationPath }
+}
 
-  if (name === "copy-item" || name === "move-item") {
-    const parsed = parsePs(elements, name === "copy-item" ? PS_COPY_SPEC : PS_MOVE_SPEC)
-    if (!parsed || parsed.switches.has("whatif")) return
-    const sourceValues = parsed.values.get("path")
-    const destinationValues = parsed.values.get("destination")
-    let source: string | undefined
-    let destination: string | undefined
+function powershellNewItemOperation(
+  elements: readonly Node[],
+): ShellFileCaptureOperation[] | undefined {
+  const parsed = parsePs(elements, PS_NEW_ITEM_SPEC)
+  if (!parsed || parsed.switches.has("whatif") || !isFileNewItem(parsed)) return undefined
+  const pathRaw = psPath(parsed, 0)
+  if (!pathRaw || nonFileSink(pathRaw, true)) return undefined
+  return [{ type: "write", pathRaw }]
+}
 
-    if (sourceValues?.length === 1 && destinationValues?.length === 1 && parsed.positional.length === 0) {
-      source = literalPath(sourceValues[0]!.text, true)
-      destination = literalPath(destinationValues[0]!.text, true)
-    } else if (!sourceValues && !destinationValues && parsed.positional.length === 2) {
-      source = literalPath(parsed.positional[0]!.text, true)
-      destination = literalPath(parsed.positional[1]!.text, true)
-    } else {
-      return
-    }
-
-    if (!source || !destination) return
-    if (nonFileSink(source, true) || nonFileSink(destination, true)) return
-    return [{ type: name === "copy-item" ? "copy" : "move", sourceRaw: source, destinationRaw: destination }]
-  }
-
-  if (name === "new-item") {
-    const parsed = parsePs(elements, PS_NEW_ITEM_SPEC)
-    if (!parsed || parsed.switches.has("whatif")) return
-    const itemTypes = parsed.values.get("itemtype")
-    if (
-      itemTypes?.length !== 1 ||
-      itemTypes[0]!.text
-        .trim()
-        .replace(/^['"]|['"]$/g, "")
-        .toLowerCase() !== "file"
-    )
-      return
-    const pathRaw = psPath(parsed, 0)
-    if (!pathRaw || nonFileSink(pathRaw, true)) return
-    return [{ type: "write", pathRaw }]
-  }
+function isFileNewItem(parsed: ParsedPs): boolean {
+  const itemTypes = parsed.values.get("itemtype")
+  if (itemTypes?.length !== 1) return false
+  return (
+    itemTypes[0]!.text
+      .trim()
+      .replace(/^['"]|['"]$/g, "")
+      .toLowerCase() === "file"
+  )
 }
 
 function commandElements(command: Node): Node[] | undefined {
@@ -654,23 +805,23 @@ function parsePs(elements: readonly Node[], spec: PsSpec): ParsedPs | undefined 
     }
 
     const match = element.text.trim().match(/^-([A-Za-z][A-Za-z0-9]*)(?::(.*))?$/s)
-    if (!match) return
+    if (!match) return undefined
     const parameter = match[1]!.toLowerCase()
     const inline = match[2]
     const switchName = spec.switches[parameter]
     if (switchName) {
-      if (inline !== undefined) return
+      if (inline !== undefined) return undefined
       switches.add(switchName)
       continue
     }
     const valueName = spec.values[parameter]
-    if (!valueName) return
+    if (!valueName) return undefined
     let value: PsValue | undefined
     if (inline !== undefined) {
       value = { text: inline }
     } else {
       const next = elements[index + 1]
-      if (!next || next.type === "command_parameter") return
+      if (!next || next.type === "command_parameter") return undefined
       value = { text: next.text }
       index++
     }
@@ -685,7 +836,7 @@ function parsePs(elements: readonly Node[], spec: PsSpec): ParsedPs | undefined 
 function psPath(parsed: ParsedPs, positionalIndex: number): string | undefined {
   const named = parsed.values.get("path")
   if (named) {
-    if (named.length !== 1) return
+    if (named.length !== 1) return undefined
     return literalPath(named[0]!.text, true)
   }
   const positional = parsed.positional[positionalIndex]
@@ -694,20 +845,20 @@ function psPath(parsed: ParsedPs, positionalIndex: number): string | undefined {
 
 function powershellRedirect(redirect: Node): ShellFileCaptureOperation | undefined {
   const operator = redirect.children.find((child) => child?.type === "file_redirection_operator")
-  if (!operator || !/^[0-9*]*>>?$/.test(operator.text.trim())) return
+  if (!operator || !/^[0-9*]*>>?$/.test(operator.text.trim())) return undefined
   const destination = redirect.children.find((child) => child?.type === "redirected_file_name")
   const value = destination?.children.filter((child) => child?.isNamed).at(-1)
   const pathRaw = value && literalPath(value.text, true)
-  if (!pathRaw || nonFileSink(pathRaw, true)) return
+  if (!pathRaw || nonFileSink(pathRaw, true)) return undefined
   return { type: "write", pathRaw }
 }
 
 function bashRedirect(redirect: Node): ShellFileCaptureOperation | undefined {
   const operator = redirect.children.find((child) => !child?.isNamed)
-  if (!operator || !/^(?:&|[0-9]+)?(?:>>?|>\|)$/.test(operator.text)) return
+  if (!operator || !/^(?:&|[0-9]+)?(?:>>?|>\|)$/.test(operator.text)) return undefined
   const destination = redirect.childForFieldName("destination")
   const pathRaw = destination && literalPath(destination.text, false)
-  if (!pathRaw || nonFileSink(pathRaw, false)) return
+  if (!pathRaw || nonFileSink(pathRaw, false)) return undefined
   return { type: "write", pathRaw }
 }
 
@@ -731,29 +882,46 @@ function safeRedirectContext(redirect: Node, ps: boolean): boolean {
 }
 
 function literalPath(raw: string, ps: boolean): string | undefined {
-  if (!raw || /[\0\r\n]/.test(raw)) return
+  const literal = unquoteLiteralPath(raw)
+  if (!literal) return undefined
+  if (ps) return powershellLiteralPath(literal.text, literal.quoted)
+  return posixLiteralPath(literal.text)
+}
+
+function unquoteLiteralPath(raw: string): { text: string; quoted: boolean } | undefined {
+  if (!raw || /[\0\r\n]/.test(raw)) return undefined
   const quoted =
     raw.length >= 2 && ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'")))
-  let text = quoted ? raw.slice(1, -1) : raw
-  if (!quoted && text !== text.trim()) return
-  if (!text || text.trim() === "") return
-  if (/["']/.test(text)) return
-  if (/[$`]/.test(text)) return
-  if (/[*?[\]{}]/.test(text)) return
-  if (/^~[^/\\]/.test(text)) return
-  if (text === "~user") return
-  if (!quoted && /[();|&<>!]/.test(text)) return
-  if (ps && !quoted && /[@,]/.test(text)) return
-  if (ps) {
-    const provider = text.match(/^(?:microsoft\.powershell\.core\\)?filesystem::(.*)$/i)
-    if (provider) text = provider[1]!
-    else if (/^[A-Za-z][A-Za-z0-9_.-]+:/.test(text) && !/^[A-Za-z]:[\\/]/.test(text)) return
-    if (text.includes(":") && !/^[A-Za-z]:[\\/]/.test(text)) return
-  } else if (text.includes(":") && !/^[A-Za-z]:[\\/]/.test(text)) {
-    return
-  }
+  const text = quoted ? raw.slice(1, -1) : raw
+  if (!quoted && text !== text.trim()) return undefined
+  if (!text || text.trim() === "") return undefined
+  if (/["']/.test(text)) return undefined
+  if (/[$`]/.test(text)) return undefined
+  if (/[*?[\]{}]/.test(text)) return undefined
+  if (/^~[^/\\]/.test(text)) return undefined
+  if (text === "~user") return undefined
+  if (!quoted && /[();|&<>!]/.test(text)) return undefined
+  return { text, quoted }
+}
 
+function posixLiteralPath(text: string): string | undefined {
+  if (text.includes(":") && !/^[A-Za-z]:[\\/]/.test(text)) return undefined
   return text
+}
+
+function powershellLiteralPath(text: string, quoted: boolean): string | undefined {
+  if (!quoted && /[@,]/.test(text)) return undefined
+  const provider = text.match(/^(?:microsoft\.powershell\.core\\)?filesystem::(.*)$/i)
+  const normalized = provider ? (provider[1] ?? text) : text
+  if (
+    !provider &&
+    /^[A-Za-z][A-Za-z0-9_.-]+:/.test(normalized) &&
+    !/^[A-Za-z]:[\\/]/.test(normalized)
+  ) {
+    return undefined
+  }
+  if (normalized.includes(":") && !/^[A-Za-z]:[\\/]/.test(normalized)) return undefined
+  return normalized
 }
 
 function dynamicText(text: string): boolean {
@@ -763,28 +931,15 @@ function dynamicText(text: string): boolean {
 function nonFileSink(value: string, ps: boolean): boolean {
   const normalized = path.posix.normalize(value.replaceAll("\\", "/")).toLowerCase()
   if (ps && normalized === "$null") return true
-  if (
-    normalized === "/dev/null" ||
-    normalized === "/dev/zero" ||
-    normalized === "/dev/full" ||
-    normalized === "/dev/random" ||
-    normalized === "/dev/urandom" ||
-    normalized === "/dev/stdin" ||
-    normalized === "/dev/stdout" ||
-    normalized === "/dev/stderr" ||
-    normalized === "/dev/tty" ||
-    normalized.startsWith("/dev/fd/") ||
-    normalized.startsWith("/proc/self/fd/")
-  ) {
-    return true
-  }
-  if (process.platform === "win32") {
-    const leaf = normalized.split("/").at(-1)?.replace(/:.*$/, "").replace(/\..*$/, "") ?? ""
-    if (leaf === "nul" || leaf === "con" || leaf === "prn" || leaf === "aux" || /^(?:com|lpt)[1-9]$/.test(leaf)) {
-      return true
-    }
-  }
-  return false
+  if (POSIX_NON_FILE_SINKS.has(normalized)) return true
+  if (normalized.startsWith("/dev/fd/") || normalized.startsWith("/proc/self/fd/")) return true
+  return isWindowsDevice(normalized)
+}
+
+function isWindowsDevice(normalized: string): boolean {
+  if (process.platform !== "win32") return false
+  const leaf = normalized.split("/").at(-1)?.replace(/:.*$/, "").replace(/\..*$/, "") ?? ""
+  return leaf === "nul" || leaf === "con" || leaf === "prn" || leaf === "aux" || /^(?:com|lpt)[1-9]$/.test(leaf)
 }
 
 function dedupeOperations(operations: readonly ShellFileCaptureOperation[]): ShellFileCaptureOperation[] {

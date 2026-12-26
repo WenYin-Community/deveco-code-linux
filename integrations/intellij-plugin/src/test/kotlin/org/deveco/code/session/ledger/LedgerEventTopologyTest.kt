@@ -92,30 +92,26 @@ internal class LedgerEventTopologyTest {
         ),
     )
 
-    private fun branchEvent(
-        sequence: Long,
-        branchId: String,
-        turnId: String?,
-        role: FileMutationRole,
-    ): LedgerEvent = LedgerEvent(
-        type = "mutation",
-        sequence = sequence,
-        mutation = FileMutationRecord(
-            mutationId = "mutation-$sequence",
-            transactionId = "transaction-$sequence",
-            sessionId = "session",
-            branchId = branchId,
-            messageId = null,
-            turnId = turnId,
-            callId = "call-$sequence",
+    private fun branchEvent(sequence: Long, branchId: String, turnId: String?, role: FileMutationRole): LedgerEvent =
+        LedgerEvent(
+            type = "mutation",
             sequence = sequence,
-            pathRaw = "a.txt",
-            operation = FileCaptureOperation.UPDATE,
-            beforeVersionId = "v$sequence",
-            afterVersionId = "v${sequence + 1}",
-            captureAdapter = "edit",
-            state = FileMutationState.COMMITTED,
-            role = role,
-        ),
-    )
+            mutation = FileMutationRecord(
+                mutationId = "mutation-$sequence",
+                transactionId = "transaction-$sequence",
+                sessionId = "session",
+                branchId = branchId,
+                messageId = null,
+                turnId = turnId,
+                callId = "call-$sequence",
+                sequence = sequence,
+                pathRaw = "a.txt",
+                operation = FileCaptureOperation.UPDATE,
+                beforeVersionId = "v$sequence",
+                afterVersionId = "v${sequence + 1}",
+                captureAdapter = "edit",
+                state = FileMutationState.COMMITTED,
+                role = role,
+            ),
+        )
 }

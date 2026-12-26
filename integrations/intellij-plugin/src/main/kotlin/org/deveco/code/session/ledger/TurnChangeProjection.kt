@@ -12,31 +12,26 @@ internal data class TurnMutationGroup(
     val continuous: Boolean,
 )
 
-internal data class TurnProjectionResult(
-    val changes: List<ChangeEntry>,
-    val ledgerBacked: Boolean,
-)
+internal data class TurnProjectionResult(val changes: List<ChangeEntry>, val ledgerBacked: Boolean)
 
 internal class TurnChangeProjection(
     private val store: FileLedgerStore,
     private val workingDirectory: java.nio.file.Path?,
 ) {
-    fun groups(mutations: List<FileMutationRecord>, turnId: String): List<TurnMutationGroup> {
-        return mutations.filter {
-            it.state == FileMutationState.COMMITTED &&
-                it.role == FileMutationRole.EDIT &&
-                it.operation != FileCaptureOperation.MOVE &&
-                it.turnId == turnId
-        }.groupBy { ledgerPathKey(it.pathRaw, workingDirectory) }.values.map { values ->
-            TurnMutationGroup(
-                pathRaw = values.last().pathRaw,
-                mutations = values,
-                continuous = values.zipWithNext().all { (previous, next) ->
-                    previous.afterVersionId == next.beforeVersionId
-                },
-            )
-        }.sortedBy { it.mutations.first().sequence }
-    }
+    fun groups(mutations: List<FileMutationRecord>, turnId: String): List<TurnMutationGroup> = mutations.filter {
+        it.state == FileMutationState.COMMITTED &&
+            it.role == FileMutationRole.EDIT &&
+            it.operation != FileCaptureOperation.MOVE &&
+            it.turnId == turnId
+    }.groupBy { ledgerPathKey(it.pathRaw, workingDirectory) }.values.map { values ->
+        TurnMutationGroup(
+            pathRaw = values.last().pathRaw,
+            mutations = values,
+            continuous = values.zipWithNext().all { (previous, next) ->
+                previous.afterVersionId == next.beforeVersionId
+            },
+        )
+    }.sortedBy { it.mutations.first().sequence }
 
     fun projectResult(mutations: List<FileMutationRecord>, turnId: String): TurnProjectionResult {
         val groups = groups(mutations, turnId)
@@ -52,9 +47,7 @@ internal class TurnChangeProjection(
      * missing-version and empty changes stay in the ledger but never enter the
      * card or its undo scope.
      */
-    fun isCardEligible(group: TurnMutationGroup): Boolean {
-        return resolveEligibleText(group) != null
-    }
+    fun isCardEligible(group: TurnMutationGroup): Boolean = resolveEligibleText(group) != null
 
     private fun entry(group: TurnMutationGroup): ChangeEntry? {
         val content = resolveEligibleText(group) ?: return null

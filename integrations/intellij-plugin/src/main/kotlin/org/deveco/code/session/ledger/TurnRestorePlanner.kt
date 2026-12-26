@@ -52,10 +52,7 @@ internal class TurnRestorePlanner(
         return LedgerRestorePlan(branchId, turnId, null, actions, blocked)
     }
 
-    private fun headVersion(
-        mutations: List<FileMutationRecord>,
-        pathKey: String,
-    ): String? {
+    private fun headVersion(mutations: List<FileMutationRecord>, pathKey: String): String? {
         var head: String? = null
         for (mutation in mutations) {
             if (mutation.role == FileMutationRole.EDIT &&

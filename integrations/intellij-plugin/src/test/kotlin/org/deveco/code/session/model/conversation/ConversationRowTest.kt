@@ -564,5 +564,4 @@ internal class ConversationRowTest {
             ),
         )
     }
-
 }

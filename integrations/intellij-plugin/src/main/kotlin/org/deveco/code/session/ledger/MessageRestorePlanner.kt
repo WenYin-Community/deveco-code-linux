@@ -102,10 +102,7 @@ internal class MessageRestorePlanner(
         )
     }
 
-    private fun applyToState(
-        state: MutableMap<String, PathVersion>,
-        mutation: FileMutationRecord,
-    ) {
+    private fun applyToState(state: MutableMap<String, PathVersion>, mutation: FileMutationRecord) {
         if (mutation.operation == FileCaptureOperation.MOVE) {
             mutation.previousPathRaw?.let {
                 state[ledgerPathKey(it, workingDirectory)] = PathVersion(it, MISSING_FILE_VERSION)

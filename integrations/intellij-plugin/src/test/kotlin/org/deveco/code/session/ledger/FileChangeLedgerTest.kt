@@ -360,7 +360,9 @@ internal class FileChangeLedgerTest {
         )
         assertEquals(
             mapOf("a.txt" to "v1-manual", "b.txt" to "b0"),
-            plan.actions.associate { it.pathRaw to store(root).readVersion(it.targetVersionId).bytes?.decodeToString() },
+            plan.actions.associate {
+                it.pathRaw to store(root).readVersion(it.targetVersionId).bytes?.decodeToString()
+            },
         )
         val branch = ledger.forkForMessageRestore(plan)
         ledger.applyMessageRestore(plan, branch)
@@ -673,8 +675,11 @@ internal class FileChangeLedgerTest {
                 PathMutationLocks.withLocks(listOf(path)) {}
             }
         } finally {
-            if (previous == null) System.clearProperty("deveco.fileLockWaitMillis")
-            else System.setProperty("deveco.fileLockWaitMillis", previous)
+            if (previous == null) {
+                System.clearProperty("deveco.fileLockWaitMillis")
+            } else {
+                System.setProperty("deveco.fileLockWaitMillis", previous)
+            }
         }
     }
 
@@ -747,8 +752,11 @@ internal class FileChangeLedgerTest {
                 assertEquals("before", Files.readString(file))
             }
         } finally {
-            if (previous == null) System.clearProperty("deveco.fileLockWaitMillis")
-            else System.setProperty("deveco.fileLockWaitMillis", previous)
+            if (previous == null) {
+                System.clearProperty("deveco.fileLockWaitMillis")
+            } else {
+                System.setProperty("deveco.fileLockWaitMillis", previous)
+            }
         }
     }
 
@@ -787,8 +795,11 @@ internal class FileChangeLedgerTest {
             assertEquals("after", change.afterText)
             assertTrue(change.ledgerReversible)
         } finally {
-            if (previous == null) System.clearProperty("deveco.fileCaptureRoot")
-            else System.setProperty("deveco.fileCaptureRoot", previous)
+            if (previous == null) {
+                System.clearProperty("deveco.fileCaptureRoot")
+            } else {
+                System.setProperty("deveco.fileCaptureRoot", previous)
+            }
         }
     }
 
@@ -827,8 +838,11 @@ internal class FileChangeLedgerTest {
             assertEquals("after", change.afterText)
             assertTrue(change.ledgerReversible)
         } finally {
-            if (previous == null) System.clearProperty("deveco.fileCaptureRoot")
-            else System.setProperty("deveco.fileCaptureRoot", previous)
+            if (previous == null) {
+                System.clearProperty("deveco.fileCaptureRoot")
+            } else {
+                System.setProperty("deveco.fileCaptureRoot", previous)
+            }
         }
     }
 
@@ -919,8 +933,11 @@ internal class FileChangeLedgerTest {
             val reopened = ledger(root)
             assertEquals("a.txt", reopened.projectTurn("main", "turn").single().path)
         } finally {
-            if (previous == null) System.clearProperty("deveco.fileCaptureRoot")
-            else System.setProperty("deveco.fileCaptureRoot", previous)
+            if (previous == null) {
+                System.clearProperty("deveco.fileCaptureRoot")
+            } else {
+                System.setProperty("deveco.fileCaptureRoot", previous)
+            }
         }
     }
 

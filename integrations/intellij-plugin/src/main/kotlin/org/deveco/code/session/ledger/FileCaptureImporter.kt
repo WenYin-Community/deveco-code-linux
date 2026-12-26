@@ -123,10 +123,9 @@ internal class FileCaptureImporter(
     private fun isRequiredVersionValid(versionId: String?): Boolean =
         versionId == MISSING_FILE_VERSION || isOptionalVersionValid(versionId)
 
-    private fun isOptionalVersionValid(versionId: String?): Boolean =
-        versionId != null &&
-            versionId.isNotBlank() &&
-            (versionId == MISSING_FILE_VERSION || VERSION_ID.matches(versionId))
+    private fun isOptionalVersionValid(versionId: String?): Boolean = versionId != null &&
+        versionId.isNotBlank() &&
+        (versionId == MISSING_FILE_VERSION || VERSION_ID.matches(versionId))
 
     private fun operationOf(value: String?): FileCaptureOperation = when (value) {
         "ADD" -> FileCaptureOperation.ADD

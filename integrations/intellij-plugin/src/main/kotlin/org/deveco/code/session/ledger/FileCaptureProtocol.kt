@@ -84,9 +84,14 @@ internal object FileCaptureJournal : FileCaptureSource {
         val events = readEvents(sessionDirectory)
         val pending = events.filter { it.type == "pending" }.associateBy { it.captureId }
         return pending.values.mapNotNull { started ->
-            external(sessionDirectory, events, started, events.lastOrNull {
-                it.type == "committed" && it.captureId == started.captureId
-            })
+            external(
+                sessionDirectory,
+                events,
+                started,
+                events.lastOrNull {
+                    it.type == "committed" && it.captureId == started.captureId
+                },
+            )
         }
     }
 

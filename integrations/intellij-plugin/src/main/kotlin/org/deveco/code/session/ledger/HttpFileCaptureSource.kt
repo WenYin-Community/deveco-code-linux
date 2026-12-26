@@ -11,14 +11,12 @@ internal class HttpFileCaptureSource(
 ) : FileCaptureSource {
     override fun protocol(): FileCaptureProtocol = protocol.invoke()
 
-    override fun all(sessionId: String): List<ExternalFileCapture> =
-        receipts(sessionId)
+    override fun all(sessionId: String): List<ExternalFileCapture> = receipts(sessionId)
 
     override fun find(sessionId: String, callId: String): ExternalFileCapture? =
         all(sessionId).lastOrNull { it.callId == callId }
 
-    override fun readVersion(sessionId: String, versionId: String): ByteArray? =
-        version(sessionId, versionId)
+    override fun readVersion(sessionId: String, versionId: String): ByteArray? = version(sessionId, versionId)
 
     override fun incomplete(sessionId: String): List<FileLedgerNotice> =
         receipts(sessionId).filterNot { it.committed }.flatMap { capture ->
@@ -33,5 +31,4 @@ internal class HttpFileCaptureSource(
                     )
                 }
         }
-
 }

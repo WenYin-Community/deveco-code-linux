@@ -20,9 +20,6 @@ internal fun ledgerOperationBetween(before: String, after: String): FileCaptureO
     else -> FileCaptureOperation.UPDATE
 }
 
-internal data class PendingEditCapture(
-    val pending: PendingFileRecord? = null,
-    val notice: FileLedgerNotice? = null,
-)
+internal data class PendingEditCapture(val pending: PendingFileRecord? = null, val notice: FileLedgerNotice? = null)
 
 internal fun ledgerNotice(pathRaw: String, reason: FileLedgerNoticeReason) = FileLedgerNotice(pathRaw, reason)

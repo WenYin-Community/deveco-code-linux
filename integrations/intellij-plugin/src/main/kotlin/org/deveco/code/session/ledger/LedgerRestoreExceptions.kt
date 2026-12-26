@@ -5,10 +5,8 @@ internal open class LedgerRestoreException(message: String) : IllegalStateExcept
 internal class LedgerRestoreConflict(val pathRaw: String) :
     LedgerRestoreException("The recorded file history conflicts at $pathRaw")
 
-internal class LedgerCompensationException(
-    val paths: List<String>,
-    cause: Throwable,
-) : LedgerRestoreException("Could not compensate ledger restore for ${paths.joinToString()}") {
+internal class LedgerCompensationException(val paths: List<String>, cause: Throwable) :
+    LedgerRestoreException("Could not compensate ledger restore for ${paths.joinToString()}") {
     init {
         initCause(cause)
     }

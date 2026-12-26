@@ -100,14 +100,18 @@ internal class ShellCaptureChainTest {
         ledger.reconcilePendingCaptures()
         assertEquals(readsAfterSettle, source.readCount)
         val events = ledgerEvents(root)
-        assertTrue(events.any {
-            it.type == "turn-binding" &&
-                it.callId == "read-only-call" &&
-                it.captureAdapter == FileChangeLedger.SHELL_CAPTURE_ADAPTER
-        })
-        assertTrue(events.any {
-            it.type == "capture-done" && it.callId == "read-only-call"
-        })
+        assertTrue(
+            events.any {
+                it.type == "turn-binding" &&
+                    it.callId == "read-only-call" &&
+                    it.captureAdapter == FileChangeLedger.SHELL_CAPTURE_ADAPTER
+            },
+        )
+        assertTrue(
+            events.any {
+                it.type == "capture-done" && it.callId == "read-only-call"
+            },
+        )
         assertTrue(events.none { it.type == "capture-wait" })
     }
 
@@ -254,14 +258,12 @@ internal class ShellCaptureChainTest {
         var readCount = 0
             private set
 
-        override fun protocol(): FileCaptureProtocol =
-            FileCaptureProtocol.fromCapabilities(version = 1, enabled = true)
+        override fun protocol(): FileCaptureProtocol = FileCaptureProtocol.fromCapabilities(version = 1, enabled = true)
 
         override fun find(sessionId: String, callId: String): ExternalFileCapture? =
             read { receipts.lastOrNull { it.callId == callId } }
 
-        override fun all(sessionId: String): List<ExternalFileCapture> =
-            read { receipts }
+        override fun all(sessionId: String): List<ExternalFileCapture> = read { receipts }
 
         override fun readVersion(sessionId: String, versionId: String): ByteArray? = versions[versionId]
 

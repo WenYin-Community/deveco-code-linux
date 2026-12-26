@@ -64,11 +64,7 @@ internal class FileChangeLedger private constructor(
         bindTurn(callId, turnId, null)
     }
 
-    fun bindTurn(
-        callId: String,
-        turnId: String,
-        captureAdapter: String?,
-    ) {
+    fun bindTurn(callId: String, turnId: String, captureAdapter: String?) {
         if (callId.isBlank() || turnId.isBlank()) return
         synchronized(sequenceLock) {
             val events = events()
@@ -182,10 +178,7 @@ internal class FileChangeLedger private constructor(
         }
     }
 
-    fun importCommittedCaptureIfPresent(
-        callId: String,
-        turnId: String? = null,
-    ): CaptureImportResult {
+    fun importCommittedCaptureIfPresent(callId: String, turnId: String? = null): CaptureImportResult {
         if (callId.isBlank()) return CaptureImportResult(imported = false, notices = emptyList())
         val capture = runCatching { captures.find(sessionId, callId) }
             .getOrNull()
@@ -245,12 +238,7 @@ internal class FileChangeLedger private constructor(
         return normalized in EXECUTION_CAPTURE_ADAPTERS
     }
 
-    private fun rememberCaptureWait(
-        callId: String,
-        turnId: String?,
-        branchId: String,
-        adapter: String?,
-    ) {
+    private fun rememberCaptureWait(callId: String, turnId: String?, branchId: String, adapter: String?) {
         val events = events()
         if (events.any { it.type == TYPE_CAPTURE_WAIT && it.callId == callId }) return
         val pending = events.lastOrNull { it.type == TYPE_PENDING && it.callId == callId }
@@ -263,12 +251,7 @@ internal class FileChangeLedger private constructor(
         )
     }
 
-    private fun rememberCaptureWait(
-        capture: ExternalFileCapture,
-        callId: String?,
-        turnId: String?,
-        branchId: String,
-    ) {
+    private fun rememberCaptureWait(capture: ExternalFileCapture, callId: String?, turnId: String?, branchId: String) {
         if (callId.isNullOrBlank()) return
         val events = events()
         if (events.any {
@@ -457,8 +440,7 @@ internal class FileChangeLedger private constructor(
         }
     }
 
-    fun projectTurn(branchId: String, turnId: String?): List<ChangeEntry> =
-        projectTurnView(branchId, turnId).changes
+    fun projectTurn(branchId: String, turnId: String?): List<ChangeEntry> = projectTurnView(branchId, turnId).changes
 
     fun projectTurnView(branchId: String, turnId: String?): TurnLedgerView {
         if (turnId.isNullOrBlank()) return TurnLedgerView(emptyList(), null, false)
@@ -499,13 +481,10 @@ internal class FileChangeLedger private constructor(
         }
     }
 
-    fun prepareTurnRestore(
-        branchId: String,
-        turnId: String,
-        undo: Boolean,
-    ): LedgerRestorePlan = synchronized(sequenceLock) {
-        turnRestorePlanner.prepare(branchId, turnId, undo)
-    }
+    fun prepareTurnRestore(branchId: String, turnId: String, undo: Boolean): LedgerRestorePlan =
+        synchronized(sequenceLock) {
+            turnRestorePlanner.prepare(branchId, turnId, undo)
+        }
 
     fun applyTurnRestore(
         plan: LedgerRestorePlan,
@@ -527,20 +506,17 @@ internal class FileChangeLedger private constructor(
         )
     }
 
-    fun prepareMessageRestore(
-        parentBranchId: String,
-        messageId: String,
-        turnId: String,
-    ): MessageRestorePlan = synchronized(sequenceLock) {
-        MessageRestorePlanner(
-            store = store,
-            workingDirectory = workingDirectory,
-            events = ::events,
-            effectiveMutations = ::effectiveMutations,
-            messageSequence = ::messageSequence,
-            messageOrder = ::messageOrder,
-        ).prepare(parentBranchId, messageId, turnId)
-    }
+    fun prepareMessageRestore(parentBranchId: String, messageId: String, turnId: String): MessageRestorePlan =
+        synchronized(sequenceLock) {
+            MessageRestorePlanner(
+                store = store,
+                workingDirectory = workingDirectory,
+                events = ::events,
+                effectiveMutations = ::effectiveMutations,
+                messageSequence = ::messageSequence,
+                messageOrder = ::messageOrder,
+            ).prepare(parentBranchId, messageId, turnId)
+        }
 
     fun forkForMessageRestore(plan: MessageRestorePlan): String {
         synchronized(sequenceLock) {
@@ -701,6 +677,7 @@ internal class FileChangeLedger private constructor(
             ?: return PendingEditCapture(notice = ledgerNotice(edit.path, FileLedgerNoticeReason.UNSAFE_PATH))
         val target = when (val result = store.snapshotResult(resolved)) {
             is FileSnapshotResult.Ready -> result.version
+
             is FileSnapshotResult.Failed ->
                 return PendingEditCapture(notice = ledgerNotice(edit.path, result.reason))
         }
@@ -713,6 +690,7 @@ internal class FileChangeLedger private constructor(
                 )
             val previousSnapshot = when (val result = store.snapshotResult(previous)) {
                 is FileSnapshotResult.Ready -> result.version
+
                 is FileSnapshotResult.Failed ->
                     return PendingEditCapture(notice = ledgerNotice(previousRaw, result.reason))
             }
@@ -746,6 +724,7 @@ internal class FileChangeLedger private constructor(
     ) {
         when (target) {
             is FileSnapshotResult.Ready -> completePendingFile(pending, file, target.version)
+
             is FileSnapshotResult.Failed -> {
                 notices += FileLedgerNotice(file.pathRaw, target.reason)
                 compensate(pending, file)
@@ -766,11 +745,7 @@ internal class FileChangeLedger private constructor(
         if (move) completeMove(pending, file, targetVersion) else completeFile(pending, file, targetVersion)
     }
 
-    private fun completeMove(
-        pending: LedgerEvent,
-        file: PendingFileRecord,
-        target: FileContentVersion,
-    ) {
+    private fun completeMove(pending: LedgerEvent, file: PendingFileRecord, target: FileContentVersion) {
         val source = file.resolvedPreviousPath?.let { store.snapshot(Path.of(it)) }
         val valid = target.exists &&
             source != null &&
@@ -793,11 +768,7 @@ internal class FileChangeLedger private constructor(
         )
     }
 
-    private fun completeFile(
-        pending: LedgerEvent,
-        file: PendingFileRecord,
-        target: FileContentVersion,
-    ) {
+    private fun completeFile(pending: LedgerEvent, file: PendingFileRecord, target: FileContentVersion) {
         if (target.versionId == file.beforeVersionId) {
             compensate(pending, file)
             return
@@ -869,10 +840,12 @@ internal class FileChangeLedger private constructor(
         )
         val sequenced = mutation.copy(sequence = nextSequence())
         store.append(LedgerEvent(type = TYPE_MUTATION, mutation = sequenced))
-        if (ChangeCardLog.enabled()) log.info(
-            "[change-card] session=$sessionId mutation call=${sequenced.callId} turn=${sequenced.turnId} " +
-                "path=${sequenced.pathRaw} source=${sequenced.captureAdapter} state=${sequenced.state}",
-        )
+        if (ChangeCardLog.enabled()) {
+            log.info(
+                "[change-card] session=$sessionId mutation call=${sequenced.callId} turn=${sequenced.turnId} " +
+                    "path=${sequenced.pathRaw} source=${sequenced.captureAdapter} state=${sequenced.state}",
+            )
+        }
     }
 
     private fun prefetchCaptureVersions(capture: ExternalFileCapture) {
@@ -892,20 +865,20 @@ internal class FileChangeLedger private constructor(
         val key = ledgerPathKey(pathRaw, workingDirectory)
         return effectiveMutations(branch).lastOrNull {
             ledgerPathKey(it.pathRaw, workingDirectory) == key ||
-                (it.previousPathRaw != null &&
-                    ledgerPathKey(it.previousPathRaw, workingDirectory) == key)
+                (
+                    it.previousPathRaw != null &&
+                        ledgerPathKey(it.previousPathRaw, workingDirectory) == key
+                    )
         }?.mutationId
     }
 
-    private fun effectiveMutations(branchId: String): List<FileMutationRecord> {
-        return LedgerEventTopology.effectiveMutations(events(), branchId)
-    }
+    private fun effectiveMutations(branchId: String): List<FileMutationRecord> =
+        LedgerEventTopology.effectiveMutations(events(), branchId)
 
     private fun messageSequence(branchId: String, messageId: String): Long? =
         LedgerEventTopology.messageSequence(events(), branchId, messageId)
 
-    private fun messageOrder(branchId: String): Map<String, Long> =
-        LedgerEventTopology.messageOrder(events(), branchId)
+    private fun messageOrder(branchId: String): Map<String, Long> = LedgerEventTopology.messageOrder(events(), branchId)
 
     private fun appendNew(
         type: String,
@@ -947,30 +920,23 @@ internal class FileChangeLedger private constructor(
     companion object {
         const val SHELL_CAPTURE_ADAPTER = "shell"
 
-        fun forSession(
-            project: Project,
-            sessionId: String,
-            captures: FileCaptureSource,
-        ): FileChangeLedger = forDirectory(
-            root = sessionDirectory(project, sessionId),
-            sessionId = sessionId,
-            workingDirectory = project.basePath?.let(Path::of),
-            captures = captures,
-        )
+        fun forSession(project: Project, sessionId: String, captures: FileCaptureSource): FileChangeLedger =
+            forDirectory(
+                root = sessionDirectory(project, sessionId),
+                sessionId = sessionId,
+                workingDirectory = project.basePath?.let(Path::of),
+                captures = captures,
+            )
 
-        fun deleteSession(project: Project, sessionId: String) =
-            FileLedgerMaintenance.deleteSession(project, sessionId)
+        fun deleteSession(project: Project, sessionId: String) = FileLedgerMaintenance.deleteSession(project, sessionId)
 
-        fun cleanupExpired(
-            project: Project,
-            activeSessionIds: Set<String>,
-            now: Long = System.currentTimeMillis(),
-        ) = FileLedgerMaintenance.cleanup(
-            root = PluginStateFiles.path(project, "file-ledger"),
-            activeSessionIds = activeSessionIds,
-            limits = FileLedgerLimits.configured(),
-            now = now,
-        )
+        fun cleanupExpired(project: Project, activeSessionIds: Set<String>, now: Long = System.currentTimeMillis()) =
+            FileLedgerMaintenance.cleanup(
+                root = PluginStateFiles.path(project, "file-ledger"),
+                activeSessionIds = activeSessionIds,
+                limits = FileLedgerLimits.configured(),
+                now = now,
+            )
 
         fun retainedSessionIds(): Set<String> = FileLedgerMaintenance.retainedSessionIds()
 
@@ -980,18 +946,17 @@ internal class FileChangeLedger private constructor(
             workingDirectory: Path?,
             captures: FileCaptureSource = FileCaptureJournal,
             limits: FileLedgerLimits = FileLedgerLimits.configured(),
-        ): FileChangeLedger =
-            FileChangeLedger(
-                store = FileLedgerStore(
-                    root,
-                    limits.maxFileBytes,
-                    limits.sessionQuotaBytes,
-                    remoteVersion = { versionId -> captures.readVersion(sessionId, versionId) },
-                ),
-                sessionId = sessionId,
-                workingDirectory = workingDirectory,
-                captures = captures,
-            )
+        ): FileChangeLedger = FileChangeLedger(
+            store = FileLedgerStore(
+                root,
+                limits.maxFileBytes,
+                limits.sessionQuotaBytes,
+                remoteVersion = { versionId -> captures.readVersion(sessionId, versionId) },
+            ),
+            sessionId = sessionId,
+            workingDirectory = workingDirectory,
+            captures = captures,
+        )
 
         internal fun sessionDirectory(project: Project, sessionId: String): Path =
             PluginStateFiles.path(project, "file-ledger").resolve(sessionId.replace(Regex("[^A-Za-z0-9._-]"), "_"))

@@ -120,31 +120,51 @@ type Lock = {
   owner: string
 }
 
-export function prepareFileCapture(input: {
+type PendingCapture = {
+  sessionDir: string
+  versions: string
+  captureId: string
+  adapter: string
+  files: PendingFile[]
+  notices: Notice[]
+}
+
+export async function prepareFileCapture(input: {
   sessionID: string
   messageID: string
   callID?: string
   adapter: string
   targets: FileCaptureTarget[]
 }): Promise<FileCaptureSession> {
-  return prepare(input)
-    .then((capture) => {
-      captureDebug("prepare", input)
-      return {
-        complete: async () => {
-          try {
-            await capture.complete()
-            captureDebug("complete", input)
-          } catch {
-            captureDebug("complete-failed", input)
-          }
-        },
-      }
-    })
-    .catch(() => {
-      captureDebug("prepare-failed", input)
-      return { complete: async () => {} }
-    })
+  try {
+    const capture = await prepare(input)
+    captureDebug("prepare", input)
+    return wrapCaptureSession(input, capture)
+  } catch {
+    captureDebug("prepare-failed", input)
+    return noopCapture()
+  }
+}
+
+function wrapCaptureSession(
+  input: { sessionID: string; messageID: string; callID?: string; adapter: string; targets?: FileCaptureTarget[] },
+  capture: FileCaptureSession,
+): FileCaptureSession {
+  return {
+    complete: () => completeCapturedSession(input, capture),
+  }
+}
+
+async function completeCapturedSession(
+  input: { sessionID: string; messageID: string; callID?: string; adapter: string; targets?: FileCaptureTarget[] },
+  capture: FileCaptureSession,
+) {
+  try {
+    await capture.complete()
+    captureDebug("complete", input)
+  } catch {
+    captureDebug("complete-failed", input)
+  }
 }
 
 export async function listFileCaptures(sessionID: string): Promise<FileCaptureReceipt[]> {
@@ -209,138 +229,205 @@ async function prepare(input: {
   targets: FileCaptureTarget[]
 }): Promise<FileCaptureSession> {
   const root = captureRoot()
-  if (!root || !captureEnabled()) return { complete: async () => {} }
+  if (!root || !captureEnabled()) return noopCapture()
   if (!input.callID || input.targets.length === 0) return captureNotices(root, input, [])
 
-  const uniqueTargets = input.targets.filter(
+  const uniqueTargets = uniqueCaptureTargets(input.targets)
+  const locks = await acquireLocks(root, captureLockPaths(uniqueTargets))
+  try {
+    const pending = await createPendingCapture(root, uniqueTargets, input)
+    return createCaptureSession(pending, locks)
+  } catch (error) {
+    await releaseLocks(locks)
+    throw error
+  }
+}
+
+function uniqueCaptureTargets(targets: readonly FileCaptureTarget[]): FileCaptureTarget[] {
+  return targets.filter(
     (target, index) =>
-      input.targets.findIndex(
+      targets.findIndex(
         (candidate) =>
           candidate.path === target.path &&
           candidate.previousPath === target.previousPath &&
           candidate.kind === target.kind,
       ) === index,
   )
-  const lockPaths = uniqueTargets.flatMap((target) =>
-    target.previousPath ? [target.path, target.previousPath] : [target.path],
-  )
-  const locks = await acquireLocks(root, lockPaths)
+}
+
+function captureLockPaths(targets: readonly FileCaptureTarget[]): string[] {
+  return targets.flatMap((target) => (target.previousPath ? [target.path, target.previousPath] : [target.path]))
+}
+
+async function createPendingCapture(
+  root: string,
+  targets: readonly FileCaptureTarget[],
+  input: { sessionID: string; messageID: string; callID?: string; adapter: string },
+): Promise<PendingCapture> {
   const sessionDir = sessionDirectory(root, input.sessionID)
   const versions = path.join(sessionDir, "versions")
   const captureId = randomUUID()
   const notices: Notice[] = []
-  const files: PendingFile[] = []
-  try {
-    for (const target of uniqueTargets) {
-      if (target.previousPath) {
-        const source = await snapshot(
-          target.previousPath,
-          target.previousPathRaw ?? target.previousPath,
-          versions,
-          notices,
-        )
-        const destination = await snapshot(target.path, target.pathRaw, versions, notices)
-        if (!source || !destination) continue
-        files.push({
-          pathRaw: target.pathRaw,
-          resolvedPath: target.path,
-          previousPathRaw: target.previousPathRaw ?? target.previousPath,
-          resolvedPreviousPath: target.previousPath,
-          beforeVersionId: source.versionId,
-          previousBeforeVersionId: destination.versionId,
-          intendedOperation: "MOVE",
-        })
-        continue
-      }
-      const before = await snapshot(target.path, target.pathRaw, versions, notices)
-      if (!before) continue
-      files.push({
-        pathRaw: target.pathRaw,
-        resolvedPath: target.path,
-        beforeVersionId: before.versionId,
-        intendedOperation:
-          target.kind === "add"
-            ? "ADD"
-            : target.kind === "delete"
-              ? "DELETE"
-              : target.kind === "move"
-                ? "MOVE"
-                : before.exists
-                  ? "UPDATE"
-                  : "ADD",
-      })
-    }
-    await appendEvent(sessionDir, {
-      version: 1,
-      type: "pending",
-      captureId,
-      sessionId: input.sessionID,
-      messageId: input.messageID,
-      callId: input.callID,
-      adapter: input.adapter,
-      timestamp: Date.now(),
-      files,
-      notices,
-    })
-  } catch (error) {
-    await releaseLocks(locks)
-    throw error
-  }
+  const files = await pendingFiles(targets, versions, notices)
+  await appendEvent(sessionDir, {
+    version: 1,
+    type: "pending",
+    captureId,
+    sessionId: input.sessionID,
+    messageId: input.messageID,
+    callId: input.callID,
+    adapter: input.adapter,
+    timestamp: Date.now(),
+    files,
+    notices,
+  })
+  return { sessionDir, versions, captureId, adapter: input.adapter, files, notices }
+}
 
+async function pendingFiles(
+  targets: readonly FileCaptureTarget[],
+  versions: string,
+  notices: Notice[],
+): Promise<PendingFile[]> {
+  const files: PendingFile[] = []
+  for (const target of targets) {
+    const file = await pendingFile(target, versions, notices)
+    if (file) files.push(file)
+  }
+  return files
+}
+
+async function pendingFile(
+  target: FileCaptureTarget,
+  versions: string,
+  notices: Notice[],
+): Promise<PendingFile | undefined> {
+  if (target.previousPath) return pendingMoveFile(target, target.previousPath, versions, notices)
+  const before = await snapshot(target.path, target.pathRaw, versions, notices)
+  if (!before) return undefined
+  return {
+    pathRaw: target.pathRaw,
+    resolvedPath: target.path,
+    beforeVersionId: before.versionId,
+    intendedOperation: intendedOperation(target, before.exists),
+  }
+}
+
+async function pendingMoveFile(
+  target: FileCaptureTarget,
+  previousPath: string,
+  versions: string,
+  notices: Notice[],
+): Promise<PendingFile | undefined> {
+  const source = await snapshot(previousPath, target.previousPathRaw ?? previousPath, versions, notices)
+  const destination = await snapshot(target.path, target.pathRaw, versions, notices)
+  if (!source || !destination) return undefined
+  return {
+    pathRaw: target.pathRaw,
+    resolvedPath: target.path,
+    previousPathRaw: target.previousPathRaw ?? previousPath,
+    resolvedPreviousPath: previousPath,
+    beforeVersionId: source.versionId,
+    previousBeforeVersionId: destination.versionId,
+    intendedOperation: "MOVE",
+  }
+}
+
+function intendedOperation(target: FileCaptureTarget, exists: boolean): PendingFile["intendedOperation"] {
+  if (target.kind === "add") return "ADD"
+  if (target.kind === "delete") return "DELETE"
+  if (target.kind === "move") return "MOVE"
+  return exists ? "UPDATE" : "ADD"
+}
+
+function createCaptureSession(pending: PendingCapture, locks: Lock[]): FileCaptureSession {
   let completed = false
   return {
     async complete() {
       if (completed) return
       completed = true
-      const committed: CommittedFile[] = []
-      const finalNotices = [...notices]
-      try {
-        for (const file of files) {
-          if (file.intendedOperation === "MOVE" && file.resolvedPreviousPath) {
-            const target = await snapshot(file.resolvedPath, file.pathRaw, versions, finalNotices)
-            const source = await snapshot(
-              file.resolvedPreviousPath,
-              file.previousPathRaw ?? file.resolvedPreviousPath,
-              versions,
-              finalNotices,
-            )
-            if (!target || !source) continue
-            if (target.exists && !source.exists) {
-              committed.push({
-                pathRaw: file.pathRaw,
-                previousPathRaw: file.previousPathRaw,
-                operation: "MOVE",
-                beforeVersionId: file.beforeVersionId,
-                afterVersionId: target.versionId,
-                targetBeforeVersionId: file.previousBeforeVersionId,
-              })
-              continue
-            }
-            pushChange(committed, source, file.beforeVersionId, file.previousPathRaw, file.resolvedPreviousPath)
-            pushChange(committed, target, file.previousBeforeVersionId ?? MISSING, file.pathRaw, file.resolvedPath)
-            continue
-          }
-          const after = await snapshot(file.resolvedPath, file.pathRaw, versions, finalNotices)
-          if (!after) continue
-          pushChange(committed, after, file.beforeVersionId, file.pathRaw, file.resolvedPath)
-        }
-      } catch {
-        finalNotices.push({ pathRaw: input.adapter, reason: "IO_FAILURE" })
-      } finally {
-        try {
-          await appendEvent(sessionDir, {
-            version: 1,
-            type: "committed",
-            captureId,
-            files: committed,
-            notices: finalNotices,
-            timestamp: Date.now(),
-          })
-        } finally {
-          await releaseLocks(locks)
-        }
-      }
+      await finalizePendingCapture(pending, locks)
     },
+  }
+}
+
+async function finalizePendingCapture(pending: PendingCapture, locks: Lock[]): Promise<void> {
+  const committed: CommittedFile[] = []
+  const finalNotices = [...pending.notices]
+  try {
+    await collectCommittedChanges(pending.files, pending.versions, committed, finalNotices)
+  } catch {
+    finalNotices.push({ pathRaw: pending.adapter, reason: "IO_FAILURE" })
+  }
+  await appendCommittedAndRelease(pending, committed, finalNotices, locks)
+}
+
+async function collectCommittedChanges(
+  files: readonly PendingFile[],
+  versions: string,
+  committed: CommittedFile[],
+  notices: Notice[],
+) {
+  for (const file of files) await collectCommittedFile(file, versions, committed, notices)
+}
+
+async function collectCommittedFile(
+  file: PendingFile,
+  versions: string,
+  committed: CommittedFile[],
+  notices: Notice[],
+) {
+  if (file.intendedOperation === "MOVE" && file.resolvedPreviousPath) {
+    await collectMoveChange(file, file.resolvedPreviousPath, versions, committed, notices)
+    return
+  }
+  const after = await snapshot(file.resolvedPath, file.pathRaw, versions, notices)
+  if (!after) return
+  pushChange(committed, after, file.beforeVersionId, file.pathRaw, file.resolvedPath)
+}
+
+async function collectMoveChange(
+  file: PendingFile,
+  previousPath: string,
+  versions: string,
+  committed: CommittedFile[],
+  notices: Notice[],
+) {
+  const target = await snapshot(file.resolvedPath, file.pathRaw, versions, notices)
+  const source = await snapshot(previousPath, file.previousPathRaw ?? previousPath, versions, notices)
+  if (!target || !source) return
+  if (target.exists && !source.exists) {
+    committed.push({
+      pathRaw: file.pathRaw,
+      previousPathRaw: file.previousPathRaw,
+      operation: "MOVE",
+      beforeVersionId: file.beforeVersionId,
+      afterVersionId: target.versionId,
+      targetBeforeVersionId: file.previousBeforeVersionId,
+    })
+    return
+  }
+  pushChange(committed, source, file.beforeVersionId, file.previousPathRaw, previousPath)
+  pushChange(committed, target, file.previousBeforeVersionId ?? MISSING, file.pathRaw, file.resolvedPath)
+}
+
+async function appendCommittedAndRelease(
+  pending: PendingCapture,
+  committed: CommittedFile[],
+  notices: Notice[],
+  locks: Lock[],
+) {
+  try {
+    await appendEvent(pending.sessionDir, {
+      version: 1,
+      type: "committed",
+      captureId: pending.captureId,
+      files: committed,
+      notices,
+      timestamp: Date.now(),
+    })
+  } finally {
+    await releaseLocks(locks)
   }
 }
 
@@ -349,7 +436,7 @@ async function captureNotices(
   input: { sessionID: string; messageID: string; callID?: string; adapter: string },
   notices: Notice[],
 ): Promise<FileCaptureSession> {
-  if (!input.callID) return { complete: async () => {} }
+  if (!input.callID) return noopCapture()
   const sessionDir = sessionDirectory(root, input.sessionID)
   const captureId = randomUUID()
   await appendEvent(sessionDir, {
@@ -437,15 +524,21 @@ async function hasSymbolicLinkComponent(pathname: string): Promise<boolean> {
   for (const part of absolute.slice(parsed.root.length).split(path.sep)) {
     if (!part) continue
     current = path.join(current, part)
-    try {
-      const info = await lstat(current)
-      if (info.isSymbolicLink()) return true
-    } catch (error) {
-      if (errorCode(error) === "ENOENT") return false
-      throw error
-    }
+    const state = await symbolicLinkState(current)
+    if (state === "symlink") return true
+    if (state === "missing") return false
   }
   return false
+}
+
+async function symbolicLinkState(pathname: string): Promise<"symlink" | "missing" | "other"> {
+  try {
+    const info = await lstat(pathname)
+    return info.isSymbolicLink() ? "symlink" : "other"
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return "missing"
+    throw error
+  }
 }
 
 async function storeVersion(versions: string, bytes: Buffer): Promise<string> {
@@ -620,16 +713,21 @@ async function acquireLock(root: string, resolvedPath: string): Promise<Lock> {
   await mkdir(path.dirname(directory), { recursive: true })
   const deadline = Date.now() + WAIT_MILLIS
   while (true) {
-    try {
-      await mkdir(directory)
-      await writeFile(owner, `${process.pid}:${Date.now()}`, "utf8")
-      return { directory, owner }
-    } catch (error) {
-      if (errorCode(error) !== "EEXIST") throw error
-      if (await clearStale(directory, owner)) continue
-      if (Date.now() >= deadline) throw new Error(`Another file operation holds the path lock for ${resolvedPath}`)
-      await new Promise((resolve) => setTimeout(resolve, POLL_MILLIS))
-    }
+    if (await tryAcquireLock(directory, owner)) return { directory, owner }
+    if (await clearStale(directory, owner)) continue
+    if (Date.now() >= deadline) throw new Error(`Another file operation holds the path lock for ${resolvedPath}`)
+    await new Promise((resolve) => setTimeout(resolve, POLL_MILLIS))
+  }
+}
+
+async function tryAcquireLock(directory: string, owner: string): Promise<boolean> {
+  try {
+    await mkdir(directory)
+    await writeFile(owner, `${process.pid}:${Date.now()}`, "utf8")
+    return true
+  } catch (error) {
+    if (errorCode(error) === "EEXIST") return false
+    throw error
   }
 }
 
@@ -670,4 +768,8 @@ async function releaseLocks(locks: Lock[]) {
 
 function errorCode(error: unknown): string | undefined {
   return error && typeof error === "object" && "code" in error ? String(error.code) : undefined
+}
+
+function noopCapture(): FileCaptureSession {
+  return { complete: async () => {} }
 }

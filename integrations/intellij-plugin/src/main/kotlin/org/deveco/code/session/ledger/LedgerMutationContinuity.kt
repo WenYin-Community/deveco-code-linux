@@ -61,7 +61,4 @@ internal fun ledgerMutationContinuity(
     return LedgerMutationContinuity(brokenPaths, brokenMutationIds, before)
 }
 
-internal data class LedgerMutationState(
-    val pathRaw: String,
-    val versionId: String,
-)
+internal data class LedgerMutationState(val pathRaw: String, val versionId: String)

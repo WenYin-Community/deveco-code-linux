@@ -567,8 +567,11 @@ internal class FileLedgerRegressionTest {
             System.setProperty("deveco.changeCard.debug", "true")
             assertTrue(ChangeCardLog.enabled())
         } finally {
-            if (previous == null) System.clearProperty("deveco.changeCard.debug")
-            else System.setProperty("deveco.changeCard.debug", previous)
+            if (previous == null) {
+                System.clearProperty("deveco.changeCard.debug")
+            } else {
+                System.setProperty("deveco.changeCard.debug", previous)
+            }
         }
     }
 
@@ -578,35 +581,28 @@ internal class FileLedgerRegressionTest {
     private fun sha256(bytes: ByteArray): String =
         java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
-    private fun mutation(
-        turnId: String,
-        sequence: Long,
-        path: String,
-        before: String,
-        after: String,
-    ) = FileMutationRecord(
-        mutationId = "mutation-$sequence",
-        transactionId = "transaction-$sequence",
-        sessionId = "session",
-        branchId = "main",
-        messageId = "assistant-$turnId",
-        turnId = turnId,
-        callId = "call-$sequence",
-        sequence = sequence,
-        pathRaw = path,
-        operation = FileCaptureOperation.UPDATE,
-        beforeVersionId = before,
-        afterVersionId = after,
-        captureAdapter = "write",
-        state = FileMutationState.COMMITTED,
-    )
+    private fun mutation(turnId: String, sequence: Long, path: String, before: String, after: String) =
+        FileMutationRecord(
+            mutationId = "mutation-$sequence",
+            transactionId = "transaction-$sequence",
+            sessionId = "session",
+            branchId = "main",
+            messageId = "assistant-$turnId",
+            turnId = turnId,
+            callId = "call-$sequence",
+            sequence = sequence,
+            pathRaw = path,
+            operation = FileCaptureOperation.UPDATE,
+            beforeVersionId = before,
+            afterVersionId = after,
+            captureAdapter = "write",
+            state = FileMutationState.COMMITTED,
+        )
 
     private fun edit(path: String) = ToolEditTracker.FileEdit(path, 0, 0)
 
-    private class BlockingCommittedSource(
-        private val entered: CountDownLatch,
-        private val release: CountDownLatch,
-    ) : FileCaptureSource {
+    private class BlockingCommittedSource(private val entered: CountDownLatch, private val release: CountDownLatch) :
+        FileCaptureSource {
         override fun protocol(): FileCaptureProtocol = FileCaptureProtocol.fromCapabilities(1, false)
 
         override fun find(sessionId: String, callId: String): ExternalFileCapture? = null

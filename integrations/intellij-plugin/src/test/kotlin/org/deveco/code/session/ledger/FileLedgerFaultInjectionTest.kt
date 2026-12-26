@@ -185,8 +185,11 @@ internal class FileLedgerFaultInjectionTest {
             recovered.applyTurnRestore(recovered.prepareTurnRestore("main", "turn-2", undo = true), undo = true)
             assertEquals("after-quota", Files.readString(file))
         } finally {
-            if (previousQuota == null) System.clearProperty("deveco.fileLedger.sessionQuotaBytes")
-            else System.setProperty("deveco.fileLedger.sessionQuotaBytes", previousQuota)
+            if (previousQuota == null) {
+                System.clearProperty("deveco.fileLedger.sessionQuotaBytes")
+            } else {
+                System.setProperty("deveco.fileLedger.sessionQuotaBytes", previousQuota)
+            }
         }
     }
 
@@ -282,8 +285,11 @@ internal class FileLedgerFaultInjectionTest {
             assertEquals("ok", Files.readString(ok))
             assertEquals("12345678901", Files.readString(big))
         } finally {
-            if (previousMax == null) System.clearProperty("deveco.fileLedger.maxFileBytes")
-            else System.setProperty("deveco.fileLedger.maxFileBytes", previousMax)
+            if (previousMax == null) {
+                System.clearProperty("deveco.fileLedger.maxFileBytes")
+            } else {
+                System.setProperty("deveco.fileLedger.maxFileBytes", previousMax)
+            }
         }
     }
 
@@ -352,7 +358,11 @@ internal class FileLedgerFaultInjectionTest {
         val stale = first.prepareTurnRestore("main", "turn-a", undo = true)
         assertTrue(stale.blocked["shared.txt"] is LedgerRestoreBlock.Conflict)
         assertTrue(stale.actions.isEmpty())
-        assertTrue(runCatching { first.applyTurnRestore(stale, undo = true) }.exceptionOrNull() is LedgerRestoreConflict)
+        assertTrue(
+            runCatching {
+                first.applyTurnRestore(stale, undo = true)
+            }.exceptionOrNull() is LedgerRestoreConflict,
+        )
         assertEquals("v2", Files.readString(file))
 
         second.applyTurnRestore(second.prepareTurnRestore("main", "turn-b", undo = true), undo = true)
@@ -597,12 +607,16 @@ internal class FileLedgerFaultInjectionTest {
         ledger.activateBranch(branch)
         ledger.applyMessageRestore(afterRedo, branch)
         assertEquals("v0", Files.readString(file))
-        assertTrue(store(root).readEvents().mapNotNull { it.mutation }.any {
-            it.role == FileMutationRole.UNDO
-        })
-        assertTrue(store(root).readEvents().mapNotNull { it.mutation }.any {
-            it.role == FileMutationRole.REDO
-        })
+        assertTrue(
+            store(root).readEvents().mapNotNull { it.mutation }.any {
+                it.role == FileMutationRole.UNDO
+            },
+        )
+        assertTrue(
+            store(root).readEvents().mapNotNull { it.mutation }.any {
+                it.role == FileMutationRole.REDO
+            },
+        )
     }
 
     @Test
@@ -679,23 +693,22 @@ internal class FileLedgerFaultInjectionTest {
         Files.walk(directory).use { paths -> paths.forEach { Files.setLastModifiedTime(it, time) } }
     }
 
-    private fun capture(callId: String, pathRaw: String, beforeId: String, afterId: String) =
-        ExternalFileCapture(
-            captureId = "capture-$callId",
-            messageId = "message",
-            callId = callId,
-            adapter = "write",
-            files = listOf(
-                CaptureFileRecord(
-                    pathRaw = pathRaw,
-                    operation = "UPDATE",
-                    beforeVersionId = beforeId,
-                    afterVersionId = afterId,
-                ),
+    private fun capture(callId: String, pathRaw: String, beforeId: String, afterId: String) = ExternalFileCapture(
+        captureId = "capture-$callId",
+        messageId = "message",
+        callId = callId,
+        adapter = "write",
+        files = listOf(
+            CaptureFileRecord(
+                pathRaw = pathRaw,
+                operation = "UPDATE",
+                beforeVersionId = beforeId,
+                afterVersionId = afterId,
             ),
-            notices = emptyList(),
-            committed = true,
-        )
+        ),
+        notices = emptyList(),
+        committed = true,
+    )
 
     private fun sha256(text: String): String =
         MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
