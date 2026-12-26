@@ -814,39 +814,63 @@ function takePsValue(
   return { value: { text: next.text }, nextIndex: index + 1 }
 }
 
+function emptyParsedPs(): ParsedPs {
+  return { values: new Map(), positional: [], switches: new Set() }
+}
+
 function parsePs(elements: readonly Node[], spec: PsSpec): ParsedPs | undefined {
-  const values = new Map<string, PsValue[]>()
-  const positional: PsValue[] = []
-  const switches = new Set<string>()
-
-  for (let index = 0; index < elements.length; index++) {
-    const element = elements[index]!
-    if (element.type !== "command_parameter") {
-      positional.push({ text: element.text })
-      continue
-    }
-
-    const match = element.text.trim().match(/^-([A-Za-z][A-Za-z0-9]*)(?::(.*))?$/s)
-    if (!match) return undefined
-    const parameter = match[1]!.toLowerCase()
-    const inline = match[2]
-    const switchName = spec.switches[parameter]
-    if (switchName) {
-      if (inline !== undefined) return undefined
-      switches.add(switchName)
-      continue
-    }
-    const valueName = spec.values[parameter]
-    if (!valueName) return undefined
-    const taken = takePsValue(elements, index, inline)
-    if (!taken) return undefined
-    index = taken.nextIndex
-    const list = values.get(valueName) ?? []
-    list.push(taken.value)
-    values.set(valueName, list)
+  const parsed = emptyParsedPs()
+  let index = 0
+  while (index >= 0 && index < elements.length) {
+    index = parsePsElement(elements, index, spec, parsed)
   }
+  return index < 0 ? undefined : parsed
+}
 
-  return { values, positional, switches }
+function parsePsElement(elements: readonly Node[], index: number, spec: PsSpec, parsed: ParsedPs): number {
+  const element = elements[index]!
+  if (element.type === "command_parameter") return parsePsParameter(elements, element.text, index, spec, parsed)
+  parsed.positional.push({ text: element.text })
+  return index + 1
+}
+
+function parsePsParameter(
+  elements: readonly Node[],
+  raw: string,
+  index: number,
+  spec: PsSpec,
+  parsed: ParsedPs,
+): number {
+  const match = raw.trim().match(/^-([A-Za-z][A-Za-z0-9]*)(?::(.*))?$/s)
+  if (!match) return -1
+  const parameter = match[1]!.toLowerCase()
+  const inline = match[2]
+  const switchName = spec.switches[parameter]
+  if (switchName) return addPsSwitch(parsed, switchName, inline, index)
+  const valueName = spec.values[parameter]
+  if (!valueName) return -1
+  return addPsValue(elements, parsed, valueName, index, inline)
+}
+
+function addPsSwitch(parsed: ParsedPs, name: string, inline: string | undefined, index: number): number {
+  if (inline !== undefined) return -1
+  parsed.switches.add(name)
+  return index + 1
+}
+
+function addPsValue(
+  elements: readonly Node[],
+  parsed: ParsedPs,
+  name: string,
+  index: number,
+  inline: string | undefined,
+): number {
+  const taken = takePsValue(elements, index, inline)
+  if (!taken) return -1
+  const list = parsed.values.get(name) ?? []
+  list.push(taken.value)
+  parsed.values.set(name, list)
+  return taken.nextIndex + 1
 }
 
 function psPath(parsed: ParsedPs, positionalIndex: number): string | undefined {
