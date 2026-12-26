@@ -1,11 +1,13 @@
 # Changelog
 
-## 2026-12-26 (Linux x64)
+## 2026-12-26 (Linux x64 / arm64)
 
 ### DevEco Code Linux
 
 #### 新特性
 
+- 新增 Linux arm64 构建支持：`build.ts` 与 `postinstall.ts` 加入 arm64 目标与 ripgrep 平台映射
+- 发布流程按 x64 / arm64 双架构并行构建，产出 `deveco-linux-x64-<日期>.tar.gz` 与 `deveco-linux-arm64-<日期>.tar.gz`
 - 会话消息与 Markdown 代码块支持拖选文本（选择模型、区间文本映射、投影几何与自动滚动，含卡片/工具/输入框联动）
 - 内置模型目录在启动时优先拉取云端配置：使用第三方模型时也会先探测云端目录，失败再回退本地缓存
 - 第三方模型启动时最多等待同一凭证续期 2 秒，避免阻塞
