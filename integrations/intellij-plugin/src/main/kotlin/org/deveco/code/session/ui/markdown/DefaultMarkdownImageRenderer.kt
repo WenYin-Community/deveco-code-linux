@@ -19,6 +19,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +57,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.session.ui.selection.LocalConversationSelection
+import org.deveco.code.session.ui.selection.LocalSelectionDragActive
+import org.deveco.code.session.ui.selection.selectionAtomBlock
+import org.deveco.code.session.ui.selection.selectionExclusion
 import org.deveco.code.util.AnchorPopupPositionProvider
 import org.deveco.code.util.clickable
 import org.jetbrains.jewel.ui.component.Text
@@ -80,7 +85,7 @@ private const val IMAGE_READ_TIMEOUT_MS = 30_000
 
 internal class DefaultMarkdownImageRenderer(private val project: Project) : MarkdownImageRenderer {
     @Composable
-    override fun RenderImage(image: MarkdownInlineNode.Image, modifier: Modifier) {
+    override fun RenderImage(image: MarkdownInlineNode.Image, modifier: Modifier, blockKey: String?) {
         val source = image.source
         var state by remember(source) { mutableStateOf<MarkdownImageState>(MarkdownImageState.Loading) }
         LaunchedEffect(source, project) {
@@ -90,7 +95,7 @@ internal class DefaultMarkdownImageRenderer(private val project: Project) : Mark
                 if (bitmap == null) MarkdownImageState.Failed else MarkdownImageState.Loaded(bitmap)
             }
         }
-        MarkdownImageBlock(project, image, state, modifier)
+        MarkdownImageBlock(project, image, state, modifier, blockKey)
     }
 }
 
@@ -102,24 +107,68 @@ private sealed interface MarkdownImageState {
     data object Failed : MarkdownImageState
 }
 
+internal enum class MarkdownImagePhase {
+    LOADING,
+    LOADED,
+    FAILED,
+}
+
+internal fun markdownImageAltText(image: MarkdownInlineNode.Image): String =
+    plainText(image.alt).ifBlank { image.title.orEmpty() }
+
+internal fun markdownImageLoadingText(image: MarkdownInlineNode.Image, loadingLabel: String): String =
+    markdownImageAltText(image).ifBlank { loadingLabel }
+
+internal fun markdownImageFailedText(image: MarkdownInlineNode.Image): String = markdownImageFallbackLabel(image)
+
+internal fun markdownImageSelectionText(
+    image: MarkdownInlineNode.Image,
+    phase: MarkdownImagePhase,
+    loadingLabel: String,
+): String = when (phase) {
+    MarkdownImagePhase.LOADING -> markdownImageLoadingText(image, loadingLabel)
+    MarkdownImagePhase.LOADED -> ""
+    MarkdownImagePhase.FAILED -> markdownImageFailedText(image)
+}
+
+private fun MarkdownImageState.phase(): MarkdownImagePhase = when (this) {
+    MarkdownImageState.Loading -> MarkdownImagePhase.LOADING
+    MarkdownImageState.Failed -> MarkdownImagePhase.FAILED
+    is MarkdownImageState.Loaded -> MarkdownImagePhase.LOADED
+}
+
 @Composable
 private fun MarkdownImageBlock(
     project: Project,
     image: MarkdownInlineNode.Image,
     state: MarkdownImageState,
     modifier: Modifier,
+    blockKey: String?,
 ) {
-    val alt = plainText(image.alt).ifBlank { image.title.orEmpty() }
+    val alt = markdownImageAltText(image)
     val description = alt.ifBlank { MyMessageBundle.message("markdown.image") }
+    val controller = LocalConversationSelection.current
+    val dragActive = LocalSelectionDragActive.current
+    val currentDragActive = rememberUpdatedState(dragActive)
     var hovered by remember(image.source) { mutableStateOf(false) }
     var menuOpen by remember(image.source) { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     val menuShape = RoundedCornerShape(6.dp)
+    val loadingLabel = MyMessageBundle.message("markdown.image.loading")
+    val selectionText = markdownImageSelectionText(
+        image = image,
+        phase = state.phase(),
+        loadingLabel = loadingLabel,
+    )
+    LaunchedEffect(controller, blockKey, selectionText) {
+        if (controller != null && blockKey != null) controller.updateImageText(blockKey, selectionText)
+    }
 
     Box(
         modifier
             .fillMaxWidth()
             .padding(vertical = 6.dp)
+            .selectionAtomBlock(blockKey)
             .pointerInput(image.source) {
                 awaitPointerEventScope {
                     while (true) {
@@ -128,7 +177,11 @@ private fun MarkdownImageBlock(
                             PointerEventType.Enter -> hovered = true
                             PointerEventType.Exit -> hovered = false
                             PointerEventType.Press -> {
-                                if (event.buttons.isSecondaryPressed) {
+                                if (
+                                    event.buttons.isSecondaryPressed &&
+                                    !currentDragActive.value &&
+                                    event.changes.none { it.isConsumed }
+                                ) {
                                     event.changes.forEach { it.consume() }
                                     menuOpen = true
                                 }
@@ -144,7 +197,7 @@ private fun MarkdownImageBlock(
     ) {
         when (state) {
             MarkdownImageState.Loading -> Text(
-                text = alt.ifBlank { MyMessageBundle.message("markdown.image.loading") },
+                text = markdownImageLoadingText(image, loadingLabel),
                 color = LocalMarkdownTheme.current.mutedColor,
                 style = LocalMarkdownTheme.current.textStyle,
                 modifier = Modifier.fillMaxWidth().height(48.dp).padding(vertical = 14.dp),
@@ -160,7 +213,7 @@ private fun MarkdownImageBlock(
             is MarkdownImageState.Loaded -> LoadedMarkdownImage(state.bitmap, description)
         }
 
-        if (state is MarkdownImageState.Loaded && (hovered || menuOpen)) {
+        if (state is MarkdownImageState.Loaded && (hovered || menuOpen) && !dragActive) {
             Box(
                 Modifier
                     .align(Alignment.TopEnd)
@@ -169,6 +222,7 @@ private fun MarkdownImageBlock(
                     .clip(menuShape)
                     .background(DevEcoTheme.popupBackground.copy(alpha = 0.92f))
                     .border(1.dp, DevEcoTheme.popupBorder, menuShape)
+                    .selectionExclusion()
                     .clickable { menuOpen = true }
                     .semantics {
                         role = Role.Button
@@ -283,20 +337,14 @@ private fun saveImageAs(project: Project, source: String, alt: String) {
     val descriptor = FileSaverDescriptor(
         MyMessageBundle.message("markdown.image.saveAs"),
         MyMessageBundle.message("markdown.image.saveAs.description"),
-        "png",
-        "jpg",
-        "jpeg",
-        "gif",
-        "webp",
-        "bmp",
-        "svg",
+        *IMAGE_EXTENSIONS.toTypedArray(),
     )
     val target = FileChooserFactory.getInstance()
         .createSaveFileDialog(descriptor, project)
         .save(null as com.intellij.openapi.vfs.VirtualFile?, suggestedFileName(source, alt))
         ?.file
         ?: return
-    writeImage(project, source, target, notifySuccess = true)
+    writeImage(project, source, target)
 }
 
 private fun downloadImage(project: Project, source: String, alt: String) {
@@ -317,19 +365,17 @@ private fun downloadImage(project: Project, source: String, alt: String) {
     }
 }
 
-private fun writeImage(project: Project, source: String, target: File, notifySuccess: Boolean) {
+private fun writeImage(project: Project, source: String, target: File) {
     ApplicationManager.getApplication().executeOnPooledThread {
         runCatching {
             val bytes = loadImageBytes(source, project.basePath)
             val destination = withImageExtension(target, bytes)
             Files.write(destination.toPath(), bytes)
-            if (notifySuccess) {
-                notifyImage(
-                    project,
-                    MyMessageBundle.message("markdown.image.save.success", destination.absolutePath),
-                    NotificationType.INFORMATION,
-                )
-            }
+            notifyImage(
+                project,
+                MyMessageBundle.message("markdown.image.save.success", destination.absolutePath),
+                NotificationType.INFORMATION,
+            )
         }.onFailure {
             notifyImageFailure(project, it)
         }
@@ -400,20 +446,17 @@ private fun suggestedFileName(source: String, alt: String): String {
 }
 
 private fun fileNameWithExtension(name: String, bytes: ByteArray): String {
-    val extension = imageExtension(bytes)
     val current = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
     if (current in IMAGE_EXTENSIONS) return name
-    return "${name.substringBeforeLast('.', name)}.$extension"
+    return "${name.substringBeforeLast('.', name)}.${imageExtension(bytes)}"
 }
 
 private fun withImageExtension(file: File, bytes: ByteArray): File {
-    val name = file.name
-    val current = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-    if (current in IMAGE_EXTENSIONS) return file
-    return File(file.parentFile, fileNameWithExtension(name, bytes))
+    val name = fileNameWithExtension(file.name, bytes)
+    return if (name == file.name) file else File(file.parentFile, name)
 }
 
-private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp", "svg")
+private val IMAGE_EXTENSIONS = listOf("png", "jpg", "jpeg", "gif", "webp", "bmp", "svg")
 
 private fun imageExtension(bytes: ByteArray): String {
     fun starts(vararg prefix: Int): Boolean =

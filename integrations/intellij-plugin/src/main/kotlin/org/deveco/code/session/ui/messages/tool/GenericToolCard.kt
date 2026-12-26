@@ -15,7 +15,7 @@ import org.deveco.code.session.ui.messages.tool.output.ToolPlainTextOutput
 import org.deveco.code.session.ui.messages.tool.output.ToolTextOutput
 
 internal class GenericToolModel(
-    private val item: ToolItem,
+    val item: ToolItem,
     private val toolName: String?,
 ) {
     val callId: String get() = item.callId()
@@ -82,7 +82,7 @@ internal fun GenericToolCard(
         content = {
             when {
                 model.output.isBlank() -> ToolEmptyOutput()
-                else -> ToolTextOutput { ToolPlainTextOutput(model.output) }
+                else -> ToolTextOutput(selectionItemId = model.item.id) { ToolPlainTextOutput(model.output) }
             }
         },
     )

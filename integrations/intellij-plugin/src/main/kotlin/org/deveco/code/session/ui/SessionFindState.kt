@@ -19,6 +19,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -27,6 +28,9 @@ import androidx.compose.ui.text.buildAnnotatedString
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.session.model.SessionFindMatch
 import org.deveco.code.session.model.sessionFindAnchorIndex
+import org.deveco.code.session.ui.selection.LocalSelectionDragActive
+import org.deveco.code.session.ui.selection.SelectionPoint
+import org.deveco.code.session.ui.selection.exceedsDragThreshold
 
 /** Hard cap on highlighted hits per text run, so a one-character query in a
  * very long body cannot turn into thousands of span styles. */
@@ -274,15 +278,34 @@ internal fun Modifier.findHitTap(
     val state = LocalSessionFindState.current ?: return this
     val itemId = LocalSessionFindItemId.current
     if (!state.visible || state.query.isBlank()) return this
-    return this.pointerInput(itemId, runKey, state.query) {
+    val dragActive = LocalSelectionDragActive.current
+    if (dragActive) return this
+    return this.pointerInput(itemId, runKey, state.query, dragActive) {
+        val threshold = viewConfiguration.touchSlop
         awaitPointerEventScope {
             while (true) {
                 val down = awaitPointerEvent(PointerEventPass.Initial)
-                val position = down.changes.firstOrNull()?.position ?: continue
+                if (down.type != PointerEventType.Press) continue
+                val downChange = down.changes.firstOrNull { it.pressed } ?: continue
+                val position = downChange.position
                 var event = down
+                var movedBeyondThreshold = false
                 while (event.changes.any { it.pressed }) {
                     event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == downChange.id }
+                        ?: event.changes.firstOrNull()
+                        ?: continue
+                    if (!movedBeyondThreshold &&
+                        exceedsDragThreshold(
+                            SelectionPoint(position.x, position.y),
+                            SelectionPoint(change.position.x, change.position.y),
+                            threshold,
+                        )
+                    ) {
+                        movedBeyondThreshold = true
+                    }
                 }
+                if (movedBeyondThreshold) continue
                 val textLayout = layout.value ?: continue
                 val offset = textLayout.getOffsetForPosition(position)
                 findHighlightRanges(textLayout.layoutInput.text.text, state.query)

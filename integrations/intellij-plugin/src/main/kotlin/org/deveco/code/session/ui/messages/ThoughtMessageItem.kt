@@ -34,6 +34,8 @@ import org.deveco.code.session.ui.findHighlightedText
 import org.deveco.code.session.ui.findHitReveal
 import org.deveco.code.session.ui.rememberFindHitLayout
 import org.deveco.code.session.ui.drawTreeLine
+import org.deveco.code.session.ui.selection.selectionIdentityBlock
+import org.deveco.code.session.ui.selection.thoughtBodyKey
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
@@ -170,6 +172,7 @@ internal fun ThoughtItem(
                         text = findHighlightedText(displayText, SESSION_FIND_THOUGHT_RUN),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .selectionIdentityBlock(thoughtBodyKey(item.id), hitLayout, displayText)
                             .findHitReveal(SESSION_FIND_THOUGHT_RUN, hitLayout),
                         style = thoughtTextStyle,
                         softWrap = true,

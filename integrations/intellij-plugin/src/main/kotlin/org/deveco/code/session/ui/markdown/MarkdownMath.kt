@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,12 +25,16 @@ import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
+import org.deveco.code.session.ui.selection.LocalConversationSelection
+import org.deveco.code.session.ui.selection.selectionAtomBlock
 import org.scilab.forge.jlatexmath.TeXConstants
 import org.scilab.forge.jlatexmath.TeXFormula
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import javax.imageio.ImageIO
 import javax.swing.JLabel
+
+internal const val INLINE_MATH_PLACEHOLDER_TEXT = "\uFFFC"
 
 internal data class MarkdownMathImage(
     val bitmap: ImageBitmap,
@@ -41,13 +46,16 @@ internal data class MarkdownMathImage(
 internal fun renderMathInline(
     math: MarkdownInlineNode.Math,
     inlineContent: MutableMap<String, InlineTextContent>,
+    mathOutcomes: MutableMap<String, Boolean>,
 ): AnnotatedString {
     val theme = LocalMarkdownTheme.current
     val density = LocalDensity.current
     val sizePx = with(density) { theme.textStyle.fontSize.toPx() }
     val rendered = remember(math.content, sizePx, theme.textStyle.color) {
         renderMarkdownMath(math.content, display = false, sizePx, theme.textStyle.color)
-    } ?: return AnnotatedString("\u0024${math.content}\u0024")
+    }
+    mathOutcomes[math.content] = rendered == null
+    if (rendered == null) return AnnotatedString("\u0024${math.content}\u0024")
 
     val id = "markdown-math-${inlineContent.size}-${math.content.hashCode()}"
     val width = with(density) { rendered.widthPx.toSp() }
@@ -62,28 +70,33 @@ internal fun renderMathInline(
             contentScale = ContentScale.Fit,
         )
     }
-    return buildAnnotatedString { appendInlineContent(id, math.content) }
+    return buildAnnotatedString { appendInlineContent(id, INLINE_MATH_PLACEHOLDER_TEXT) }
 }
 
 @Composable
-internal fun MarkdownMathBlock(block: MarkdownBlockNode.MathBlock) {
+internal fun MarkdownMathBlock(block: MarkdownBlockNode.MathBlock, blockKey: String? = null) {
     val theme = LocalMarkdownTheme.current
     val density = LocalDensity.current
     val sizePx = with(density) { theme.textStyle.fontSize.toPx() * 1.25f }
     val rendered = remember(block.content, sizePx, theme.textStyle.color) {
         renderMarkdownMath(block.content, display = true, sizePx, theme.textStyle.color)
     }
+    val controller = LocalConversationSelection.current
+    val failed = rendered == null
+    LaunchedEffect(controller, blockKey, failed) {
+        if (controller != null && blockKey != null) controller.updateBlockMathFailed(blockKey, failed)
+    }
     if (rendered == null) {
         BasicText(
             text = "\u0024\u0024${block.content}\u0024\u0024",
             style = theme.codeTextStyle,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().selectionAtomBlock(blockKey),
         )
         return
     }
 
     BoxWithConstraints(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).selectionAtomBlock(blockKey),
         contentAlignment = Alignment.Center,
     ) {
         val naturalWidth = with(density) { rendered.widthPx.toDp() }

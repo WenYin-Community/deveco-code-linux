@@ -80,6 +80,8 @@ import org.deveco.code.session.model.prompt.promptPath
 import org.deveco.code.session.model.prompt.toFileReferences
 import org.deveco.code.DevEcoIcons
 import org.deveco.code.session.ui.messages.StopIconKey
+import org.deveco.code.session.ui.selection.SelectionContainerKind
+import org.deveco.code.session.ui.selection.selectionScrollPort
 import org.deveco.code.util.handCursor
 import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.component.Icon
@@ -872,7 +874,7 @@ internal fun ComposerContent(
             // scrolls beyond that; chips and text share this one scroll area, so
             // the card height stays bounded either way. The outer cap+clip is a
             // defensive second bound so no child measure pass can stretch the card.
-            Box(Modifier.fillMaxWidth().heightIn(max = 200.dp).clipToBounds()) {
+            Box(Modifier.fillMaxWidth().heightIn(max = 200.dp).clipToBounds().selectionScrollPort(SelectionContainerKind.COMPOSER, composerScrollState)) {
                 Column(
                     Modifier.fillMaxWidth()
                         .heightIn(min = 88.dp, max = 200.dp)
@@ -1358,8 +1360,9 @@ private fun ComposerPopups(
                 onHoverIndexChange = onSlashHoverIndex,
             )
         }
-        // Edit mode keeps the popup outside the parent SelectionContainer so
-        // mouse clicks cannot deadlock selection handling.
+        // Edit mode's inline composer row is excluded from the custom conversation
+        // selection; keep popup content out of Compose text selection too so popup
+        // clicks cannot interfere with selection handling.
         if (isolateSelection) DisableSelection { popupBody() } else popupBody()
     })
     DisposableEffect(slashVisible, host, anchor, density, background, muted, accent) {

@@ -12,12 +12,14 @@ import org.deveco.code.session.ui.messages.FileTreeList
 internal fun ToolFileListOutput(
     paths: List<String>,
     onOpenFile: (ToolFileLocation) -> Unit,
+    selectionItemId: String? = null,
 ) {
     if (paths.isEmpty()) return
     Box(Modifier.padding(start = 16.dp)) {
         FileTreeList(
             filePaths = paths,
             onFileClick = { path -> onOpenFile(ToolFileLocation(path)) },
+            selectionItemId = selectionItemId,
         )
     }
 }

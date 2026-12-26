@@ -25,12 +25,20 @@ import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.intellij.openapi.diagnostic.Logger
 import java.util.concurrent.atomic.AtomicLong
 import org.deveco.code.session.ui.SessionVerticalScrollbar
+import org.deveco.code.session.ui.selection.LocalConversationSelection
+import org.deveco.code.session.ui.selection.SelectionContainerKind
+import org.deveco.code.session.ui.selection.ToolOutputWheelAction
+import org.deveco.code.session.ui.selection.ToolOutputWheelPolicy
+import org.deveco.code.session.ui.selection.ViewportContentInset
+import org.deveco.code.session.ui.selection.selectionViewport
 
 internal val ToolOutputMaxHeight = 200.dp
 
@@ -42,10 +50,10 @@ private class ToolOutputScrollOwnership(
     private val scrollState: ScrollState,
     private val debugId: String,
 ) : NestedScrollConnection {
+    private val policy = ToolOutputWheelPolicy(idleMs = WHEEL_GESTURE_IDLE_MS)
     private var lastWheelEventAt: Long? = null
     private var lastWheelDirection = 0
     private var gestureId = -1L
-    private var innerOwnsGesture = false
     private var loggedAction: String? = null
 
     fun shouldConsumeWheel(event: PointerEvent): Boolean {
@@ -59,34 +67,29 @@ private class ToolOutputScrollOwnership(
         val directionChanged = lastWheelDirection != 0 && direction != lastWheelDirection
         val newGesture = gapMs == null || gapMs > WHEEL_GESTURE_IDLE_MS
         val canScroll = canScrollInDirection(scrollState, deltaY)
-
+        val action = policy.decide(deltaY, canScroll, scrollState.isScrollInProgress, now)
         if (newGesture) {
             gestureId = nextWheelGestureId.incrementAndGet()
-            innerOwnsGesture = canScroll || scrollState.isScrollInProgress
             loggedAction = null
-        } else if (canScroll) {
-            innerOwnsGesture = true
         }
         lastWheelEventAt = now
         lastWheelDirection = direction
-
-        val consume = innerOwnsGesture && !canScroll
-        val action =
-            when {
-                !innerOwnsGesture -> "handoff"
-                consume -> "edge-block"
-                else -> "inner-scroll"
-            }
-        if (action != loggedAction) {
-            loggedAction = action
+        val actionName = when (action) {
+            ToolOutputWheelAction.HANDOFF -> "handoff"
+            ToolOutputWheelAction.INNER_SCROLL -> "inner-scroll"
+            ToolOutputWheelAction.EDGE_BLOCK -> "edge-block"
+        }
+        val consume = action == ToolOutputWheelAction.EDGE_BLOCK
+        if (actionName != loggedAction) {
+            loggedAction = actionName
             if (log.isDebugEnabled) {
                 log.debug(
-                    "tool-output wheel id=$debugId gesture=$gestureId action=$action " +
+                    "tool-output wheel id=$debugId gesture=$gestureId action=$actionName " +
                         "gapMs=${gapMs ?: -1} thresholdMs=$WHEEL_GESTURE_IDLE_MS " +
                         "direction=$direction directionChanged=$directionChanged " +
                         "offset=${scrollState.value} max=${scrollState.maxValue} " +
                         "canScroll=$canScroll scrolling=${scrollState.isScrollInProgress} " +
-                        "ownsInner=$innerOwnsGesture",
+                        "ownsInner=${policy.ownsGesture}",
                 )
             }
         }
@@ -98,13 +101,13 @@ private class ToolOutputScrollOwnership(
         available: Offset,
         source: NestedScrollSource,
     ): Offset =
-        if (innerOwnsGesture) available else Offset.Zero
+        if (policy.ownsGesture) available else Offset.Zero
 
     override suspend fun onPostFling(
         consumed: Velocity,
         available: Velocity,
     ): Velocity =
-        if (innerOwnsGesture) available else Velocity.Zero
+        if (policy.ownsGesture) available else Velocity.Zero
 }
 
 private fun canScrollInDirection(scrollState: ScrollState, deltaY: Float): Boolean =
@@ -132,6 +135,7 @@ internal fun ToolOutputViewport(
     maxHeight: Dp = ToolOutputMaxHeight,
     autoScrollToEnd: Boolean = false,
     contentPadding: PaddingValues = PaddingValues(),
+    viewportKey: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val scrollState = rememberScrollState()
@@ -142,9 +146,22 @@ internal fun ToolOutputViewport(
             debugId = "tool-output-${System.identityHashCode(scrollState)}",
         )
     }
+    // Follow-tail must not yank the content under an active selection; it resumes on clear.
+    val selectionActive = LocalConversationSelection.current?.selectionActive == true
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val contentInset = with(density) {
+        val scrollbarAllowance = if (canScroll) 8.dp.toPx() else 0f
+        ViewportContentInset(
+            left = contentPadding.calculateLeftPadding(layoutDirection).toPx(),
+            top = contentPadding.calculateTopPadding().toPx(),
+            right = contentPadding.calculateRightPadding(layoutDirection).toPx() + scrollbarAllowance,
+            bottom = contentPadding.calculateBottomPadding().toPx(),
+        )
+    }
 
-    LaunchedEffect(autoScrollToEnd, scrollState.maxValue) {
-        if (autoScrollToEnd && scrollState.maxValue > 0) {
+    LaunchedEffect(autoScrollToEnd, scrollState.maxValue, selectionActive) {
+        if (autoScrollToEnd && !selectionActive && scrollState.maxValue > 0) {
             scrollState.scrollTo(scrollState.maxValue)
         }
     }
@@ -152,7 +169,8 @@ internal fun ToolOutputViewport(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(max = maxHeight),
+            .heightIn(max = maxHeight)
+            .selectionViewport(viewportKey, scrollState, null, SelectionContainerKind.TOOL_OUTPUT, { contentInset }, { true }),
     ) {
         Column(
             modifier = Modifier

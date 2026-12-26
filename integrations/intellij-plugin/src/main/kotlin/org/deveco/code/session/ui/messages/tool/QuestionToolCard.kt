@@ -13,7 +13,7 @@ import org.deveco.code.session.ui.messages.tool.output.ToolEmptyOutput
 import org.deveco.code.session.ui.messages.tool.output.ToolPlainTextOutput
 import org.deveco.code.session.ui.messages.tool.output.ToolTextOutput
 
-internal class QuestionToolModel(private val item: ToolItem) {
+internal class QuestionToolModel(val item: ToolItem) {
     val running: Boolean get() = item.toolCallState() == ToolCallState.RUNNING
     val summary: String? get() = questionSummary()
     val output: String get() = item.outputText.trim()
@@ -46,7 +46,7 @@ internal fun QuestionToolCard(
         content = {
             when {
                 model.output.isBlank() -> ToolEmptyOutput()
-                else -> ToolTextOutput { ToolPlainTextOutput(model.output) }
+                else -> ToolTextOutput(selectionItemId = model.item.id) { ToolPlainTextOutput(model.output) }
             }
         },
     )

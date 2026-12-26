@@ -61,6 +61,7 @@ function useTestEnvironment(config: string, home: string) {
     process.env.DEVECO_TEST_HOME = home
     // Config.directories snapshots the existing ~/.deveco at instance init.
     yield* Effect.promise(() => fs.mkdir(path.join(home, ".deveco", "skills"), { recursive: true }))
+    yield* Effect.promise(() => markPluginDependenciesReady(path.join(home, ".deveco")))
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
         if (previousConfig === undefined) delete process.env.DEVECO_CONFIG_DIR

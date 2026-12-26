@@ -22,6 +22,7 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.window.PopupPositionProvider
 import org.deveco.code.DevEcoTheme
+import org.deveco.code.session.ui.selection.LocalSelectionDragActive
 import org.jetbrains.jewel.ui.component.Text
 
 @Composable
@@ -30,6 +31,7 @@ internal fun TooltipPopup(
     maxWidth: Dp? = null,
     fontFamily: FontFamily? = null,
 ) {
+    if (LocalSelectionDragActive.current) return
     Popup(
         popupPositionProvider = ActionTooltipPositionProvider,
         properties = PopupProperties(focusable = false, dismissOnClickOutside = false),

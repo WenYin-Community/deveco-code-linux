@@ -35,6 +35,7 @@ import com.intellij.openapi.editor.colors.EditorColorsManager
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.platform.devEcoComposePanel
+import org.deveco.code.session.ui.selection.selectionExclusion
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.component.Icon
@@ -165,6 +166,7 @@ internal fun PanelTextButton(label: String, danger: Boolean = false, enabled: Bo
             .clip(RoundedCornerShape(5.dp))
             .background(if (hovered && enabled) DevEcoTheme.hover else DevEcoTheme.subtleOverlay)
             .hoverable { hovered = it }
+            .selectionExclusion()
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 4.dp),
     ) {

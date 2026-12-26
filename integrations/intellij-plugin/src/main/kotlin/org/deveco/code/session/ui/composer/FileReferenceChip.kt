@@ -22,6 +22,8 @@ import org.deveco.code.session.model.sessionFindIndexedRun
 import org.deveco.code.session.ui.findHighlightedText
 import org.deveco.code.session.ui.findHitReveal
 import org.deveco.code.session.ui.messages.FileIcon
+import org.deveco.code.session.ui.selection.LocalSelectionDragActive
+import org.deveco.code.session.ui.selection.selectionAtomBlock
 import org.deveco.code.util.handCursor
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
@@ -47,8 +49,10 @@ internal fun FileReferenceChipRow(
     modifier: Modifier = Modifier,
     showRemove: Boolean = true,
     findRunKeyPrefix: String? = null,
+    blockKeyForIndex: ((Int) -> String?)? = null,
     trailing: @Composable FlowRowScope.() -> Unit = {},
 ) {
+    val dragActive = LocalSelectionDragActive.current
     FlowRow(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -63,6 +67,7 @@ internal fun FileReferenceChipRow(
                         fontFamily = FontFamily.Monospace,
                     )
                 },
+                enabled = !dragActive,
             ) {
                 ChipContent(
                     fileRef = fileRef,
@@ -70,6 +75,7 @@ internal fun FileReferenceChipRow(
                     onClick = { onClick(fileRef) },
                     showRemove = showRemove,
                     findRunKey = findRunKeyPrefix?.let { sessionFindIndexedRun(it, index) },
+                    blockKey = blockKeyForIndex?.invoke(index),
                 )
             }
         }
@@ -87,6 +93,7 @@ private fun ChipContent(
     onClick: () -> Unit,
     showRemove: Boolean,
     findRunKey: String?,
+    blockKey: String?,
     modifier: Modifier = Modifier,
 ) {
     val backgroundColor = DevEcoTheme.fileRefChipBg
@@ -97,6 +104,7 @@ private fun ChipContent(
             .background(backgroundColor)
             .clickable(interactionSource = null, indication = null, onClick = onClick)
             .handCursor()
+            .selectionAtomBlock(blockKey)
             .padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

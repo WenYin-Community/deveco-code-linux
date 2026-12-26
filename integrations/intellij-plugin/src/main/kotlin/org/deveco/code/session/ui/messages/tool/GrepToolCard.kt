@@ -14,7 +14,7 @@ import org.deveco.code.session.ui.messages.tool.output.ToolEmptyOutput
 import org.deveco.code.session.ui.messages.tool.output.ToolPlainTextOutput
 import org.deveco.code.session.ui.messages.tool.output.ToolTextOutput
 
-internal class GrepToolModel(private val item: ToolItem) {
+internal class GrepToolModel(val item: ToolItem) {
     val callId: String get() = item.callId()
     val state: ToolCallState get() = item.toolCallState()
     val running: Boolean get() = state == ToolCallState.RUNNING
@@ -39,7 +39,7 @@ internal fun GrepToolCard(
         onToggle = onToggle,
         header = { GrepToolHeader(model, it) },
         hasContent = model.hit.isNotBlank() || !model.running,
-        content = { GrepContent(model.hit) },
+        content = { GrepContent(model.item.id, model.hit) },
     )
 }
 
@@ -49,7 +49,7 @@ private fun GrepToolHeader(model: GrepToolModel, modifier: Modifier) {
 }
 
 @Composable
-private fun GrepContent(hit: String) {
+private fun GrepContent(itemId: String, hit: String) {
     if (hit.isBlank()) {
         ToolEmptyOutput()
         return
@@ -57,5 +57,6 @@ private fun GrepContent(hit: String) {
     ToolTextOutput(
         backgroundColor = DevEcoTheme.toolExecBg,
         borderColor = DevEcoTheme.toolExecBorder,
+        selectionItemId = itemId,
     ) { ToolPlainTextOutput(hit) }
 }

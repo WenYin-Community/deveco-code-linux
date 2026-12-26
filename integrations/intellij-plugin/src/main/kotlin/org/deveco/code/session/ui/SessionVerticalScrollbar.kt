@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import org.deveco.code.DevEcoTheme
+import org.deveco.code.session.ui.selection.selectionExclusion
 import org.deveco.code.util.hoverable
 
 private const val SCROLLBAR_HIDE_DELAY_MS = 300L
@@ -72,6 +73,7 @@ internal fun SessionVerticalScrollbar(
     VerticalScrollbar(
         adapter = adapter,
         modifier = modifier
+            .selectionExclusion()
             .hoverable { hovered = it }
             .graphicsLayer { this.alpha = alpha },
         style = ScrollbarStyle(

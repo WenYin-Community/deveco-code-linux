@@ -34,6 +34,10 @@ import org.deveco.code.session.model.SESSION_FIND_TOOL_FILE_RUN
 import org.deveco.code.session.model.sessionFindIndexedRun
 import org.deveco.code.session.ui.findHighlightedText
 import org.deveco.code.session.ui.findHitReveal
+import org.deveco.code.session.ui.rememberFindHitLayout
+import org.deveco.code.session.ui.selection.LocalSelectionDragActive
+import org.deveco.code.session.ui.selection.selectionIdentityBlock
+import org.deveco.code.session.ui.selection.toolFileKey
 import org.deveco.code.util.fileNameFromPath
 import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.component.Icon as JewelIcon
@@ -203,16 +207,19 @@ internal fun FileTreeItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     runKey: String = SESSION_FIND_TOOL_FILE_RUN,
+    blockKey: String? = null,
+    viewportKey: String? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
+    val dragActive = LocalSelectionDragActive.current
 
     val extension = FileTreeParser.getFileExtension(filePath)
     val isFolder = extension.isEmpty() || filePath.endsWith("/")
 
     val backgroundColor = when {
         isPreviewed -> DevEcoTheme.previewedFileBg
-        isHovered && !isFolder -> Color(0x33FFFFFF)
+        isHovered && !isFolder && !dragActive -> Color(0x33FFFFFF)
         else -> Color.Transparent
     }
     val textColor = when {
@@ -244,14 +251,19 @@ internal fun FileTreeItem(
             FileIcon(filePath = filePath)
             Spacer(Modifier.width(8.dp))
 
+            val paintedPath = FileTreeParser.normalizePath(filePath)
+            val pathLayout = rememberFindHitLayout()
             Text(
-                text = findHighlightedText(FileTreeParser.normalizePath(filePath), runKey),
+                text = findHighlightedText(paintedPath, runKey),
                 color = textColor,
                 fontSize = 12.sp,
                 fontFamily = FontFamily.Monospace,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).findHitReveal(runKey),
+                onTextLayout = { pathLayout.value = it },
+                modifier = Modifier.weight(1f)
+                    .selectionIdentityBlock(blockKey, pathLayout, paintedPath, viewportKey = viewportKey)
+                    .findHitReveal(runKey),
             )
         }
     }
@@ -266,6 +278,7 @@ internal fun FileTreeList(
     filePaths: List<String>,
     onFileClick: (String) -> Unit,
     modifier: Modifier = Modifier,
+    selectionItemId: String? = null,
 ) {
     if (filePaths.isEmpty()) return
 
@@ -279,7 +292,7 @@ internal fun FileTreeList(
     Column(
         modifier = modifier.fillMaxWidth(),
     ) {
-        ToolOutputViewport(autoScrollToEnd = true) {
+        ToolOutputViewport(autoScrollToEnd = true, viewportKey = selectionItemId) {
             filePaths.forEachIndexed { index, filePath ->
                 FileTreeItem(
                     filePath = filePath,
@@ -290,6 +303,8 @@ internal fun FileTreeList(
                     },
                     modifier = Modifier.fillMaxWidth(),
                     runKey = sessionFindIndexedRun(SESSION_FIND_TOOL_FILE_RUN, index),
+                    blockKey = selectionItemId?.let { toolFileKey(it, index) },
+                    viewportKey = selectionItemId,
                 )
                 if (index < filePaths.lastIndex) {
                     Spacer(Modifier.height(1.dp))

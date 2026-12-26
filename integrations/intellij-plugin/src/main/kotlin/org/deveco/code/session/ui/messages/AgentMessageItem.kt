@@ -70,6 +70,14 @@ import org.deveco.code.session.ui.addFindHighlights
 import org.deveco.code.session.ui.findHighlightedText
 import org.deveco.code.session.ui.findHitReveal
 import org.deveco.code.session.ui.rememberFindHitLayout
+import org.deveco.code.session.ui.selection.LocalSelectionDragActive
+import org.deveco.code.session.ui.selection.selectionExclusion
+import org.deveco.code.session.ui.selection.selectionIdentityBlock
+import org.deveco.code.session.ui.selection.selectionMiddleEllipsisBlock
+import org.deveco.code.session.ui.selection.turnChangesErrorKey
+import org.deveco.code.session.ui.selection.turnChangesFileKey
+import org.deveco.code.session.ui.selection.turnChangesTitleKey
+import org.deveco.code.session.ui.selection.turnErrorKey
 import org.deveco.code.util.AnchorPopupPositionProvider
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
@@ -79,6 +87,9 @@ import org.jetbrains.jewel.ui.icons.AllIconsKeys
 
 private val CheckmarkIconKey = PathIconKey("/icons/checkmark.svg", DevEcoTheme::class.java)
 internal const val COPIED_INDICATOR_MS = 1500L
+
+internal fun turnChangesTitle(count: Int): String =
+    MyMessageBundle.message("session.turn.changes.files", count)
 
 @Composable
 internal fun AgentMessage(
@@ -120,6 +131,7 @@ internal fun TurnFooter(
     changeCardModifier: Modifier = Modifier,
     turnChangesExpanded: Boolean? = null,
     onToggleTurnChangesExpanded: (() -> Unit)? = null,
+    selectionAnchorId: String? = null,
 ) {
     val creditExhausted = status?.errorText != null &&
         isCreditExhaustedError(status.errorText, status.creditExhausted)
@@ -131,28 +143,31 @@ internal fun TurnFooter(
                 color = muted,
                 fontSize = 11.sp,
                 onTextLayout = { errorLayout.value = it },
-                modifier = Modifier.findHitReveal(SESSION_FIND_TURN_ERROR_RUN, errorLayout),
+                modifier = Modifier
+                    .selectionIdentityBlock(selectionAnchorId?.let(::turnErrorKey), errorLayout, status.errorText)
+                    .findHitReveal(SESSION_FIND_TURN_ERROR_RUN, errorLayout),
             )
             Spacer(Modifier.height(2.dp))
         }
-        // Message actions live inside the per-message SelectionContainer. Keep
-        // their buttons out of the ancestor selection registrar so a click near
-        // text cannot cancel Compose's pointer coroutine or leak selection state.
+        TurnChangeCard(
+            changes = turnChanges,
+            onUndo = onUndoChanges,
+            onRedo = onRedoChanges,
+            undoing = undoInProgress,
+            redoing = redoInProgress,
+            undone = turnChangeUndone,
+            errorText = turnChangeError,
+            onOpen = onOpenChanges,
+            basePath = basePath,
+            modifier = changeCardModifier,
+            expandedOverride = turnChangesExpanded,
+            onToggleExpanded = onToggleTurnChangesExpanded,
+            selectionAnchorId = selectionAnchorId,
+        )
+        // Message actions stay outside the custom conversation selection: their buttons
+        // use selectionExclusion, and DisableSelection keeps button content out of
+        // Compose text selection so clicks near text cannot interfere with selection drags.
         DisableSelection {
-            TurnChangeCard(
-                changes = turnChanges,
-                onUndo = onUndoChanges,
-                onRedo = onRedoChanges,
-                undoing = undoInProgress,
-                redoing = redoInProgress,
-                undone = turnChangeUndone,
-                errorText = turnChangeError,
-                onOpen = onOpenChanges,
-                basePath = basePath,
-                modifier = changeCardModifier,
-                expandedOverride = turnChangesExpanded,
-                onToggleExpanded = onToggleTurnChangesExpanded,
-            )
             AiMessageActions(
                 item = item,
                 controller = controller,
@@ -184,6 +199,8 @@ internal fun AiMessageActions(
         else -> null
     }
     val timestamp = status?.timestamp ?: item?.createdAt ?: 0L
+    val dragActive = LocalSelectionDragActive.current
+    val actionVisibility = if (dragActive) Modifier.graphicsLayer { alpha = 0f } else Modifier
 
     // Single row layout: copy + timestamp
     Row(
@@ -192,13 +209,17 @@ internal fun AiMessageActions(
         horizontalArrangement = Arrangement.Start,
     ) {
         if (copyText != null) {
-            CopyActionButtons(copyText)
+            Box(actionVisibility) {
+                CopyActionButtons(copyText)
+            }
             Spacer(Modifier.width(1.dp))
         }
         // FeedbackActionButtons (like/dislike/report) hidden — keeping layout intact.
         val canFork = item?.isComplete == true
         if (canFork && onFork != null) {
-            MessageActionsMenu(onFork)
+            Box(actionVisibility) {
+                MessageActionsMenu(onFork)
+            }
             Spacer(Modifier.width(8.dp))
         }
         // Timestamp - always visible. On hover, the relative time ("13分钟前")
@@ -210,12 +231,12 @@ internal fun AiMessageActions(
             // Debounce hover: 300ms delay before showing full timestamp so quick
             // mouse passes don't flicker; exit is immediate.
             var hoverDebounced by remember { mutableStateOf(false) }
-            LaunchedEffect(timestampHovered) {
-                if (timestampHovered) {
+            LaunchedEffect(timestampHovered, dragActive) {
+                if (dragActive || !timestampHovered) {
+                    hoverDebounced = false
+                } else {
                     delay(300L)
                     hoverDebounced = true
-                } else {
-                    hoverDebounced = false
                 }
             }
             var tick by remember { mutableStateOf(0) }
@@ -244,7 +265,7 @@ internal fun AiMessageActions(
 
             // Crossfade alpha: 0 = relative time, 1 = full timestamp.
             val hoverAlpha by animateFloatAsState(
-                targetValue = if (hoverDebounced) 1f else 0f,
+                targetValue = if (!dragActive && hoverDebounced) 1f else 0f,
                 animationSpec = tween(durationMillis = 150),
                 label = "timestampHoverAlpha",
             )
@@ -337,6 +358,7 @@ private fun TurnChangeCard(
     modifier: Modifier = Modifier,
     expandedOverride: Boolean? = null,
     onToggleExpanded: (() -> Unit)? = null,
+    selectionAnchorId: String? = null,
 ) {
     if (changes.isEmpty()) return
     var internalExpanded by remember(changes) { mutableStateOf(false) }
@@ -356,6 +378,7 @@ private fun TurnChangeCard(
     // Revert writes every file of the turn as one group, so one file without a
     // reversible state disables the whole action and names the reason.
     val blockedReason = turnChangeRevertBlockedKey(changes)?.let(MyMessageBundle::message)
+    val dragActive = LocalSelectionDragActive.current
     val shape = RoundedCornerShape(12.dp)
     val visibleChanges = visibleTurnChanges(changes, expanded)
 
@@ -383,13 +406,21 @@ private fun TurnChangeCard(
             }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
+                val titleText = turnChangesTitle(changes.size)
+                val titleLayout = rememberFindHitLayout()
                 Text(
-                    MyMessageBundle.message("session.turn.changes.files", changes.size),
+                    titleText,
                     color = DevEcoTheme.foreground,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { titleLayout.value = it },
+                    modifier = Modifier.selectionIdentityBlock(
+                        selectionAnchorId?.let(::turnChangesTitleKey),
+                        titleLayout,
+                        titleText,
+                    ),
                 )
                 if (!undone) {
                     if (countsKnown) {
@@ -448,6 +479,7 @@ private fun TurnChangeCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .selectionIdentityBlock(selectionAnchorId?.let(::turnChangesErrorKey), errorLayout, errorText)
                     .findHitReveal(SESSION_FIND_TURN_CHANGE_ERROR_RUN, errorLayout),
             )
         } else if (blockedReason != null && !undone) {
@@ -468,7 +500,7 @@ private fun TurnChangeCard(
                 Row(
                     Modifier.fillMaxWidth()
                         .height(27.dp)
-                        .background(if (rowHovered) DevEcoTheme.hover.copy(alpha = 0.25f) else Color.Transparent)
+                        .background(if (rowHovered && !dragActive) DevEcoTheme.hover.copy(alpha = 0.25f) else Color.Transparent)
                         .hoverable(rowInteraction)
                         .clickable(
                             interactionSource = rowInteraction,
@@ -482,6 +514,7 @@ private fun TurnChangeCard(
                         path = panelPath(basePath, change.path),
                         findRunKey = pathRunKey,
                         modifier = Modifier.weight(1f),
+                        blockKey = selectionAnchorId?.let { turnChangesFileKey(it, changeIndex) },
                     )
                     Spacer(Modifier.width(12.dp))
                     if (!undone) {
@@ -497,6 +530,7 @@ private fun TurnChangeCard(
             Row(
                 Modifier.fillMaxWidth()
                     .height(40.dp)
+                    .selectionExclusion()
                     .clickable(onClick = toggleExpanded)
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -531,10 +565,12 @@ private fun MiddleEllipsisPath(
     path: String,
     findRunKey: String,
     modifier: Modifier = Modifier,
+    blockKey: String? = null,
 ) {
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+    val pathLayout = rememberFindHitLayout()
     BoxWithConstraints(modifier) {
         val maxWidthPx = with(density) { maxWidth.toPx() }.toInt()
         val displayPath = remember(path, maxWidthPx) {
@@ -565,7 +601,10 @@ private fun MiddleEllipsisPath(
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Clip,
-            modifier = Modifier.findHitReveal(findRunKey),
+            onTextLayout = { pathLayout.value = it },
+            modifier = Modifier
+                .selectionMiddleEllipsisBlock(blockKey, pathLayout, displayPath, path)
+                .findHitReveal(findRunKey),
         )
     }
 }
@@ -606,12 +645,13 @@ private fun TurnTextAction(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val pressed by interaction.collectIsPressedAsState()
+    val dragActive = LocalSelectionDragActive.current
     val accent = if (danger) DevEcoTheme.danger else DevEcoTheme.linkAccent
     val background by animateColorAsState(
         targetValue = when {
             busy -> accent.copy(alpha = 0.16f)
-            pressed -> accent.copy(alpha = 0.26f)
-            hovered -> accent.copy(alpha = 0.12f)
+            !dragActive && pressed -> accent.copy(alpha = 0.26f)
+            !dragActive && hovered -> accent.copy(alpha = 0.12f)
             else -> Color.Transparent
         },
         animationSpec = tween(90),
@@ -621,7 +661,7 @@ private fun TurnTextAction(
         targetValue = when {
             busy -> accent
             !enabled -> muted.copy(alpha = 0.5f)
-            hovered || pressed -> accent
+            !dragActive && (hovered || pressed) -> accent
             else -> muted
         },
         animationSpec = tween(90),
@@ -632,6 +672,7 @@ private fun TurnTextAction(
             .clip(RoundedCornerShape(4.dp))
             .background(background)
             .hoverable(interaction, enabled = enabled)
+            .selectionExclusion()
             .clickable(
                 enabled = enabled,
                 interactionSource = interaction,
@@ -690,15 +731,9 @@ private fun MessageActionsMenu(onFork: () -> Unit) {
             onFork()
         }
     }
-    // Everything here lives inside the per-message SelectionContainer. Popups
-    // declared inside it (this menu, the trigger's tooltip) render in a separate
-    // layout root but still inherit its SelectionRegistrar, so their text nodes
-    // subscribe to a registrar whose other nodes are in another tree. When the
-    // popup goes away the stale node is unsubscribed on the next pointer flush,
-    // and SelectionRegistrar.sort throws "layouts are not part of the same
-    // hierarchy" before that cleanup runs, killing the input coroutine and
-    // freezing the panel. Cut the registrar off above the trigger so neither
-    // the tooltip nor the menu can subscribe.
+    // ActionButton already excludes the trigger from the custom conversation selection.
+    // Keep the trigger and menu popup out of Compose text selection as well; the popup
+    // renders in a separate layout root and its text must not join message selection.
     DisableSelection {
         Box {
             ActionButton(
@@ -795,14 +830,17 @@ internal fun ActionButton(
     val source = interactionSource ?: remember { MutableInteractionSource() }
     val hovered by source.collectIsHoveredAsState()
     val focused by source.collectIsFocusedAsState()
-    val bgColor = if (enabled && (hovered || focused)) {
+    val dragActive = LocalSelectionDragActive.current
+    val hoverActive = !dragActive && hovered
+    val focusActive = !dragActive && focused
+    val bgColor = if (enabled && (hoverActive || focusActive)) {
         hoverBackground ?: hoverTint.copy(alpha = 0.12f)
     } else {
         Color.Transparent
     }
     val contentColor = when {
         !enabled -> tint.copy(alpha = 0.4f)
-        hovered || focused -> hoverTint
+        hoverActive || focusActive -> hoverTint
         else -> tint
     }
     val button = @Composable {
@@ -813,6 +851,7 @@ internal fun ActionButton(
                 .background(bgColor)
                 .hoverable(source, enabled = enabled)
                 .focusable(enabled = enabled, interactionSource = source)
+                .selectionExclusion()
                 .semantics {
                     role = Role.Button
                     contentDescription?.let { this.contentDescription = it }
@@ -834,7 +873,7 @@ internal fun ActionButton(
     // use it (the tooltip would paint under the tab content), so they pass
     // tooltipText = null and wrap the button in PanelSwingTooltip instead.
     val effectiveTooltip = if (enabled) tooltipText else disabledTooltipText
-    if (effectiveTooltip != null) {
+    if (effectiveTooltip != null && !dragActive) {
         Tooltip(tooltip = { Text(effectiveTooltip, fontSize = 12.sp) }) { button() }
     } else {
         button()

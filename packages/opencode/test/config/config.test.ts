@@ -6,6 +6,7 @@ import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/unstable
 import { NodeFileSystem, NodePath } from "@effect/platform-node"
 import { Config } from "@/config/config"
 import { ConfigManaged } from "@/config/managed"
+import { ConfigTransforms } from "@/config/transforms"
 import { ConfigParse } from "../../src/config/parse"
 import { EffectFlock } from "@opencode-ai/core/util/effect-flock"
 
@@ -375,6 +376,34 @@ it.effect("config-category refresh drops the process-level global snapshot after
       // per-directory rebuild re-merges the stale global data.
       expect((yield* Config.use.getGlobal()).username).toBe("after")
       expect((yield* Config.use.get().pipe(provideInstanceEffect(dir))).username).toBe("after")
+    }).pipe(Effect.provide(testInstanceStoreLayer), Effect.provide(CrossSpawnSpawner.defaultLayer)),
+  ),
+)
+
+it.live("keeps replayed plugin metadata isolated across projects sharing global config", () =>
+  withGlobalConfig({ config: { skills: { paths: ["shared"] } } }, () =>
+    Effect.gen(function* () {
+      const key = Symbol("plugin.root")
+      const directories = [yield* tmpdirScoped(), yield* tmpdirScoped()]
+      for (const directory of directories) {
+        yield* Config.use.get().pipe(provideInstanceEffect(directory))
+        const unregister = ConfigTransforms.registerConfigChanges(directory, [
+          { path: ["skills", key], descriptor: { value: directory } },
+          { path: ["skills", "paths"], appended: [directory] },
+        ])
+        yield* Effect.addFinalizer(() => Effect.sync(unregister))
+        yield* Effect.promise(() => refreshConfigInstance(directory))
+      }
+
+      // Rebuild both projects from the same cached global snapshot.
+      for (const directory of directories) {
+        const cfg = yield* Config.use.get().pipe(provideInstanceEffect(directory))
+        expect(cfg.skills && Reflect.get(cfg.skills, key)).toBe(directory)
+        expect(cfg.skills?.paths).toEqual(["shared", directory])
+      }
+      const global = yield* Config.use.getGlobal()
+      expect(global.skills && Object.hasOwn(global.skills, key)).toBe(false)
+      expect(global.skills?.paths).toEqual(["shared"])
     }).pipe(Effect.provide(testInstanceStoreLayer), Effect.provide(CrossSpawnSpawner.defaultLayer)),
   ),
 )

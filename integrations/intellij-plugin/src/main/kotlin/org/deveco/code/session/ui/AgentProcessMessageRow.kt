@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -37,6 +36,7 @@ import org.deveco.code.session.ui.messages.MessageTimeFormatter
 import org.deveco.code.session.ui.messages.SubagentCompletionCard
 import org.deveco.code.session.ui.messages.SubagentSummaryRow
 import org.deveco.code.session.ui.messages.TurnFooter
+import org.deveco.code.session.ui.selection.processFooterAnchor
 
 internal fun processStartsExpanded(status: TurnTerminalStatus?): Boolean = status != null
 
@@ -209,13 +209,7 @@ internal fun AgentProcessMessageRow(
         expanded = expanded && hasVisibleActivity,
     )
     val footerGroup = remember(row.groups, anchors, anchorItemsById) {
-        row.groups.asReversed().firstOrNull { indexed ->
-            anchors.terminalStatusByAnchorId.containsKey(indexed.group.parent.id) ||
-                (
-                    anchors.agentByAnchorId[indexed.group.parent.id]
-                        ?.let(anchorItemsById::get) as? ConversationItem.Assistant.Text
-                    )?.isComplete == true
-        }
+        processFooterAnchor(row, anchors, anchorItemsById)
     }
     val hasCompletionBanners = remember(row.groups, completionBanners) {
         row.groups.any { completionBanners.containsKey(it.index) }
@@ -456,6 +450,7 @@ internal fun AgentProcessMessageRow(
                                 turnChangesExpanded[id] = turnChangesExpanded[id] != true
                             }
                         },
+                        selectionAnchorId = group.parent.id,
                     )
                 }
             }
@@ -489,35 +484,34 @@ private fun AgentGroupSlots(
     turnSummarySlots: Map<Int, List<ConversationItem>>,
     onOpenPanelView: (PanelTabType, String?) -> Unit,
 ) {
-    DisableSelection {
-        groups.forEach { indexed ->
-            completionBanners[indexed.index]?.let { banners ->
-                banners.forEachIndexed { bannerIndex, bannerItem ->
-                    SubagentCompletionCard(
-                        item = bannerItem,
-                        ordinal = ownerThread.subagentOrdinal(bannerItem),
-                        onClick = {
-                            onOpenPanelView(
-                                PanelTabType.SUBAGENTS,
-                                ownerThread.subagentChildId(bannerItem),
-                            )
-                        },
-                        modifier = Modifier.padding(
-                            top = if (bannerIndex == 0) 12.dp else 0.dp,
-                            bottom = if (bannerIndex == banners.lastIndex) 14.dp else 12.dp,
-                        ),
-                    )
-                }
-            }
-            turnSummarySlots[indexed.index]?.let { members ->
-                SubagentSummaryRow(
-                    ordinals = members.map(ownerThread::subagentOrdinal),
+    groups.forEach { indexed ->
+        completionBanners[indexed.index]?.let { banners ->
+            banners.forEachIndexed { bannerIndex, bannerItem ->
+                SubagentCompletionCard(
+                    item = bannerItem,
+                    ordinal = ownerThread.subagentOrdinal(bannerItem),
                     onClick = {
-                        onOpenPanelView(PanelTabType.SUBAGENTS, null)
+                        onOpenPanelView(
+                            PanelTabType.SUBAGENTS,
+                            ownerThread.subagentChildId(bannerItem),
+                        )
                     },
-                    modifier = Modifier.padding(top = 20.dp),
+                    modifier = Modifier.padding(
+                        top = if (bannerIndex == 0) 12.dp else 0.dp,
+                        bottom = if (bannerIndex == banners.lastIndex) 14.dp else 12.dp,
+                    ),
                 )
             }
+        }
+        turnSummarySlots[indexed.index]?.let { members ->
+            SubagentSummaryRow(
+                ordinals = members.map(ownerThread::subagentOrdinal),
+                onClick = {
+                    onOpenPanelView(PanelTabType.SUBAGENTS, null)
+                },
+                modifier = Modifier.padding(top = 20.dp),
+                selectionAnchorId = indexed.group.parent.id,
+            )
         }
     }
 }

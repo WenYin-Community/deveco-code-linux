@@ -35,6 +35,8 @@ import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.SessionController
 import org.deveco.code.session.model.QueuedPrompt
 import org.deveco.code.session.model.prompt.promptName
+import org.deveco.code.session.ui.selection.SelectionContainerKind
+import org.deveco.code.session.ui.selection.selectionScrollPort
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
@@ -91,7 +93,8 @@ internal fun QueuedPromptsPanel(
             Modifier
                 .fillMaxWidth()
                 .height(viewportHeight)
-                .clipToBounds(),
+                .clipToBounds()
+                .selectionScrollPort(SelectionContainerKind.QUEUED_PROMPTS, scrollState),
         ) {
             Column(Modifier.fillMaxWidth().verticalScroll(scrollState)) {
                 items.forEachIndexed { index, item ->

@@ -34,6 +34,7 @@ import org.deveco.code.session.ui.findHighlightedText
 import org.deveco.code.session.ui.findHitReveal
 import org.deveco.code.session.model.SESSION_FIND_TOOL_FAILURE_RUN
 import org.deveco.code.session.model.SESSION_FIND_TOOL_FILE_RUN
+import org.deveco.code.session.ui.selection.selectionExclusion
 import org.deveco.code.util.clickable
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Text
@@ -140,6 +141,7 @@ private fun ClickableFileName(
                 overflow = TextOverflow.Ellipsis,
                 textDecoration = if (hovered) TextDecoration.Underline else null,
                 modifier = Modifier
+                    .selectionExclusion()
                     .clickable(
                         interactionSource = interactionSource,
                         indication = null,
@@ -160,7 +162,7 @@ private fun FailureSummary(
 ) {
     Tooltip(
         tooltip = {
-            // The popup renders in a separate layout root; keep its text out of the message SelectionContainer.
+            // The tooltip popup renders in a separate layout root; keep its text out of Compose text selection.
             DisableSelection {
                 Text(
                     text = summary,

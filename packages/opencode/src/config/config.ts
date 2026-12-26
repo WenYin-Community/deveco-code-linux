@@ -410,7 +410,11 @@ export const layer = Layer.effect(
           }
         }
 
-        const global = Object.keys(authEnv).length ? yield* loadGlobal(authEnv) : yield* getGlobal()
+        // mergeDeep can retain nested references. Keep plugin hooks and their replay
+        // from mutating the global snapshot shared by other projects.
+        const global = Object.keys(authEnv).length
+          ? yield* loadGlobal(authEnv)
+          : ConfigTransforms.snapshot(yield* getGlobal())
         yield* merge(Global.Path.config, global, "global")
 
         // Report invalid memory-config.json at startup; the memory plugin's loader

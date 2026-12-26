@@ -179,6 +179,7 @@ internal sealed interface ConversationItem {
             completedAt: Long = 0,
             backgroundMerged: Boolean = false,
         ) : Assistant {
+            /** Selection caches key tool cards by reference identity; replace via `copy(...)`, never mutate in place. */
             var native: SessionUpdate.ToolCall by mutableStateOf(native)
                 internal set
 

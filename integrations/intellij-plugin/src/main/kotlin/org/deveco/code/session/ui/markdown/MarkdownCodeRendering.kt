@@ -1,16 +1,20 @@
 package org.deveco.code.session.ui.markdown
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -28,10 +32,13 @@ import org.deveco.code.session.ui.LocalSessionFindState
 import org.deveco.code.session.ui.drawFindHighlights
 import org.deveco.code.session.ui.findHitReveal
 import org.deveco.code.session.ui.findHitTap
+import org.deveco.code.session.ui.messages.CODE_BLOCK_TEXT_HORIZONTAL_PADDING_DP
+import org.deveco.code.session.ui.messages.CODE_BLOCK_TEXT_VERTICAL_PADDING_DP
 import org.deveco.code.session.ui.messages.fenceFileExtension
 import org.deveco.code.session.ui.messages.fenceLanguageId
 import org.deveco.code.session.ui.messages.normalizeFenceLanguage
 import org.deveco.code.session.ui.rememberFindHitLayout
+import org.deveco.code.session.ui.selection.selectionTextBlock
 import org.jetbrains.jewel.ui.component.Text
 import java.awt.Font
 
@@ -43,6 +50,10 @@ internal fun MarkdownCodeText(
     modifier: Modifier = Modifier,
     project: Project? = null,
     findKey: String? = null,
+    blockKey: String? = null,
+    layoutState: MutableState<TextLayoutResult?> = rememberFindHitLayout(),
+    horizontalScrollState: ScrollState = rememberScrollState(),
+    viewportKey: String? = null,
 ) {
     val style = LocalMarkdownTheme.current.codeTextStyle
     val highlighted by produceState(AnnotatedString(code), code, language, project, style) {
@@ -50,7 +61,6 @@ internal fun MarkdownCodeText(
             highlightMarkdownCode(code, language, project)
         }
     }
-    val layoutState = rememberFindHitLayout()
     val findModifier = if (findKey != null) {
         Modifier
             .drawFindHighlights(layoutState, LocalSessionFindState.current, LocalSessionFindItemId.current, findKey)
@@ -59,26 +69,33 @@ internal fun MarkdownCodeText(
     } else {
         Modifier
     }
+    val selectionModifier = Modifier.selectionTextBlock(blockKey, layoutState, viewportKey = viewportKey)
+    val horizontalPadding = CODE_BLOCK_TEXT_HORIZONTAL_PADDING_DP.dp
+    val verticalPadding = CODE_BLOCK_TEXT_VERTICAL_PADDING_DP.dp
 
     if (wrapped) {
-        Text(
-            text = highlighted,
-            modifier = modifier.padding(horizontal = 16.dp, vertical = 12.dp).then(findModifier),
-            style = style,
-            softWrap = true,
-            onTextLayout = { layoutState.value = it },
-        )
+        Box(modifier.padding(horizontal = horizontalPadding, vertical = verticalPadding)) {
+            Text(
+                text = highlighted,
+                modifier = Modifier.fillMaxWidth().then(selectionModifier).then(findModifier),
+                style = style,
+                softWrap = true,
+                onTextLayout = { layoutState.value = it },
+            )
+        }
         return
     }
 
-    Box(modifier.horizontalScroll(rememberScrollState())) {
-        Text(
-            text = highlighted,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp).then(findModifier),
-            style = style,
-            softWrap = false,
-            onTextLayout = { layoutState.value = it },
-        )
+    Box(modifier.horizontalScroll(horizontalScrollState)) {
+        Box(Modifier.padding(horizontal = horizontalPadding, vertical = verticalPadding)) {
+            Text(
+                text = highlighted,
+                modifier = Modifier.then(selectionModifier).then(findModifier),
+                style = style,
+                softWrap = false,
+                onTextLayout = { layoutState.value = it },
+            )
+        }
     }
 }
 
