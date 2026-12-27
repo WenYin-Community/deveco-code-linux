@@ -9,7 +9,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.awt.ComposePanel
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.editor.colors.EditorColorsListener
@@ -31,6 +30,7 @@ import org.deveco.code.action.DevEcoSessionActions
 import org.deveco.code.action.PendingChatHandoff
 import org.deveco.code.attention.AttentionNavigation
 import org.deveco.code.platform.devEcoComposePanel
+import org.deveco.code.platform.disposeDevEcoComposePanel
 import org.deveco.code.platform.retainedDevEcoComposePanel
 import org.deveco.code.session.SessionController
 import org.deveco.code.session.SessionControllerRegistry
@@ -1133,8 +1133,8 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         sideChatDropHandle = null
         colorsConnection.disconnect()
         disposed = true
-        disposeComposePanel(composePanel)
-        disposeComposePanel(panelHost)
+        disposeDevEcoComposePanel(composePanel)
+        disposeDevEcoComposePanel(panelHost)
         viewStateAlarm.cancelAllRequests()
         persistViewState()
         splitAnimation?.stop()
@@ -1154,11 +1154,6 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         // be unregistered when this editor is disposed — its own dispose() then owns the
         // controller, and an unguarded lookup would abort the editor's disposal here.
         project.getService(SessionControllerRegistry::class.java)?.release(controller)
-    }
-
-    private fun disposeComposePanel(panel: JComponent) {
-        @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-        if (panel is ComposePanel) panel.dispose()
     }
 
     private fun persistViewState() {

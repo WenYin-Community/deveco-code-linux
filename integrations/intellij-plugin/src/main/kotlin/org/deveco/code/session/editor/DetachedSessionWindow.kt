@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.awt.ComposePanel
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -27,6 +26,7 @@ import org.deveco.code.DevEcoIcons
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.platform.devEcoComposePanel
+import org.deveco.code.platform.disposeDevEcoComposePanel
 import org.deveco.code.search.GlobalSearchDialog
 import org.deveco.code.session.ui.messages.ActionButton
 import org.deveco.code.sessions.DevEcoSessions
@@ -34,8 +34,6 @@ import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import java.awt.BorderLayout
 import java.awt.Color
-import java.awt.Component
-import java.awt.Container
 import java.awt.Dimension
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
@@ -151,15 +149,9 @@ internal class DetachedSessionWindow(
     override fun dispose() {
         root.removeComponentListener(layoutListener)
         root.removeHierarchyListener(showListener)
-        disposeComposePanel(sessionsPanel)
-        disposeComposePanel(header)
-        disposeComposePanel(collapsedRail)
-    }
-
-    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-    private fun disposeComposePanel(root: Component) {
-        if (root is ComposePanel) root.dispose()
-        if (root is Container) root.components.forEach(::disposeComposePanel)
+        disposeDevEcoComposePanel(sessionsPanel)
+        disposeDevEcoComposePanel(header)
+        disposeDevEcoComposePanel(collapsedRail)
     }
 
     private fun toggleSessions() {
