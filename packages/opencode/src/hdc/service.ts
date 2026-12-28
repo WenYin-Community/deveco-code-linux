@@ -51,6 +51,11 @@ export function unregisterSession(sessionID: string): void {
   if (index >= 0) registrationOrder.splice(index, 1)
 }
 
+export function clearRegisteredSessions(): void {
+  registeredSessions.clear()
+  registrationOrder.length = 0
+}
+
 // ─── Audit log (fire-and-forget JSONL) ──────────────────────
 // Local diagnostics only; the FR-OBS-001 telemetry events below
 // are the redacted, shareable record.

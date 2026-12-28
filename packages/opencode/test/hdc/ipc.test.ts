@@ -362,6 +362,8 @@ describe("hdc ipc server", () => {
     try {
       await new Promise<void>((resolve, reject) => {
         const socket = net.createConnection(server.endpoint)
+        let buffer = Buffer.alloc(0)
+        let sawExit = false
         socket.on("error", reject)
         socket.on("connect", () => {
           socket.write(
@@ -380,11 +382,25 @@ describe("hdc ipc server", () => {
           socket.write(HdcProtocol.encodeFrame({ type: "stdin", data: Buffer.from(" world").toString("base64") }))
           socket.write(HdcProtocol.encodeFrame({ type: "stdinEnd" }))
         })
-        socket.on("data", () => {
-          // Drain until the server finishes (exit frame observed).
-          // The handler resolves immediately, so wait a tick and check.
+        socket.on("data", (chunk: Buffer) => {
+          buffer = Buffer.concat([buffer, chunk])
+          while (buffer.length >= HdcProtocol.LENGTH_PREFIX_BYTES) {
+            const frameLength = buffer.readUInt32BE(0)
+            if (buffer.length < HdcProtocol.LENGTH_PREFIX_BYTES + frameLength) return
+            const body = buffer.subarray(HdcProtocol.LENGTH_PREFIX_BYTES, HdcProtocol.LENGTH_PREFIX_BYTES + frameLength)
+            buffer = buffer.subarray(HdcProtocol.LENGTH_PREFIX_BYTES + frameLength)
+            const decoded = HdcProtocol.decodeServerFrame(JSON.parse(body.toString("utf-8")))
+            if (decoded && "value" in decoded && decoded.value.type === "exit") {
+              sawExit = true
+              socket.end()
+              resolve()
+              return
+            }
+          }
         })
-        socket.on("close", resolve)
+        socket.on("close", () => {
+          if (!sawExit) reject(new Error("connection closed before an exit frame"))
+        })
       })
       expect(stdinChunks.join("")).toBe("hello world")
       expect(stdinEnded).toBe(true)
@@ -455,5 +471,91 @@ describe("hdc ipc server", () => {
     } finally {
       await server.close()
     }
+  })
+
+  test("keeps a finished connection open for a late stdinEnd frame", async () => {
+    const server = await HdcIpcServer.startHdcIpcServer(() => Promise.resolve(0))
+    try {
+      const socket = net.createConnection(server.endpoint)
+      socket.on("error", () => {})
+      await new Promise<void>((resolve) => socket.on("connect", resolve))
+      socket.write(
+        HdcProtocol.encodeFrame({
+          v: HdcProtocol.PROTOCOL_VERSION,
+          token: server.token,
+          sessionID: "ses_test",
+          pid: process.pid,
+          caps: [...HdcProtocol.PROTOCOL_CAPS],
+          cwd: process.cwd(),
+          argv: ["list", "targets"],
+        }),
+      )
+      await new Promise<void>((resolve, reject) => {
+        let buffer = Buffer.alloc(0)
+        socket.on("data", (chunk: Buffer) => {
+          buffer = Buffer.concat([buffer, chunk])
+          while (buffer.length >= HdcProtocol.LENGTH_PREFIX_BYTES) {
+            const frameLength = buffer.readUInt32BE(0)
+            if (buffer.length < HdcProtocol.LENGTH_PREFIX_BYTES + frameLength) return
+            const body = buffer.subarray(HdcProtocol.LENGTH_PREFIX_BYTES, HdcProtocol.LENGTH_PREFIX_BYTES + frameLength)
+            buffer = buffer.subarray(HdcProtocol.LENGTH_PREFIX_BYTES + frameLength)
+            const decoded = HdcProtocol.decodeServerFrame(JSON.parse(body.toString("utf-8")))
+            if (decoded && "value" in decoded && decoded.value.type === "exit") {
+              resolve()
+              return
+            }
+          }
+        })
+        socket.once("close", () => reject(new Error("connection closed before an exit frame")))
+      })
+      // The shim may write stdinEnd after the terminal frame; the server
+      // must still accept it instead of failing the write with EPIPE.
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      const writeError = await new Promise<Error | null | undefined>((resolve) => {
+        socket.write(HdcProtocol.encodeFrame({ type: "stdinEnd" }), (error) => resolve(error))
+      })
+      expect(writeError).toBeFalsy()
+      socket.destroy()
+    } finally {
+      await server.close()
+    }
+  })
+
+  test("close destroys in-flight connections and aborts the handler", async () => {
+    let aborted = false
+    let started!: () => void
+    const handlerStarted = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    const server = await HdcIpcServer.startHdcIpcServer(
+      (ctx) =>
+        new Promise<number>((resolve) => {
+          started()
+          ctx.signal.addEventListener("abort", () => {
+            aborted = true
+            resolve(1)
+          })
+        }),
+    )
+    const socket = net.createConnection(server.endpoint)
+    socket.on("error", () => {})
+    const closed = new Promise<void>((resolve) => socket.on("close", resolve))
+    await new Promise<void>((resolve) => socket.on("connect", resolve))
+    socket.write(
+      HdcProtocol.encodeFrame({
+        v: HdcProtocol.PROTOCOL_VERSION,
+        token: server.token,
+        sessionID: "ses_test",
+        pid: process.pid,
+        caps: [...HdcProtocol.PROTOCOL_CAPS],
+        cwd: process.cwd(),
+        argv: ["list", "targets"],
+      }),
+    )
+    await handlerStarted
+
+    await server.close()
+    expect(aborted).toBe(true)
+    await closed
   })
 })

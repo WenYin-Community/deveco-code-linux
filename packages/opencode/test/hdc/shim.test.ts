@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import net from "node:net"
 import { resolveHdcShimLauncher } from "../../src/hdc/launcher"
+import { HdcIpcServer } from "../../src/hdc/ipc-server"
 import { HdcProtocol } from "../../src/hdc/protocol"
 
 // Regression tests for the shim's response-frame reader. A response
@@ -77,6 +78,89 @@ describe("HDC shim response frame reader", () => {
       expect(result.stdout).toBe(output)
     } finally {
       server.close()
+    }
+  })
+})
+
+describe("HDC shim lifecycle", () => {
+  test("exits when the guard server closes during a pending request", async () => {
+    let started!: () => void
+    const requestStarted = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    const server = await HdcIpcServer.startHdcIpcServer(
+      (ctx) =>
+        new Promise<number>((resolve) => {
+          started()
+          ctx.signal.addEventListener("abort", () => resolve(1))
+        }),
+    )
+    const child = Bun.spawn([...resolveHdcShimLauncher(), "__hdc-shim", "--", "list", "targets"], {
+      env: {
+        ...process.env,
+        DEVECO_CODE_HDC_ENDPOINT: server.endpoint,
+        DEVECO_CODE_HDC_TOKEN: server.token,
+        DEVECO_CODE_HDC_SESSION: "ses_shim_lifecycle",
+      },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 10_000,
+    })
+    try {
+      await requestStarted
+      await server.close()
+      const [exitCode, stderr] = await Promise.all([child.exited, Bun.readableStreamToText(child.stderr)])
+      expect(exitCode).toBe(1)
+      expect(stderr).toContain("guard_unavailable")
+    } finally {
+      await server.close().catch(() => undefined)
+    }
+  })
+
+  test("aborts the request and exits when stdout is closed", async () => {
+    let started!: () => void
+    const requestStarted = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    let aborted!: () => void
+    const requestAborted = new Promise<void>((resolve) => {
+      aborted = resolve
+    })
+    const server = await HdcIpcServer.startHdcIpcServer((ctx) => {
+      started()
+      const timer = setInterval(() => ctx.emitStdout(Buffer.alloc(64 * 1024, "x")), 5)
+      return new Promise<number>((resolve) => {
+        ctx.signal.addEventListener("abort", () => {
+          clearInterval(timer)
+          aborted()
+          resolve(1)
+        })
+      })
+    })
+    const child = Bun.spawn([...resolveHdcShimLauncher(), "__hdc-shim", "--", "shell", "cat", "big-file"], {
+      env: {
+        ...process.env,
+        DEVECO_CODE_HDC_ENDPOINT: server.endpoint,
+        DEVECO_CODE_HDC_TOKEN: server.token,
+        DEVECO_CODE_HDC_SESSION: "ses_shim_broken_pipe",
+      },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 10_000,
+    })
+    try {
+      await requestStarted
+      const reader = child.stdout.getReader()
+      const first = await reader.read()
+      expect(first.done).toBe(false)
+      await reader.cancel()
+      expect(await child.exited).toBe(1)
+      await requestAborted
+    } finally {
+      if (child.exitCode === null) child.kill()
+      await server.close().catch(() => undefined)
     }
   })
 })

@@ -44,6 +44,10 @@ if (args[0] === "__hdc-shim") {
   const { runHdcShim } = await import("./hdc/shim")
   process.exit(await runHdcShim(hdcArgs))
 }
+if (args[0] === "__hdc-exec") {
+  const { runHdcSupervisor } = await import("./hdc/supervisor")
+  process.exit(await runHdcSupervisor())
+}
 
 function show(out: string) {
   const text = out.trimStart()
@@ -157,7 +161,12 @@ try {
   // Flush every instance-scoped plugin finalizer before the forced exit. Fire-and-forget
   // analytics events may still hold the shared storage lock even after one command returned.
   await Promise.race([
-    InstanceRuntime.disposeAllInstances().catch(() => undefined),
+    Promise.all([
+      InstanceRuntime.disposeAllInstances().catch(() => undefined),
+      import("./hdc/shim-env")
+        .then(({ HdcShimEnv }) => HdcShimEnv.shutdownHdcGuard())
+        .catch(() => undefined),
+    ]),
     // Disposal must not disarm the forced exit when a plugin never settles. The unref'd
     // timer also cannot keep the process alive after an otherwise clean cleanup.
     new Promise<void>((resolve) => {

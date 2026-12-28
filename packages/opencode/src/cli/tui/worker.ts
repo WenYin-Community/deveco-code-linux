@@ -85,6 +85,10 @@ export const rpc = {
     invalidateImprovementConsentCache()
   },
   async shutdown() {
+    try {
+      const { HdcShimEnv } = await import("@/hdc/shim-env")
+      await HdcShimEnv.shutdownHdcGuard()
+    } catch {}
     await shutdownAnalyticsMagpieCollection().catch(() => {})
     await InstanceRuntime.disposeAllInstances()
     if (server) await server.stop(true)
