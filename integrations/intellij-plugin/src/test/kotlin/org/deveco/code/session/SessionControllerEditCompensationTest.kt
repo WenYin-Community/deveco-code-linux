@@ -208,7 +208,7 @@ class SessionControllerEditCompensationTest : LightPlatformTestCase() {
         startFakeApi()
         val file = prepareEditScenario()
         val virtualFile = ReadAction.compute<VirtualFile?, RuntimeException> {
-            LocalFileSystem.getInstance().findFileByIoFile(file.toFile())
+            LocalFileSystem.getInstance().refreshAndFindFileByIoFile(file.toFile())
         }
         assertNotNull(virtualFile)
         val documentKey = Key.create<Document>("deveco.test.unsavedDocument")

@@ -150,6 +150,7 @@ internal object PathMutationLocks {
         }
         if (!stale) return false
         val staleDirectory = directory.resolveSibling("${directory.fileName}.stale-${UUID.randomUUID()}")
+        if (!runCatching { Files.deleteIfExists(owner) }.isSuccess) return false
         try {
             try {
                 Files.move(directory, staleDirectory, StandardCopyOption.ATOMIC_MOVE)
