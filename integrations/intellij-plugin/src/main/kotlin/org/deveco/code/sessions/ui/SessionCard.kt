@@ -51,6 +51,7 @@ import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.Tooltip
 import org.jetbrains.jewel.ui.icon.PathIconKey
+import java.awt.Dimension
 import java.awt.MouseInfo
 import java.awt.Point
 import kotlin.math.roundToInt
@@ -145,15 +146,27 @@ internal fun SessionCard(
     val density = LocalDensity.current.density
     val currentDensity = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
-    val tooltipSize = remember(title, item.info.updatedAt) {
-        sessionTooltipPopupSize(textMeasurer, currentDensity, title, item.info.updatedAt)
+    // Keyed so a stale size never survives a title/updatedAt change: a non-null
+    // size is always the size of the current content.
+    var tooltipSize by remember(title, item.info.updatedAt) { mutableStateOf<Dimension?>(null) }
+    // Measured on hover only: composition-time measurement runs Skia text layout
+    // for every row inside the paint pass and can freeze the EDT.
+    LaunchedEffect(tooltipVisible, title, item.info.updatedAt) {
+        if (!tooltipVisible) return@LaunchedEffect
+        tooltipSize = sessionTooltipPopupSize(
+            textMeasurer,
+            currentDensity,
+            title,
+            item.info.updatedAt,
+        )
     }
     val host = LocalComponent.current
     val anchorX = rowBounds?.right?.div(density)?.toInt()
     val rowTop = rowBounds?.top?.div(density)?.toInt()
     val flipRowTipsAbove = remember(host, anchorX, rowTop, tooltipSize) {
-        anchorX != null && rowTop != null &&
-            sessionTipFlipsAbove(host, Point(anchorX, rowTop), tooltipSize)
+        val size = tooltipSize
+        anchorX != null && rowTop != null && size != null &&
+            sessionTipFlipsAbove(host, Point(anchorX, rowTop), size)
     }
     SessionHoverTooltip(
         visible = tooltipVisible,

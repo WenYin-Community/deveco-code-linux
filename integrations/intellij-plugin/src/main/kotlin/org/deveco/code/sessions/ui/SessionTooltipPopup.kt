@@ -69,7 +69,7 @@ internal fun SessionHoverTooltip(
     visible: Boolean,
     anchorX: Int?,
     rowTop: Int?,
-    size: Dimension,
+    size: Dimension?,
     title: String,
     updatedAt: String?,
 ) {
@@ -122,9 +122,9 @@ internal fun SessionHoverTooltip(
         )
         onDispose { connection.disconnect() }
     }
-    LaunchedEffect(visible, host, anchorX, rowTop, title, updatedAt) {
+    LaunchedEffect(visible, host, anchorX, rowTop, size, title, updatedAt) {
         dismiss()
-        if (!visible || anchorX == null || rowTop == null) return@LaunchedEffect
+        if (!visible || anchorX == null || rowTop == null || size == null) return@LaunchedEffect
         delay(TOOLTIP_SHOW_DELAY_MS)
         if (!isHostWindowActive(host)) return@LaunchedEffect
         popup = showSessionTooltipPopup(
