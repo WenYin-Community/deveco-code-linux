@@ -23,6 +23,7 @@ import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.JScrollPane
 import javax.swing.JTable
+import javax.swing.UIManager
 
 /**
  * Real-layout tests: the panels are packed into a frame and the visible
@@ -89,9 +90,10 @@ class MarketPanelsLayoutTest {
             val name = dive(panel, javax.swing.JLabel::class.java) as? javax.swing.JLabel
                 ?: throw AssertionError("name label missing")
             assertEquals(12, name.x + (name.border?.getBorderInsets(name)?.left ?: 0))
-            // The name is 16px semi-bold (600): AWT has no style constant between
-            // PLAIN and BOLD, so the weight lives in the TextAttribute map.
-            assertEquals(16f, name.font.size2D)
+            // The name is the scaled 16px label font, semi-bold (600): AWT has no
+            // style constant between PLAIN and BOLD, so the weight lives in the
+            // TextAttribute map.
+            assertEquals(com.intellij.util.ui.JBUI.Fonts.label(16f).size2D, name.font.size2D)
             assertEquals(TextAttribute.WEIGHT_SEMIBOLD, name.font.attributes[TextAttribute.WEIGHT])
             // Framed rows align with the name text (no FlowLayout leading gap).
             val button = dive(panel, javax.swing.JButton::class.java) as? javax.swing.JButton
@@ -126,7 +128,20 @@ class MarketPanelsLayoutTest {
 
     @Test
     fun `card renderer keeps text column at 6px after the icon and status at right`() {
-        val list = MarketSkillListPanel({}, {}, {}, {})
+        // The plain-JUnit bootstrap LaF carries a bold Label.font which masks a
+        // re-added bold derive; pin a regular font around the construction so
+        // the not-bold assertion can actually bite.
+        val originalLabelFont = UIManager.getFont("Label.font")
+        if (originalLabelFont != null) {
+            UIManager.put("Label.font", originalLabelFont.deriveFont(java.awt.Font.PLAIN))
+        }
+        val list = try {
+            MarketSkillListPanel({}, {}, {}, {})
+        } finally {
+            if (originalLabelFont != null) {
+                UIManager.put("Label.font", originalLabelFont)
+            }
+        }
         val frame = packInCenter(list, 700, 600)
         try {
             val table = dive(list, JTable::class.java) as JTable
@@ -144,7 +159,7 @@ class MarketPanelsLayoutTest {
                 0,
             )
             val card = renderer as? JPanel ?: throw AssertionError("renderer must be a JPanel")
-            card.setBounds(0, 0, columnWidth, 88)
+            card.setBounds(0, 0, columnWidth, com.intellij.util.ui.JBUI.scale(88))
             card.doLayout()
             val textPanel = card.components.filterIsInstance<JPanel>().first()
             // Run the inner layouts so the rows and chips get their real geometry.
@@ -164,21 +179,19 @@ class MarketPanelsLayoutTest {
             assertTrue("chip must be laid out", chip.width > 0)
             assertEquals("chip aligns with the name text", nameLabel.x, chip.x)
             assertEquals("download aligns with the name text", nameLabel.x, downloadProbe(textPanel).x)
-            // The card name keeps the plain 13f label font: no style added on top of
-            // the LAF (the old row appended deriveFont(Font.BOLD)). The plain-JUnit
-            // bootstrap runs with a bold Label.font, so the style comparison only
-            // bites where the LAF is regular (the real IDE).
-            assertEquals(13f, nameLabel.font.size2D)
+            // The card name is the plain scaled 13f label font: no bold derivation on top.
+            assertEquals(com.intellij.util.ui.JBUI.Fonts.label(13f).size2D, nameLabel.font.size2D)
+            assertFalse("card name must be regular weight", nameLabel.font.isBold)
+            // Fixed scaled 24px slots: 8 top + 24×3 rows leaves the 8px bottom margin (§5.4).
+            val slot = com.intellij.util.ui.JBUI.scale(24)
+            assertEquals("name slot height", slot, nameLabel.height)
+            assertEquals("tag slot height", slot, tagPanel.height)
+            assertEquals("download slot height", slot, downloadProbe(textPanel).height)
             assertEquals(
-                "card name adds no style beyond the LAF label font",
-                UIUtil.getLabelFont().style,
-                nameLabel.font.style,
+                "text column bottom margin",
+                com.intellij.util.ui.JBUI.scale(8),
+                card.height - (textPanel.y + textPanel.height),
             )
-            // Fixed 24px slots: 8 top + 24×3 rows leaves exactly the 8px bottom margin (§5.4).
-            assertEquals("name slot height", 24, nameLabel.height)
-            assertEquals("tag slot height", 24, tagPanel.height)
-            assertEquals("download slot height", 24, downloadProbe(textPanel).height)
-            assertEquals("text column bottom margin", 8, card.height - (textPanel.y + textPanel.height))
         } finally {
             frame.dispose()
         }
@@ -467,24 +480,6 @@ class MarketPanelsLayoutTest {
             assertEquals(UIUtil.getLabelFont().family, area.font.family)
         } finally {
             frame.dispose()
-        }
-    }
-
-    @Test
-    fun `avatar palette rotates families without close neighbours`() {
-        val names = listOf("alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa")
-        val indices = avatarColorIndices(names)
-        assertEquals(names.size, indices.size)
-        assertTrue("indices must stay inside the 24-color palette", indices.all { it in AVATAR_PALETTE.indices })
-        assertEquals("same list must resolve the same colors", indices.toList(), avatarColorIndices(names).toList())
-        for (i in 1 until indices.size) {
-            val a = indices[i - 1] / 4
-            val b = indices[i] / 4
-            val pair = if (a < b) a to b else b to a
-            assertTrue(
-                "adjacent cards must not wear close families ($a then $b)",
-                a != b && pair != (0 to 5) && pair != (2 to 3),
-            )
         }
     }
 }

@@ -89,9 +89,10 @@ internal fun avatarColorIndices(names: List<String>): IntArray {
     return indices
 }
 
-/** 32×32 rounded square with a bold white first character (MCP LetterAvatar rule, radius 4). */
+/** 32×32 rounded square with a white first character (MCP LetterAvatar rule, radius 4). */
 internal class SkillAvatarIcon(name: String, private val color: Color) : Icon {
     private val letter = name.take(1).uppercase().ifEmpty { "?" }
+    private val letterColor = readableLetterColor(color)
 
     override fun getIconWidth(): Int = 32
 
@@ -103,11 +104,27 @@ internal class SkillAvatarIcon(name: String, private val color: Color) : Icon {
         g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
         g2.color = color
         g2.fillRoundRect(x, y, 32, 32, 8, 8)
-        g2.color = Color.WHITE
+        g2.color = letterColor
         // Base on the scaled label font so the glyph follows the UI scale.
         g2.font = UIUtil.getLabelFont().deriveFont(Font.BOLD, 15f)
         val fm = g2.fontMetrics
         g2.drawString(letter, x + (32 - fm.stringWidth(letter)) / 2, y + (32 + fm.ascent - fm.descent) / 2)
+    }
+
+    companion object {
+        /** The light palette fills (amber, light green/teal, light orange) keep white under ~2:1. */
+        private fun readableLetterColor(background: Color): Color {
+            fun channel(c: Int): Double {
+                val f = c / 255.0
+                return if (f <= 0.03928) f / 12.92 else Math.pow((f + 0.055) / 1.055, 2.4)
+            }
+            val luminance =
+                0.2126 * channel(background.red) + 0.7152 * channel(background.green) +
+                    0.0722 * channel(background.blue)
+            return if (luminance > 0.45) DARK_LETTER else Color.WHITE
+        }
+
+        private val DARK_LETTER = Color(0x212121)
     }
 }
 

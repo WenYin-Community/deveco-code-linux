@@ -12,7 +12,6 @@ import java.awt.BorderLayout
 import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.FlowLayout
-import java.awt.Font
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.font.TextAttribute
@@ -34,6 +33,7 @@ internal class MarketSkillDetailPanel(
 ) : JPanel(BorderLayout()) {
     private val log = com.intellij.openapi.diagnostic.Logger.getInstance(MarketSkillDetailPanel::class.java)
     private var signature: String? = null
+    private var nameEllipsizeAdapter: java.awt.event.ComponentAdapter? = null
     private val placeholder = JBLabel(MyMessageBundle.message("skill.market.detail.placeholder")).apply {
         foreground = MarketUi.SECONDARY_TEXT
         // JBLabel inherits LEADING; design 5.5 centers the placeholder, and the
@@ -86,7 +86,8 @@ internal class MarketSkillDetailPanel(
     }
 
     private fun buildContent(item: MarketSkillItem) {
-        addToContent(nameLabel(item.skill.name))
+        val name = nameLabel(item.skill.name)
+        addToContent(name)
         addToContent(Box.createVerticalStrut(8))
         addToContent(buttonRow(item))
         addToContent(Box.createVerticalStrut(12))
@@ -100,6 +101,7 @@ internal class MarketSkillDetailPanel(
         addToContent(Box.createVerticalStrut(8))
         addToContent(moreLink(item))
         content.add(Box.createVerticalGlue())
+        attachNameReEllipsize(name, item.skill.name)
     }
 
     /** Y-BoxLayout centers children by default; pin every row to the left edge. */
@@ -108,19 +110,31 @@ internal class MarketSkillDetailPanel(
         content.add(c)
     }
 
+    /** The flexible column re-ellipsizes the name against its runtime width. */
+    private fun attachNameReEllipsize(label: JComponent, name: String) {
+        nameEllipsizeAdapter?.let(content::removeComponentListener)
+        val adapter = object : java.awt.event.ComponentAdapter() {
+            override fun componentResized(e: java.awt.event.ComponentEvent) {
+                val l = label as? JBLabel ?: return
+                l.text = ellipsize(name, l.getFontMetrics(l.font), content.width - 24)
+            }
+        }
+        nameEllipsizeAdapter = adapter
+        content.addComponentListener(adapter)
+    }
+
     private fun nameLabel(name: String): JComponent = JBLabel(name).apply {
-        // Semi-bold (600) sits between PLAIN and BOLD; AWT style bits stop at
-        // PLAIN/BOLD, so the weight is only expressible through the attribute map.
-        font = font.deriveFont(
-            mapOf(
-                TextAttribute.WEIGHT to TextAttribute.WEIGHT_SEMIBOLD,
-                TextAttribute.SIZE to 16f,
-            ),
+        // 16px semi-bold (600): AWT style bits stop at PLAIN/BOLD, so the
+        // intermediate weight is set through the attribute map; the size comes
+        // from the scaled label font so the hierarchy survives high-DPI.
+        font = com.intellij.util.ui.JBUI.Fonts.label(16f).deriveFont(
+            mapOf(TextAttribute.WEIGHT to TextAttribute.WEIGHT_SEMIBOLD),
         )
         foreground = MarketUi.PRIMARY_TEXT
         horizontalAlignment = javax.swing.SwingConstants.LEFT
         border = BorderFactory.createEmptyBorder(0, 12, 0, 12)
         toolTipText = name
+        text = ellipsize(name, getFontMetrics(font), DETAIL_WIDTH - 24)
     }
 
     private fun buttonRow(item: MarketSkillItem): JComponent = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
@@ -221,7 +235,7 @@ internal class MarketSkillDetailPanel(
     private fun downloadLabel(count: Long): JComponent = JBLabel(
         MyMessageBundle.message("skill.market.download.count", MarketUi.formatDownload(count)),
     ).apply {
-        font = font.deriveFont(Font.PLAIN, 12f)
+        font = com.intellij.util.ui.JBUI.Fonts.label(12f)
         horizontalAlignment = javax.swing.SwingConstants.LEFT
         border = BorderFactory.createEmptyBorder(0, 12, 0, 12)
         foreground = MarketUi.SECONDARY_TEXT
@@ -300,8 +314,8 @@ internal class MarketSkillDetailPanel(
     private fun moreLink(item: MarketSkillItem): java.awt.Component {
         val url = SkillMarketConfig.detailPageUrl(item.skill.id)
         if (url == null) return Box.createVerticalGlue()
-        // The external-link arrow is the UCD SVG asset (theme-paired _dark.svg
-        // companion), replacing the former ↗ text glyph (design 5.5).
+        // The external-link arrow is the theme-paired UCD SVG asset (_dark.svg
+        // companion resolves per theme).
         val label = JBLabel(MyMessageBundle.message("skill.market.detail.more")).apply {
             foreground = MarketUi.LINK
             horizontalAlignment = javax.swing.SwingConstants.LEFT
@@ -312,7 +326,7 @@ internal class MarketSkillDetailPanel(
             // Same 12px side insets as every other detail row (design 5.5).
             border = BorderFactory.createEmptyBorder(0, 12, 0, 12)
             cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-            font = font.deriveFont(Font.PLAIN, 12f)
+            font = com.intellij.util.ui.JBUI.Fonts.label(12f)
             addMouseListener(object : MouseAdapter() {
                 override fun mouseClicked(e: MouseEvent) {
                     com.intellij.ide.BrowserUtil.browse(url)
@@ -335,5 +349,14 @@ internal class MarketSkillDetailPanel(
         private const val BUTTON_GAP = 8
         private const val TAG_GAP = 8
         private const val DESCRIPTION_MAX_LINES = 10
+
+        private fun ellipsize(text: String, fm: java.awt.FontMetrics, maxWidth: Int): String {
+            if (fm.stringWidth(text) <= maxWidth) return text
+            var candidate = text
+            while (candidate.isNotEmpty() && fm.stringWidth("$candidate…") > maxWidth) {
+                candidate = candidate.dropLast(1)
+            }
+            return "$candidate…"
+        }
     }
 }

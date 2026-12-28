@@ -12,6 +12,7 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.table.JBTable
+import com.intellij.util.ui.JBUI
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.skill.SkillEntry
 import org.deveco.code.skill.SkillStore
@@ -22,7 +23,6 @@ import java.awt.Component
 import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.FlowLayout
-import java.awt.Font
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.GridBagConstraints
@@ -43,7 +43,6 @@ import javax.swing.JPanel
 import javax.swing.JScrollPane
 import javax.swing.JTable
 import javax.swing.ListSelectionModel
-import javax.swing.border.EmptyBorder
 import javax.swing.event.ListSelectionEvent
 import javax.swing.table.AbstractTableModel
 import javax.swing.table.TableCellRenderer
@@ -69,8 +68,10 @@ internal class MineSkillSection(
     val component: JComponent
 
     init {
+        // Disabled until the first refresh: deletion needs a loaded selection.
+        deleteButton.isEnabled = false
         table = JBTable(model).apply {
-            rowHeight = SKILL_TABLE_ROW_HEIGHT
+            rowHeight = JBUI.scale(SKILL_TABLE_ROW_HEIGHT)
             autoCreateRowSorter = true
             setShowGrid(false)
             intercellSpacing = Dimension(0, 0)
@@ -95,7 +96,7 @@ internal class MineSkillSection(
             setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION)
             tableHeader.isVisible = false
             preferredScrollableViewportSize =
-                Dimension(SKILL_TABLE_VIEWPORT_WIDTH, SKILL_TABLE_VISIBLE_ROWS * SKILL_TABLE_ROW_HEIGHT)
+                Dimension(SKILL_TABLE_VIEWPORT_WIDTH, SKILL_TABLE_VISIBLE_ROWS * JBUI.scale(SKILL_TABLE_ROW_HEIGHT))
         }
 
         table.selectionModel.addListSelectionListener {
@@ -129,15 +130,14 @@ internal class MineSkillSection(
         // the 8px above comes from the page's tab-row bottom margin, not here.
         val titleLabel = object : JBLabel(MyMessageBundle.message(type.sectionKey)) {
             override fun getPreferredSize(): Dimension = super.getPreferredSize().apply {
-                height =
-                    SECTION_TITLE_ROW_HEIGHT
+                height = JBUI.scale(SECTION_TITLE_ROW_HEIGHT)
             }
         }.apply {
-            font = font.deriveFont(Font.PLAIN, 13f)
+            font = JBUI.Fonts.label(13f)
             alignmentX = JPanel.LEFT_ALIGNMENT
         }
         val descLabel = JBLabel(MyMessageBundle.message(type.descriptionKey)).apply {
-            font = font.deriveFont(Font.PLAIN, 12f)
+            font = JBUI.Fonts.label(12f)
             foreground = JBColor.namedColor("Label.infoForeground", 0x6C707E)
             alignmentX = JPanel.LEFT_ALIGNMENT
         }
@@ -164,7 +164,7 @@ internal class MineSkillSection(
             add(titleRow)
             add(descLabel)
             // 8px from the description to the table strip below.
-            add(Box.createVerticalStrut(SECTION_BOTTOM_GAP))
+            add(Box.createVerticalStrut(JBUI.scale(SECTION_BOTTOM_GAP)))
         }
     }
 
@@ -183,13 +183,12 @@ internal class MineSkillSection(
             add(
                 JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
                     isOpaque = false
-                    border =
-                        EmptyBorder(
-                            TOOLBAR_BUTTON_VERTICAL_PAD,
-                            TOOLBAR_BUTTON_LEFT_INSET,
-                            TOOLBAR_BUTTON_VERTICAL_PAD,
-                            0,
-                        )
+                    border = JBUI.Borders.empty(
+                        TOOLBAR_BUTTON_VERTICAL_PAD,
+                        TOOLBAR_BUTTON_LEFT_INSET,
+                        TOOLBAR_BUTTON_VERTICAL_PAD,
+                        0,
+                    )
                     add(importButton)
                     add(deleteButton)
                 },
@@ -198,7 +197,7 @@ internal class MineSkillSection(
         }
         val scrollPane = JScrollPane(table).apply {
             // The first skill row sits 4px under the toolbar strip.
-            border = EmptyBorder(FIRST_ROW_TOP_GAP, 0, 0, 0)
+            border = JBUI.Borders.emptyTop(FIRST_ROW_TOP_GAP)
         }
         tablePanel.add(toolbarPanel, BorderLayout.NORTH)
         tablePanel.add(scrollPane, BorderLayout.CENTER)
@@ -206,25 +205,30 @@ internal class MineSkillSection(
     }
 
     /**
-     * 26×26 flat icon button: a hover fill while enabled, the icon dimmed
-     * while disabled (the delete button is selection-gated).
+     * Flat 26×26 icon button: keyboard-focusable with a focus ring, a hover
+     * fill while enabled, the icon dimmed while disabled (the delete button
+     * is selection-gated).
      */
     private fun iconButton(icon: Icon, tooltip: String, action: () -> Unit): JButton = object : JButton(icon) {
         init {
             toolTipText = tooltip
+            accessibleContext.accessibleName = tooltip
             cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-            isFocusable = false
             isContentAreaFilled = false
             isBorderPainted = false
             isOpaque = false
-            preferredSize = Dimension(TOOLBAR_BUTTON_SIZE, TOOLBAR_BUTTON_SIZE)
-            maximumSize = Dimension(TOOLBAR_BUTTON_SIZE, TOOLBAR_BUTTON_SIZE)
+            preferredSize = JBUI.size(TOOLBAR_BUTTON_SIZE)
+            maximumSize = JBUI.size(TOOLBAR_BUTTON_SIZE)
             addActionListener { action() }
         }
 
         override fun paintComponent(g: Graphics) {
             val g2 = g as Graphics2D
             g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            if (hasFocus()) {
+                g2.color = JBColor.border()
+                g2.draw(java.awt.geom.RoundRectangle2D.Float(0.5f, 0.5f, width - 1f, height - 1f, 6f, 6f))
+            }
             // `model` is this button's ButtonModel (rollover/pressed drive the hover fill).
             if (isEnabled && (model.isRollover || model.isPressed)) {
                 g2.color = HOVER_BACKGROUND
@@ -242,7 +246,7 @@ internal class MineSkillSection(
 
     /** Editor twin of [CheckboxRenderer]: same insets, so a click does not shift the toggle. */
     private fun toggleEditorComponent(): JCheckBox = JCheckBox().apply {
-        border = EmptyBorder(TOGGLE_VERTICAL_INSET, TOGGLE_LEFT_INSET, TOGGLE_VERTICAL_INSET, TOGGLE_RIGHT_INSET)
+        border = JBUI.Borders.empty(TOGGLE_VERTICAL_INSET, TOGGLE_LEFT_INSET, TOGGLE_VERTICAL_INSET, TOGGLE_RIGHT_INSET)
     }
 
     private fun selectedEntries(): List<SkillEntry> = table.selectedRows.toList().mapNotNull { row ->
@@ -394,8 +398,8 @@ private class CheckboxRenderer :
     init {
         isOpaque = true
         // The use/disable toggle sits 8px off the row left, 6px to the column's
-        // right edge and 2px inside the 24px row.
-        border = EmptyBorder(TOGGLE_VERTICAL_INSET, TOGGLE_LEFT_INSET, TOGGLE_VERTICAL_INSET, TOGGLE_RIGHT_INSET)
+        // right edge and 2px inside the row (design px, JBUI-scaled).
+        border = JBUI.Borders.empty(TOGGLE_VERTICAL_INSET, TOGGLE_LEFT_INSET, TOGGLE_VERTICAL_INSET, TOGGLE_RIGHT_INSET)
     }
 
     override fun getTableCellRendererComponent(
@@ -422,7 +426,7 @@ private class SkillInfoRenderer :
     init {
         isOpaque = true
         // Left 0: the toggle's 6px right inset already spans the toggle-to-name gap.
-        border = EmptyBorder(2, 0, 2, 8)
+        border = JBUI.Borders.empty(2, 0, 2, 8)
         val gbc = GridBagConstraints().apply {
             anchor = GridBagConstraints.WEST
             fill = GridBagConstraints.NONE

@@ -54,7 +54,9 @@ internal class MarketSkillListPanel(
             // LaF border on addNotify and that 1px frame is what the design omits.
             override fun getBorder(): javax.swing.border.Border? = null
         }.apply {
-            rowHeight = CARD_ROW_HEIGHT
+            // The card and its slots are design px scaled by JBUI so scaled
+            // fonts/icons fit at high DPI.
+            rowHeight = com.intellij.util.ui.JBUI.scale(CARD_ROW_HEIGHT)
             autoResizeMode = JTable.AUTO_RESIZE_OFF
             setShowGrid(false)
             intercellSpacing = Dimension(0, 0)
@@ -77,7 +79,7 @@ internal class MarketSkillListPanel(
         }.apply {
             verticalScrollBarPolicy = ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED
             horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
-            verticalScrollBar.unitIncrement = CARD_ROW_HEIGHT
+            verticalScrollBar.unitIncrement = com.intellij.util.ui.JBUI.scale(CARD_ROW_HEIGHT)
         }
         // Cards end flush at the scrollbar: its track lives inside the 262px
         // list width instead of leaving a dead strip to its right.
@@ -250,15 +252,25 @@ internal class MarketSkillListPanel(
         TableCellRenderer {
         private val iconLabel = JLabel()
 
-        // The three text rows are fixed 24px slots (design §5.4): 8 top + 24×3 + 8 bottom.
+        // The three text rows are fixed scaled 24px slots (design §5.4): 8 top +
+        // 24×3 + 8 bottom, all JBUI-scaled so scaled chips fit at high DPI.
         private val nameLabel = object : JBLabel() {
-            override fun getPreferredSize(): Dimension = super.getPreferredSize().apply { height = ROW_SLOT }
+            override fun getPreferredSize(): Dimension = super.getPreferredSize().apply {
+                height =
+                    com.intellij.util.ui.JBUI.scale(ROW_SLOT)
+            }
         }
         private val tagPanel = object : JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)) {
-            override fun getPreferredSize(): Dimension = super.getPreferredSize().apply { height = ROW_SLOT }
+            override fun getPreferredSize(): Dimension = super.getPreferredSize().apply {
+                height =
+                    com.intellij.util.ui.JBUI.scale(ROW_SLOT)
+            }
         }
         private val downloadLabel = object : JBLabel() {
-            override fun getPreferredSize(): Dimension = super.getPreferredSize().apply { height = ROW_SLOT }
+            override fun getPreferredSize(): Dimension = super.getPreferredSize().apply {
+                height =
+                    com.intellij.util.ui.JBUI.scale(ROW_SLOT)
+            }
         }
         private val statusLabel = JLabel()
 
@@ -293,19 +305,19 @@ internal class MarketSkillListPanel(
             gbc.anchor = java.awt.GridBagConstraints.NORTHWEST
             gbc.gridx = 0
             gbc.gridy = 0
-            gbc.insets = java.awt.Insets(ICON_Y, ICON_X, 0, 0)
+            gbc.insets = java.awt.Insets(com.intellij.util.ui.JBUI.scale(ICON_Y), ICON_X, 0, 0)
             add(iconLabel, gbc)
             // weightx=1 pins the text column: icon | 6px | text rows (design §5.4).
             gbc.gridx = 1
             gbc.weightx = 1.0
             gbc.fill = java.awt.GridBagConstraints.HORIZONTAL
-            gbc.insets = java.awt.Insets(NAME_Y, 6, 0, 0)
+            gbc.insets = java.awt.Insets(com.intellij.util.ui.JBUI.scale(NAME_Y), 6, 0, 0)
             add(textPanel, gbc)
             gbc.gridx = 2
             gbc.weightx = 0.0
             gbc.fill = java.awt.GridBagConstraints.NONE
             gbc.anchor = java.awt.GridBagConstraints.FIRST_LINE_END
-            gbc.insets = java.awt.Insets(ACTION_Y, 0, 0, ACTION_MARGIN)
+            gbc.insets = java.awt.Insets(com.intellij.util.ui.JBUI.scale(ACTION_Y), 0, 0, ACTION_MARGIN)
             add(statusLabel, gbc)
         }
 

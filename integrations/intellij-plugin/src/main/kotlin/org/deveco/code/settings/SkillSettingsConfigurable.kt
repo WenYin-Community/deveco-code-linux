@@ -75,8 +75,8 @@ class SkillSettingsConfigurable(private val project: com.intellij.openapi.projec
             // The 34px search box defines the row height. The tab top keeps only the
             // 3px GridBag centering gap (its visible outline aligns with the Models
             // page), while the 5px bottom border + 3px gap preserve the UCD 8px to
-            // the content below (39px row).
-            border = EmptyBorder(0, 0, 5, 0)
+            // the content below (39px row, design px scaled by JBUI).
+            border = com.intellij.util.ui.JBUI.Borders.empty(0, 0, 5, 0)
             // GridBag keeps the 28px segmented tab at its preferred size and centers it in the row.
             add(
                 JPanel(GridBagLayout()).apply {

@@ -147,4 +147,49 @@ class MarketTabPanelLogicTest {
         )
         assertTrue("auto-update must default to on", SkillMarketSettings.MyState().autoUpdate)
     }
+
+    @Test
+    fun `avatar palette rotates families without close neighbours`() {
+        val names = listOf("alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa")
+        val indices = avatarColorIndices(names)
+        assertEquals(names.size, indices.size)
+        assertTrue("indices must stay inside the 24-color palette", indices.all { it in AVATAR_PALETTE.indices })
+        assertEquals("same list must resolve the same indices", indices.toList(), avatarColorIndices(names).toList())
+        assertNoCloseAvatarNeighbours(indices)
+        // Reordering re-runs the family chain: the reversed list is neighbour-safe too.
+        assertNoCloseAvatarNeighbours(avatarColorIndices(names.reversed()))
+    }
+
+    @Test
+    fun `avatar palette handles empty, single, filtered and negative-hash names`() {
+        assertTrue(avatarColorIndices(emptyList()).isEmpty())
+
+        val single = avatarColorIndices(listOf("solo"))
+        assertEquals(1, single.size)
+        assertTrue(single[0] in AVATAR_PALETTE.indices)
+
+        // A filtered subset stays inside the palette and neighbour-safe.
+        val subset = avatarColorIndices(listOf("alpha", "gamma", "epsilon", "eta"))
+        assertTrue(subset.all { it in AVATAR_PALETTE.indices })
+        assertNoCloseAvatarNeighbours(subset)
+
+        // A name hashing negative must resolve like any other.
+        val negativeHash = (0..999).map { "probe$it" }.first { it.hashCode() < 0 }
+        val probed = avatarColorIndices(listOf(negativeHash, "next"))
+        assertTrue(probed.all { it in AVATAR_PALETTE.indices })
+        assertNoCloseAvatarNeighbours(probed)
+    }
+
+    /** Families that read as close on a 32px tile: same family, green/teal, amber/orange. */
+    private fun assertNoCloseAvatarNeighbours(indices: IntArray) {
+        for (i in 1 until indices.size) {
+            val a = indices[i - 1] / 4
+            val b = indices[i] / 4
+            val pair = if (a < b) a to b else b to a
+            assertTrue(
+                "adjacent cards must not wear close families ($a then $b)",
+                a != b && pair != (0 to 5) && pair != (2 to 3),
+            )
+        }
+    }
 }
