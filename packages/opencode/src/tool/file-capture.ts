@@ -6,6 +6,7 @@ const MISSING = "missing"
 const MAX_FILE_BYTES = Number(process.env.DEVECO_FILE_CAPTURE_MAX_BYTES) || 2 * 1024 * 1024
 const SESSION_QUOTA_BYTES = Number(process.env.DEVECO_FILE_CAPTURE_QUOTA_BYTES) || 50 * 1024 * 1024
 const WAIT_MILLIS = 15_000
+const COMPLETE_TIMEOUT_MILLIS = 5_000
 const POLL_MILLIS = 20
 const versionQueues = new Map<string, Promise<void>>()
 const versionBytes = new Map<string, { bytes: number; modified: number }>()
@@ -43,6 +44,8 @@ export function fileCaptureTargetsForMcpTool(
   const projectPath = readString("projectPath")
   const baseDirectory = projectPath ? path.resolve(projectPath) : path.resolve(workingDirectory)
   const resolved = path.isAbsolute(pathRaw) ? path.normalize(pathRaw) : path.resolve(baseDirectory, pathRaw)
+  const relative = path.relative(baseDirectory, resolved)
+  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return []
   return [
     {
       pathRaw,
@@ -86,6 +89,7 @@ export type FileCaptureReceipt = {
   captureId: string
   messageId?: string
   callId?: string
+  timestamp?: number
   adapter: string
   committed: boolean
   files: Array<PendingFile | CommittedFile>
@@ -98,6 +102,7 @@ type JournalEvent = {
   messageId?: string
   callId?: string
   adapter?: string
+  timestamp?: number
   files?: Array<PendingFile | CommittedFile>
   notices?: Notice[]
 }
@@ -111,8 +116,16 @@ export type FileCaptureCapabilities = {
   enabled: boolean
 }
 
+export function isFileCaptureEnabled(): boolean {
+  return captureEnabled() && captureRoot() !== undefined
+}
+
+export function isShellFileCaptureEnabled(): boolean {
+  return isFileCaptureEnabled() && process.env.DEVECO_FILE_CAPTURE_SHELL === "1"
+}
+
 export function fileCaptureCapabilities(): FileCaptureCapabilities {
-  return { version: 1, enabled: captureEnabled() && captureRoot() !== undefined }
+  return { version: 1, enabled: isFileCaptureEnabled() }
 }
 
 type Lock = {
@@ -159,11 +172,19 @@ async function completeCapturedSession(
   input: { sessionID: string; messageID: string; callID?: string; adapter: string; targets?: FileCaptureTarget[] },
   capture: FileCaptureSession,
 ) {
+  let timeout: ReturnType<typeof setTimeout> | undefined
   try {
-    await capture.complete()
-    captureDebug("complete", input)
+    const result = await Promise.race([
+      capture.complete().then(() => "complete" as const),
+      new Promise<"timeout">((resolve) => {
+        timeout = setTimeout(() => resolve("timeout"), COMPLETE_TIMEOUT_MILLIS)
+      }),
+    ])
+    captureDebug(result === "timeout" ? "complete-timeout" : "complete", input)
   } catch {
     captureDebug("complete-failed", input)
+  } finally {
+    if (timeout !== undefined) clearTimeout(timeout)
   }
 }
 
@@ -182,6 +203,7 @@ export async function listFileCaptures(sessionID: string): Promise<FileCaptureRe
         captureId: event.captureId,
         messageId: event.messageId,
         callId: event.callId,
+        timestamp: event.timestamp,
         adapter: event.adapter ?? "unknown",
         committed: result !== undefined,
         files: result?.files ?? event.files ?? [],
@@ -206,19 +228,37 @@ export async function deleteFileCaptureSession(sessionID: string): Promise<void>
 }
 
 export async function cleanupFileCaptures(activeSessionIDs: readonly string[], retentionMillis: number): Promise<void> {
+  if (!Number.isFinite(retentionMillis) || retentionMillis < 0) return
   const root = captureRoot()
   if (!root) return
   const sessions = path.join(root, "sessions")
   const active = new Set(activeSessionIDs.map((id) => id.replace(/[^A-Za-z0-9._-]/g, "_")))
   const entries = await readdir(sessions, { withFileTypes: true }).catch(() => [])
   const now = Date.now()
+  const pendingGrace = Math.max(retentionMillis, 5 * 60 * 1000)
   for (const entry of entries) {
     if (!entry.isDirectory() || active.has(entry.name)) continue
     const directory = path.join(sessions, entry.name)
     if ((await newestTimestamp(directory)) >= now - retentionMillis) continue
+    if (await hasActivePendingCapture(directory, now, pendingGrace)) continue
     await rm(directory, { recursive: true, force: true })
     versionBytes.delete(path.join(directory, "versions"))
   }
+}
+
+async function hasActivePendingCapture(directory: string, now: number, pendingGrace: number): Promise<boolean> {
+  const events = await readEvents(directory)
+  const committed = new Set(
+    events.filter((event) => event.type === "committed" && event.captureId).map((event) => event.captureId),
+  )
+  return events.some(
+    (event) =>
+      event.type === "pending" &&
+      event.captureId !== undefined &&
+      !committed.has(event.captureId) &&
+      event.timestamp !== undefined &&
+      event.timestamp >= now - pendingGrace,
+  )
 }
 
 async function prepare(input: {
@@ -244,15 +284,27 @@ async function prepare(input: {
 }
 
 function uniqueCaptureTargets(targets: readonly FileCaptureTarget[]): FileCaptureTarget[] {
-  return targets.filter(
-    (target, index) =>
-      targets.findIndex(
-        (candidate) =>
-          candidate.path === target.path &&
-          candidate.previousPath === target.previousPath &&
-          candidate.kind === target.kind,
-      ) === index,
-  )
+  const unique: FileCaptureTarget[] = []
+  const nonMove = new Map<string, number>()
+  const moves = new Set<string>()
+  for (const target of targets) {
+    if (target.previousPath || target.kind === "move") {
+      const key = JSON.stringify([target.path, target.previousPath, target.kind])
+      if (moves.has(key)) continue
+      moves.add(key)
+      unique.push(target)
+      continue
+    }
+    const key = normalizeLockKey(path.resolve(target.path))
+    const existing = nonMove.get(key)
+    if (existing === undefined) {
+      nonMove.set(key, unique.length)
+      unique.push({ ...target })
+      continue
+    }
+    unique[existing] = { ...target, kind: "update" }
+  }
+  return unique
 }
 
 function captureLockPaths(targets: readonly FileCaptureTarget[]): string[] {
@@ -595,7 +647,11 @@ async function directoryBytes(directory: string): Promise<number> {
     const sizes = await Promise.all(
       entries
         .filter((entry) => !entry.startsWith("."))
-        .map(async (entry) => (await stat(path.join(directory, entry))).size),
+        .map((entry) =>
+          stat(path.join(directory, entry))
+            .then((info) => info.size)
+            .catch(() => 0),
+        ),
     )
     return sizes.reduce((sum, size) => sum + size, 0)
   } catch {
@@ -690,7 +746,9 @@ async function acquireLocks(root: string, paths: string[]): Promise<Lock[]> {
     const key = normalizeLockKey(resolved)
     if (!unique.has(key)) unique.set(key, resolved)
   }
-  const keys = [...unique.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([, value]) => value)
+  const keys = [...unique.entries()]
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .map(([, value]) => value)
   const acquired: Lock[] = []
   try {
     for (const key of keys) acquired.push(await acquireLock(root, key))
@@ -733,17 +791,27 @@ async function tryAcquireLock(directory: string, owner: string): Promise<boolean
 
 async function clearStale(directory: string, owner: string): Promise<boolean> {
   const state = await readFile(owner, "utf8")
-    .then((text) => text.split(":").map(Number))
+    .then((text) => {
+      const parts = text.trim().split(":")
+      const pid = parts.length >= 2 ? Number(parts[0]) : Number.NaN
+      return Number.isSafeInteger(pid) && pid > 0 ? pid : undefined
+    })
     .catch(() => undefined)
-  const stale = state
-    ? !processAlive(state[0])
+  const stale = state !== undefined
+    ? !processAlive(state)
     : (await stat(directory)
         .then((info) => info.mtimeMs)
         .catch(() => 0)) <
       Date.now() - 30_000
   if (!stale) return false
-  await rm(owner, { force: true })
-  return rmdir(directory).then(
+  const staleDirectory = `${directory}.stale-${randomUUID()}`
+  const moved = await rename(directory, staleDirectory).then(
+    () => true,
+    () => false,
+  )
+  if (!moved) return false
+  await rm(path.join(staleDirectory, "owner"), { force: true }).catch(() => {})
+  return rmdir(staleDirectory).then(
     () => true,
     () => false,
   )

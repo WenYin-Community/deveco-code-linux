@@ -2,12 +2,16 @@ package org.deveco.code.session.ledger
 
 import org.deveco.code.util.PluginStateFiles
 import java.io.File
+import java.io.IOException
 import java.nio.charset.StandardCharsets
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal object FileCaptureRoot {
@@ -35,7 +39,9 @@ internal class RetainedEditOperation {
     @Synchronized
     fun retain(locks: AutoCloseable?, operationId: String?) {
         if (locks == null && operationId == null) return
-        this.locks?.close()
+        if (this.locks !== locks) {
+            this.locks?.close()
+        }
         this.locks = locks
         this.operationId = operationId
     }
@@ -143,8 +149,18 @@ internal object PathMutationLocks {
             !alive
         }
         if (!stale) return false
-        runCatching { Files.deleteIfExists(owner) }
-        return runCatching { Files.delete(directory) }.isSuccess
+        val staleDirectory = directory.resolveSibling("${directory.fileName}.stale-${UUID.randomUUID()}")
+        try {
+            try {
+                Files.move(directory, staleDirectory, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(directory, staleDirectory)
+            }
+        } catch (_: IOException) {
+            return false
+        }
+        runCatching { Files.deleteIfExists(staleDirectory.resolve("owner")) }
+        return runCatching { Files.delete(staleDirectory) }.isSuccess
     }
 
     internal class LockState(val keys: Set<String>, private val acquired: List<LockHandle>) {
@@ -159,7 +175,7 @@ internal object PathMutationLocks {
         }
     }
 
-    private fun normalizeKey(path: Path): String {
+    internal fun normalizeKey(path: Path): String {
         var raw = path.toAbsolutePath().normalize().toString().replace('\\', '/').trimEnd('/')
         if (File.separatorChar == '\\') raw = raw.lowercase(Locale.ROOT)
         return MessageDigest.getInstance("SHA-256")

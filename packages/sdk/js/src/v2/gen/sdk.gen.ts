@@ -5393,7 +5393,7 @@ export class Session2 extends HeyApiClient {
       directory?: string
       workspace?: string
       activeSessionIDs?: Array<string>
-      retentionMillis?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      retentionMillis?: number
     },
     options?: Options<never, ThrowOnError>,
   ) {

@@ -10,6 +10,7 @@ import com.intellij.ide.SaveAndSyncHandler
 import com.intellij.ide.BrowserUtil
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.application.WriteAction
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.vfs.LocalFileSystem
@@ -85,6 +86,7 @@ import org.deveco.code.session.ledger.ChangeCardLog
 import org.deveco.code.session.ledger.FileChangeLedger
 import org.deveco.code.session.ledger.LedgerCompensationException
 import org.deveco.code.session.ledger.LedgerRestoreConflict
+import org.deveco.code.session.ledger.MessageRestoreDisposition
 import org.deveco.code.session.model.ChatSession
 import org.deveco.code.session.lifecycle.SessionLifecycle
 import org.deveco.code.session.reset.ConversationReset
@@ -343,12 +345,6 @@ internal class SessionController(
         private set
     var editUncertain by mutableStateOf(false)
         private set
-
-    /** The edit owns a retained backend revert whose state is still unresolved. */
-    val editReconcilePending: Boolean
-        get() = revertPending &&
-            !editSubmitting &&
-            retainedEditRevert?.sourceServerId == editingPrompt?.sourceServerId
 
     @Volatile
     private var expectedEditMessageId: String? = null
@@ -804,6 +800,7 @@ internal class SessionController(
         if (isSideChat) return false
         if (chatSession.pendingPromptDraft != null) return false
         if (isEditDisabledSlashCommand(edit.draft.text)) return false
+        if (edit.draft.unsupportedAttachmentAdvice() != null) return false
         if (revertPending && edit.sourceServerId != retainedEditRevert?.sourceServerId) {
             return false
         }
@@ -864,65 +861,39 @@ internal class SessionController(
         retainedEditRevert = null
     }
 
-    /**
-     * Re-runs the admission and revert queries for an edit whose result is
-     * still unknown. Only one query runs at a time; the state converges through
-     * the same settlement as a request-finished callback.
-     */
-    fun retryEditReconcile(): Boolean {
-        val retained = retainedEditRevert ?: return false
-        if (editSubmitting || !revertPending || !editUncertain) return false
-        val messageId = expectedEditMessageId ?: return false
-        editReconcileScheduler.wake(messageId)
-        return true
-    }
-
-    /** Gives up an edit without touching files. */
-    fun keepFilesAndAbandonEdit(): Boolean {
-        val retained = retainedEditRevert ?: return false
-        if (editSubmitting) return false
-        if (!revertPending) return false
-        editSubmitting = true
-        ApplicationManager.getApplication().executeOnPooledThread {
-            val failure = clearConversationOnlyRevert(retained.sourceServerId)
-            project.runInEdt {
-                if (disposed) return@runInEdt
-                // A different edit may have taken over while the backend
-                // calls ran; that edit owns every local field from here on.
-                if (retainedEditRevert?.sourceServerId != retained.sourceServerId ||
-                    editingPrompt?.sourceServerId != retained.sourceServerId
-                ) {
-                    return@runInEdt
-                }
-                editSubmitting = false
-                if (failure != null) {
-                    log.warn("Failed to abandon edit for $sessionId", failure)
-                    DevEcoSessionActions.forProject(project).refreshUi()
-                    return@runInEdt
-                }
-                editingPrompt = null
-                revertPending = false
-                editUncertain = false
-                editReconcileScheduler.stop()
-                retainedEditRevert = null
-                retainedEditFileOperation.complete(fileLedger::resolveMessageRestoreOperation)
-                expectedEditMessageId = null
-                editAdmission = null
-                editRequestFinishedFor = null
-                conversationLoader.invalidateSnapshots()
-                conversationLoader.refreshSnapshot("edit-abandoned")
-                DevEcoSessionActions.forProject(project).refreshUi()
-            }
+    fun previewEditedPromptRestore(expectedSourceServerId: String? = null): EditPromptRestorePreview? {
+        val edit = editingPrompt ?: return null
+        if (expectedSourceServerId != null && edit.sourceServerId != expectedSourceServerId) return null
+        if (editSubmitting || disposed) return null
+        val sourceServerId = edit.sourceServerId
+        return runCatching {
+            val plan = fileLedger.prepareMessageRestore(
+                parentBranchId = fileLedger.activeBranchId(),
+                messageId = sourceServerId,
+                turnId = sourceServerId,
+            )
+            val candidatePaths = plan.items
+                .filter { it.disposition != MessageRestoreDisposition.UNCHANGED }
+                .map { it.pathRaw }
+            buildEditPromptRestorePreview(
+                sourceServerId = sourceServerId,
+                plan = plan,
+                unsavedPaths = unsavedLedgerPaths(candidatePaths),
+                workingDirectory = project.basePath?.let(Path::of),
+            )
+        }.getOrElse { failure ->
+            log.warn("Failed to preview file restore for edited prompt in $sessionId", failure)
+            EditPromptRestorePreview(sourceServerId, EditPromptRestoreKind.BLOCKED, emptyList())
         }
-        return true
     }
 
     /**
      * Reverts the conversation at the edited prompt, optionally restores the
      * ledger boundary, then sends the new prompt in the same session.
      */
-    fun submitEditedPrompt(): Boolean {
+    fun submitEditedPrompt(confirmed: EditPromptRestorePreview? = null): Boolean {
         val edit = editingPrompt ?: return false
+        if (confirmed != null && confirmed.sourceServerId != edit.sourceServerId) return false
         if (!canSubmitEditPrompt()) return false
         if (fileMutationInProgress.get()) return false
         if (isEditDisabledSlashCommand(edit.draft.text)) return false
@@ -956,7 +927,8 @@ internal class SessionController(
             log.warn("Failed to prepare file restore for edited prompt in $sessionId", failure)
             null
         }
-        val revertFiles = restorePlan?.actions?.isNotEmpty() == true
+        val revertFiles = confirmed?.kind != EditPromptRestoreKind.BLOCKED &&
+            restorePlan?.actions?.isNotEmpty() == true
         editUncertain = false
         editRequestFinishedFor = null
         editSubmitting = true
@@ -1038,7 +1010,7 @@ internal class SessionController(
                         val newEditBranch = fileLedger.forkForMessageRestore(latestRestore)
                         editBranchId = newEditBranch
                         fileLedger.markMessage(newEditBranch, messageId)
-                        if (revertFiles) {
+                        if (revertFiles && latestRestore.actions.isNotEmpty()) {
                             ensureNoUnsavedLedgerPaths(latestRestore.actions.map { it.pathRaw })
                             restoredFiles = fileLedger.applyMessageRestore(
                                 latestRestore,
@@ -1109,13 +1081,15 @@ internal class SessionController(
                 promptSent = sent.get()
                 if (!promptSent) {
                     val rollbackOk = rollbackFiles()
+                    if (!rollbackOk) {
+                        retainFileLocks = heldFileLocks != null || messageOperationId != null
+                        log.warn("Failed to compensate files after a rejected edit for $sessionId")
+                    }
                     restoreEditAfterRejected(
                         localBefore,
                         artifactsBackup,
+                        resolveFileOperation = rollbackOk,
                     )
-                    if (!rollbackOk) {
-                        log.warn("Failed to compensate files after a rejected edit for $sessionId")
-                    }
                     return@executeOnPooledThread
                 }
                 if (awaitEditAdmission(admission, messageId, requestFinished) == true) {
@@ -1145,10 +1119,6 @@ internal class SessionController(
                         revertPending = true
                         if (retainedEditRevert == null) {
                             retainedEditRevert = RetainedEditRevert(edit.sourceServerId)
-                        }
-                        if (retainFileLocks) {
-                            retainedEditFileOperation.retain(heldFileLocks, messageOperationId)
-                            heldFileLocks = null
                         }
                         observeLateEditAdmission(admission, messageId)
                         settleUncertainEditIfRequestFinished(messageId)
@@ -1180,6 +1150,7 @@ internal class SessionController(
                     restoreEditAfterRejected(
                         localBefore,
                         artifactsBackup,
+                        resolveFileOperation = fileRollbackResult != false,
                     )
                 } else {
                     // The local turn was admitted, so the ACP prompt may already
@@ -1203,10 +1174,6 @@ internal class SessionController(
                             if (retainedEditRevert == null) {
                                 retainedEditRevert = RetainedEditRevert(edit.sourceServerId)
                             }
-                            if (retainFileLocks) {
-                                retainedEditFileOperation.retain(heldFileLocks, messageOperationId)
-                                heldFileLocks = null
-                            }
                             conversationLoader.refreshSnapshot("edit-uncertain")
                             observeLateEditAdmission(admission, messageId)
                             settleUncertainEditIfRequestFinished(messageId)
@@ -1217,18 +1184,23 @@ internal class SessionController(
                 }
             } finally {
                 val locks = heldFileLocks
-                if (locks != null || messageOperationId != null) {
+                val opId = messageOperationId
+                heldFileLocks = null
+                messageOperationId = null
+                if (locks != null || opId != null) {
                     if (retainFileLocks) {
                         project.runInEdt {
                             if (disposed) {
                                 locks?.close()
                             } else {
-                                retainedEditFileOperation.retain(locks, messageOperationId)
+                                retainedEditFileOperation.retain(locks, opId)
                             }
                         }
                     } else {
                         locks?.close()
-                        messageOperationId?.let(fileLedger::resolveMessageRestoreOperation)
+                        if (fileRollbackResult != false) {
+                            opId?.let(fileLedger::resolveMessageRestoreOperation)
+                        }
                     }
                 }
             }
@@ -1466,14 +1438,16 @@ internal class SessionController(
     private fun restoreEditAfterRejected(
         cards: List<ConversationItem>,
         artifacts: EditPromptArtifacts?,
+        resolveFileOperation: Boolean = true,
     ) {
-        rollbackRejectedEdit(cards, artifacts)
+        rollbackRejectedEdit(cards, artifacts, resolveFileOperation)
     }
 
     /** Clears an owned message-only revert and restores local rows. */
     private fun rollbackRejectedEdit(
         cards: List<ConversationItem>,
         artifacts: EditPromptArtifacts?,
+        resolveFileOperation: Boolean = true,
     ) {
         val owner = editingPrompt?.let { edit ->
             RetainedEditRevert(edit.sourceServerId)
@@ -1488,6 +1462,7 @@ internal class SessionController(
                 uncertain = false,
                 keepRevert = false,
                 refresh = true,
+                resolveFileOperation = resolveFileOperation,
             )
             return
         }
@@ -1501,6 +1476,7 @@ internal class SessionController(
                 uncertain = false,
                 keepRevert = true,
                 refresh = true,
+                resolveFileOperation = resolveFileOperation,
             )
             return
         }
@@ -1510,6 +1486,7 @@ internal class SessionController(
             uncertain = false,
             keepRevert = false,
             refresh = false,
+            resolveFileOperation = resolveFileOperation,
         )
     }
 
@@ -1540,6 +1517,7 @@ internal class SessionController(
         uncertain: Boolean,
         keepRevert: Boolean,
         refresh: Boolean,
+        resolveFileOperation: Boolean = true,
     ) {
         if (disposed || project.isDisposed) {
             // The project is closing, but the metadata file is still shared
@@ -1594,7 +1572,9 @@ internal class SessionController(
                 editReconcileScheduler.stop()
                 retainedEditRevert = null
                 editRequestFinishedFor = null
-                retainedEditFileOperation.complete(fileLedger::resolveMessageRestoreOperation)
+                if (resolveFileOperation) {
+                    retainedEditFileOperation.complete(fileLedger::resolveMessageRestoreOperation)
+                }
             }
             DevEcoSessionActions.forProject(project).refreshUi()
         }
@@ -1957,8 +1937,8 @@ internal class SessionController(
         }
     }
 
-    private fun ensureNoUnsavedLedgerPaths(paths: List<String>) {
-        val unsaved = paths.mapNotNull { raw ->
+    private fun unsavedLedgerPaths(paths: List<String>): List<String> {
+        val candidates = paths.mapNotNull { raw ->
             val path = runCatching {
                 val candidate = java.nio.file.Path.of(raw)
                 val resolved = if (candidate.isAbsolute || project.basePath == null) {
@@ -1968,9 +1948,22 @@ internal class SessionController(
                 }
                 resolved.toAbsolutePath().normalize()
             }.getOrNull() ?: return@mapNotNull null
-            val document = documentFor(path) ?: return@mapNotNull null
-            raw.takeIf { FileDocumentManager.getInstance().isDocumentUnsaved(document) }
+            raw to path
         }
+        if (candidates.isEmpty()) return emptyList()
+        return ReadAction.compute<List<String>, RuntimeException> {
+            val documents = FileDocumentManager.getInstance()
+            candidates.mapNotNull { (raw, path) ->
+                val document = LocalFileSystem.getInstance().findFileByIoFile(path.toFile())
+                    ?.let(documents::getCachedDocument)
+                    ?: return@mapNotNull null
+                raw.takeIf { documents.isDocumentUnsaved(document) }
+            }
+        }
+    }
+
+    private fun ensureNoUnsavedLedgerPaths(paths: List<String>) {
+        val unsaved = unsavedLedgerPaths(paths)
         if (unsaved.isNotEmpty()) {
             throw TurnChangeApplyException(
                 "session.action.error.turnChangesUnsaved",
@@ -2610,8 +2603,11 @@ internal class SessionController(
                     val ledgerTurnId = settledTurnId ?: event.userMessageId?.takeIf { it.isNotBlank() }
                     ApplicationManager.getApplication().executeOnPooledThread {
                         if (!disposed) {
-                            fileLedger.reconcilePendingCaptures(ledgerTurnId)
-                            fileLedger.settleTurn(fileLedger.activeBranchId(), ledgerTurnId)
+                            if (ledgerTurnId != null) {
+                                fileLedger.settleTurn(fileLedger.activeBranchId(), ledgerTurnId)
+                            } else {
+                                fileLedger.reconcilePendingCaptures(null)
+                            }
                         }
                     }
                     if (event.dispatched && event.submittedFromComposer && event.userMessageId == null) {

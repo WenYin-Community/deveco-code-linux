@@ -99,6 +99,8 @@ describe("shell file capture analysis", () => {
       "Start-Job { Set-Content file.txt value }",
       "Set-Content -WhatIf file.txt value",
       "Set-Content file.txt value &",
+      "Set-Content '~/out.txt' 'hi'",
+      'Out-File "~/out.txt"',
     ]
     for (const command of commands) expect(operations(command, true)).toEqual([])
   })
@@ -110,6 +112,9 @@ describe("shell file capture analysis", () => {
       { type: "write", pathRaw: "output.txt" },
     ])
     expect(operations("echo hello > /tmp/output.txt", false)).toEqual([{ type: "write", pathRaw: "/tmp/output.txt" }])
+    expect(operations("echo hello > '~/literal.txt'", false)).toEqual([
+      { type: "write", pathRaw: "~/literal.txt" },
+    ])
     expect(operations("printf x | tee -a a.txt b.txt", false)).toEqual([
       { type: "write", pathRaw: "a.txt" },
       { type: "write", pathRaw: "b.txt" },
@@ -130,6 +135,8 @@ describe("shell file capture analysis", () => {
   test("skips uncertain Bash paths, recursive operations, scripts, and background jobs", () => {
     const commands = [
       "echo x > $FILE",
+      "echo x > ~",
+      "echo x > ~/out.txt",
       "echo x > *.txt",
       "echo $(produce-name) > output.txt",
       "printf x | tee *.txt",
@@ -142,5 +149,14 @@ describe("shell file capture analysis", () => {
       "echo x > /dev/null",
     ]
     for (const command of commands) expect(operations(command, false)).toEqual([])
+  })
+
+  test("keeps controlled chains but skips calls mixed with unknown commands", () => {
+    expect(operations("Set-Content a.txt 1; Add-Content a.txt 2", true)).toEqual([
+      { type: "write", pathRaw: "a.txt" },
+    ])
+    expect(operations("Set-Content a.txt 1; Start-Sleep -Seconds 60", true)).toEqual([])
+    expect(operations("printf x > a.txt && echo done", false)).toEqual([{ type: "write", pathRaw: "a.txt" }])
+    expect(operations("printf x > a.txt && sleep 60", false)).toEqual([])
   })
 })

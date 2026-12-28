@@ -22,6 +22,7 @@ internal class FileCaptureImporter(
         turnId: String?,
         branchId: String,
         notices: List<FileLedgerNotice>,
+        prefetchedFailures: Map<String, FileLedgerNoticeReason> = emptyMap(),
     ): CaptureImportResult {
         val combined = (notices + capture.notices).distinct().toMutableList()
         if (!capture.committed) {
@@ -51,7 +52,17 @@ internal class FileCaptureImporter(
         val storedVersions = requiredVersions
             .filter { (versionId, structurallyValid) -> structurallyValid && versionId != MISSING_FILE_VERSION }
             .keys
-            .associateWith(store::readVersionLocal)
+            .associateWith { versionId ->
+                val local = store.readVersionLocal(versionId)
+                val failure = local.unavailableReason ?: prefetchedFailures[versionId]?.takeIf { !local.exists }
+                if (failure == null ||
+                    failure == local.unavailableReason
+                ) {
+                    local
+                } else {
+                    local.copy(unavailableReason = failure)
+                }
+            }
         val quotaVersions = storedVersions
             .filterValues { it.unavailableReason == FileLedgerNoticeReason.SESSION_QUOTA }
             .keys

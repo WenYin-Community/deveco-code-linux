@@ -384,6 +384,7 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
                 files = files,
                 notices = notices,
                 committed = item["committed"]?.jsonPrimitive?.booleanOrNull == true,
+                timestamp = item["timestamp"]?.jsonPrimitive?.longOrNull,
             )
         }
     }
@@ -397,7 +398,10 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             if (failure.statusCode == 404) return null
             throw failure
         }
-        val encoded = (Json.parseToJsonElement(response) as? JsonObject)?.str("data") ?: return null
+        val payload = Json.parseToJsonElement(response) as? JsonObject ?: return null
+        val encoded = payload["data"]
+            ?.takeIf { it is JsonPrimitive }?.jsonPrimitive?.contentOrNull
+            ?: return null
         return runCatching { Base64.getDecoder().decode(encoded) }.getOrNull()
     }
 

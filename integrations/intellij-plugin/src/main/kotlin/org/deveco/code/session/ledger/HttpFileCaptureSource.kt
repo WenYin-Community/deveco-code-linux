@@ -17,18 +17,4 @@ internal class HttpFileCaptureSource(
         all(sessionId).lastOrNull { it.callId == callId }
 
     override fun readVersion(sessionId: String, versionId: String): ByteArray? = version(sessionId, versionId)
-
-    override fun incomplete(sessionId: String): List<FileLedgerNotice> =
-        receipts(sessionId).filterNot { it.committed }.flatMap { capture ->
-            capture.files
-                .map { FileLedgerNotice(it.pathRaw, FileLedgerNoticeReason.CAPTURE_INCOMPLETE) }
-                .ifEmpty {
-                    listOf(
-                        FileLedgerNotice(
-                            capture.adapter.ifBlank { capture.callId.orEmpty() },
-                            FileLedgerNoticeReason.CAPTURE_INCOMPLETE,
-                        ),
-                    )
-                }
-        }
 }

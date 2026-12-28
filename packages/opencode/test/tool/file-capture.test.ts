@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { createHash } from "node:crypto"
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -7,6 +8,8 @@ import {
   deleteFileCaptureSession,
   fileCaptureCapabilities,
   fileCaptureTargetsForMcpTool,
+  isFileCaptureEnabled,
+  isShellFileCaptureEnabled,
   listFileCaptures,
   prepareFileCapture,
   readFileCaptureVersion,
@@ -181,6 +184,25 @@ describe("file-capture", () => {
     expect(fileCaptureCapabilities()).toEqual({ version: 1, enabled: false })
   })
 
+  test("requires the independent Shell capture switch", () => {
+    const previousShell = process.env.DEVECO_FILE_CAPTURE_SHELL
+    try {
+      delete process.env.DEVECO_FILE_CAPTURE_SHELL
+      expect(isFileCaptureEnabled()).toBe(true)
+      expect(isShellFileCaptureEnabled()).toBe(false)
+
+      process.env.DEVECO_FILE_CAPTURE_SHELL = "1"
+      expect(isShellFileCaptureEnabled()).toBe(true)
+
+      delete process.env.DEVECO_FILE_CAPTURE_PROTOCOL
+      expect(isFileCaptureEnabled()).toBe(false)
+      expect(isShellFileCaptureEnabled()).toBe(false)
+    } finally {
+      if (previousShell === undefined) delete process.env.DEVECO_FILE_CAPTURE_SHELL
+      else process.env.DEVECO_FILE_CAPTURE_SHELL = previousShell
+    }
+  })
+
   test("captures an IDE MCP file creation with its real before and after bytes", async () => {
     const projectPath = path.join(root, "project")
     await mkdir(projectPath)
@@ -264,6 +286,46 @@ describe("file-capture", () => {
     ).toEqual([])
   })
 
+  test("rejects IDE MCP targets outside the project boundary", () => {
+    const projectPath = path.join(root, "bounded-project")
+    expect(
+      fileCaptureTargetsForMcpTool(
+        "ide",
+        "ide_create_new_file",
+        { pathInProject: "../outside.txt", projectPath },
+        root,
+      ),
+    ).toEqual([])
+    expect(
+      fileCaptureTargetsForMcpTool(
+        "ide",
+        "ide_replace_text_in_file",
+        { path: path.join(root, "other.txt"), projectPath },
+        root,
+      ),
+    ).toEqual([])
+  })
+
+  test("merges multiple non-move targets for the same file", async () => {
+    const file = path.join(root, "same-target.txt")
+    const capture = await prepareFileCapture({
+      sessionID: "same-target",
+      messageID: "message",
+      callID: "same-target-call",
+      adapter: "apply_patch",
+      targets: [
+        { pathRaw: "same-target.txt", path: file, kind: "add" },
+        { pathRaw: "./same-target.txt", path: file, kind: "update" },
+      ],
+    })
+    await writeFile(file, "created")
+    await capture.complete()
+
+    const committed = (await listFileCaptures("same-target"))[0]!
+    expect(committed.files).toHaveLength(1)
+    expect(committed.files[0]).toMatchObject({ pathRaw: "./same-target.txt", operation: "ADD" })
+  })
+
   test("keeps reading committed versions when new capture is disabled", async () => {
     const file = path.join(root, "keep.txt")
     await writeFile(file, "before")
@@ -332,6 +394,107 @@ describe("file-capture", () => {
 
     await expect(capture.complete()).resolves.toBeUndefined()
     expect(await readdir(path.join(root, "locks"))).toEqual([])
+  })
+
+  test("does not steal a fresh lock whose owner file is still empty", async () => {
+    const file = path.join(root, "empty-owner.txt")
+    await writeFile(file, "before")
+    const targets = [{ pathRaw: "empty-owner.txt", path: file, kind: "update" as const }]
+    const first = await prepareFileCapture({
+      sessionID: "empty-owner",
+      messageID: "message",
+      callID: "first",
+      adapter: "write",
+      targets,
+    })
+    const lockDirectories = await readdir(path.join(root, "locks"))
+    expect(lockDirectories).toHaveLength(1)
+    await writeFile(path.join(root, "locks", lockDirectories[0], "owner"), "")
+
+    let secondResolved = false
+    const secondPromise = prepareFileCapture({
+      sessionID: "empty-owner",
+      messageID: "message",
+      callID: "second",
+      adapter: "write",
+      targets,
+    }).then((capture) => {
+      secondResolved = true
+      return capture
+    })
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    expect(secondResolved).toBe(false)
+
+    await writeFile(file, "after")
+    await first.complete()
+    const second = await secondPromise
+    expect(secondResolved).toBe(true)
+    await writeFile(file, "after-second")
+    await second.complete()
+  })
+
+  test("concurrent callers reclaim one stale lock without breaking the winner", async () => {
+    const file = path.join(root, "stale.txt")
+    await writeFile(file, "before")
+    const normalized = path.resolve(file).replaceAll("\\", "/").replace(/\/+$/, "")
+    const key = createHash("sha256")
+      .update(process.platform === "win32" ? normalized.toLowerCase() : normalized)
+      .digest("hex")
+    const lockDirectory = path.join(root, "locks", key)
+    await mkdir(lockDirectory, { recursive: true })
+    await writeFile(path.join(lockDirectory, "owner"), `2147483647:${Date.now()}`)
+
+    const contenders = Array.from({ length: 4 }, (_, index) => {
+      const entry: {
+        resolved: boolean
+        released: boolean
+        capture?: Awaited<ReturnType<typeof prepareFileCapture>>
+      } = { resolved: false, released: false }
+      const promise = prepareFileCapture({
+        sessionID: "stale",
+        messageID: "message",
+        callID: `contender-${index}`,
+        adapter: "write",
+        targets: [{ pathRaw: "stale.txt", path: file, kind: "update" }],
+      }).then((capture) => {
+        entry.resolved = true
+        entry.capture = capture
+        return entry
+      })
+      return { entry, promise }
+    })
+
+    const waitFor = async (predicate: () => boolean) => {
+      const deadline = Date.now() + 8000
+      while (!predicate()) {
+        if (Date.now() > deadline) throw new Error("timed out waiting for lock contenders")
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+    }
+
+    for (let round = 0; round < contenders.length; round++) {
+      await waitFor(() => contenders.some(({ entry }) => entry.resolved && !entry.released))
+      const active = () => contenders.filter(({ entry }) => entry.resolved && !entry.released)
+      expect(active()).toHaveLength(1)
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      expect(active()).toHaveLength(1)
+      const winner = active()[0].entry
+      const held = await readdir(path.join(root, "locks"))
+      expect(held).toHaveLength(1)
+      expect(await readFile(path.join(root, "locks", held[0], "owner"), "utf8")).toMatch(/^\d+:\d+$/)
+      await winner.capture!.complete()
+      winner.released = true
+    }
+
+    await Promise.all(contenders.map(({ promise }) => promise))
+    expect(await readdir(path.join(root, "locks"))).toEqual([])
+    const journal = await readFile(path.join(root, "sessions", "stale", "capture.jsonl"), "utf8")
+    const types = journal
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line).type)
+    expect(types.filter((type) => type === "pending")).toHaveLength(4)
+    expect(types.filter((type) => type === "committed")).toHaveLength(4)
   })
 
   test("deduplicates Windows path locks that differ only by case", async () => {
@@ -410,5 +573,62 @@ describe("file-capture", () => {
     await cleanupFileCaptures([], 1_000)
 
     expect(await readdir(session).catch(() => [])).toEqual([])
+  })
+
+  test("rejects negative and non-finite retention values", async () => {
+    const session = path.join(root, "sessions", "invalid-retention")
+    await mkdir(session, { recursive: true })
+    await writeFile(path.join(session, "capture.jsonl"), "")
+    const old = new Date(1_000)
+    await utimes(path.join(session, "capture.jsonl"), old, old)
+
+    await cleanupFileCaptures([], -1)
+    await cleanupFileCaptures([], Number.NaN)
+
+    expect(await readdir(session)).toContain("capture.jsonl")
+  })
+
+  test("does not clean a session with an unexpired pending capture", async () => {
+    const file = path.join(root, "pending.txt")
+    await writeFile(file, "before")
+    const capture = await prepareFileCapture({
+      sessionID: "pending-session",
+      messageID: "message",
+      callID: "pending-call",
+      adapter: "write",
+      targets: [{ pathRaw: "pending.txt", path: file, kind: "update" }],
+    })
+    const session = path.join(root, "sessions", "pending-session")
+    const journal = path.join(session, "capture.jsonl")
+    const old = new Date(1_000)
+    await utimes(journal, old, old)
+    try {
+      await cleanupFileCaptures([], 1_000)
+      expect(await readdir(session)).toContain("capture.jsonl")
+    } finally {
+      await capture.complete()
+    }
+  })
+
+  test("does not clean a recent pending capture when retention is zero", async () => {
+    const file = path.join(root, "zero-retention.txt")
+    await writeFile(file, "before")
+    const capture = await prepareFileCapture({
+      sessionID: "zero-retention-session",
+      messageID: "message",
+      callID: "zero-retention-call",
+      adapter: "write",
+      targets: [{ pathRaw: "zero-retention.txt", path: file, kind: "update" }],
+    })
+    const session = path.join(root, "sessions", "zero-retention-session")
+    const journal = path.join(session, "capture.jsonl")
+    const old = new Date(1_000)
+    await utimes(journal, old, old)
+    try {
+      await cleanupFileCaptures([], 0)
+      expect(await readdir(session)).toContain("capture.jsonl")
+    } finally {
+      await capture.complete()
+    }
   })
 })

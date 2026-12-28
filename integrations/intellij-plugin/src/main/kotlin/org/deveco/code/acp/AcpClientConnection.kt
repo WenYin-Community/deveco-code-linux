@@ -177,6 +177,15 @@ internal class AcpClientConnection(
         env["DEVECO_STORAGE_ROOT"] = devecoStorageRoot.toString()
         env["DEVECO_FILE_CAPTURE_ROOT"] = FileCaptureRoot.resolve().toString()
         env["DEVECO_FILE_CAPTURE_PROTOCOL"] = "1"
+        val shellCaptureEnabled = System.getProperty("deveco.shellFileCapture")
+            ?.lowercase()
+            ?.let { it != "false" && it != "0" }
+            ?: true
+        if (shellCaptureEnabled) {
+            env["DEVECO_FILE_CAPTURE_SHELL"] = "1"
+        } else {
+            env.remove("DEVECO_FILE_CAPTURE_SHELL")
+        }
         if (ChangeCardLog.enabled()) env["DEVECO_CHANGE_CARD_DEBUG"] = "1"
         FileLedgerLimits.configured().let { limits ->
             env["DEVECO_FILE_CAPTURE_MAX_BYTES"] = limits.maxFileBytes.toString()

@@ -1,7 +1,12 @@
 import { lstat } from "node:fs/promises"
 import path from "node:path"
 import type { Node } from "web-tree-sitter"
-import { prepareFileCapture, type FileCaptureSession, type FileCaptureTarget } from "./file-capture"
+import {
+  isShellFileCaptureEnabled,
+  prepareFileCapture,
+  type FileCaptureSession,
+  type FileCaptureTarget,
+} from "./file-capture"
 
 export type ShellFileCaptureOperation =
   | { type: "write"; pathRaw: string }
@@ -246,7 +251,9 @@ export function analyzeShellFileCapture(root: Node, ps: boolean): ShellFileCaptu
 
   const commands = executableCommands(root, ps)
   if (hasCwdCommand(commands, ps)) return []
-  return dedupeOperations([...redirectOperations(root, ps), ...commandOperations(commands, ps)])
+  const operations = commandOperations(commands, ps)
+  if (!operations) return []
+  return dedupeOperations([...redirectOperations(root, ps), ...operations])
 }
 
 export async function prepareShellFileCapture(input: {
@@ -255,6 +262,7 @@ export async function prepareShellFileCapture(input: {
   callID?: string
   operations: readonly ResolvedShellFileCaptureOperation[]
 }): Promise<FileCaptureSession> {
+  if (!isShellFileCaptureEnabled()) return noopCapture()
   if (!input.callID) return noopCapture()
   try {
     return await prepareResolvedShellCapture(input, input.callID)
@@ -279,12 +287,20 @@ function redirectOperations(root: Node, ps: boolean): ShellFileCaptureOperation[
   return operations
 }
 
-function commandOperations(commands: readonly Node[], ps: boolean): ShellFileCaptureOperation[] {
+function commandOperations(
+  commands: readonly Node[],
+  ps: boolean,
+): ShellFileCaptureOperation[] | undefined {
   const operations: ShellFileCaptureOperation[] = []
+  const allowed = ps ? POWERSHELL_REDIRECT_COMMANDS : BASH_REDIRECT_COMMANDS
   for (const command of commands) {
     const operation = ps ? powershellCommand(command) : bashCommand(command)
-    if (!operation) continue
-    operations.push(...operation)
+    if (operation) {
+      operations.push(...operation)
+      continue
+    }
+    const name = commandName(command, ps)
+    if (!name || !allowed.has(name)) return undefined
   }
   return operations
 }
@@ -938,6 +954,7 @@ function unquoteLiteralPath(raw: string): { text: string; quoted: boolean } | un
   if (hasLiteralForbiddenChars(text)) return undefined
   if (/[*?[\]{}]/.test(text)) return undefined
   if (/^~[^/\\]/.test(text)) return undefined
+  if (!quoted && (text === "~" || /^~[/\\]/.test(text))) return undefined
   if (text === "~user") return undefined
   if (!quoted && /[();|&<>!]/.test(text)) return undefined
   return { text, quoted }
@@ -964,6 +981,7 @@ function powershellLiteralPath(text: string, quoted: boolean): string | undefine
   ) {
     return undefined
   }
+  if (normalized === "~" || /^~[/\\]/.test(normalized)) return undefined
   if (normalized.includes(":") && !/^[A-Za-z]:[\\/]/.test(normalized)) return undefined
   return normalized
 }

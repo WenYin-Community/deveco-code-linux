@@ -133,7 +133,7 @@ internal class FileChangeLedger private constructor(
         if (callId.isBlank()) return emptyList()
         val captureResult = runCatching { captures.find(sessionId, callId) }
         val capture = captureResult.getOrNull()
-        if (capture?.committed == true) prefetchCaptureVersions(capture)
+        val prefetchedFailures = capture?.takeIf { it.committed }?.let(::prefetchCaptureVersions).orEmpty()
         val protocol = if (captureResult.isSuccess && capture == null) {
             runCatching { captures.protocol() }.getOrNull()
         } else {
@@ -160,7 +160,13 @@ internal class FileChangeLedger private constructor(
                     return@synchronized notices.distinct()
                 }
                 callNotices.remove(callId)
-                return@synchronized completeExternalCapture(capture, turnId, branchId, notices).notices
+                return@synchronized completeExternalCapture(
+                    capture,
+                    turnId,
+                    branchId,
+                    notices,
+                    prefetchedFailures,
+                ).notices
             }
             val adapter = pending?.captureAdapter
             val shouldWait = protocol == null ||
@@ -184,7 +190,7 @@ internal class FileChangeLedger private constructor(
             .getOrNull()
             ?.takeIf { it.committed }
             ?: return CaptureImportResult(imported = false, notices = emptyList())
-        prefetchCaptureVersions(capture)
+        val prefetchedFailures = prefetchCaptureVersions(capture)
         return synchronized(sequenceLock) {
             val events = events()
             val bindings = LedgerEventTopology.turnBindings(events)
@@ -203,6 +209,7 @@ internal class FileChangeLedger private constructor(
                 resolvedTurnId,
                 branchId,
                 callNotices[callId].orEmpty().toMutableList(),
+                prefetchedFailures,
             )
             if (result.notices.isNotEmpty()) callNotices[callId] = result.notices
             result
@@ -279,6 +286,7 @@ internal class FileChangeLedger private constructor(
         turnId: String?,
         branchId: String,
         notices: MutableList<FileLedgerNotice>,
+        prefetchedFailures: Map<String, FileLedgerNoticeReason>,
     ): CaptureImportResult {
         if (!capture.committed) {
             rememberCaptureWait(capture, capture.callId, turnId, branchId)
@@ -288,7 +296,7 @@ internal class FileChangeLedger private constructor(
             }
             return CaptureImportResult(imported = false, notices = notices.distinct())
         }
-        val result = captureImporter.importCommitted(capture, turnId, branchId, notices)
+        val result = captureImporter.importCommitted(capture, turnId, branchId, notices, prefetchedFailures)
         if (!result.imported && result.retryable) {
             rememberCaptureWait(capture, capture.callId, turnId, branchId)
             return result
@@ -350,55 +358,6 @@ internal class FileChangeLedger private constructor(
         }
     }
 
-    fun discardToolCall(callId: String): List<FileLedgerNotice> {
-        if (callId.isBlank()) return emptyList()
-        return synchronized(sequenceLock) {
-            val notices = callNotices.remove(callId).orEmpty()
-            val events = events()
-            val pending = events.lastOrNull { it.type == TYPE_PENDING && it.callId == callId }
-                ?: return@synchronized notices
-            val transactionId = pending.transactionId ?: return@synchronized notices
-            if (events.any { it.mutation?.transactionId == transactionId }) return@synchronized notices
-            pending.pending.orEmpty().forEach { compensate(pending, it) }
-            notices
-        }
-    }
-
-    /**
-     * Startup inspection never changes project files. An incomplete transaction
-     * is left durable so the user can inspect the affected paths explicitly.
-     */
-    fun inspectIncomplete(): List<FileLedgerNotice> {
-        val captureNotices = runCatching { captures.incomplete(sessionId) }.getOrDefault(emptyList())
-        synchronized(sequenceLock) {
-            val events = events()
-            val ledger = events.filter { it.type == TYPE_PENDING }.flatMap { pending ->
-                pending.pending.orEmpty().filterNot { file ->
-                    events.any { event ->
-                        val mutation = event.mutation ?: return@any false
-                        mutation.transactionId == pending.transactionId &&
-                            mutation.pathRaw == file.pathRaw
-                    }
-                }.map { FileLedgerNotice(it.pathRaw, FileLedgerNoticeReason.CAPTURE_INCOMPLETE) }
-            }
-            val operations = events.filter { it.type == TYPE_MESSAGE_OPERATION }.filter { operation ->
-                events.none {
-                    it.type == TYPE_MESSAGE_OPERATION_DONE &&
-                        it.transactionId == operation.transactionId
-                }
-            }.flatMap { it.pending.orEmpty() }.map {
-                FileLedgerNotice(it.pathRaw, FileLedgerNoticeReason.CAPTURE_INCOMPLETE)
-            }
-            val waits = LedgerEventTopology.unresolvedCaptureWaits(events).map { wait ->
-                FileLedgerNotice(
-                    wait.captureAdapter?.takeIf { it.isNotBlank() } ?: wait.callId.orEmpty(),
-                    FileLedgerNoticeReason.CAPTURE_INCOMPLETE,
-                )
-            }
-            return (ledger + operations + waits + captureNotices).distinct()
-        }
-    }
-
     fun beginMessageRestoreOperation(plan: MessageRestorePlan): String = synchronized(sequenceLock) {
         val transactionId = UUID.randomUUID().toString()
         val pending = plan.actions.map { action ->
@@ -447,16 +406,7 @@ internal class FileChangeLedger private constructor(
         reconciler.reconcile()
         val mutations = synchronized(sequenceLock) { effectiveMutations(branchId) }
         val projected = projection.projectResult(mutations, turnId)
-        val undone = when (
-            mutations.lastOrNull {
-                it.turnId == turnId &&
-                    (it.role == FileMutationRole.UNDO || it.role == FileMutationRole.REDO)
-            }?.role
-        ) {
-            FileMutationRole.UNDO -> true
-            FileMutationRole.REDO -> false
-            else -> null
-        }
+        val undone = turnUndoneState(mutations, turnId)
         return TurnLedgerView(projected.changes, undone, projected.ledgerBacked)
     }
 
@@ -469,16 +419,22 @@ internal class FileChangeLedger private constructor(
 
     fun isTurnUndone(branchId: String, turnId: String?): Boolean? = synchronized(sequenceLock) {
         if (turnId.isNullOrBlank()) return null
-        when (
-            effectiveMutations(branchId).lastOrNull {
-                it.turnId == turnId &&
-                    (it.role == FileMutationRole.UNDO || it.role == FileMutationRole.REDO)
-            }?.role
-        ) {
-            FileMutationRole.UNDO -> true
-            FileMutationRole.REDO -> false
-            else -> null
-        }
+        turnUndoneState(effectiveMutations(branchId), turnId)
+    }
+
+    private fun turnUndoneState(mutations: List<FileMutationRecord>, turnId: String): Boolean? = when (
+        mutations.lastOrNull {
+            it.turnId == turnId &&
+                (
+                    it.role == FileMutationRole.EDIT ||
+                        it.role == FileMutationRole.UNDO ||
+                        it.role == FileMutationRole.REDO
+                    )
+        }?.role
+    ) {
+        FileMutationRole.UNDO -> true
+        FileMutationRole.REDO -> false
+        else -> null
     }
 
     fun prepareTurnRestore(branchId: String, turnId: String, undo: Boolean): LedgerRestorePlan =
@@ -848,16 +804,19 @@ internal class FileChangeLedger private constructor(
         }
     }
 
-    private fun prefetchCaptureVersions(capture: ExternalFileCapture) {
+    private fun prefetchCaptureVersions(capture: ExternalFileCapture): Map<String, FileLedgerNoticeReason> {
+        val failures = LinkedHashMap<String, FileLedgerNoticeReason>()
         capture.files.forEach { file ->
-            listOfNotNull(
-                file.beforeVersionId,
-                file.afterVersionId,
-                file.targetBeforeVersionId,
-            ).forEach { versionId ->
-                runCatching { store.hasVersion(versionId) }
-            }
+            listOfNotNull(file.beforeVersionId, file.afterVersionId, file.targetBeforeVersionId)
+                .distinct()
+                .forEach { versionId ->
+                    runCatching { store.readVersion(versionId) }
+                        .getOrNull()
+                        ?.unavailableReason
+                        ?.let { failures[versionId] = it }
+                }
         }
+        return failures
     }
 
     private fun previousMutation(branchId: String?, pathRaw: String): String? {
@@ -944,7 +903,7 @@ internal class FileChangeLedger private constructor(
             root: Path,
             sessionId: String,
             workingDirectory: Path?,
-            captures: FileCaptureSource = FileCaptureJournal,
+            captures: FileCaptureSource,
             limits: FileLedgerLimits = FileLedgerLimits.configured(),
         ): FileChangeLedger = FileChangeLedger(
             store = FileLedgerStore(

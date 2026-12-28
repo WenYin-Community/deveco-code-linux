@@ -267,8 +267,6 @@ internal class ShellCaptureChainTest {
 
         override fun readVersion(sessionId: String, versionId: String): ByteArray? = versions[versionId]
 
-        override fun incomplete(sessionId: String): List<FileLedgerNotice> = emptyList()
-
         private inline fun <T> read(block: () -> T): T {
             readCount++
             return block()

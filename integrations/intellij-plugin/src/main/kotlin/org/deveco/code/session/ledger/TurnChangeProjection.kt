@@ -18,20 +18,41 @@ internal class TurnChangeProjection(
     private val store: FileLedgerStore,
     private val workingDirectory: java.nio.file.Path?,
 ) {
-    fun groups(mutations: List<FileMutationRecord>, turnId: String): List<TurnMutationGroup> = mutations.filter {
-        it.state == FileMutationState.COMMITTED &&
-            it.role == FileMutationRole.EDIT &&
-            it.operation != FileCaptureOperation.MOVE &&
-            it.turnId == turnId
-    }.groupBy { ledgerPathKey(it.pathRaw, workingDirectory) }.values.map { values ->
-        TurnMutationGroup(
-            pathRaw = values.last().pathRaw,
-            mutations = values,
-            continuous = values.zipWithNext().all { (previous, next) ->
-                previous.afterVersionId == next.beforeVersionId
-            },
-        )
-    }.sortedBy { it.mutations.first().sequence }
+    fun groups(mutations: List<FileMutationRecord>, turnId: String): List<TurnMutationGroup> {
+        val moves = mutations.filter {
+            it.state == FileMutationState.COMMITTED &&
+                it.role == FileMutationRole.EDIT &&
+                it.operation == FileCaptureOperation.MOVE &&
+                it.turnId == turnId
+        }
+        return mutations.filter {
+            it.state == FileMutationState.COMMITTED &&
+                it.role == FileMutationRole.EDIT &&
+                it.operation != FileCaptureOperation.MOVE &&
+                it.turnId == turnId
+        }.groupBy { ledgerPathKey(it.pathRaw, workingDirectory) }
+            .filter { (pathKey, values) ->
+                val lastSequence = values.maxOf { it.sequence }
+                moves.none { mutation ->
+                    mutation.sequence > lastSequence &&
+                        (
+                            ledgerPathKey(mutation.pathRaw, workingDirectory) == pathKey ||
+                                mutation.previousPathRaw?.let {
+                                    ledgerPathKey(it, workingDirectory) == pathKey
+                                } == true
+                            )
+                }
+            }
+            .values.map { values ->
+                TurnMutationGroup(
+                    pathRaw = values.last().pathRaw,
+                    mutations = values,
+                    continuous = values.zipWithNext().all { (previous, next) ->
+                        previous.afterVersionId == next.beforeVersionId
+                    },
+                )
+            }.sortedBy { it.mutations.first().sequence }
+    }
 
     fun projectResult(mutations: List<FileMutationRecord>, turnId: String): TurnProjectionResult {
         val groups = groups(mutations, turnId)

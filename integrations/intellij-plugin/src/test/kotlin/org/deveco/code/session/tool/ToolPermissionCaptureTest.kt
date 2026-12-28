@@ -7,6 +7,7 @@ import com.agentclientprotocol.model.ToolKind
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import org.deveco.code.session.ledger.FileChangeLedger
+import org.deveco.code.session.ledger.TestFileCaptureSource
 import org.deveco.code.session.model.conversation.ToolBusEvent
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -23,7 +24,12 @@ internal class ToolPermissionCaptureTest {
         val root = temporary.root.toPath()
         val file = root.resolve("a.txt")
         Files.writeString(file, "before")
-        val ledger = FileChangeLedger.forDirectory(root.resolve("ledger"), "session", root)
+        val ledger = FileChangeLedger.forDirectory(
+            root.resolve("ledger"),
+            "session",
+            root,
+            TestFileCaptureSource(),
+        )
         val tracker = ToolEditTracker("session", root.toString())
         val request = SessionUpdate.ToolCallUpdate(
             toolCallId = ToolCallId("call"),

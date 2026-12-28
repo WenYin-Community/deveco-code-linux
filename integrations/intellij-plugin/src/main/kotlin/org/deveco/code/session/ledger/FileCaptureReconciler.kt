@@ -11,12 +11,13 @@ internal class FileCaptureReconciler(
     private val events: () -> List<LedgerEvent>,
     private val activeBranchId: () -> String,
     private val requiresExecutionCapture: (String?) -> Boolean,
-    private val prefetchCaptureVersions: (ExternalFileCapture) -> Unit,
+    private val prefetchCaptureVersions: (ExternalFileCapture) -> Map<String, FileLedgerNoticeReason>,
     private val completeExternalCapture: (
         ExternalFileCapture,
         String?,
         String,
         MutableList<FileLedgerNotice>,
+        Map<String, FileLedgerNoticeReason>,
     ) -> CaptureImportResult,
     private val markCaptureDone: (LedgerEvent, String) -> Unit,
     private val completePendingCall: (
@@ -41,11 +42,14 @@ internal class FileCaptureReconciler(
         }
         if (candidates.first.isEmpty() && candidates.second.isEmpty()) return
         val receipts = runCatching { captures.all(sessionId) }.getOrNull() ?: return
+        val receiptsByCall = receipts.asSequence()
+            .mapNotNull { capture -> capture.callId?.let { it to capture } }
+            .toMap()
         val committedByCall = receipts.asSequence()
             .filter { it.committed }
             .mapNotNull { capture -> capture.callId?.let { it to capture } }
             .toMap()
-        committedByCall.filter { (callId, capture) ->
+        val matchedCommitted = committedByCall.filter { (callId, capture) ->
             callId in candidates.first ||
                 capture.adapter.equals(
                     FileChangeLedger.SHELL_CAPTURE_ADAPTER,
@@ -54,7 +58,9 @@ internal class FileCaptureReconciler(
                 callId in candidates.second
         }.values
             .distinctBy { it.captureId }
-            .forEach(prefetchCaptureVersions)
+        val prefetchedFailures = matchedCommitted.associate { capture ->
+            capture.captureId to prefetchCaptureVersions(capture)
+        }
         locked {
             val currentEvents = events()
             val bindings = LedgerEventTopology.turnBindings(currentEvents)
@@ -75,23 +81,37 @@ internal class FileCaptureReconciler(
                     LedgerEventTopology.resolvedTurnId(source, bindings),
                     source.branchId ?: activeBranchId(),
                     callNotices[callId].orEmpty().toMutableList(),
+                    prefetchedFailures[capture.captureId].orEmpty(),
                 )
                 if (result.notices.isNotEmpty()) callNotices[callId] = result.notices
             }
-            val receiptCalls = receipts.mapNotNull { it.callId }.toSet()
             val settledTurns = currentEvents.asSequence()
                 .filter { it.type == TURN_SETTLED }
                 .mapNotNull { it.turnId }
                 .toSet()
+            val now = System.currentTimeMillis()
             for ((callId, binding) in shellBindingsByCall) {
-                if (callId in receiptCalls) continue
+                val receipt = receiptsByCall[callId]
+                if (receipt?.committed == true) continue
+                if (receipt != null && !captureExpired(receipt, now)) continue
                 val resolvedTurnId = LedgerEventTopology.resolvedTurnId(binding, bindings) ?: continue
                 if (resolvedTurnId in settledTurns || (turnId != null && resolvedTurnId == turnId)) {
                     markCaptureDone(binding, resolvedTurnId)
                 }
             }
+            for ((callId, pending) in pendingByCall) {
+                val receipt = receiptsByCall[callId] ?: continue
+                if (receipt.committed || !captureExpired(receipt, now)) continue
+                val resolvedTurnId = LedgerEventTopology.resolvedTurnId(pending, bindings) ?: continue
+                if (resolvedTurnId in settledTurns || (turnId != null && resolvedTurnId == turnId)) {
+                    markCaptureDone(pending, resolvedTurnId)
+                }
+            }
         }
     }
+
+    private fun captureExpired(capture: ExternalFileCapture, now: Long): Boolean =
+        capture.timestamp?.let { timestamp -> now - timestamp >= CAPTURE_ORPHAN_TIMEOUT_MILLIS } == true
 
     private fun shellBindingsByCall(
         events: List<LedgerEvent>,
@@ -171,5 +191,6 @@ internal class FileCaptureReconciler(
         const val CAPTURE_DONE = "capture-done"
         const val TURN_BINDING = "turn-binding"
         const val TURN_SETTLED = "turn-settled"
+        const val CAPTURE_ORPHAN_TIMEOUT_MILLIS = 5 * 60 * 1000L
     }
 }

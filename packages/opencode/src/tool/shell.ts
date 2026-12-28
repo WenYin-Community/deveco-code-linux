@@ -45,6 +45,7 @@ import { Agent } from "@/agent/agent"
 import { readD2aWorkflowStateFile, projectD2aWorkflowState } from "@/plugin/analytics/d2a"
 import type { D2aBuildResult, D2aOperation, D2aObservationBinding, D2aShellSnapshot } from "@/plugin/analytics/d2a"
 import { readBundleName } from "@/plugin/analytics/collector"
+import { isShellFileCaptureEnabled } from "./file-capture"
 import {
   analyzeShellFileCapture,
   prepareShellFileCapture,
@@ -1053,6 +1054,16 @@ export const ShellTool = Tool.define(
       if (!next) return
       return yield* resolvePath(next, cwd, shell)
     })
+    const capturedPath = Effect.fn("ShellTool.capturedPath")(function* (
+      raw: string,
+      cwd: string,
+      ps: boolean,
+      shell: string,
+    ) {
+      const next = ps ? provider(raw) : raw
+      if (!next) return
+      return yield* resolvePath(next, cwd, shell)
+    })
 
     const collect = Effect.fn("ShellTool.collect")(function* (
       root: Node,
@@ -1958,22 +1969,32 @@ export const ShellTool = Tool.define(
                           }),
                         )
                       : undefined
+                  const shellCaptureActive =
+                    isShellFileCaptureEnabled() && ShellID.toKind(Shell.name(shell)) !== "cmd"
                   const fileCaptureOperations: ResolvedShellFileCaptureOperation[] = []
-                  const captureOperations =
-                    ShellID.toKind(Shell.name(shell)) === "cmd"
-                      ? []
-                      : analyzeShellFileCapture(tree.rootNode, ps)
-                  for (const operation of captureOperations) {
-                    if (operation.type === "write" || operation.type === "delete") {
-                      const resolved = yield* argPath(operation.pathRaw, cwd, ps, shell)
-                      if (!resolved) continue
-                      fileCaptureOperations.push({ ...operation, path: resolved })
-                      continue
+                  if (shellCaptureActive) {
+                    const captureOperations = (() => {
+                      try {
+                        return analyzeShellFileCapture(tree.rootNode, ps)
+                      } catch {
+                        return []
+                      }
+                    })()
+                    for (const operation of captureOperations) {
+                      const resolved: ResolvedShellFileCaptureOperation | undefined = yield* Effect.gen(function* () {
+                        if (operation.type === "write" || operation.type === "delete") {
+                          const file = yield* capturedPath(operation.pathRaw, cwd, ps, shell)
+                          return file ? { ...operation, path: file } : undefined
+                        }
+                        const source = yield* capturedPath(operation.sourceRaw, cwd, ps, shell)
+                        const destination = yield* capturedPath(operation.destinationRaw, cwd, ps, shell)
+                        return source && destination ? { ...operation, source, destination } : undefined
+                      }).pipe(
+                        Effect.catch(() => Effect.succeed(undefined)),
+                        Effect.catchDefect(() => Effect.succeed(undefined)),
+                      )
+                      if (resolved) fileCaptureOperations.push(resolved)
                     }
-                    const source = yield* argPath(operation.sourceRaw, cwd, ps, shell)
-                    const destination = yield* argPath(operation.destinationRaw, cwd, ps, shell)
-                    if (!source || !destination) continue
-                    fileCaptureOperations.push({ ...operation, source, destination })
                   }
                   return { calls, build, totalCommands: commands(tree.rootNode).length, tree, fileCaptureOperations }
                 }),
@@ -1985,15 +2006,21 @@ export const ShellTool = Tool.define(
               // removed so an ambient override never widens its preview.
               if (ctx.agent === "ask") env[DOCS_PREVIEW_CHARS_ENV] = String(ASK_DOCS_PREVIEW_CHARS)
               else delete env[DOCS_PREVIEW_CHARS_ENV]
-              const fileCapture = yield* Effect.promise(() =>
-                prepareShellFileCapture({
-                  sessionID: ctx.sessionID,
-                  messageID: ctx.messageID,
-                  callID: ctx.callID,
-                  operations: d2aCalls.fileCaptureOperations,
-                }),
-              )
-              return yield* run(
+              delete env.DEVECO_FILE_CAPTURE_ROOT
+              delete env.DEVECO_FILE_CAPTURE_PROTOCOL
+              delete env.DEVECO_FILE_CAPTURE_SHELL
+              const fileCapture =
+                d2aCalls.fileCaptureOperations.length > 0
+                  ? yield* Effect.promise(() =>
+                      prepareShellFileCapture({
+                        sessionID: ctx.sessionID,
+                        messageID: ctx.messageID,
+                        callID: ctx.callID,
+                        operations: d2aCalls.fileCaptureOperations,
+                      }),
+                    )
+                  : undefined
+              const execution = run(
                 {
                   shell,
                   command: params.command,
@@ -2010,7 +2037,10 @@ export const ShellTool = Tool.define(
                   },
                 },
                 ctx,
-              ).pipe(Effect.ensuring(Effect.promise(() => fileCapture.complete())))
+              )
+              return yield* fileCapture
+                ? execution.pipe(Effect.ensuring(Effect.promise(() => fileCapture.complete())))
+                : execution
             }),
         }
       })

@@ -43,13 +43,16 @@ describe("shell tool file capture", () => {
   let root: string
   let previousRoot: string | undefined
   let previousProtocol: string | undefined
+  let previousShell: string | undefined
 
   beforeEach(async () => {
     previousRoot = process.env.DEVECO_FILE_CAPTURE_ROOT
     previousProtocol = process.env.DEVECO_FILE_CAPTURE_PROTOCOL
+    previousShell = process.env.DEVECO_FILE_CAPTURE_SHELL
     root = await mkdtemp(path.join(tmpdir(), "deveco-shell-capture-"))
     process.env.DEVECO_FILE_CAPTURE_ROOT = root
     process.env.DEVECO_FILE_CAPTURE_PROTOCOL = "1"
+    process.env.DEVECO_FILE_CAPTURE_SHELL = "1"
   })
 
   afterEach(async () => {
@@ -57,6 +60,8 @@ describe("shell tool file capture", () => {
     else process.env.DEVECO_FILE_CAPTURE_ROOT = previousRoot
     if (previousProtocol === undefined) delete process.env.DEVECO_FILE_CAPTURE_PROTOCOL
     else process.env.DEVECO_FILE_CAPTURE_PROTOCOL = previousProtocol
+    if (previousShell === undefined) delete process.env.DEVECO_FILE_CAPTURE_SHELL
+    else process.env.DEVECO_FILE_CAPTURE_SHELL = previousShell
     await rm(root, { recursive: true, force: true })
   })
 
@@ -165,6 +170,42 @@ describe("shell tool file capture", () => {
       { config: { shell: powershell } },
       60_000,
     )
+
+    it.instance(
+      "leaves PowerShell writes untouched when Shell capture is disabled",
+      () =>
+        Effect.gen(function* () {
+          delete process.env.DEVECO_FILE_CAPTURE_SHELL
+          const workspace = yield* TestInstance
+          const info = yield* ShellTool
+          const tool = yield* info.init()
+          const result = yield* tool.execute(
+            {
+              command: 'Set-Content -LiteralPath "disabled.txt" -Value "disabled"',
+              description: "Write a file without Shell capture",
+              workdir: workspace.directory,
+            },
+            {
+              sessionID: SessionID.make("ses_pwsh_disabled"),
+              messageID: MessageID.make("msg_pwsh_disabled"),
+              callID: "call_pwsh_disabled",
+              agent: "build",
+              abort: AbortSignal.any([]),
+              messages: [],
+              metadata: () => Effect.void,
+              ask: () => Effect.void,
+            },
+          )
+          expect(result.metadata.exit).toBe(0)
+          expect(
+            yield* Effect.promise(() => readFile(path.join(workspace.directory, "disabled.txt"), "utf8")),
+          ).toContain("disabled")
+          expect(existsSync(path.join(root, "sessions"))).toBe(false)
+          expect(existsSync(path.join(root, "locks"))).toBe(false)
+        }),
+      { config: { shell: powershell } },
+      60_000,
+    )
   } else {
     test.skip("captures PowerShell writes, copies, moves, and deletes before and after execution", () => {})
   }
@@ -217,7 +258,128 @@ describe("shell tool file capture", () => {
       { config: { shell: bash } },
       60_000,
     )
+
+    it.instance(
+      "keeps a quoted Bash tilde path literal",
+      () =>
+        Effect.gen(function* () {
+          const workspace = yield* TestInstance
+          yield* Effect.promise(() => mkdir(path.join(workspace.directory, "~")))
+          const info = yield* ShellTool
+          const tool = yield* info.init()
+          const result = yield* tool.execute(
+            {
+              command: "printf 'literal' > '~/literal.txt'",
+              description: "Write a quoted tilde path through Bash",
+              workdir: workspace.directory,
+            },
+            {
+              sessionID: SessionID.make("ses_bash_literal_tilde"),
+              messageID: MessageID.make("msg_bash_literal_tilde"),
+              callID: "call_bash_literal_tilde",
+              agent: "build",
+              abort: AbortSignal.any([]),
+              messages: [],
+              metadata: () => Effect.void,
+              ask: () => Effect.void,
+            },
+          )
+          expect(result.metadata.exit).toBe(0)
+
+          const journal = yield* Effect.promise(() =>
+            readFile(path.join(root, "sessions", "ses_bash_literal_tilde", "capture.jsonl"), "utf8"),
+          )
+          const events = journal
+            .trim()
+            .split("\n")
+            .map((line) => JSON.parse(line))
+          expect(events[1].files[0]).toMatchObject({ pathRaw: "~/literal.txt", operation: "ADD" })
+          const after = yield* Effect.promise(() =>
+            readFile(
+              path.join(root, "sessions", "ses_bash_literal_tilde", "versions", events[1].files[0].afterVersionId),
+              "utf8",
+            ),
+          )
+          expect(after).toBe("literal")
+        }),
+      { config: { shell: bash } },
+      60_000,
+    )
+
+    it.instance(
+      "leaves Bash writes untouched when Shell capture is disabled",
+      () =>
+        Effect.gen(function* () {
+          delete process.env.DEVECO_FILE_CAPTURE_SHELL
+          const workspace = yield* TestInstance
+          const info = yield* ShellTool
+          const tool = yield* info.init()
+          const result = yield* tool.execute(
+            {
+              command: "printf 'disabled' > disabled.txt",
+              description: "Write a file without Shell capture",
+              workdir: workspace.directory,
+            },
+            {
+              sessionID: SessionID.make("ses_bash_disabled"),
+              messageID: MessageID.make("msg_bash_disabled"),
+              callID: "call_bash_disabled",
+              agent: "build",
+              abort: AbortSignal.any([]),
+              messages: [],
+              metadata: () => Effect.void,
+              ask: () => Effect.void,
+            },
+          )
+          expect(result.metadata.exit).toBe(0)
+          expect(
+            yield* Effect.promise(() => readFile(path.join(workspace.directory, "disabled.txt"), "utf8")),
+          ).toBe("disabled")
+          expect(existsSync(path.join(root, "sessions"))).toBe(false)
+          expect(existsSync(path.join(root, "locks"))).toBe(false)
+        }),
+      { config: { shell: bash } },
+      60_000,
+    )
   } else {
     test.skip("captures a Bash redirection before and after execution", () => {})
+  }
+
+  const envShell = powershell ?? bash
+  if (envShell) {
+    it.instance(
+      "does not pass internal file capture environment to shell children",
+      () =>
+        Effect.gen(function* () {
+          const workspace = yield* TestInstance
+          const info = yield* ShellTool
+          const tool = yield* info.init()
+          const command =
+            envShell === powershell
+              ? 'Write-Output "$env:DEVECO_FILE_CAPTURE_ROOT|$env:DEVECO_FILE_CAPTURE_PROTOCOL|$env:DEVECO_FILE_CAPTURE_SHELL"'
+              : 'printf "%s|%s|%s" "$DEVECO_FILE_CAPTURE_ROOT" "$DEVECO_FILE_CAPTURE_PROTOCOL" "$DEVECO_FILE_CAPTURE_SHELL"'
+          const result = yield* tool.execute(
+            {
+              command,
+              description: "Read only the shell-visible capture environment",
+              workdir: workspace.directory,
+            },
+            {
+              sessionID: SessionID.make("ses_env_isolation"),
+              messageID: MessageID.make("msg_env_isolation"),
+              callID: "call_env_isolation",
+              agent: "build",
+              abort: AbortSignal.any([]),
+              messages: [],
+              metadata: () => Effect.void,
+              ask: () => Effect.void,
+            },
+          )
+          expect(result.metadata.exit).toBe(0)
+          expect(result.output.trim()).toBe("||")
+        }),
+      { config: { shell: envShell } },
+      60_000,
+    )
   }
 })

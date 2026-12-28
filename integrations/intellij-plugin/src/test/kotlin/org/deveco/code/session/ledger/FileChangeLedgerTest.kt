@@ -157,7 +157,7 @@ internal class FileChangeLedgerTest {
     }
 
     @Test
-    fun `restart reports a pending write without changing the file or fabricating a commit`() {
+    fun `restart leaves a pending write without changing the file or fabricating a commit`() {
         val root = temporary.root.toPath()
         val file = root.resolve("a.txt")
         Files.writeString(file, "before")
@@ -166,12 +166,8 @@ internal class FileChangeLedgerTest {
         first.beginToolCall("call", "turn", "edit", listOf(edit("a.txt")))
         Files.writeString(file, "after")
 
-        val reopened = ledger(root)
-        val notices = reopened.inspectIncomplete()
-
-        assertEquals(FileLedgerNoticeReason.CAPTURE_INCOMPLETE, notices.single().reason)
         assertEquals("after", Files.readString(file))
-        assertTrue(reopened.projectTurn("main", "turn").isEmpty())
+        assertTrue(ledger(root).projectTurn("main", "turn").isEmpty())
     }
 
     @Test
@@ -210,10 +206,8 @@ internal class FileChangeLedgerTest {
             ),
         )
 
-        val notices = ledger(root).inspectIncomplete()
         assertEquals("a0", Files.readString(first))
         assertEquals("b1", Files.readString(second))
-        assertEquals(2, notices.size)
         assertNull(ledger(root).isTurnUndone("main", "turn"))
     }
 
@@ -254,10 +248,8 @@ internal class FileChangeLedgerTest {
             ),
         )
 
-        val notices = ledger(root).inspectIncomplete()
         assertEquals("a0", Files.readString(first))
         assertEquals("manual", Files.readString(second))
-        assertEquals(2, notices.size)
         assertNull(ledger(root).isTurnUndone("main", "turn"))
     }
 
@@ -465,7 +457,12 @@ internal class FileChangeLedgerTest {
         val project = temporary.newFolder("project").toPath()
         val file = temporary.newFolder("external").toPath().resolve("note.txt")
         Files.writeString(file, "before")
-        val ledger = FileChangeLedger.forDirectory(project.resolve("ledger"), "session", project)
+        val ledger = FileChangeLedger.forDirectory(
+            project.resolve("ledger"),
+            "session",
+            project,
+            TestFileCaptureSource(),
+        )
         ledger.markMessage("main", "turn")
         ledger.beginToolCall("outside", "turn", "write", listOf(edit(file.toString())))
         Files.writeString(file, "after")
@@ -705,14 +702,20 @@ internal class FileChangeLedgerTest {
         )
 
         val operationId = ledger.beginMessageRestoreOperation(plan)
-        assertEquals(
-            listOf(FileLedgerNotice(file.toString(), FileLedgerNoticeReason.CAPTURE_INCOMPLETE)),
-            ledger.inspectIncomplete(),
-        )
         assertEquals("after", Files.readString(file))
+        val operation = store(root).readEvents().single { it.type == TYPE_MESSAGE_OPERATION }
+        assertTrue(
+            store(root).readEvents().none {
+                it.type == TYPE_MESSAGE_OPERATION_DONE && it.transactionId == operation.transactionId
+            },
+        )
 
         ledger.resolveMessageRestoreOperation(operationId)
-        assertTrue(ledger.inspectIncomplete().isEmpty())
+        assertTrue(
+            store(root).readEvents().any {
+                it.type == TYPE_MESSAGE_OPERATION_DONE && it.transactionId == operation.transactionId
+            },
+        )
     }
 
     @Test
@@ -765,85 +768,43 @@ internal class FileChangeLedgerTest {
         val root = temporary.root.toPath()
         val file = root.resolve("a.txt")
         Files.writeString(file, "after")
-        val captureRoot = temporary.newFolder("capture").toPath()
-        val previous = System.setProperty("deveco.fileCaptureRoot", captureRoot.toString())
-        try {
-            val beforeId = sha256("before")
-            val afterId = sha256("after")
-            val versions = captureRoot.resolve("sessions/session/versions")
-            Files.createDirectories(versions)
-            Files.write(versions.resolve(beforeId), "before".toByteArray())
-            Files.write(versions.resolve(afterId), "after".toByteArray())
-            Files.writeString(
-                captureRoot.resolve("sessions/session/capture.jsonl"),
-                listOf(
-                    """{"version":1,"type":"pending","captureId":"cap-1","sessionId":"session",""" +
-                        """"messageId":"message","callId":"call","adapter":"write","files":[""" +
-                        """{"pathRaw":"a.txt","resolvedPath":"${file.toString().replace("\\", "\\\\")}",""" +
-                        """"beforeVersionId":"$beforeId","intendedOperation":"UPDATE"}]}""",
-                    """{"version":1,"type":"committed","captureId":"cap-1","files":[""" +
-                        """{"pathRaw":"a.txt","operation":"UPDATE",""" +
-                        """"beforeVersionId":"$beforeId","afterVersionId":"$afterId"}]}""",
-                ).joinToString("\n"),
-            )
-            val ledger = ledger(root)
-            ledger.markMessage("main", "turn")
-
-            assertTrue(ledger.completeToolCall("call", "turn", "main").isEmpty())
-            val change = ledger.projectTurn("main", "turn").single()
-            assertEquals("before", change.beforeText)
-            assertEquals("after", change.afterText)
-            assertTrue(change.ledgerReversible)
-        } finally {
-            if (previous == null) {
-                System.clearProperty("deveco.fileCaptureRoot")
-            } else {
-                System.setProperty("deveco.fileCaptureRoot", previous)
-            }
+        val beforeId = sha256("before")
+        val afterId = sha256("after")
+        val source = TestFileCaptureSource().apply {
+            versions[beforeId] = "before".toByteArray()
+            versions[afterId] = "after".toByteArray()
+            captures = listOf(receipt("call", "a.txt", beforeId, afterId, "write"))
         }
+        val ledger = ledger(root, source)
+        ledger.markMessage("main", "turn")
+
+        assertTrue(ledger.completeToolCall("call", "turn", "main").isEmpty())
+        val change = ledger.projectTurn("main", "turn").single()
+        assertEquals("before", change.beforeText)
+        assertEquals("after", change.afterText)
+        assertTrue(change.ledgerReversible)
     }
 
     @Test
-    fun `committed execution journal is reconciled when completion notification is missed`() {
+    fun `committed execution receipt is reconciled when completion notification is missed`() {
         val root = temporary.root.toPath()
         val file = root.resolve("a.txt")
         Files.writeString(file, "after")
-        val captureRoot = temporary.newFolder("reconcile-capture").toPath()
-        val previous = System.setProperty("deveco.fileCaptureRoot", captureRoot.toString())
-        try {
-            val beforeId = sha256("before")
-            val afterId = sha256("after")
-            val versions = captureRoot.resolve("sessions/session/versions")
-            Files.createDirectories(versions)
-            Files.write(versions.resolve(beforeId), "before".toByteArray())
-            Files.write(versions.resolve(afterId), "after".toByteArray())
-            Files.writeString(
-                captureRoot.resolve("sessions/session/capture.jsonl"),
-                listOf(
-                    """{"version":1,"type":"pending","captureId":"cap-1","sessionId":"session",""" +
-                        """"messageId":"message","callId":"call","adapter":"write","files":[""" +
-                        """{"pathRaw":"a.txt","resolvedPath":"${file.toString().replace("\\", "\\\\")}",""" +
-                        """"beforeVersionId":"$beforeId","intendedOperation":"UPDATE"}]}""",
-                    """{"version":1,"type":"committed","captureId":"cap-1","files":[""" +
-                        """{"pathRaw":"a.txt","operation":"UPDATE",""" +
-                        """"beforeVersionId":"$beforeId","afterVersionId":"$afterId"}]}""",
-                ).joinToString("\n"),
-            )
-            val ledger = ledger(root)
-            ledger.markMessage("main", "turn")
-            ledger.beginToolCall("call", "turn", "write", listOf(edit("a.txt")))
-
-            val change = ledger.projectTurn("main", "turn").single()
-            assertEquals("before", change.beforeText)
-            assertEquals("after", change.afterText)
-            assertTrue(change.ledgerReversible)
-        } finally {
-            if (previous == null) {
-                System.clearProperty("deveco.fileCaptureRoot")
-            } else {
-                System.setProperty("deveco.fileCaptureRoot", previous)
-            }
+        val beforeId = sha256("before")
+        val afterId = sha256("after")
+        val source = TestFileCaptureSource().apply {
+            versions[beforeId] = "before".toByteArray()
+            versions[afterId] = "after".toByteArray()
+            captures = listOf(receipt("call", "a.txt", beforeId, afterId, "write"))
         }
+        val ledger = ledger(root, source)
+        ledger.markMessage("main", "turn")
+        ledger.beginToolCall("call", "turn", "write", listOf(edit("a.txt")))
+
+        val change = ledger.projectTurn("main", "turn").single()
+        assertEquals("before", change.beforeText)
+        assertEquals("after", change.afterText)
+        assertTrue(change.ledgerReversible)
     }
 
     @Test
@@ -899,46 +860,25 @@ internal class FileChangeLedgerTest {
         val root = temporary.root.toPath()
         val file = root.resolve("a.txt")
         Files.writeString(file, "after")
-        val captureRoot = temporary.newFolder("bind-before-import-capture").toPath()
-        val previous = System.setProperty("deveco.fileCaptureRoot", captureRoot.toString())
-        try {
-            val beforeId = sha256("before")
-            val afterId = sha256("after")
-            val versions = captureRoot.resolve("sessions/session/versions")
-            Files.createDirectories(versions)
-            Files.write(versions.resolve(beforeId), "before".toByteArray())
-            Files.write(versions.resolve(afterId), "after".toByteArray())
-            Files.writeString(
-                captureRoot.resolve("sessions/session/capture.jsonl"),
-                listOf(
-                    """{"version":1,"type":"pending","captureId":"cap-1","sessionId":"session",""" +
-                        """"messageId":"message","callId":"call","adapter":"edit","files":[""" +
-                        """{"pathRaw":"a.txt","resolvedPath":"${file.toString().replace("\\", "\\\\")}",""" +
-                        """"beforeVersionId":"$beforeId","intendedOperation":"UPDATE"}]}""",
-                    """{"version":1,"type":"committed","captureId":"cap-1","files":[""" +
-                        """{"pathRaw":"a.txt","operation":"UPDATE",""" +
-                        """"beforeVersionId":"$beforeId","afterVersionId":"$afterId"}]}""",
-                ).joinToString("\n"),
-            )
-            val ledger = ledger(root)
-            ledger.markMessage("main", "turn")
-
-            ledger.bindTurn("call", "turn")
-            assertTrue(ledger.projectTurn("main", "turn").isEmpty())
-            assertTrue(ledger.completeToolCall("call", null, "main").isEmpty())
-
-            val change = ledger.projectTurn("main", "turn").single()
-            assertEquals("before", change.beforeText)
-            assertEquals("after", change.afterText)
-            val reopened = ledger(root)
-            assertEquals("a.txt", reopened.projectTurn("main", "turn").single().path)
-        } finally {
-            if (previous == null) {
-                System.clearProperty("deveco.fileCaptureRoot")
-            } else {
-                System.setProperty("deveco.fileCaptureRoot", previous)
-            }
+        val beforeId = sha256("before")
+        val afterId = sha256("after")
+        val source = TestFileCaptureSource().apply {
+            versions[beforeId] = "before".toByteArray()
+            versions[afterId] = "after".toByteArray()
+            captures = listOf(receipt("call", "a.txt", beforeId, afterId, "edit"))
         }
+        val ledger = ledger(root, source)
+        ledger.markMessage("main", "turn")
+
+        ledger.bindTurn("call", "turn")
+        assertTrue(ledger.projectTurn("main", "turn").isEmpty())
+        assertTrue(ledger.completeToolCall("call", null, "main").isEmpty())
+
+        val change = ledger.projectTurn("main", "turn").single()
+        assertEquals("before", change.beforeText)
+        assertEquals("after", change.afterText)
+        val reopened = ledger(root, source)
+        assertEquals("a.txt", reopened.projectTurn("main", "turn").single().path)
     }
 
     @Test
@@ -947,9 +887,11 @@ internal class FileChangeLedgerTest {
         val old = root.resolve("old")
         val active = root.resolve("active")
         val incomplete = root.resolve("incomplete")
-        FileChangeLedger.forDirectory(old, "old", null).markMessage("main", "message")
-        FileChangeLedger.forDirectory(active, "active", null).markMessage("main", "message")
-        val pendingLedger = FileChangeLedger.forDirectory(incomplete, "incomplete", null)
+        FileChangeLedger.forDirectory(old, "old", null, TestFileCaptureSource())
+            .markMessage("main", "message")
+        FileChangeLedger.forDirectory(active, "active", null, TestFileCaptureSource())
+            .markMessage("main", "message")
+        val pendingLedger = FileChangeLedger.forDirectory(incomplete, "incomplete", null, TestFileCaptureSource())
         pendingLedger.beginToolCall("call", "turn", "edit", listOf(edit("a.txt")))
         val expiredTime = FileTime.fromMillis(1_000L)
         listOf(old, active, incomplete).forEach { directory ->
@@ -968,13 +910,141 @@ internal class FileChangeLedgerTest {
         assertTrue(Files.exists(incomplete))
     }
 
-    private fun ledger(root: Path): FileChangeLedger =
-        FileChangeLedger.forDirectory(root.resolve("ledger"), "session", root)
+    @Test
+    fun `same turn edit replaced by move is neither projected nor restorable`() {
+        val root = temporary.newFolder("move-over-edit").toPath()
+        val file = root.resolve("a.txt")
+        Files.writeString(file, "moved")
+        val store = store(root)
+        val original = store.storeVersion("original".toByteArray())!!
+        val edited = store.storeVersion("edited".toByteArray())!!
+        val moved = store.storeVersion("moved".toByteArray())!!
+        store.append(
+            LedgerEvent(
+                type = "mutation",
+                sequence = 1,
+                mutation = mutationRecord(
+                    sequence = 1,
+                    turnId = "turn",
+                    pathRaw = "a.txt",
+                    operation = FileCaptureOperation.UPDATE,
+                    before = original,
+                    after = edited,
+                ),
+            ),
+        )
+        store.append(
+            LedgerEvent(
+                type = "mutation",
+                sequence = 2,
+                mutation = mutationRecord(
+                    sequence = 2,
+                    turnId = "turn",
+                    pathRaw = "a.txt",
+                    previousPathRaw = "b.txt",
+                    operation = FileCaptureOperation.MOVE,
+                    before = moved,
+                    after = moved,
+                ),
+            ),
+        )
+        val ledger = ledger(root)
+
+        assertTrue(ledger.projectTurn("main", "turn").isEmpty())
+        val plan = ledger.prepareTurnRestore("main", "turn", undo = true)
+        assertTrue(plan.actions.isEmpty())
+        assertTrue(plan.blocked.isEmpty())
+    }
+
+    @Test
+    fun `late edit after undo clears the undone state`() {
+        val root = temporary.newFolder("late-edit-undo").toPath()
+        val store = store(root)
+        listOf(
+            FileMutationRole.EDIT to "after-edit",
+            FileMutationRole.UNDO to "after-undo",
+            FileMutationRole.EDIT to "after-late-edit",
+        ).forEachIndexed { index, (role, after) ->
+            store.append(
+                LedgerEvent(
+                    type = "mutation",
+                    sequence = index + 1L,
+                    mutation = mutationRecord(
+                        sequence = index + 1L,
+                        turnId = "turn",
+                        pathRaw = "a.txt",
+                        operation = FileCaptureOperation.UPDATE,
+                        before = "before",
+                        after = after,
+                        role = role,
+                    ),
+                ),
+            )
+        }
+        val ledger = ledger(root)
+
+        assertNull(ledger.isTurnUndone("main", "turn"))
+        assertNull(ledger.projectTurnView("main", "turn").undone)
+    }
+
+    private fun ledger(root: Path, captures: FileCaptureSource = TestFileCaptureSource()): FileChangeLedger =
+        FileChangeLedger.forDirectory(root.resolve("ledger"), "session", root, captures)
 
     private fun store(root: Path): FileLedgerStore =
         FileLedgerStore(root.resolve("ledger"), 2L * 1024 * 1024, 50L * 1024 * 1024)
 
+    private fun receipt(
+        callId: String,
+        pathRaw: String,
+        beforeVersionId: String,
+        afterVersionId: String,
+        adapter: String,
+    ) = ExternalFileCapture(
+        captureId = "cap-$callId",
+        messageId = "message",
+        callId = callId,
+        adapter = adapter,
+        files = listOf(
+            CaptureFileRecord(
+                pathRaw = pathRaw,
+                beforeVersionId = beforeVersionId,
+                operation = "UPDATE",
+                afterVersionId = afterVersionId,
+            ),
+        ),
+        notices = emptyList(),
+        committed = true,
+    )
+
     private fun edit(path: String) = ToolEditTracker.FileEdit(path, 0, 0)
+
+    private fun mutationRecord(
+        sequence: Long,
+        turnId: String,
+        pathRaw: String,
+        operation: FileCaptureOperation,
+        before: String,
+        after: String,
+        previousPathRaw: String? = null,
+        role: FileMutationRole = FileMutationRole.EDIT,
+    ) = FileMutationRecord(
+        mutationId = "mutation-$sequence",
+        transactionId = "transaction-$sequence",
+        sessionId = "session",
+        branchId = "main",
+        messageId = "assistant-$turnId",
+        turnId = turnId,
+        callId = "call-$sequence",
+        sequence = sequence,
+        pathRaw = pathRaw,
+        previousPathRaw = previousPathRaw,
+        operation = operation,
+        beforeVersionId = before,
+        afterVersionId = after,
+        captureAdapter = "edit",
+        state = FileMutationState.COMMITTED,
+        role = role,
+    )
 
     private fun sha256(text: String): String =
         MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }

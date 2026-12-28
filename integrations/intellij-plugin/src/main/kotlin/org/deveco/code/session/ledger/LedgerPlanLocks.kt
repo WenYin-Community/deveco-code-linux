@@ -14,7 +14,10 @@ internal object LedgerPlanLocks {
         repeat(3) {
             val held = PathMutationLocks.hold(paths(candidate))
             val locked = reread()
-            if (paths(locked).map(Path::toString).toSet() == paths(candidate).map(Path::toString).toSet()) {
+            if (
+                paths(locked).map(PathMutationLocks::normalizeKey).toSet() ==
+                paths(candidate).map(PathMutationLocks::normalizeKey).toSet()
+            ) {
                 return LockedLedgerPlan(locked, held)
             }
             held.close()

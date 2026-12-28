@@ -379,6 +379,7 @@ private fun InlineUserMessageEditor(
 ) {
     val focusRequester = remember { FocusRequester() }
     var viewerBytes by remember(edit.sourceLocalId) { mutableStateOf<ByteArray?>(null) }
+    var previewing by remember(edit.sourceLocalId) { mutableStateOf(false) }
 
     LaunchedEffect(edit.sourceLocalId) {
         runCatching { focusRequester.requestFocus() }
@@ -388,9 +389,38 @@ private fun InlineUserMessageEditor(
     }
 
     fun submit() {
+        if (previewing) return
+        val expectedSourceServerId = edit.sourceServerId
         val typed = edit.draft.text.trim()
         edit.draft.text = resolveMentions(controller.project, typed)
-        controller.submitEditedPrompt()
+        previewing = true
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val preview = controller.previewEditedPromptRestore(expectedSourceServerId)
+            ApplicationManager.getApplication().invokeLater {
+                val stillEditing = !controller.isDisposed &&
+                    !controller.project.isDisposed &&
+                    controller.editingPrompt?.let {
+                        it.sourceLocalId == edit.sourceLocalId &&
+                            it.sourceServerId == expectedSourceServerId
+                    } == true
+                if (!stillEditing || preview == null) {
+                    previewing = false
+                    return@invokeLater
+                }
+                if (!preview.requiresConfirmation) {
+                    previewing = false
+                    if (controller.canSubmitEditPrompt()) controller.submitEditedPrompt()
+                    return@invokeLater
+                }
+                if (!controller.canSubmitEditPrompt()) {
+                    previewing = false
+                    return@invokeLater
+                }
+                val confirmed = EditPromptRestoreConfirmDialog(controller.project, preview).showAndGet()
+                previewing = false
+                if (confirmed) controller.submitEditedPrompt(preview)
+            }
+        }
     }
 
     val hasContent = edit.draft.hasContent
@@ -408,10 +438,10 @@ private fun InlineUserMessageEditor(
             input = edit.draft.text,
             onInputChanged = { edit.draft.text = it },
             placeholder = MyMessageBundle.message("session.edit.placeholder"),
-            enabled = !controller.editSubmitting,
+            enabled = !controller.editSubmitting && !previewing,
             onSend = { submit() },
             onStop = {},
-            sendEnabled = hasContent && controller.canSubmitEditPrompt(),
+            sendEnabled = hasContent && controller.canSubmitEditPrompt() && !previewing,
             isResponding = false,
             onPreviewImage = { viewerBytes = it },
             onDraftChanged = {},
@@ -434,7 +464,7 @@ private fun InlineUserMessageEditor(
                         InlineEditButton(
                             label = MyMessageBundle.message("session.edit.cancel"),
                             primary = false,
-                            enabled = !controller.editSubmitting,
+                            enabled = !controller.editSubmitting && !previewing,
                         ) {
                             controller.cancelEditPrompt()
                         }
@@ -442,7 +472,7 @@ private fun InlineUserMessageEditor(
                         InlineEditButton(
                             label = MyMessageBundle.message("session.edit.resend"),
                             primary = true,
-                            enabled = hasContent && controller.canSubmitEditPrompt(),
+                            enabled = hasContent && controller.canSubmitEditPrompt() && !previewing,
                         ) {
                             submit()
                         }

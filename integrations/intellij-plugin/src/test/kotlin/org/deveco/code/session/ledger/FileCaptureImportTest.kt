@@ -35,7 +35,6 @@ internal class FileCaptureImportTest {
         val beforeImport = FileLedgerStore(root.resolve("ledger"), LIMIT, LIMIT).readEvents()
         assertTrue(beforeImport.none { it.mutation?.state == FileMutationState.COMMITTED })
         assertTrue(beforeImport.any { it.type == "capture-wait" && it.callId == "call" })
-        assertTrue(ledger.inspectIncomplete().any { it.reason == FileLedgerNoticeReason.CAPTURE_INCOMPLETE })
 
         val beforeId = sha256("before")
         val afterId = sha256("after")
@@ -50,7 +49,11 @@ internal class FileCaptureImportTest {
         val change = ledger.projectTurn("main", "turn").single()
         assertEquals("before", change.beforeText)
         assertEquals("after", change.afterText)
-        assertTrue(ledger.inspectIncomplete().isEmpty())
+        assertTrue(
+            LedgerEventTopology.unresolvedCaptureWaits(store(root).readEvents()).none {
+                it.callId == "call"
+            },
+        )
         val storedVersions = root.resolve("ledger/versions").resolve(afterId)
         assertTrue(Files.exists(storedVersions))
 
@@ -198,15 +201,47 @@ internal class FileCaptureImportTest {
         val ledger = ledger(root, source)
 
         ledger.completeToolCall("empty", "turn", "main")
-        assertTrue(ledger.inspectIncomplete().isNotEmpty())
+        assertTrue(LedgerEventTopology.unresolvedCaptureWaits(store(root).readEvents()).any { it.callId == "empty" })
 
         source.findFailure = null
         source.protocolValue = FileCaptureProtocol(1, captureEnabled = true, known = true, reachable = true)
         source.committedReceipts = listOf(capture("empty", emptyList()))
         ledger.reconcilePendingCaptures("turn")
 
-        assertTrue(ledger.inspectIncomplete().isEmpty())
+        assertTrue(LedgerEventTopology.unresolvedCaptureWaits(store(root).readEvents()).none { it.callId == "empty" })
         assertTrue(store(root).readEvents().none { it.mutation?.state == FileMutationState.COMMITTED })
+    }
+
+    @Test
+    fun `writing into an existing empty file imports the card and restores the empty before version`() {
+        val root = temporary.root.toPath()
+        val file = root.resolve("u.md")
+        Files.writeString(file, "")
+        val source = FakeCaptureSource()
+        val emptyId = sha256("")
+        val afterId = sha256("第一行\n第二行\n")
+        source.versions[emptyId] = ByteArray(0)
+        source.versions[afterId] = "第一行\n第二行\n".toByteArray()
+        source.committedReceipts = listOf(capture("write-1", "u.md", emptyId, afterId, "UPDATE", "write"))
+        val ledger = ledger(root, source)
+        ledger.markMessage("main", "turn")
+        Files.writeString(file, "第一行\n第二行\n")
+
+        val notices = ledger.completeToolCall("write-1", "turn", "main")
+
+        assertTrue(notices.isEmpty())
+        val change = ledger.projectTurn("main", "turn").single()
+        assertEquals(2, change.additions)
+        assertEquals(0, change.deletions)
+        assertEquals(true, change.beforeExists)
+        assertEquals("", change.beforeText)
+        assertTrue(Files.exists(root.resolve("ledger/versions").resolve(emptyId)))
+
+        source.versions.clear()
+        ledger.applyTurnRestore(ledger.prepareTurnRestore("main", "turn", undo = true), undo = true)
+        assertEquals("", Files.readString(file))
+        ledger.applyTurnRestore(ledger.prepareTurnRestore("main", "turn", undo = false), undo = false)
+        assertEquals("第一行\n第二行\n", Files.readString(file))
     }
 
     @Test
@@ -354,8 +389,6 @@ internal class FileCaptureImportTest {
         override fun all(sessionId: String): List<ExternalFileCapture> = committedReceipts
 
         override fun readVersion(sessionId: String, versionId: String): ByteArray? = versions[versionId]
-
-        override fun incomplete(sessionId: String): List<FileLedgerNotice> = emptyList()
     }
 
     private companion object {

@@ -11201,6 +11201,7 @@ export type SessionFileCapturesResponses = {
     captureId: string
     messageId?: string
     callId?: string
+    timestamp?: number
     adapter: string
     committed: boolean
     files: Array<{
@@ -11274,7 +11275,7 @@ export type SessionFileCaptureVersionResponse =
 export type SessionCleanupFileCapturesData = {
   body?: {
     activeSessionIDs: Array<string>
-    retentionMillis: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    retentionMillis: number
   }
   path?: never
   query?: {

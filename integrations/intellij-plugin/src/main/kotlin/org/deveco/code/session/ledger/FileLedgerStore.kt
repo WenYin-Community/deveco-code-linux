@@ -345,16 +345,22 @@ internal class FileLedgerStore(
 
     private fun storedBytes(): Long {
         val stamp = versionDirectoryStamp()
-        val anchorPresent = storedBytesAnchor?.let { Files.isRegularFile(versions.resolve(it)) } == true
-        if (stamp != null && stamp == storedBytesStamp && anchorPresent) return storedBytes
+        val anchorPresent = storedBytesAnchor?.let { Files.isRegularFile(versions.resolve(it)) }
+            ?: (storedBytes == 0L)
+        if (stamp == storedBytesStamp && anchorPresent) return storedBytes
         val bytes = if (stamp == null) {
             0L
         } else {
+            var anchor: String? = null
             Files.list(versions).use { entries ->
                 entries.filter { Files.isRegularFile(it) && !it.fileName.toString().startsWith(".") }
-                    .mapToLong(Files::size)
+                    .mapToLong { file ->
+                        val name = file.fileName.toString()
+                        if (VERSION_ID.matches(name)) anchor = name
+                        Files.size(file)
+                    }
                     .sum()
-            }
+            }.also { storedBytesAnchor = anchor }
         }
         storedBytes = bytes
         storedBytesStamp = stamp

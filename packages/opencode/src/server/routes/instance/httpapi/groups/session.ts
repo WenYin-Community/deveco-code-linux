@@ -133,6 +133,7 @@ export const FileCaptureReceipt = Schema.Struct({
   captureId: Schema.String,
   messageId: Schema.optional(Schema.String),
   callId: Schema.optional(Schema.String),
+  timestamp: Schema.optional(Schema.Finite),
   adapter: Schema.String,
   committed: Schema.Boolean,
   files: Schema.Array(FileCaptureFile),
@@ -144,7 +145,7 @@ export const FileCaptureVersion = Schema.Struct({
 })
 export const FileCaptureCleanupPayload = Schema.Struct({
   activeSessionIDs: Schema.Array(Schema.String),
-  retentionMillis: Schema.Number,
+  retentionMillis: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
 })
 export const FileCaptureCapabilities = Schema.Struct({
   version: Schema.Number,
