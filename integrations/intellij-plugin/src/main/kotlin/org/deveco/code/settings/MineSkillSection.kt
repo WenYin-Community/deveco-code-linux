@@ -2,12 +2,6 @@ package org.deveco.code.settings
 
 import com.intellij.icons.AllIcons
 import com.intellij.ide.util.PropertiesComponent
-import com.intellij.openapi.actionSystem.ActionManager
-import com.intellij.openapi.actionSystem.ActionToolbar
-import com.intellij.openapi.actionSystem.ActionUpdateThread
-import com.intellij.openapi.actionSystem.AnAction
-import com.intellij.openapi.actionSystem.AnActionEvent
-import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.fileChooser.FileChooser
 import com.intellij.openapi.fileChooser.FileChooserDescriptor
@@ -22,26 +16,33 @@ import org.deveco.code.MyMessageBundle
 import org.deveco.code.skill.SkillEntry
 import org.deveco.code.skill.SkillStore
 import org.deveco.code.skill.SkillType
+import java.awt.AlphaComposite
 import java.awt.BorderLayout
 import java.awt.Component
+import java.awt.Cursor
 import java.awt.Dimension
+import java.awt.FlowLayout
 import java.awt.Font
+import java.awt.Graphics
+import java.awt.Graphics2D
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
+import java.awt.RenderingHints
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.event.MouseMotionAdapter
 import java.nio.file.Path
 import javax.swing.Box
 import javax.swing.BoxLayout
+import javax.swing.DefaultCellEditor
 import javax.swing.Icon
+import javax.swing.JButton
 import javax.swing.JCheckBox
 import javax.swing.JComponent
 import javax.swing.JPanel
 import javax.swing.JScrollPane
 import javax.swing.JTable
 import javax.swing.ListSelectionModel
-import javax.swing.SwingConstants
 import javax.swing.border.EmptyBorder
 import javax.swing.event.ListSelectionEvent
 import javax.swing.table.AbstractTableModel
@@ -61,7 +62,10 @@ internal class MineSkillSection(
 ) {
     private val model = SkillTableModel()
     private val table: JTable
-    private lateinit var toolbar: ActionToolbar
+    private val deleteButton: JButton = iconButton(
+        AllIcons.General.Remove,
+        MyMessageBundle.message("skill.tooltip.delete"),
+    ) { deleteSelected() }
     val component: JComponent
 
     init {
@@ -75,10 +79,17 @@ internal class MineSkillSection(
             // Empty state is painted inside the table (swapping the viewport view changed the height).
             emptyText.setText(MyMessageBundle.message("skill.empty"))
             setExpandableItemsEnabled(false)
-            columnModel.getColumn(0).cellRenderer = CheckboxRenderer()
-            columnModel.getColumn(0).preferredWidth = SKILL_ICON_COLUMN_PREF_WIDTH
-            columnModel.getColumn(0).minWidth = SKILL_ICON_COLUMN_MIN_WIDTH
-            columnModel.getColumn(0).maxWidth = SKILL_ICON_COLUMN_MAX_WIDTH
+            val toggle = CheckboxRenderer()
+            columnModel.getColumn(0).cellRenderer = toggle
+            // The toggle column is exactly the checkbox plus its 8px/6px side insets.
+            val toggleColumnWidth = toggle.preferredSize.width
+            columnModel.getColumn(0).apply {
+                preferredWidth = toggleColumnWidth
+                minWidth = toggleColumnWidth
+                maxWidth = toggleColumnWidth
+            }
+            // The editor twin keeps the click-time checkbox from jumping sideways.
+            columnModel.getColumn(0).cellEditor = DefaultCellEditor(toggleEditorComponent())
             columnModel.getColumn(1).cellRenderer = SkillInfoRenderer()
             columnModel.getColumn(1).preferredWidth = SKILL_NAME_COLUMN_WIDTH
             setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION)
@@ -87,24 +98,8 @@ internal class MineSkillSection(
                 Dimension(SKILL_TABLE_VIEWPORT_WIDTH, SKILL_TABLE_VISIBLE_ROWS * SKILL_TABLE_ROW_HEIGHT)
         }
 
-        val importAction = makeAction(AllIcons.General.Add, "skill.tooltip.import", { true }) { importSkill() }
-        val deleteAction =
-            makeAction(AllIcons.General.Remove, "skill.tooltip.delete", {
-                table.selectedRowCount > 0 && selectedEntries().none { it.bundled }
-            }) { deleteSelected() }
-
-        val actionGroup = DefaultActionGroup().apply {
-            add(importAction)
-            add(deleteAction)
-        }
-        toolbar = ActionManager.getInstance().createActionToolbar(
-            "skillToolbar_${type.name}",
-            actionGroup,
-            true,
-        )
-
         table.selectionModel.addListSelectionListener {
-            ApplicationManager.getApplication().invokeLater { toolbar.updateActionsImmediately() }
+            ApplicationManager.getApplication().invokeLater { updateDeleteEnabled() }
         }
 
         attachHoverTracking(table)
@@ -114,24 +109,35 @@ internal class MineSkillSection(
 
     fun refresh(all: List<SkillEntry>) {
         model.items = all.filter { it.type == type }
-        ApplicationManager.getApplication().invokeLater { toolbar.updateActionsImmediately() }
+        ApplicationManager.getApplication().invokeLater { updateDeleteEnabled() }
+    }
+
+    /** Deletion needs a selection without bundled entries (the built-ins are protected). */
+    private fun updateDeleteEnabled() {
+        deleteButton.isEnabled = table.selectedRowCount > 0 && selectedEntries().none { it.bundled }
     }
 
     private fun buildPanel(): JComponent {
         val panel = JPanel(BorderLayout())
         panel.add(buildNorth(), BorderLayout.NORTH)
-        toolbar.targetComponent = panel
         panel.add(buildTablePanel(), BorderLayout.CENTER)
         return panel
     }
 
     private fun buildNorth(): JComponent {
-        val titleLabel = JBLabel(MyMessageBundle.message(type.sectionKey)).apply {
-            font = font.deriveFont(Font.BOLD, 14f)
-            border = EmptyBorder(0, 0, 2, 0)
+        // 28px title row: a 13px regular line (16px) centered in 6px paddings;
+        // the 8px above comes from the page's tab-row bottom margin, not here.
+        val titleLabel = object : JBLabel(MyMessageBundle.message(type.sectionKey)) {
+            override fun getPreferredSize(): Dimension = super.getPreferredSize().apply {
+                height =
+                    SECTION_TITLE_ROW_HEIGHT
+            }
+        }.apply {
+            font = font.deriveFont(Font.PLAIN, 13f)
             alignmentX = JPanel.LEFT_ALIGNMENT
         }
         val descLabel = JBLabel(MyMessageBundle.message(type.descriptionKey)).apply {
+            font = font.deriveFont(Font.PLAIN, 12f)
             foreground = JBColor.namedColor("Label.infoForeground", 0x6C707E)
             alignmentX = JPanel.LEFT_ALIGNMENT
         }
@@ -157,7 +163,8 @@ internal class MineSkillSection(
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             add(titleRow)
             add(descLabel)
-            add(Box.createVerticalStrut(4))
+            // 8px from the description to the table strip below.
+            add(Box.createVerticalStrut(SECTION_BOTTOM_GAP))
         }
     }
 
@@ -165,20 +172,77 @@ internal class MineSkillSection(
         val tablePanel = JPanel(BorderLayout()).apply {
             border = javax.swing.BorderFactory.createMatteBorder(1, 1, 1, 1, JBColor.border())
         }
+        val importButton =
+            iconButton(AllIcons.General.Add, MyMessageBundle.message("skill.tooltip.import")) { importSkill() }
         val toolbarPanel = JPanel(BorderLayout()).apply {
             isOpaque = true
             background = JBColor.namedColor("TableHeader.background", 0xF2F2F2)
             border = javax.swing.BorderFactory.createMatteBorder(0, 0, 1, 0, JBColor.border())
-            // An opaque ActionToolbar paints its own Panel.background beside the buttons.
-            toolbar.component.isOpaque = false
-            add(toolbar.component, BorderLayout.WEST)
+            // 26×26 buttons on a 4px vertical pad (34px strip): the import
+            // button leads 7px off the strip's left, the delete follows flush.
+            add(
+                JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
+                    isOpaque = false
+                    border =
+                        EmptyBorder(
+                            TOOLBAR_BUTTON_VERTICAL_PAD,
+                            TOOLBAR_BUTTON_LEFT_INSET,
+                            TOOLBAR_BUTTON_VERTICAL_PAD,
+                            0,
+                        )
+                    add(importButton)
+                    add(deleteButton)
+                },
+                BorderLayout.WEST,
+            )
         }
         val scrollPane = JScrollPane(table).apply {
-            border = EmptyBorder(0, 0, 0, 0)
+            // The first skill row sits 4px under the toolbar strip.
+            border = EmptyBorder(FIRST_ROW_TOP_GAP, 0, 0, 0)
         }
         tablePanel.add(toolbarPanel, BorderLayout.NORTH)
         tablePanel.add(scrollPane, BorderLayout.CENTER)
         return tablePanel
+    }
+
+    /**
+     * 26×26 flat icon button: a hover fill while enabled, the icon dimmed
+     * while disabled (the delete button is selection-gated).
+     */
+    private fun iconButton(icon: Icon, tooltip: String, action: () -> Unit): JButton = object : JButton(icon) {
+        init {
+            toolTipText = tooltip
+            cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+            isFocusable = false
+            isContentAreaFilled = false
+            isBorderPainted = false
+            isOpaque = false
+            preferredSize = Dimension(TOOLBAR_BUTTON_SIZE, TOOLBAR_BUTTON_SIZE)
+            maximumSize = Dimension(TOOLBAR_BUTTON_SIZE, TOOLBAR_BUTTON_SIZE)
+            addActionListener { action() }
+        }
+
+        override fun paintComponent(g: Graphics) {
+            val g2 = g as Graphics2D
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            // `model` is this button's ButtonModel (rollover/pressed drive the hover fill).
+            if (isEnabled && (model.isRollover || model.isPressed)) {
+                g2.color = HOVER_BACKGROUND
+                g2.fill(java.awt.geom.RoundRectangle2D.Float(0.5f, 0.5f, width - 1f, height - 1f, 6f, 6f))
+            }
+            if (!isEnabled) {
+                g2.composite = AlphaComposite.getInstance(AlphaComposite.SRC_OVER, DISABLED_ALPHA)
+            }
+            super.paintComponent(g)
+            if (!isEnabled) {
+                g2.composite = AlphaComposite.SrcOver
+            }
+        }
+    }
+
+    /** Editor twin of [CheckboxRenderer]: same insets, so a click does not shift the toggle. */
+    private fun toggleEditorComponent(): JCheckBox = JCheckBox().apply {
+        border = EmptyBorder(TOGGLE_VERTICAL_INSET, TOGGLE_LEFT_INSET, TOGGLE_VERTICAL_INSET, TOGGLE_RIGHT_INSET)
     }
 
     private fun selectedEntries(): List<SkillEntry> = table.selectedRows.toList().mapNotNull { row ->
@@ -323,13 +387,15 @@ internal class MineSkillSection(
     }
 }
 
-/** A plain centered JCheckBox renders pixel-identically to the default Boolean editor. */
+/** A plain JCheckBox renders pixel-identically to the default Boolean editor. */
 private class CheckboxRenderer :
     JCheckBox(),
     TableCellRenderer {
     init {
         isOpaque = true
-        horizontalAlignment = SwingConstants.CENTER
+        // The use/disable toggle sits 8px off the row left, 6px to the column's
+        // right edge and 2px inside the 24px row.
+        border = EmptyBorder(TOGGLE_VERTICAL_INSET, TOGGLE_LEFT_INSET, TOGGLE_VERTICAL_INSET, TOGGLE_RIGHT_INSET)
     }
 
     override fun getTableCellRendererComponent(
@@ -355,7 +421,8 @@ private class SkillInfoRenderer :
 
     init {
         isOpaque = true
-        border = EmptyBorder(2, 6, 2, 8)
+        // Left 0: the toggle's 6px right inset already spans the toggle-to-name gap.
+        border = EmptyBorder(2, 0, 2, 8)
         val gbc = GridBagConstraints().apply {
             anchor = GridBagConstraints.WEST
             fill = GridBagConstraints.NONE
@@ -383,7 +450,6 @@ private class SkillInfoRenderer :
         nameLabel.text = entry.name
         // Tooltip shows the on-disk SKILL.md location so users can see where it was stored.
         nameLabel.toolTipText = entry.skillMdPath.toString().ifBlank { entry.name }
-        nameLabel.font = nameLabel.font.deriveFont(Font.BOLD)
         val desc = entry.description
         descLabel.text = if (desc.length > MAX_DESC_PREVIEW_LEN) desc.take(MAX_DESC_PREVIEW_LEN) + "..." else desc
         descLabel.toolTipText = desc
@@ -419,26 +485,22 @@ private fun rowBackground(table: JTable, row: Int, isSelected: Boolean): java.aw
     }
 }
 
-private fun makeAction(icon: Icon?, tooltipKey: String, enabledCheck: () -> Boolean, action: () -> Unit): AnAction =
-    object : AnAction() {
-        init {
-            if (icon != null) templatePresentation.icon = icon
-            templatePresentation.text = MyMessageBundle.message(tooltipKey)
-            templatePresentation.description = MyMessageBundle.message(tooltipKey)
-        }
-        override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
-        override fun actionPerformed(e: AnActionEvent) = action()
-        override fun update(e: AnActionEvent) {
-            e.presentation.isEnabled = enabledCheck()
-        }
-    }
-
 private const val LAST_IMPORT_DIR_KEY = "deveco.code.skill.import.lastDir"
-private const val SKILL_TABLE_ROW_HEIGHT = 28
+private const val SKILL_TABLE_ROW_HEIGHT = 24
 private const val SKILL_TABLE_VISIBLE_ROWS = 5
 private const val MAX_DESC_PREVIEW_LEN = 60
-private const val SKILL_ICON_COLUMN_PREF_WIDTH = 24
-private const val SKILL_ICON_COLUMN_MIN_WIDTH = 22
-private const val SKILL_ICON_COLUMN_MAX_WIDTH = 26
 private const val SKILL_NAME_COLUMN_WIDTH = 400
 private const val SKILL_TABLE_VIEWPORT_WIDTH = 600
+private const val TOOLBAR_BUTTON_SIZE = 26
+private const val TOOLBAR_BUTTON_VERTICAL_PAD = 4
+private const val TOOLBAR_BUTTON_LEFT_INSET = 7
+private const val FIRST_ROW_TOP_GAP = 4
+private const val TOGGLE_VERTICAL_INSET = 2
+private const val TOGGLE_LEFT_INSET = 8
+private const val TOGGLE_RIGHT_INSET = 6
+private const val DISABLED_ALPHA = 0.4f
+private const val SECTION_TITLE_ROW_HEIGHT = 28
+private const val SECTION_BOTTOM_GAP = 8
+
+/** Dark-aware hover fallback (classic dark themes define no Table.hoverBackground key). */
+private val HOVER_BACKGROUND = JBColor.namedColor("Table.hoverBackground", JBColor(0xEDF5FC, 0x464A4D))

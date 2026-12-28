@@ -12,7 +12,6 @@ import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Dimension
 import java.awt.FlowLayout
-import java.awt.Font
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.GridBagConstraints
@@ -187,10 +186,18 @@ internal class MarketSkillListPanel(
     }
 
     private inner class CardTableModel : AbstractTableModel() {
-        var items: List<MarketSkillItem> = emptyList()
+        private var itemsBacking: List<MarketSkillItem> = emptyList()
+        private var avatarIndices: IntArray = IntArray(0)
+
+        var items: List<MarketSkillItem>
+            get() = itemsBacking
             set(value) {
                 val previous = table.selectedRow.takeIf { it >= 0 }?.let { model.items.getOrNull(it)?.skill?.enName }
-                field = value
+                itemsBacking = value
+                // Card avatar fills follow the list as a whole (vertical
+                // neighbours must not wear close families), so they are
+                // resolved once per assignment and read per row.
+                avatarIndices = avatarColorIndices(value.map { it.skill.name })
                 // Suppress the transient clear-then-restore selection events: each
                 // clear fired onSelect(null), which reset the detail to the
                 // placeholder and back — the detail "flash" on every render pass.
@@ -199,6 +206,9 @@ internal class MarketSkillListPanel(
                 restoreSelection(previous)
                 table.selectionModel.setValueIsAdjusting(false)
             }
+
+        /** Palette fill of the card at [row]; the green fallback never renders (row < items.size). */
+        fun avatarColor(row: Int): java.awt.Color = AVATAR_PALETTE[avatarIndices.getOrElse(row) { 0 }]
 
         override fun getRowCount(): Int = items.size
         override fun getColumnCount(): Int = 1
@@ -272,8 +282,8 @@ internal class MarketSkillListPanel(
             isOpaque = false
             iconLabel.border = EmptyBorder(2, 2, 2, 2)
             statusLabel.verticalAlignment = javax.swing.SwingConstants.TOP
-            nameLabel.font = com.intellij.util.ui.JBUI.Fonts.label(13f).deriveFont(Font.BOLD)
-            downloadLabel.font = com.intellij.util.ui.JBUI.Fonts.label(11f)
+            nameLabel.font = com.intellij.util.ui.JBUI.Fonts.label(13f)
+            downloadLabel.font = com.intellij.util.ui.JBUI.Fonts.label(12f)
             downloadLabel.foreground = UIUtil.getContextHelpForeground()
             tagPanel.isOpaque = false
             val gbc = java.awt.GridBagConstraints()
@@ -317,7 +327,7 @@ internal class MarketSkillListPanel(
                 else -> MarketUi.CARD_BACKGROUND
             }
 
-            iconLabel.icon = SkillAvatarIcon(current.skill.name)
+            iconLabel.icon = SkillAvatarIcon(current.skill.name, model.avatarColor(row))
             val nameMaxWidth = table.columnModel.getColumn(0).width - ACTION_MARGIN - ACTION_SIZE - 12 - TEXT_X
             nameLabel.text = ellipsize(current.skill.name, nameLabel.getFontMetrics(nameLabel.font), nameMaxWidth)
             nameLabel.foreground = if (isSelected) table.selectionForeground else MarketUi.PRIMARY_TEXT

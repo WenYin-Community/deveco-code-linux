@@ -1,5 +1,6 @@
 package org.deveco.code.settings.skillmarket
 
+import com.intellij.openapi.util.IconLoader
 import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBLabel
 import org.deveco.code.MyMessageBundle
@@ -14,6 +15,7 @@ import java.awt.FlowLayout
 import java.awt.Font
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.awt.font.TextAttribute
 import javax.swing.BorderFactory
 import javax.swing.Box
 import javax.swing.BoxLayout
@@ -107,7 +109,14 @@ internal class MarketSkillDetailPanel(
     }
 
     private fun nameLabel(name: String): JComponent = JBLabel(name).apply {
-        font = font.deriveFont(Font.BOLD, 13f)
+        // Semi-bold (600) sits between PLAIN and BOLD; AWT style bits stop at
+        // PLAIN/BOLD, so the weight is only expressible through the attribute map.
+        font = font.deriveFont(
+            mapOf(
+                TextAttribute.WEIGHT to TextAttribute.WEIGHT_SEMIBOLD,
+                TextAttribute.SIZE to 16f,
+            ),
+        )
         foreground = MarketUi.PRIMARY_TEXT
         horizontalAlignment = javax.swing.SwingConstants.LEFT
         border = BorderFactory.createEmptyBorder(0, 12, 0, 12)
@@ -212,7 +221,7 @@ internal class MarketSkillDetailPanel(
     private fun downloadLabel(count: Long): JComponent = JBLabel(
         MyMessageBundle.message("skill.market.download.count", MarketUi.formatDownload(count)),
     ).apply {
-        font = font.deriveFont(Font.PLAIN, 11f)
+        font = font.deriveFont(Font.PLAIN, 12f)
         horizontalAlignment = javax.swing.SwingConstants.LEFT
         border = BorderFactory.createEmptyBorder(0, 12, 0, 12)
         foreground = MarketUi.SECONDARY_TEXT
@@ -291,10 +300,15 @@ internal class MarketSkillDetailPanel(
     private fun moreLink(item: MarketSkillItem): java.awt.Component {
         val url = SkillMarketConfig.detailPageUrl(item.skill.id)
         if (url == null) return Box.createVerticalGlue()
-        // \u2197 is the NE arrow; escaped so the source stays pure ASCII.
-        val label = JBLabel(MyMessageBundle.message("skill.market.detail.more") + " \u2197").apply {
+        // The external-link arrow is the UCD SVG asset (theme-paired _dark.svg
+        // companion), replacing the former ↗ text glyph (design 5.5).
+        val label = JBLabel(MyMessageBundle.message("skill.market.detail.more")).apply {
             foreground = MarketUi.LINK
             horizontalAlignment = javax.swing.SwingConstants.LEFT
+            // LEFT text position places the icon after the text: "More details ↗".
+            horizontalTextPosition = javax.swing.SwingConstants.LEFT
+            icon = DETAIL_LINK_ICON
+            iconTextGap = 2
             // Same 12px side insets as every other detail row (design 5.5).
             border = BorderFactory.createEmptyBorder(0, 12, 0, 12)
             cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
@@ -309,6 +323,11 @@ internal class MarketSkillDetailPanel(
     }
 
     companion object {
+        // The _dark.svg companion resolves automatically per theme (platform convention).
+        private val DETAIL_LINK_ICON = IconLoader.getIcon(
+            "/icons/skill-market-detail-link.svg",
+            MarketSkillDetailPanel::class.java,
+        )
         private const val DETAIL_WIDTH = 331
         private const val DESCRIPTION_PREF_WIDTH = DETAIL_WIDTH - 24
         private const val BUTTON_WIDTH = 72

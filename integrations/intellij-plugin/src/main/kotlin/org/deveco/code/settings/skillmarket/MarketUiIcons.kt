@@ -49,10 +49,49 @@ internal object MarketUi {
     }
 }
 
+/**
+ * Avatar palette: six hue families × four shades, index = family * 4 + shade.
+ * On a 32px tile the green/teal and amber/orange family pairs read as close,
+ * so consecutive cards must never wear either pair (or the same family).
+ */
+internal val AVATAR_PALETTE: List<Color> = listOf(
+    Color(0x89CC8E), Color(0x73BD79), Color(0x5FAD65), Color(0x57965C), // green
+    Color(0x548AF7), Color(0x467FF2), Color(0x3574F0), Color(0x366ACF), // blue
+    Color(0xF5D273), Color(0xF2C55C), Color(0xD6AE58), Color(0xBA9752), // amber
+    Color(0xF0AC81), Color(0xE5986C), Color(0xE08855), Color(0xC77D55), // orange
+    Color(0xB589EC), Color(0xA571E6), Color(0x955AE0), Color(0x8150BE), // purple
+    Color(0x7DCEC5), Color(0x60C0B5), Color(0x42B1A4), Color(0x24A394), // teal
+)
+
+private fun avatarFamiliesTooClose(a: Int, b: Int): Boolean {
+    if (a == b) return true
+    val pair = if (a < b) a to b else b to a
+    return pair == (0 to 5) || pair == (2 to 3)
+}
+
+/**
+ * Palette index per card, deterministic for a list: the shade follows the
+ * name hash while the hue family rotates so vertically adjacent cards never
+ * land on families that read as close.
+ */
+internal fun avatarColorIndices(names: List<String>): IntArray {
+    val indices = IntArray(names.size)
+    var previousFamily = -1
+    for (i in names.indices) {
+        val hash = names[i].hashCode()
+        var family = Math.floorMod(hash + i, 6)
+        while (avatarFamiliesTooClose(family, previousFamily)) {
+            family = (family + 1) % 6
+        }
+        indices[i] = family * 4 + Math.floorMod(hash ushr 8, 4)
+        previousFamily = family
+    }
+    return indices
+}
+
 /** 32×32 rounded square with a bold white first character (MCP LetterAvatar rule, radius 4). */
-internal class SkillAvatarIcon(name: String) : Icon {
+internal class SkillAvatarIcon(name: String, private val color: Color) : Icon {
     private val letter = name.take(1).uppercase().ifEmpty { "?" }
-    private val color = AVATAR_COLORS[Math.floorMod(name.hashCode(), AVATAR_COLORS.size)]
 
     override fun getIconWidth(): Int = 32
 
@@ -69,20 +108,6 @@ internal class SkillAvatarIcon(name: String) : Icon {
         g2.font = UIUtil.getLabelFont().deriveFont(Font.BOLD, 15f)
         val fm = g2.fontMetrics
         g2.drawString(letter, x + (32 - fm.stringWidth(letter)) / 2, y + (32 + fm.ascent - fm.descent) / 2)
-    }
-
-    companion object {
-        // Same saturated palette as the MCP LetterAvatar.
-        private val AVATAR_COLORS = listOf(
-            Color(0xE08855),
-            Color(0x4C8DF6),
-            Color(0x53A551),
-            Color(0x9C6ADE),
-            Color(0xE0535F),
-            Color(0x00A9A9),
-            Color(0xE0A93F),
-            Color(0x7A8AF6),
-        )
     }
 }
 
@@ -153,7 +178,7 @@ internal class TagChipBorder(
  */
 internal class TagChipLabel(text: String) : JBLabel(text) {
     init {
-        font = JBUI.Fonts.label(11f)
+        font = JBUI.Fonts.label(13f)
         isOpaque = false
         border = javax.swing.border.EmptyBorder(3, 9, 3, 9)
     }

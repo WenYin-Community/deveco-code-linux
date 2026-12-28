@@ -72,9 +72,11 @@ class SkillSettingsConfigurable(private val project: com.intellij.openapi.projec
 
         val headerRow = JPanel(BorderLayout()).apply {
             isOpaque = false
-            // V2.2: the 34px search box defines the row height; 5px margin + 3px gap keep the
-            // tab's visual 8px margins and the 44px row of the previous 28px layout.
-            border = EmptyBorder(5, 0, 5, 0)
+            // The 34px search box defines the row height. The tab top keeps only the
+            // 3px GridBag centering gap (its visible outline aligns with the Models
+            // page), while the 5px bottom border + 3px gap preserve the UCD 8px to
+            // the content below (39px row).
+            border = EmptyBorder(0, 0, 5, 0)
             // GridBag keeps the 28px segmented tab at its preferred size and centers it in the row.
             add(
                 JPanel(GridBagLayout()).apply {

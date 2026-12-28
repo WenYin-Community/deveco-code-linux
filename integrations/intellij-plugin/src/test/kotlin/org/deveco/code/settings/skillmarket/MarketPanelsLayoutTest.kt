@@ -1,6 +1,7 @@
 package org.deveco.code.settings.skillmarket
 
 import com.intellij.util.ui.UIUtil
+import org.deveco.code.MyMessageBundle
 import org.deveco.code.skill.market.MarketBusyOp
 import org.deveco.code.skill.market.MarketSkill
 import org.deveco.code.skill.market.MarketSkillItem
@@ -8,12 +9,14 @@ import org.deveco.code.skill.market.SkillMarketStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Test
 import java.awt.GraphicsEnvironment
+import java.awt.font.TextAttribute
 import javax.swing.JButton
 import javax.swing.JFrame
 import javax.swing.JLabel
@@ -86,6 +89,10 @@ class MarketPanelsLayoutTest {
             val name = dive(panel, javax.swing.JLabel::class.java) as? javax.swing.JLabel
                 ?: throw AssertionError("name label missing")
             assertEquals(12, name.x + (name.border?.getBorderInsets(name)?.left ?: 0))
+            // The name is 16px semi-bold (600): AWT has no style constant between
+            // PLAIN and BOLD, so the weight lives in the TextAttribute map.
+            assertEquals(16f, name.font.size2D)
+            assertEquals(TextAttribute.WEIGHT_SEMIBOLD, name.font.attributes[TextAttribute.WEIGHT])
             // Framed rows align with the name text (no FlowLayout leading gap).
             val button = dive(panel, javax.swing.JButton::class.java) as? javax.swing.JButton
                 ?: throw AssertionError("action button missing")
@@ -157,6 +164,16 @@ class MarketPanelsLayoutTest {
             assertTrue("chip must be laid out", chip.width > 0)
             assertEquals("chip aligns with the name text", nameLabel.x, chip.x)
             assertEquals("download aligns with the name text", nameLabel.x, downloadProbe(textPanel).x)
+            // The card name keeps the plain 13f label font: no style added on top of
+            // the LAF (the old row appended deriveFont(Font.BOLD)). The plain-JUnit
+            // bootstrap runs with a bold Label.font, so the style comparison only
+            // bites where the LAF is regular (the real IDE).
+            assertEquals(13f, nameLabel.font.size2D)
+            assertEquals(
+                "card name adds no style beyond the LAF label font",
+                UIUtil.getLabelFont().style,
+                nameLabel.font.style,
+            )
             // Fixed 24px slots: 8 top + 24×3 rows leaves exactly the 8px bottom margin (§5.4).
             assertEquals("name slot height", 24, nameLabel.height)
             assertEquals("tag slot height", 24, tagPanel.height)
@@ -224,10 +241,18 @@ class MarketPanelsLayoutTest {
         panel.show(MarketSkillItem(skill(), SkillMarketStatus.INSTALLABLE))
         val frame = packInCenter(panel, 700, 600)
         try {
-            val link = dive(panel, JLabel::class.java) { (it as? JLabel)?.text?.endsWith("↗") == true }
-                as? JLabel ?: throw AssertionError("more link missing")
+            val link = dive(panel, JLabel::class.java) {
+                (it as? JLabel)?.text == MyMessageBundle.message("skill.market.detail.more")
+            } as? JLabel ?: throw AssertionError("more link missing")
             val left = link.border?.getBorderInsets(link)?.left ?: 0
             assertEquals(12, link.x + left)
+            // The ↗ arrow is the theme-paired external-link icon, right of the text.
+            assertNotNull("more link must carry the external-link icon", link.icon)
+            assertEquals(
+                "icon must sit right of the text",
+                javax.swing.SwingConstants.LEFT,
+                link.horizontalTextPosition,
+            )
             // The link sits 8px under the last description line (height follows the content).
             val area = dive(panel, javax.swing.JTextArea::class.java) as? javax.swing.JTextArea
                 ?: throw AssertionError("description area missing")
@@ -442,6 +467,24 @@ class MarketPanelsLayoutTest {
             assertEquals(UIUtil.getLabelFont().family, area.font.family)
         } finally {
             frame.dispose()
+        }
+    }
+
+    @Test
+    fun `avatar palette rotates families without close neighbours`() {
+        val names = listOf("alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa")
+        val indices = avatarColorIndices(names)
+        assertEquals(names.size, indices.size)
+        assertTrue("indices must stay inside the 24-color palette", indices.all { it in AVATAR_PALETTE.indices })
+        assertEquals("same list must resolve the same colors", indices.toList(), avatarColorIndices(names).toList())
+        for (i in 1 until indices.size) {
+            val a = indices[i - 1] / 4
+            val b = indices[i] / 4
+            val pair = if (a < b) a to b else b to a
+            assertTrue(
+                "adjacent cards must not wear close families ($a then $b)",
+                a != b && pair != (0 to 5) && pair != (2 to 3),
+            )
         }
     }
 }
