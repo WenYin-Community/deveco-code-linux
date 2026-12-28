@@ -76,8 +76,13 @@ internal fun SessionHoverTooltip(
     val host = LocalComponent.current
     var popup by remember { mutableStateOf<JBPopup?>(null) }
     val dismiss = {
-        popup?.cancel()
+        val toCancel = popup
         popup = null
+        // Deferred: onDispose fires inside the Swing paint pass, and a synchronous popup
+        // teardown can block the EDT in native input-method lookup on macOS.
+        if (toCancel != null) {
+            ApplicationManager.getApplication().invokeLater { toCancel.cancel() }
+        }
     }
 
     DisposableEffect(Unit) {
