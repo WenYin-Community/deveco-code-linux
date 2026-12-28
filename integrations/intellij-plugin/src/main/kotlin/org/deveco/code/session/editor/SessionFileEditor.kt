@@ -77,6 +77,7 @@ import org.deveco.code.session.ui.composer.detachComposerFileDrop
 import org.deveco.code.session.ui.composer.installComposerFileDrop
 import org.deveco.code.session.ui.composer.panelMentionItems
 import org.deveco.code.session.ui.messages.LocalPreviewedFilePath
+import org.deveco.code.toolwindow.ToolWindowPreloader
 import org.deveco.code.util.fileNameFromPath
 import java.awt.BorderLayout
 import java.awt.Dimension
@@ -543,7 +544,6 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         isOpaque = true
         background = editorBg()
         minimumSize = Dimension(0, 0)
-        add(composePanel)
     }
 
     // Panel host (§7.1): the splitter's second component. It reads the live
@@ -589,7 +589,6 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         isOpaque = true
         background = editorBg()
         minimumSize = Dimension(0, 0)
-        add(panelHost, BorderLayout.CENTER)
     }
 
     private val splitter = OnePixelSplitter(false, 0.999f).apply {
@@ -632,6 +631,23 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         isOpaque = true
         background = editorBg()
         add(splitter, java.awt.BorderLayout.CENTER)
+    }
+
+    init {
+        // The first Compose composition triggers JetBrainsRuntimeFontFamilies'
+        // class initializer (a seconds-long JBR font parse). This editor can be
+        // the first Compose entry point — a session file reopened at startup,
+        // before any tool window — so mount its panels only once the background
+        // font cache warmup finished; the tool window gates likewise.
+        ToolWindowPreloader.scheduleFontCacheWarmup().whenComplete { _, _ ->
+            ApplicationManager.getApplication().invokeLater {
+                if (disposed) return@invokeLater
+                if (composePanel.parent == null) composeHost.add(composePanel)
+                if (panelHost.parent == null) panelContainer.add(panelHost, BorderLayout.CENTER)
+                composeHost.revalidate()
+                panelContainer.revalidate()
+            }
+        }
     }
 
     // Built eagerly so entering and leaving editor-window mode does not rebuild

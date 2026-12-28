@@ -25,6 +25,20 @@ class ToolWindowPreloaderStopTest {
     }
 
     @Test
+    fun `stopping skips compose font cache initialization`() {
+        ToolWindowPreloader.stop()
+        val loaded = mutableListOf<String>()
+        val loader = object : ClassLoader(javaClass.classLoader) {
+            override fun loadClass(name: String, resolve: Boolean): Class<*> {
+                loaded.add(name)
+                return super.loadClass(name, resolve)
+            }
+        }
+        ToolWindowPreloader.initializeComposeFontCache(loader)
+        assertTrue(loaded.isEmpty())
+    }
+
+    @Test
     fun `stopping during class predefinition leaves remaining classes untouched`() {
         val loaded = mutableListOf<String>()
         val loader = object : ClassLoader(javaClass.classLoader) {
