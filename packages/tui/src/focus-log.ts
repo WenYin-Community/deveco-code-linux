@@ -6,21 +6,12 @@ export type FocusState = "unknown" | "focused" | "blurred"
 
 export interface FocusLog {
   record(focus: FocusState, detail: string): void
-  // Delivery diagnostics share the focus log's format and budget. Not
-  // edge-triggered: every attempted delivery is worth a line.
+  // Log each delivery attempt, even when focus is unchanged.
   diagnostic?(detail: string): void
-  // One-off attention integration notes (currently the Windows AUMID shortcut)
-  // share the same file and budget, with their own message tag.
   note?(detail: string): void
 }
 
-// Focus lines go into the shared deveco.log so one file answers "why did this
-// alert appear". They are structured like the Effect logger's own output, use
-// run=tui to mark their origin, and are only written on a state change.
-//
-// A probe bug or an app that steals and loses foreground in a loop could still
-// emit a lot, so transitions are capped per window and per process. Dropped
-// transitions are counted and reported on the next line.
+// Limit bursts from rapid focus changes and report dropped entries on the next write.
 export const FOCUS_LOG_MAX_PER_WINDOW = 20
 export const FOCUS_LOG_WINDOW_MS = 10_000
 export const FOCUS_LOG_MAX_LINES = 2000
@@ -51,9 +42,7 @@ export function createFocusLog(options: { file?: string; now?: () => number } = 
     directoryReady = true
   }
 
-  // Shared line budget: one window and one per-process cap for focus
-  // transitions and delivery diagnostics alike, so a noisy backend cannot
-  // push the log past its bound.
+  // Focus, delivery and registration logs share both limits.
   function reserve(at: number) {
     if (at - windowStart >= FOCUS_LOG_WINDOW_MS) {
       windowStart = at
@@ -74,7 +63,6 @@ export function createFocusLog(options: { file?: string; now?: () => number } = 
     return { allowed: true, suffix }
   }
 
-  // Edge-triggered: repeat decisions of the same state add nothing.
   function recordFocus(focus: FocusState, detail: string) {
     if (focus === last) return
     last = focus
@@ -98,9 +86,6 @@ export function createFocusLog(options: { file?: string; now?: () => number } = 
     write(at, `${prefix(at)} message="attention aumid"${suffix} ${detail}\n`)
   }
 
-  // Announcing the mute must happen exactly once, however many transitions
-  // arrive after the cap; `muted` also stops the per-line writes. The label is
-  // shared because delivery diagnostics draw from the same budget.
   function muteOnce(at: number) {
     if (muted) return
     muted = true

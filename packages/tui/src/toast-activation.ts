@@ -24,18 +24,13 @@ type ToastContext = {
   workspace: string | undefined
 }
 
-// A toast activation is the only path from an OS-provided string to a server
-// write, so the mapping is pure and validated here rather than in the renderer.
-// The shim only emits once/always/reject; anything else is a forged activation,
-// not a user action.
+// Validate OS activation arguments before submitting a permission reply.
 export function planToastActivation(activation: ToastActivation, context: ToastContext): ToastIntent {
   const sessionID = activation.sessionId
   if (!sessionID) return { kind: "ignore", reason: "no-session" }
   const directory = context.session?.directory ?? context.directory
-  // Use the session's own workspace when it is known; the currently viewed
-  // workspace is only a fallback for activations that cannot resolve a session.
-  // A main-workspace session legitimately has no workspace, so it must not
-  // inherit the viewed one.
+  // A known session without a workspace ID belongs to the main workspace.
+  // Only fall back to the viewed workspace when the session is unknown.
   const workspace = context.session ? context.session.workspaceID : context.workspace
   if (activation.kind === "open") {
     // The parent session renders the pending permission and question panels.

@@ -385,12 +385,7 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
   const exit = useExit()
   const promptRef = usePromptRef()
   const pluginRuntime = usePluginRuntime()
-  // No explicit notifier: createTuiAttention builds one with the focus log as
-  // its delivery sink, so `attention delivery` lines reach deveco.log.
   const focusLog = createFocusLog()
-  // OS delivery failures are otherwise only visible in deveco.log. Surface an
-  // actionable hint once per failure kind; a TUI toast is the only user-facing
-  // channel available when the OS notifier is the thing that is broken.
   const shouldShowFailureHint = createFailureHintGate()
   const attention = createTuiAttention({
     renderer,
@@ -431,10 +426,7 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
     },
   })
   const showActivationFailure = (label: string, error: unknown) => {
-    // A stale toast (the request was already answered, or the session was
-    // removed) is expected; only a real failure should claim the action could
-    // not be completed. Never reuse the delivery-failure copy here: the toast
-    // itself was delivered successfully.
+    // A request may already have been answered or its session deleted.
     if (staleToastError(error)) {
       console.debug(`${label} (stale)`, { error })
       toast.show({
@@ -467,17 +459,12 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
       .then(() => route.navigate({ type: "session", sessionID: plan.sessionID }))
       .catch((error) => {
         showActivationFailure("toast permission reply failed", error)
-        // The permission was already resolved elsewhere; show the session it
-        // belonged to instead of leaving the click with no effect.
         if (staleToastError(error) && sync.session.get(plan.sessionID)) {
           route.navigate({ type: "session", sessionID: plan.sessionID })
         }
       })
   }
-  // Fire-and-forget: publish the AUMID whenever notifications are on, and never
-  // let registry I/O delay the first frame. The effect also covers toggling
-  // notifications on mid-session, so registration no longer waits for the next
-  // launch. Rapid toggles share one in-flight registration.
+  // Register asynchronously on startup or enablement. Rapid toggles share the same request.
   let registeringAumid = false
   createEffect(() => {
     if (!kv.ready) return
@@ -485,9 +472,6 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
     if (registeringAumid) return
     registeringAumid = true
     void ensureAumidRegistration({ log: (detail) => focusLog.note?.(detail) })
-      // Registration is best-effort and already swallows its own failures; this
-      // guard keeps a future throw from becoming an unhandled rejection at
-      // startup (or an unhandled one after a notification toggle).
       .catch(() => {})
       .finally(() => {
         registeringAumid = false

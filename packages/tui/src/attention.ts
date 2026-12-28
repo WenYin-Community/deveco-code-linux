@@ -20,8 +20,6 @@ import type { FocusLog, FocusState } from "./focus-log"
 import { createTuiNotifier, type DeliveryFailure, type Notifier } from "./notify"
 import type { ToastActivation } from "./notify-shim"
 
-// Platform-neutral shape shared by the Windows and macOS focus probes. Both
-// resolve to {focused, reason} and fail open when focused is undefined.
 type FocusProbe = { probe(): Promise<{ focused: boolean | undefined; reason: string }> }
 
 type AttentionRenderer = {
@@ -38,8 +36,6 @@ const KV_SOUND_CUSTOM_PREFIX = "attention_sound_custom_"
 const TITLE_LIMIT = 80
 const MESSAGE_LIMIT = 240
 
-// Shared with the startup hook that registers the Windows AUMID: registering is
-// only worth doing when attention is on and a toast can actually be delivered.
 export function attentionNotificationsEnabled(
   kv: TuiKV | undefined,
   config: Pick<TuiConfig.Resolved, "attention">,
@@ -51,8 +47,6 @@ export function attentionNotificationsEnabled(
   return enabled && notifications
 }
 
-// One user-visible hint per failure kind per TUI process. The gate is created
-// once by App; a new TUI process (or a remounted App) starts with a fresh set.
 export function createFailureHintGate() {
   const seen = new Set<DeliveryFailure>()
   return (failure: DeliveryFailure) => {
@@ -61,9 +55,7 @@ export function createFailureHintGate() {
     return true
   }
 }
-// One notification per message and one sound per host per second. Stacked
-// events (permission + done for the same moment) would otherwise produce
-// back-to-back popups and overlapping pings for a single thing to notice.
+// Debounce notifications per key and sounds across the entire TUI.
 const DEBOUNCE_MS = 1000
 const NOTIFICATION_DEBOUNCE_LIMIT = 64
 
@@ -90,10 +82,7 @@ function normalizeText(input: string | undefined, fallback: string, limit: numbe
   return Array.from(normalized).slice(0, limit).join("")
 }
 
-// The title is optional all the way to the notifier: an absent title means the
-// backend decides. Windows drops the line entirely (the shell's AUMID header
-// carries the brand) while every other backend falls back to its own
-// default, so no title is injected here.
+// Leave missing titles to the backend so Windows can use its AUMID header.
 function normalizeTitle(title: string | undefined) {
   const normalized = normalizeText(title, "", TITLE_LIMIT)
   return normalized.length ? normalized : undefined
@@ -138,8 +127,6 @@ export interface AttentionInput {
   /** The session currently on screen, used to scope focused-session suppression. */
   watchingSession?: () => string | undefined
   focusLog?: FocusLog
-  // Best-effort user-visible hint when the OS notification backend cannot
-  // deliver at all. The TUI raises a throttled toast; the log keeps details.
   onNotificationFailure?: (failure: DeliveryFailure) => void
   /** Session clicks and permission buttons from the Windows toast shim. */
   onToastActivated?: (activation: ToastActivation) => void
@@ -173,8 +160,6 @@ interface FocusDecision {
   reason: string | undefined
 }
 
-// Everything the delivery path needs, in one object, so the helpers below can
-// stay at module scope instead of nesting inside the factory.
 interface AttentionContext {
   input: AttentionInput
   audio: Pick<typeof TuiAudio, "loadSoundFile" | "play">
@@ -212,11 +197,7 @@ function closeNotification(ctx: AttentionContext, requestId: string) {
 
 function createAttentionContext(input: AttentionInput): AttentionContext {
   const platform = input.platform ?? process.platform
-  // The probe is only consulted when suppression is enabled, but it is created
-  // unconditionally so toggling the setting at runtime (via KV) works without
-  // rebuilding the context. Windows needs it because libuv drops
-  // FOCUS_EVENT_RECORD; macOS needs it because Terminal.app never emits DEC
-  // 1004. Other platforms rely on the renderer's focus/blur events.
+  // Create the probe before the user can toggle focus suppression at runtime.
   const focusProbe = input.focusProbe ?? createFocusProbeForPlatform(platform)
   return {
     input,
@@ -238,8 +219,6 @@ function createAttentionContext(input: AttentionInput): AttentionContext {
   }
 }
 
-// The switch is read per delivery so the settings dialog (KV) takes effect
-// immediately, like the notifications/sound toggles.
 function suppressWhenFocused(ctx: AttentionContext): boolean {
   const attention = ctx.input.config.attention
   return (
@@ -254,10 +233,7 @@ function createFocusProbeForPlatform(platform: string): FocusProbe | undefined {
   return undefined
 }
 
-// The TUI has no console bridge, so notifier diagnostics would otherwise never
-// reach deveco.log. The focus log is the shared attention channel: same file,
-// same line format, same budget. Fakes that only implement `record` keep
-// working, so the sink is optional.
+// Route notifier diagnostics to deveco.log because the TUI has no console bridge.
 function diagnosticSink(log: FocusLog | undefined) {
   if (!log?.diagnostic) return undefined
   return (detail: string) => log.diagnostic?.(detail)
@@ -266,9 +242,7 @@ function diagnosticSink(log: FocusLog | undefined) {
 function setFocus(ctx: AttentionContext, focus: FocusState, source: string) {
   const previous = ctx.focus
   ctx.focus = focus
-  // Non-edge-triggered: every renderer event is logged so a stray blur that
-  // flips ctx.focus away from "unknown" (and so permanently bypasses the probe
-  // on hosts like Terminal.app that rely on it) is visible in deveco.log.
+  // The first renderer event disables the OS fallback, even if it was a stray blur.
   ctx.input.focusLog?.diagnostic?.(`setFocus ${previous}->${focus} source=${source}`)
   ctx.input.focusLog?.record(focus, source)
 }
@@ -289,14 +263,10 @@ async function deliver(ctx: AttentionContext, request: TuiAttentionNotifyInput):
     if (pending) ctx.pending.add(pending)
     const decision = await resolveFocus(ctx, plan)
     if (pending?.closed) return { ok: false, notification: false, sound: false }
-    // Resolve "viewing" once and reuse it for the skip decision and the log.
     const viewing = isViewing(ctx, plan, decision.focus)
     const skips = resolveSkips(ctx, plan, decision.focus, viewing)
-    // One line per focus transition, throttled and rotated by createFocusLog.
     ctx.input.focusLog?.record(decision.focus, describeDecision(ctx, plan, skips, decision, viewing))
-    // Deliver both channels at once. Awaiting the toast first delays the sound by
-    // the backend's enqueue time (the Windows shim runs WinRT off-thread), and the
-    // ping is the part the user reacts to.
+    // Start both channels together so a slow OS backend cannot delay the sound.
     const [notification, sound] = await Promise.all([
       plan.notificationRequested && !skips.notification && claimNotification(ctx, notificationKey(plan), plan.at)
         ? sendNotification(ctx, plan)
@@ -335,8 +305,7 @@ function planDelivery(
     title: normalizeTitle(request.title),
     at: ctx.now(),
     notificationRequested: notificationsEnabled && request.notification !== false,
-    // Built-in requests leave `when` unset and use the host switch. Explicit
-    // plugin values keep their documented defaults and focus semantics.
+    // Built-ins follow the host setting. Plugins keep their own focus conditions.
     notificationWhen: hostControlled ? undefined : (requestedNotification?.when ?? "blurred"),
     soundWhen: hostControlled ? undefined : (requestedSound?.when ?? "always"),
     volume: soundVolume(request, ctx.input.config, ctx.input.kv),
@@ -355,20 +324,9 @@ function resolveSoundName(requested: { name?: string } | undefined): TuiAttentio
   return requested?.name && Schema.is(AttentionSoundName)(requested.name) ? requested.name : "default"
 }
 
-// The probe runs only when the renderer has not reported focus (focus stays
-// "unknown"): Windows never reports it (libuv drops FOCUS_EVENT_RECORD), and
-// macOS Terminal.app never emits DEC 1004. Hosts that do report focus
-// (iTerm2/Ghostty/kitty/VS Code via DEC 1004) keep their per-tab precision and
-// skip the probe entirely — on macOS that preserves the renderer's tighter
-// signal over the probe's app-level one. A few in-process FFI syscalls, cheap
-// enough to run on every request, no caching needed. Probe failure → fail OPEN
-// and deliver: a missed permission/question notification blocks the user's
-// workflow while a spurious toast is a mild annoyance, and a probe that can
-// never succeed would otherwise suppress notifications for the whole session.
+// Prefer per-tab renderer events over OS-level detection.
+// Treat an inconclusive OS probe as blurred to avoid missing alerts.
 async function resolveFocus(ctx: AttentionContext, plan: DeliveryPlan): Promise<FocusDecision> {
-  // The probe is only needed when the host rule can suppress (switch on) or a
-  // caller passed an explicit focus condition. The default switch-off host path
-  // never probes.
   const needsFocus = suppressWhenFocused(ctx) || plan.notificationWhen !== undefined || plan.soundWhen !== undefined
   if (!needsFocus || !ctx.focusProbe || ctx.focus !== "unknown") {
     return { focus: ctx.focus, source: "renderer", reason: undefined }
@@ -377,10 +335,7 @@ async function resolveFocus(ctx: AttentionContext, plan: DeliveryPlan): Promise<
   return { focus: probed.focused ? "focused" : "blurred", source: "probe", reason: probed.reason }
 }
 
-// Suppression is scoped to the session on screen: a focused terminal showing a
-// different session still alerts. Explicit plugin `when` values keep their
-// original focus-wide semantics; requests without `when` (the built-ins) use
-// this host rule, and only while suppress_when_focused is on.
+// Only the session on screen qualifies for host suppression.
 function isViewing(ctx: AttentionContext, plan: DeliveryPlan, focus: FocusState): boolean {
   return focus === "focused" && plan.sessionId !== undefined && ctx.input.watchingSession?.() === plan.sessionId
 }
@@ -450,14 +405,8 @@ function sendNotification(ctx: AttentionContext, plan: DeliveryPlan): Promise<bo
     })
 }
 
-// The dedupe key prefers requestId: two different blocking prompts in one
-// session can share the same title and message (the same command retried), and
-// both must reach the user. Without a request id fall back to the session (or
-// the title when a third-party caller passes no session), not the message
-// alone: two untitled sessions both fall back to the product name, so a
-// title+message key would collapse their completions. Duplicate deliveries of
-// one event still collapse. The NUL separator cannot occur in either field
-// because normalizeText strips control characters.
+// Distinct requests can have identical text, and untitled sessions share a fallback title.
+// Use their IDs to avoid suppressing unrelated prompts or completions.
 function notificationKey(plan: DeliveryPlan) {
   if (plan.requestId) return `request\u0000${plan.requestId}`
   return `${plan.sessionId ?? plan.title ?? ""}\u0000${plan.message}`
@@ -471,8 +420,6 @@ function claimNotification(ctx: AttentionContext, key: string, at: number): bool
   return true
 }
 
-// Bounded memory for the debounce map: the key is the message text, so an
-// unbounded map would grow with every distinct notification text in a session.
 function pruneNotifications(recent: Map<string, number>, at: number): void {
   if (recent.size <= NOTIFICATION_DEBOUNCE_LIMIT) return
   const expired = Array.from(recent).filter(([, value]) => at - value >= DEBOUNCE_MS)
@@ -508,9 +455,7 @@ async function loadSound(ctx: AttentionContext, name: TuiAttentionSoundName) {
   return null
 }
 
-// Resolve a playable handle before claiming the debounce slot. A request whose
-// candidates are all missing or undecodable must not consume the shared
-// one-per-second slot, or it would swallow the next real alert.
+// A missing or undecodable sound must leave the debounce slot free for the next alert.
 async function playSound(
   ctx: AttentionContext,
   name: TuiAttentionSoundName,

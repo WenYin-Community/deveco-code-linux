@@ -5,11 +5,8 @@ import { platform as osPlatform } from "node:os"
 import { win32 } from "node:path"
 import { resolveNotificationAsset } from "./notification-assets"
 
-// In-process Windows toast delivery through notify_shim.dll.
-//
-// The DLL reports activations on a WinRT thread pool thread, which is not safe
-// to enter from JavaScript (Bun callbacks are not thread-safe), so this module
-// passes a NULL callback and drains DevNotifyPoll on a timer instead.
+// WinRT callbacks run on worker threads that cannot safely enter Bun.
+// Pass a null callback and poll for activations on the JS thread.
 
 export interface ToastChoice {
   id: string
@@ -61,19 +58,16 @@ export interface ToastShimDeps {
 
 const POLL_INTERVAL_MS = 200
 const POLL_BUFFER_SIZE = 8192
-// WinRT caps ToastNotification.Tag at 64 UTF-16 code units; a longer value
-// throws and the toast is silently dropped.
+// WinRT rejects tags longer than 64 UTF-16 code units.
 const MAX_TAG_LENGTH = 64
 // The shim retains oversized activations until the poll buffer can fit them.
 const POLL_BUFFER_MAX = 1 << 20
 const MAX_ACTIONS = 5
-// Mirrors notify.ts/TOAST_SCENARIOS: only these values are emitted.
 const TOAST_SCENARIOS = new Set(["default", "reminder", "urgent", "alarm", "incomingCall"])
 
 export const TOAST_SHIM_BACKEND = "winrt-shim"
 
-// Kept out of notify.ts on purpose: notify.ts imports this module, and pulling
-// NOTIFIER_AUMID back the other way would create a cycle.
+// Keep the AUMID dependency one-way to avoid a cycle with notify.ts.
 export function resolveShimPath(deps: ToastShimDeps = {}): string | undefined {
   const env = deps.env ?? process.env
   const exists = deps.exists ?? existsSync
@@ -103,17 +97,14 @@ export function buildShimToastXml(options: ToastShimOptions, uri: string): strin
     (options.title === undefined || options.title === "" ? "" : `<text>${escapeXmlText(options.title)}</text>`) +
     `<text>${escapeXmlText(options.message)}</text>` +
     `${hero}</binding></visual>` +
-    // The TUI owns the sound channel (attention.sound). The schema order is
-    // visual, audio?, commands?, actions?, so audio precedes actions.
+    // The TUI plays its own audio. WinRT requires audio before actions.
     `<audio silent="true"/>` +
     actions +
     `</toast>`
   )
 }
 
-// The tag identifies one entry in the Action Center, so it must stay stable
-// across a replace and match the key close() receives. Over-long values are
-// hashed rather than truncated so two different ids cannot collide.
+// Hash long tags so requests with a shared prefix keep distinct Action Center entries.
 function toastTag(key: string): string {
   if (key.length <= MAX_TAG_LENGTH) return key
   return `deveco-${createHash("sha256").update(key).digest("hex").slice(0, 40)}`
@@ -143,8 +134,6 @@ const SHIM_SYMBOLS = {
   DevNotifyLastError: { args: [], returns: FFIType.ptr },
 } as const
 
-// Structural type for the loaded library: bun:ffi's generic return type is not
-// exported, and the symbols are the only API this module uses.
 export interface ShimLibrary {
   symbols: {
     DevNotifyInit: (aumid: Pointer) => number
@@ -165,8 +154,7 @@ export interface ShimLibrary {
   close(): void
 }
 
-// dlclose can throw; a failed init must still degrade to "no shim"
-// instead of escaping openToastShim and taking the caller down.
+// Cleanup must not mask an initialization failure.
 function closeQuietly(library: ShimLibrary) {
   try {
     library.close()
@@ -202,9 +190,7 @@ function loadShim(deps: ToastShimDeps, dllPath: string, log: (detail: string) =>
   }
 }
 
-// An older DLL without the version symbol throws; either way the host must not
-// call an ABI it was not built against. A mismatch is reported instead of
-// surfacing later as "clicks do nothing".
+// Reject incompatible DLLs before calling the notification API.
 function initShim(library: ShimLibrary, aumid: string, log: (detail: string) => void): boolean {
   let version = -1
   try {
@@ -250,10 +236,7 @@ function createShim(library: ShimLibrary, deps: ToastShimDeps, log: (detail: str
       disposed = true
       polling.stop()
       for (const handle of handles.values()) closeHandle(library, handle)
-      // Deliberately do not dlclose here. Windows keeps WinRT state (and a late
-      // activation callback can still run) past close(); unmapping the image
-      // while that state exists is undefined behavior. dispose() only runs at
-      // process exit, where the loader reclaims the mapping anyway.
+      // Keep the DLL loaded until process exit. WinRT may still invoke late callbacks.
       handles.clear()
     },
   }
@@ -268,13 +251,9 @@ function showToast(
 ): boolean {
   if (isDisposed()) return false
   try {
-    // Stable per (session, event): a DONE/ERROR toast is one slot, not a new
-    // notification center entry per turn. Requests key by their id so a retry
-    // replaces the previous prompt.
+    // Replace repeated session events while keeping distinct prompts separate.
     const key = toastKeyFor(options)
-    // Close the previous entry first: close() removes the tag from the Action
-    // Center, so closing after showing the replacement would delete the new
-    // toast instead of the stale one.
+    // Closing by tag after replacement would remove the new toast.
     closePrevious(library, handles, key)
     const handle = showNativeToast(library, options, key)
     if (handle <= 0n) {
@@ -294,15 +273,13 @@ function toastKeyFor(options: ToastShimOptions): string {
 }
 
 function showNativeToast(library: ShimLibrary, options: ToastShimOptions, key: string): bigint {
-  // A TUI-specific scheme: the IDE plugin registers `deveco-attention`, so
-  // reusing it could hand a body click to the IDE's protocol handler.
+  // The IDE owns the deveco-attention scheme.
   const query = new URLSearchParams()
   if (options.sessionId) query.set("sessionId", options.sessionId)
   if (options.requestId) query.set("requestId", options.requestId)
   const suffix = query.toString()
   const uri = `deveco-tui-attention://open${suffix ? `?${suffix}` : ""}`
-  // Both buffers must stay reachable for the duration of the synchronous FFI
-  // call; native copies them before returning.
+  // Keep both buffers alive until the synchronous native call copies them.
   const xml = utf8(buildShimToastXml(options, uri))
   const tag = utf8(key)
   // `show_ex` is always exported; timeout 0 means "no expiry".
@@ -401,9 +378,7 @@ function pollOnce(
   }
 }
 
-// -1 means "buffer too small, event kept". Retrying with the same buffer spins
-// forever and blocks every later activation, so grow up to the cap; past it the
-// event genuinely cannot be drained.
+// On -1 the shim retains the event, blocking later activations until the buffer fits.
 function growPollBuffer(state: PollState, log: (detail: string) => void) {
   if (state.capacity >= POLL_BUFFER_MAX) {
     if (state.overflowLogged) return

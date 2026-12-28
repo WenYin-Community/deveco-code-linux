@@ -29,20 +29,13 @@ export interface AumidRegistrationDeps {
 const AUMID_DISPLAY_NAME = "DevEco Code TUI"
 const AUMID_REGISTRY_KEY = `HKCU\\Software\\Classes\\AppUserModelId\\${NOTIFIER_AUMID}`
 
-// Windows resolves an AUMID's display name and icon once and then caches them in
-// the notification platform, so an IconUri that points into a build output or a
-// version directory breaks branding as soon as that path is rebuilt or pruned.
-// The icon is therefore mirrored into a per-user location that no install step
-// ever deletes, and only that stable path is registered. The file name is
-// TUI-specific so removing it never touches the IDE plugin, whose own AUMID
-// points at a different icon in the same directory.
+// Windows caches IconUri across upgrades. Keep a stable per-user copy separate from the IDE icon.
 export function stableToastIconPath(env: NodeJS.ProcessEnv = process.env): string | undefined {
   if (!env.LOCALAPPDATA) return undefined
   return win32.normalize(win32.join(env.LOCALAPPDATA, "deveco", "tui-code.ico"))
 }
 
-// Register through HKCU only. Start Menu shortcuts may belong to another
-// installation and must be left untouched.
+// Leave Start Menu shortcuts owned by other installations untouched.
 export async function ensureAumidRegistration(deps: AumidRegistrationDeps = {}): Promise<AumidRegistrationResult> {
   if ((deps.platform?.() ?? process.platform) !== "win32") return "skipped"
 
@@ -62,8 +55,7 @@ export async function ensureAumidRegistration(deps: AumidRegistrationDeps = {}):
   if (env.DEVECO_DISABLE_AUMID_REGISTRATION === "1" || env.DEVECO_DISABLE_AUMID_REGISTRATION === "true") {
     return skip("disabled")
   }
-  // The Studio plugin runs a binary inside the IDE installation, which moves on
-  // upgrade; per-user registration would point at a path that disappears.
+  // The IDE can move its bundled binary during an upgrade.
   if (env.DEVECO_RUNTIME_MODE === "deveco-studio") return skip("deveco-studio")
   // `bun dev` and other source runs have no stable executable to point at.
   if (win32.basename(execPath).toLowerCase() !== "deveco.exe") return skip("not-compiled")
@@ -80,9 +72,6 @@ export async function ensureAumidRegistration(deps: AumidRegistrationDeps = {}):
   return "registered"
 }
 
-// `reg add` is the only registration step: Windows reads DisplayName/IconUri
-// from HKCU for the notification identity, and `/f` keeps a later build able to
-// change the icon.
 async function writeIdentity(exec: AumidExec, iconPath: string | null | undefined) {
   const setValue = (name: string, value: string) =>
     exec("reg", ["add", AUMID_REGISTRY_KEY, "/v", name, "/t", "REG_SZ", "/d", value, "/f"], {
@@ -93,11 +82,7 @@ async function writeIdentity(exec: AumidExec, iconPath: string | null | undefine
   if (iconPath) await setValue("IconUri", iconPath)
 }
 
-// Mirror the packaged icon into the stable per-user path and register that one.
-// Falls back to the packaged path only when no stable copy exists: an existing
-// stable file stays authoritative even if overwriting it fails, because
-// re-registering the packaged path is what made the identity disappear after a
-// rebuild.
+// If refreshing the icon fails, prefer the existing stable copy over the versioned path.
 async function mirrorStableIcon(
   source: string | null | undefined,
   stable: string | undefined,
@@ -123,9 +108,7 @@ function describeError(error: unknown) {
   return error instanceof Error ? error.message : String(error)
 }
 
-// execFile rejects on a non-zero exit and its `.message` embeds the whole
-// command line, which contains the user's install path. Prefer stderr and exit
-// metadata so the log stays useful without repeating the path.
+// Avoid execFile's error message because it includes the user's install path.
 function execErrorDetail(error: unknown): string {
   if (error && typeof error === "object") {
     const hit = error as { stderr?: unknown; killed?: unknown; signal?: unknown; code?: unknown }
@@ -137,8 +120,6 @@ function execErrorDetail(error: unknown): string {
   return describeError(error)
 }
 
-// Keep one line per registration attempt: the shell's stderr can embed the full
-// command line (and therefore the executable path), so collapse it.
 function summarize(text: string) {
   return text.replace(/\s+/g, " ").replaceAll('"', "'").trim().slice(0, 200)
 }

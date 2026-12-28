@@ -13,11 +13,7 @@ import { NOTIFIER_DEFAULT_TITLE } from "../../notify"
 
 const id = "internal:notifications"
 
-// Sessions the server starts on its own (memory extraction, dream
-// consolidation, skill review, semantic selection) are forked as top-level
-// sessions, so they look exactly like a session the user opened: no parentID, a
-// normal title. The server marks them in session metadata; they must stay silent
-// because the user never asked for them and they finish unattended.
+// Internal forks lack a parentID. Their metadata distinguishes them from user sessions.
 const BACKGROUND_AGENT_METADATA_KEY = "deveco_background_agent"
 
 function isBackgroundSession(session: { metadata?: Record<string, unknown> } | undefined) {
@@ -26,8 +22,6 @@ function isBackgroundSession(session: { metadata?: Record<string, unknown> } | u
 
 type SessionError = Extract<Event, { type: "session.error" }>["properties"]["error"]
 
-// Credit exhaustion keeps its specific copy from the session error card; every
-// other failure (including an SSE timeout) uses the generic task-failure text.
 function sessionErrorKey(error: SessionError) {
   if (creditExhaustion({ error: error ?? {}, extensions: getDevEcoExtensions() })) return "session.error_credit_exhausted"
   if (isAsyncPromptFailure(error)) return ASYNC_PROMPT_FAILURE_KEY
@@ -42,21 +36,14 @@ function notify(
   notification?: false,
   extra?: { requestId: string; choices?: TuiAttentionChoice[] },
 ): Promise<void> {
-  // The TUI already syncs the server config. Read it at delivery so plugin
-  // activation never waits for a second config request.
   if (isOpencodeNotifierActive(api.state.config)) return Promise.resolve()
   const session = sessionID ? api.state.session.get(sessionID) : undefined
   if (isBackgroundSession(session)) return Promise.resolve()
-  // The session title is the notification title (not the product name), so the
-  // toast reads session -> state. Untitled sessions fall back to the product
-  // name, mirroring the IDE plugin.
   return api.attention
     .notify({
       title: session?.title || NOTIFIER_DEFAULT_TITLE,
       message,
       notification,
-      // No explicit `when`: the host applies suppress_when_focused so the
-      // "don't notify while viewing this session" switch controls both channels.
       sound: sound === false ? false : { name: sound },
       hostControlled: true,
       sessionId: sessionID,
@@ -69,33 +56,17 @@ function notify(
     )
 }
 
-// Permission and question bodies carry the concrete request next to the state
-// label, so the user can tell what is blocking without switching to the TUI.
 function withDetail(key: string, detail: string | undefined) {
   const label = translate(key)
   return detail ? `${label} ${detail}` : label
 }
 
-// If `@mohak34/opencode-notifier` is declared in the server config, defer all
-// event-driven notifications to it — both the built-in and that plugin subscribe
-// to the same SDK events, so running both would duplicate every popup/sound.
-//
-// DevEco Code is based on OpenCode v1, so the plugin's supported install is the
-// server `plugin` field and its V1 `server()` entry is what delivers alerts.
-// Its `./tui` entry is an OpenCode v2 terminal component whose work lives in a
-// `setup` hook that the v1 TUI plugin contract does not run (`tui()` is a
-// no-op), so a `tui.json` install must NOT suppress the built-in: deferring to
-// it would leave both sides silent. The plugin registry is therefore
-// deliberately not consulted.
-//
-// Matching is by exact final name segment (version/tag and ".git" stripped), not
-// substring — `includes("opencode-notifier")` would false-positive on specs like
-// "my-opencode-notifier-fork" or "opencode-notifier-test", silently disabling the
-// built-in notifications while no real notifier plugin is installed.
+// @mohak34/opencode-notifier's TUI entry relies on the v2 setup hook, which this v1 host
+// does not run. Only its server plugin should suppress built-in alerts.
+// Match the package name exactly to avoid suppressing alerts for similarly named plugins.
 const NOTIFIER_PLUGIN_NAME = "opencode-notifier"
 
-// Auto-approved requests settle in a few milliseconds. One grace period keeps
-// a prompt that is already gone from flashing a toast and a ping.
+// Give auto-approved requests time to settle before alerting.
 export const PERMISSION_GRACE_MS = 300
 
 function isNotifierSpec(spec: unknown): boolean {
@@ -142,8 +113,6 @@ function registerQuestionEvents(api: TuiPluginApi, state: NotifyState) {
   api.event.on("question.asked", (event) => {
     if (isOpencodeNotifierActive(api.state.config) || state.requestSessions.has(event.properties.id)) return
     state.requestSessions.set(event.properties.id, event.properties.sessionID)
-    // The toast carries the actual questions, not the generic dialog title, so
-    // the user can answer without switching back to the TUI.
     const questions = event.properties.questions
       .map((item) => item.question?.trim())
       .filter((item): item is string => !!item)
@@ -155,12 +124,10 @@ function registerQuestionEvents(api: TuiPluginApi, state: NotifyState) {
       "question",
       undefined,
       {
-        // Key the toast by the request id so question.replied/rejected can close it.
         requestId: event.properties.id,
       },
     ).then(() => {
-      // The toast may have been shown after the answer arrived; the close that
-      // ran then had nothing to remove.
+      // An answer can arrive before the backend finishes showing the toast.
       if (!state.requestSessions.has(event.properties.id)) api.attention.closeNotification?.(event.properties.id)
     })
   })
@@ -218,9 +185,7 @@ function registerSessionEvents(api: TuiPluginApi, state: NotifyState) {
     }
 
     const session = api.state.session.get(sessionID)
-    // Subagent completions are sound-only: parallel agents finish in bursts
-    // while their parent keeps running, so a popup per completion would be
-    // noise. The user doc promises exactly this.
+    // Parallel subagents can finish in bursts, so only play a sound.
     if (session?.parentID) {
       void notify(api, sessionID, translate("notify.task_done"), "subagent_done", false)
       return
@@ -235,14 +200,10 @@ function registerSessionEvents(api: TuiPluginApi, state: NotifyState) {
     if (event.properties.terminal === false) return
     closeSessionRequests(api, state, sessionID)
     if (!state.active.has(sessionID)) return
-    // Mark it errored even when suppressed: a failed internal turn must not chime
-    // "Session done" on the idle that follows.
+    // Suppress the following idle notification even for silent failures.
     state.errored.add(sessionID)
     if (isInternalSessionError(event.properties)) return
-    // A cancelled turn is not a failure to report: the IDE plugin also ignores
-    // it, so pressing ESC never raises an error toast.
     if (event.properties.error?.name === "MessageAbortedError") return
-    // Like completions, subagent failures are sound-only.
     if (api.state.session.get(sessionID)?.parentID) {
       void notify(api, sessionID, translate(sessionErrorKey(event.properties.error)), "error", false)
       return
@@ -251,12 +212,8 @@ function registerSessionEvents(api: TuiPluginApi, state: NotifyState) {
   })
 }
 
-// Auto-approved requests resolve within a few milliseconds. Waiting one grace
-// period before alerting keeps a prompt that is already gone from flashing a
-// toast and a ping, which is the most common false positive for this event.
 async function notifyPermission(api: TuiPluginApi, state: NotifyState, request: PermissionRequest) {
   await new Promise((resolve) => setTimeout(resolve, PERMISSION_GRACE_MS))
-  // Replied, rejected or superseded while waiting: nothing is blocking the user.
   if (!state.requestSessions.has(request.id)) return
   if (!(await isPermissionPending(api, request))) {
     state.requestSessions.delete(request.id)
@@ -268,13 +225,12 @@ async function notifyPermission(api: TuiPluginApi, state: NotifyState, request: 
     requestId: request.id,
     choices: prompt.choices,
   })
-  // The request can still be answered while the focus probe is in flight.
-  // That close had no toast to remove, so remove the entry that exists now.
+  // A reply can arrive before the toast appears. The first close may miss it,
+  // so close it again once delivery completes.
   if (!state.requestSessions.has(request.id)) api.attention.closeNotification?.(request.id)
 }
 
-// Leave room for the entire rule in a compact banner, well below the host's
-// 240-character truncation limit. Windows controls the final line wrapping.
+// Keep the full allow rule within a compact banner.
 const PERMISSION_PREVIEW_WIDTH = 96
 
 function permissionReview() {
@@ -306,8 +262,7 @@ function permissionTarget(request: PermissionRequest) {
   return request.patterns[0] ?? (typeof description === "string" ? description : undefined)
 }
 
-// Hide the whole preview for common credential arguments and control characters.
-// Redacting a substring could leave a misleading command next to an allow button.
+// Partial redaction can make an approval misleading. Hide the entire preview instead.
 function needsPrivateReview(text: string) {
   if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text)) return true
   if (/pass(word|wd|phrase)|token|secret|(?:api|private|access)[-_]?key|authorization|bearer|cookie|credential/i.test(text)) {
@@ -322,9 +277,7 @@ function needsPrivateReview(text: string) {
   return /:\/\/[^\s/]*@|[?&]\w+=|[\w-]{32,}|\b\w*(?:PASS|PWD|KEY)=/i.test(text)
 }
 
-// A failed lookup must fail open: an unreported permission blocks the session.
-// The server's pending map is per instance, so the lookup has to name the
-// request's directory/workspace; the TUI's default location only sees its own.
+// Pending requests are instance-local. If the lookup fails, keep the alert.
 async function isPermissionPending(api: TuiPluginApi, request: PermissionRequest) {
   const session = api.state.session.get(request.sessionID)
   // Without a location an empty result proves nothing about this request.
