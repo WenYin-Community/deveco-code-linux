@@ -244,6 +244,7 @@ export class SessionCollector {
     const firstResultElapsed =
       this.context.firstResponseTime === null ? totalElapsed : this.context.firstResponseTime - this.context.startTime
 
+    const operations = this.buildOperations()
     return {
       ...createEnvironmentFields(this.context.sourceVersion),
       // 登录态与设备标识紧跟环境字段：未登录是实测值 false，取不到才是缺键。
@@ -262,7 +263,7 @@ export class SessionCollector {
       modifiedFileCount: this.context.modifiedFiles.size,
       totalAdditions,
       totalDeletions,
-      operations: this.buildOperations(),
+      operations,
       toolExecutions: this.context.toolExecutions,
       totalElapsed,
       firstResultElapsed,
@@ -278,6 +279,8 @@ export class SessionCollector {
       firstBuildElapsed: this.context.buildResults.firstBuildElapsed,
       finalBuildElapsed: this.context.buildResults.finalBuildElapsed,
       workflow: this.context.workflow,
+      // Same tally as operations.devecoCliCommands: summed here instead of collected again.
+      devecoCliCommands: operations.devecoCliCommands.reduce((total, entry) => total + entry.count, 0),
     }
   }
 

@@ -804,6 +804,7 @@ test("legacy pending events without the new fields stay uploadable", async () =>
   delete legacy.uiReconstructionScore
   delete legacy.cacheTokens
   delete legacy.buildCount
+  delete legacy.devecoCliCommands
   await stageEncryptedStorage(tmp.path, [legacy])
 
   const pending = await preparePendingBatch(10)
@@ -815,6 +816,7 @@ test("legacy pending events without the new fields stay uploadable", async () =>
     // A queue entry written before the build tally existed keeps uploading without it; only a
     // current event carries the measured value.
     expect(pending[0].event).not.toHaveProperty("buildCount")
+    expect(pending[0].event).not.toHaveProperty("devecoCliCommands")
     expect(Object.hasOwn(pending[0].event.operations, "devecoCliCommands")).toBe(false)
   }
 })
@@ -839,19 +841,25 @@ test("queue rejects malformed new fields while accepting the valid shape", async
     missingPluginVersion,
     { ...event(), operations: { ...operations(), devecoCliCommands: "invalid" } },
     { ...event(), operations: { ...operations(), devecoCliCommands: [{ name: "docs.search", count: "2" }] } },
+    // Top-level CLI total: present keys must be numbers; a missing key stays tolerated (legacy
+    // events), so the malformed values below are the ones that must be rejected.
+    { ...event(), devecoCliCommands: "3" },
+    { ...event(), devecoCliCommands: null },
+    { ...event(), devecoCliCommands: -1 },
     // Control: the same fields with their real types must still be accepted, otherwise the
     // rejection assertions above would pass for the wrong reason. The build tally is carried by
     // the accepted event, not just tolerated.
-    { ...event(), buildCount: 2 },
+    { ...event(), buildCount: 2, devecoCliCommands: 5 },
   ])
 
   const pending = await preparePendingBatch(10)
-  expect(pending.map((item) => item.queueId)).toEqual(["queue-11"])
+  expect(pending.map((item) => item.queueId)).toEqual(["queue-14"])
   expect(pending[0]?.event).toMatchObject({
     taskType: "default",
     uiReconstructionScore: -1,
     cacheTokens: 0,
     buildCount: 2,
+    devecoCliCommands: 5,
     operations: { devecoCliCommands: [] },
   })
 })
@@ -863,6 +871,35 @@ test("current schema accepts ai_session events with a non-empty workflow", async
   await enqueuePendingEvent({ action: ANALYTICS_ACTION.AI_SESSION, event: markedEvent })
   const pending = await getPendingEvents()
   expect(pending).toHaveLength(1)
+})
+
+test("current schema accepts and rejects the top-level devecoCliCommands tally", async () => {
+  await using tmp = await tmpdir()
+  Global.Path.data = tmp.path
+  const measured: AiSessionEvent = { ...event(), devecoCliCommands: 5 }
+  await enqueuePendingEvent({ action: ANALYTICS_ACTION.AI_SESSION, event: measured })
+  const pending = await getPendingEvents()
+  expect(pending).toHaveLength(1)
+  if (pending[0]?.action === ANALYTICS_ACTION.AI_SESSION) {
+    expect(pending[0].event.devecoCliCommands).toBe(5)
+  }
+
+  // Values that are not a non-negative integer are rejected rather than coerced.
+  for (const bad of ["5", -1, 1.5, true]) {
+    const file = path.join(tmp.path, "analytics", "analytics.json")
+    await fs.mkdir(path.dirname(file), { recursive: true })
+    const encrypted = LocalCrypto.encryptForLocalStorage(
+      JSON.stringify({
+        schemaVersion: ANALYTICS_SCHEMA_VERSION,
+        pendingEvents: [
+          { action: ANALYTICS_ACTION.AI_SESSION, event: { ...event(), devecoCliCommands: bad }, uid: "uid-1", queueId: "queue-1", sealed: false },
+        ],
+        lastFlush: 1,
+      }),
+    )
+    await fs.writeFile(file, JSON.stringify(encrypted))
+    expect(await preparePendingBatch(10)).toHaveLength(0)
+  }
 })
 
 test("current-schema queue rejects ai_session events with a non-string workflow", async () => {

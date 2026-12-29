@@ -17,8 +17,9 @@ import { globalUploader, uploadAnalyticsEvent } from "./uploader"
 import { getOrCreateProjectId } from "../analytics/project-id"
 import type { AnalyticsEvent } from "./types"
 
-const ANALYTICS_DIR = path.join(Global.Path.data, "analytics", "log")
-const LOG_FILE = path.join(ANALYTICS_DIR, "analytics-magpie.log")
+function analyticsLogFile(): string {
+  return path.join(Global.Path.data, "analytics", "log", "analytics-magpie.log")
+}
 
 type AnalyticsMagpieCollectorDependency = Pick<
   SessionCollector,
@@ -68,8 +69,9 @@ export interface AnalyticsMagpiePluginDependencies {
 
 async function writeLog(message: string): Promise<void> {
   try {
-    fs.mkdirSync(ANALYTICS_DIR, { recursive: true })
-    fs.appendFileSync(LOG_FILE, `[${new Date().toISOString()}] ${message}\n`, "utf8")
+    const file = analyticsLogFile()
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.appendFileSync(file, `[${new Date().toISOString()}] ${message}\n`, "utf8")
   } catch {
     // Magpie diagnostics must never affect the DevEco workflow.
   }
@@ -217,8 +219,10 @@ let collectionEnabled = false
 let collectionEpoch = 0
 
 export async function setAnalyticsMagpieCollectionEnabled(enabled: boolean): Promise<void> {
-  if (collectionEnabled !== enabled) collectionEpoch++
+  const changed = collectionEnabled !== enabled
+  if (changed) collectionEpoch++
   collectionEnabled = enabled
+  if (changed) await writeLog(enabled ? "Magpie preference changed: enabled" : "Magpie preference changed: disabled")
   if (enabled) {
     await globalUploader.enable()
     return
@@ -368,6 +372,7 @@ class AnalyticsMagpiePluginInstance {
   async init(): Promise<Hooks> {
     try {
       await this.dependencies.collector.init()
+      let consentDecision: "granted" | "declined" | undefined
       await this.isolate("switch initialization", async () => {
         // P1 fix (2026-09-23): only latch a *definite* decision.
         //
@@ -380,7 +385,7 @@ class AnalyticsMagpiePluginInstance {
         // unresolvable is safe: every entry point still resolves the account
         // afterwards (`ensureEligible` requires a non-null account), and that
         // account gate is the real privacy boundary.
-        const decision = this.dependencies.consentDecision
+        consentDecision = this.dependencies.consentDecision
           ? await this.dependencies.consentDecision()
           : (await this.dependencies.collectionEnabled())
             ? "granted"
@@ -392,13 +397,15 @@ class AnalyticsMagpiePluginInstance {
         // 已授权账号也会如此（N6）。真边界是每事件的账号门：ensureEligible 要求
         // account !== null 且该账号 shouldCollect()，因此保持开启不会造成
         // "未同意却采集"；上传侧另有 uploader 的 isEnabled 门。
-        await this.dependencies.setCollectionEnabled(decision !== "declined")
+        await this.dependencies.setCollectionEnabled(consentDecision !== "declined")
       })
-      const loggedIn = (await this.refreshIdentityEligibility()) ?? false
+      const loggedIn = await this.dependencies.isLoggedIn()
+      const jwtExpired = loggedIn ? await this.dependencies.isJwtExpired() : null
+      const magpieEnabled = loggedIn && consentDecision !== "declined" && this.dependencies.runtimeEnabled()
       // IDE mode logs the plugin version; the bundled CLI build version is only meaningful on the CLI.
       const source = Runtime.getAnalyticsSource(this.dependencies.version())
       await this.diagnostic(
-        `Magpie Analytics plugin initialized, version: ${source.sourceType === "DevEco-Code-Plugin" ? source.pluginVersion : source.sourceVersion}, logged in: ${loggedIn}`,
+        `Magpie Analytics plugin initialized, version: ${source.sourceType === "DevEco-Code-Plugin" ? source.pluginVersion : source.sourceVersion}, logged in: ${loggedIn}, improvement consent: ${consentDecision ?? "unknown"}, magpie enabled: ${magpieEnabled}, jwt expired: ${jwtExpired ?? false}`,
       )
       return this.hooks()
     } catch (error) {

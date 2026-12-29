@@ -18,8 +18,9 @@ export const { use: useKV, provider: KVProvider } = createSimpleContext({
     const lock = `tui-kv:${file}`
     const [ready, setReady] = createSignal(false)
     const [store, setStore] = createStore<Record<string, any>>()
-    // Queue same-process writes so rapid updates persist in order.
-    let write = Promise.resolve()
+    // Queue same-process writes so rapid updates persist in order; callers that
+    // need the on-disk state (e.g. a worker that re-reads kv.json) can await it.
+    let write: Promise<void> = Promise.resolve()
 
     Flock.withLock(lock, () => readJson<Record<string, unknown>>(file))
       .then((x) => {
@@ -55,17 +56,18 @@ export const { use: useKV, provider: KVProvider } = createSimpleContext({
       },
       set(key: string, value: any) {
         setStore(key, value)
-        write = write
-          .then(() =>
-            Flock.withLock(lock, async () => {
-              const fresh = await readJson<Record<string, unknown>>(file).catch(() => ({}) as Record<string, unknown>)
-              fresh[key] = value
-              await writeJsonAtomic(file, fresh)
-            }),
-          )
-          .catch((error) => {
-            console.error("Failed to write KV state", { error })
-          })
+        const pending = write.then(() =>
+          Flock.withLock(lock, async () => {
+            const fresh = await readJson<Record<string, unknown>>(file).catch(() => ({}) as Record<string, unknown>)
+            fresh[key] = value
+            await writeJsonAtomic(file, fresh)
+          }),
+        )
+        // Keep the queue alive after a failed write without rejecting the caller.
+        write = pending.catch((error) => {
+          console.error("Failed to write KV state", { error })
+        })
+        return pending
       },
     }
     return result

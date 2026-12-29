@@ -44,6 +44,7 @@ export function toggleToolImprovementEnabled(input: {
 export function DialogPrivacy(
   props: {
     onToolImprovementEnabledChange?: (enabled: boolean) => void | Promise<void>
+    onToolAnalyticsEnabledChange?: (enabled: boolean) => void | Promise<void>
     openUrl?: (url: string) => Promise<unknown>
     loadAgreement?: () => Promise<{ upload: { state: string } } | undefined>
   } = {},
@@ -106,7 +107,15 @@ export function DialogPrivacy(
 
   const toggle = (value: string) => {
     if (value === "toggle-analytics") {
-      kv.set(ANALYTICS_ENABLED_KEY, !analyticsEnabled())
+      const next = !analyticsEnabled()
+      // Notify only after the new decision is on disk: the worker re-reads
+      // kv.json and must not observe the previous value.
+      void kv
+        .set(ANALYTICS_ENABLED_KEY, next)
+        .then(() => props.onToolAnalyticsEnabledChange?.(next))
+        .catch(() => {
+          // Collection settings remain local-first when the worker is unavailable.
+        })
       return
     }
     if (value === "toggle-tool-improvement") {
@@ -214,6 +223,7 @@ export function DialogPrivacy(
 
 export function DialogPrivacyConnected(props: {
   onToolImprovementEnabledChange?: (enabled: boolean) => void | Promise<void>
+  onToolAnalyticsEnabledChange?: (enabled: boolean) => void | Promise<void>
 }) {
   const sdk = useSDK()
   return (

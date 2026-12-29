@@ -69,6 +69,9 @@ async function registerDevEcoTuiExtensionsForClient(client: RpcClient): Promise<
     onToolImprovementEnabledChange: async (enabled) => {
       await client.call("setAnalyticsMagpieEnabled", { enabled }).catch(() => {})
     },
+    onToolAnalyticsEnabledChange: async (enabled) => {
+      await client.call("setAnalyticsEnabled", { enabled }).catch(() => {})
+    },
   })
 }
 

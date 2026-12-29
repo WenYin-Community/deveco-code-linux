@@ -12,7 +12,7 @@ import { Global } from "@opencode-ai/core/global"
 import { TestConfig } from "../../fixture/config"
 import { TestInstance, tmpdir } from "../../fixture/fixture"
 import { testEffect } from "../../lib/effect"
-import { createAnalyticsPlugin } from "@/plugin/analytics/analytics-plugin"
+import { createAnalyticsPlugin, refreshAnalyticsPermission } from "@/plugin/analytics/analytics-plugin"
 import { createCodeAttributionTracker } from "@/plugin/analytics/code-attribution"
 import type { CodeAttributionTracker, CodeAttributionTrackerOptions } from "@/plugin/analytics/code-attribution"
 import { SessionCollector, type SessionStart } from "@/plugin/analytics/collector"
@@ -449,6 +449,62 @@ test("privacy switch off stops collection without discarding the queue", async (
   // 存量照传：关掉开关只阻止新事件入队；队列和周期上传都保留，确保关闭前的存量能传完。
   expect(harness.clearQueue).not.toHaveBeenCalled()
   expect(harness.stopPeriodicFlush).not.toHaveBeenCalled()
+})
+
+test("logs the current analytics permission at initialization and when it changes", async () => {
+  const enabled = createHarness()
+  await enabled.plugin({ directory: "/tmp/project" } as never)
+  expect(enabled.diagnostics).toContain(
+    "Plugin initialized, version: 1.2.3, logged in: true, analytics enabled: true",
+  )
+
+  const disabled = createHarness()
+  disabled.setShouldCollect(false)
+  await disabled.plugin({ directory: "/tmp/project" } as never)
+  expect(disabled.diagnostics).toContain(
+    "Plugin initialized, version: 1.2.3, logged in: true, analytics enabled: false",
+  )
+
+  const harness = createHarness()
+  const hooks = await harness.plugin({ directory: "/tmp/project" } as never)
+  harness.setShouldCollect(false)
+  await hooks.event!({ event: { type: "file.edited", properties: { file: "/tmp/project/main.ts" } } as never })
+  await hooks.event!({ event: { type: "file.edited", properties: { file: "/tmp/project/next.ts" } } as never })
+  expect(harness.diagnostics.filter((line) => line === "Analytics preference changed: disabled")).toHaveLength(1)
+
+  harness.setShouldCollect(true)
+  await hooks.event!({ event: { type: "file.edited", properties: { file: "/tmp/project/reopened.ts" } } as never })
+  expect(harness.diagnostics.filter((line) => line === "Analytics preference changed: enabled")).toHaveLength(1)
+  expect(harness.diagnostics.filter((line) => line.startsWith("Analytics preference changed:"))).toHaveLength(2)
+})
+
+test("refreshes the classic analytics permission immediately", async () => {
+  const harness = createHarness()
+  await harness.plugin({ directory: "/tmp/project" } as never)
+  harness.setShouldCollect(false)
+  harness.setFreshShouldCollect(false)
+
+  await refreshAnalyticsPermission()
+
+  expect(harness.freshAnalyticsEnabled).toHaveBeenCalled()
+  expect(harness.diagnostics).toContain("Analytics preference changed: disabled")
+})
+
+test("logs an explicit enable after a fresh-confirmed disable even when the cached read lags", async () => {
+  const harness = createHarness()
+  const hooks = await harness.plugin({ directory: "/tmp/project" } as never)
+  // Cached collector reports disabled while the fresh read stays disabled: the
+  // disable is confirmed by a fresh read, not the cached one.
+  harness.setShouldCollect(false)
+  harness.setFreshShouldCollect(false)
+  await hooks.event!({ event: { type: "file.edited", properties: { file: "/tmp/project/main.ts" } } as never })
+  expect(harness.diagnostics.filter((line) => line === "Analytics preference changed: disabled")).toHaveLength(1)
+
+  // The dialog stored the new value on disk and hints the worker to enable it;
+  // the cached read still lags behind at false.
+  await refreshAnalyticsPermission(true)
+  expect(harness.diagnostics.filter((line) => line === "Analytics preference changed: enabled")).toHaveLength(1)
+  expect(harness.clearD2aProgress).toHaveBeenCalledTimes(1)
 })
 
 test("keeps periodic flush running when analytics starts disabled", async () => {
@@ -1794,6 +1850,8 @@ test("end-to-end: one turn of devecocli commands uploads sorted counts and place
           { name: "build", count: 1 },
         ],
       },
+      // Top-level total is the sum of the same operations tally.
+      devecoCliCommands: 3,
     },
   })
 })

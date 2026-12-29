@@ -4,6 +4,7 @@ import { errorMessage } from "@opencode-ai/tui/util/error"
 import { validateSession } from "../tui/validate-session"
 import { ServerAuth } from "@/server/auth"
 import { ensureMainlandChinaCliAccess } from "@/cli/deveco-region"
+import { writeAnalyticsPermissionLog } from "@/plugin/analytics/analytics-plugin"
 
 export const AttachCommand = cmd({
   command: "attach <url>",
@@ -98,6 +99,9 @@ export const AttachCommand = cmd({
     registerDevEcoTuiExtensions({
       onToolImprovementEnabledChange: async () => {
         invalidateImprovementConsentCache()
+      },
+      onToolAnalyticsEnabledChange: async (enabled) => {
+        await writeAnalyticsPermissionLog(enabled)
       },
     })
     await Effect.runPromise(

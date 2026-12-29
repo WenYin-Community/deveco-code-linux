@@ -598,6 +598,8 @@ test("aggregates devecocli commands by two-level name, most frequent first", asy
     { name: "build", count: 1 },
     { name: "docs.read", count: 1 },
   ])
+  // Top-level total is the sum of the same tally, not a second collection path.
+  expect(event?.devecoCliCommands).toBe(4)
 })
 
 test("counts every devecocli execution regardless of success and degrades empty subcommands", async () => {
@@ -620,6 +622,7 @@ test("counts every devecocli execution regardless of success and degrades empty 
 
   const event = await collector.buildEvent("project-id", "/tmp/non-harmony")
   expect(event?.operations.devecoCliCommands).toEqual([{ name: "build", count: 3 }])
+  expect(event?.devecoCliCommands).toBe(3)
 })
 
 test("ignores devecocli commands recorded without an active session context", async () => {
@@ -654,6 +657,8 @@ test("reports empty devecocli commands when the turn ran none", async () => {
 
   const event = await collector.buildEvent("project-id", "/tmp/non-harmony")
   expect(event?.operations.devecoCliCommands).toEqual([])
+  // A turn that ran none reports a measured zero, not a missing key.
+  expect(event?.devecoCliCommands).toBe(0)
 })
 
 test("keeps taskType and the UI reconstruction sentinel constant when no task signal fires", async () => {

@@ -19,15 +19,25 @@
  *   - early-return branches never leave a pin behind (R3): an idle event that
  *     fails the eligibility gate, and tool calls for sessions never admitted.
  */
-import { expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
+import fs from "fs/promises"
+import path from "node:path"
+import { Global } from "@opencode-ai/core/global"
 import type { Hooks, Plugin } from "@opencode-ai/plugin"
 import {
   createAnalyticsMagpiePlugin,
+  setAnalyticsMagpieCollectionEnabled,
   type AnalyticsMagpiePluginDependencies,
 } from "@/plugin/analytics-magpie/analytics-plugin"
+import { tmpdir } from "../../fixture/fixture"
 
 const ACCOUNT_A = "account-a"
 const ACCOUNT_B = "account-b"
+const originalDataDir = Global.Path.data
+
+afterEach(() => {
+  Global.Path.data = originalDataDir
+})
 
 type Harness = {
   plugin: Plugin
@@ -37,7 +47,10 @@ type Harness = {
   startedTurns: string[]
   /** Sessions cleared after a rejected turn. */
   clearedSessions: string[]
+  logs: string[]
   setAccount(value: string | null): void
+  setLoggedIn(value: boolean): void
+  setJwtExpired(value: boolean | null): void
   setConsent(userId: string, granted: boolean): void
   /** The plugin's runtime switch, as the real `collectionEnabled` variable. */
   isRuntimeEnabled(): boolean
@@ -85,7 +98,14 @@ function createCollector(
 
 /** Production-shaped dependencies wired to the mutable harness state. */
 function createDependencies(
-  state: { account: string | null; runtimeEnabled: boolean; accountDecision: "granted" | "declined" | undefined },
+  state: {
+    account: string | null
+    runtimeEnabled: boolean
+    accountDecision: "granted" | "declined" | undefined
+    loggedIn: boolean
+    jwtExpired: boolean | null
+    logs: string[]
+  },
   collector: AnalyticsMagpiePluginDependencies["collector"],
 ): AnalyticsMagpiePluginDependencies {
   return {
@@ -100,9 +120,11 @@ function createDependencies(
     },
     shutdownCollection: async () => {},
     upload: async () => true,
-    isLoggedIn: async () => true,
-    isJwtExpired: async () => false,
-    diagnostic: async () => {},
+    isLoggedIn: async () => state.loggedIn,
+    isJwtExpired: async () => state.jwtExpired,
+    diagnostic: async (message) => {
+      state.logs.push(message)
+    },
     projectId: async () => "project-id",
     version: () => "1.0.0",
   }
@@ -120,6 +142,9 @@ function createHarness(): Harness {
     // then an already-granted account signs in" (P1).
     runtimeEnabled: true,
     accountDecision: "granted" as "granted" | "declined" | undefined,
+    loggedIn: true,
+    jwtExpired: false as boolean | null,
+    logs: [] as string[],
   }
   const judged: string[] = []
   const startedTurns: string[] = []
@@ -131,8 +156,15 @@ function createHarness(): Harness {
     judged,
     startedTurns,
     clearedSessions,
+    logs: state.logs,
     setAccount: (value) => {
       state.account = value
+    },
+    setLoggedIn: (value) => {
+      state.loggedIn = value
+    },
+    setJwtExpired: (value) => {
+      state.jwtExpired = value
     },
     setConsent: (userId, granted) => {
       state.consent.set(userId, granted)
@@ -346,4 +378,44 @@ test("a rejected turn does not leave a pin behind either", async () => {
   harness.setAccount(ACCOUNT_B)
   await turn(hooks, "session-y")
   expect(harness.judged).toEqual([ACCOUNT_A, ACCOUNT_B])
+})
+
+test("reports the real login state when improvement consent is declined", async () => {
+  const harness = createHarness()
+  harness.setAccountDecision("declined")
+  await harness.plugin({ directory: "/tmp/project" } as never)
+
+  expect(harness.logs).toContain(
+    "Magpie Analytics plugin initialized, version: 1.0.0, logged in: true, improvement consent: declined, magpie enabled: false, jwt expired: false",
+  )
+})
+
+test("reports logged-out and granted states independently", async () => {
+  const loggedOut = createHarness()
+  loggedOut.setLoggedIn(false)
+  loggedOut.setAccount(null)
+  loggedOut.setAccountDecision(undefined)
+  await loggedOut.plugin({ directory: "/tmp/project" } as never)
+  expect(loggedOut.logs).toContain(
+    "Magpie Analytics plugin initialized, version: 1.0.0, logged in: false, improvement consent: unknown, magpie enabled: false, jwt expired: false",
+  )
+
+  const granted = createHarness()
+  granted.setJwtExpired(true)
+  await granted.plugin({ directory: "/tmp/project" } as never)
+  expect(granted.logs).toContain(
+    "Magpie Analytics plugin initialized, version: 1.0.0, logged in: true, improvement consent: granted, magpie enabled: true, jwt expired: true",
+  )
+})
+
+test("logs Magpie permission changes once and writes them to analytics-magpie.log", async () => {
+  await using tmp = await tmpdir()
+  Global.Path.data = tmp.path
+  await setAnalyticsMagpieCollectionEnabled(true)
+  await setAnalyticsMagpieCollectionEnabled(true)
+  await setAnalyticsMagpieCollectionEnabled(false)
+  await setAnalyticsMagpieCollectionEnabled(false)
+  const log = await fs.readFile(path.join(tmp.path, "analytics", "log", "analytics-magpie.log"), "utf8")
+  expect(log.split("Magpie preference changed: disabled").length - 1).toBe(1)
+  expect(log.split("Magpie preference changed: enabled").length - 1).toBe(1)
 })
