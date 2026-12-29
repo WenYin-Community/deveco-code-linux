@@ -69,6 +69,38 @@ class AttachmentChipsDecodeTest {
     }
 
     @Test
+    fun testViewerPrefersOriginalFileOverInlineBytes() {
+        val source = pngBytes(10, 5)
+        val file = java.io.File.createTempFile("viewer", ".png")
+        file.writeBytes(source)
+        val image = PromptPart.Image(
+            path = file.absolutePath,
+            name = file.name,
+            mimeType = "image/png",
+            initialBase64Content = java.util.Base64.getEncoder().encodeToString(pngBytes(20, 10)),
+        )
+
+        try {
+            assertArrayEquals(source, imageBytesForViewer(image, image.path.orEmpty()))
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun testViewerFallsBackToInlineBytesWhenFileMissing() {
+        val source = pngBytes(10, 5)
+        val image = PromptPart.Image(
+            path = "/missing/image.png",
+            name = "image.png",
+            mimeType = "image/png",
+            initialBase64Content = java.util.Base64.getEncoder().encodeToString(source),
+        )
+
+        assertArrayEquals(source, imageBytesForViewer(image, image.path.orEmpty()))
+    }
+
+    @Test
     fun testThumbnailStaysWithinThumbnailMaximum() {
         val bitmap = decodeToImageBitmap(pngBytes(999, 400))
 

@@ -67,6 +67,14 @@ internal fun imageBytesForPreview(image: PromptPart.Image, path: String, thumbna
         }
         ?: runCatching { java.io.File(path).readBytes() }.getOrNull()
 
+// Full-resolution source for the viewer popup: the thumbnail is 256px-capped
+// and upscales blurry at the popup size, so it must stay chip-only.
+internal fun imageBytesForViewer(image: PromptPart.Image, path: String): ByteArray? =
+    runCatching { java.io.File(path).readBytes() }.getOrNull()
+        ?: image.cachedBase64Content?.let {
+            runCatching { java.util.Base64.getDecoder().decode(it) }.getOrNull()
+        }
+
 @Composable
 internal fun ComposerAttachments(
     attachments: List<PromptPart>,
@@ -96,7 +104,7 @@ internal fun ComposerAttachments(
                         onRemove = { onRemove(indexed.index) },
                         onPreview = {
                             ApplicationManager.getApplication().executeOnPooledThread {
-                                val bytes = imageBytesForPreview(image, path, thumbnailFor(path))
+                                val bytes = imageBytesForViewer(image, path)
                                 bytes?.let { value ->
                                     ApplicationManager.getApplication().invokeLater { onPreview(value) }
                                 }
