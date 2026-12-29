@@ -212,8 +212,8 @@ internal class MineSkillSection(
     private fun iconButton(icon: Icon, tooltip: String, action: () -> Unit): JButton = object : JButton(icon) {
         init {
             toolTipText = tooltip
-            // Kotlin resolves `accessibleContext` to the null-until-first-call
-            // JComponent field; go through the getter, which creates it.
+            // Accessible name via the getter: the Kotlin-visible `accessibleContext`
+            // field is null until first access.
             getAccessibleContext().setAccessibleName(tooltip)
             cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
             isContentAreaFilled = false
@@ -399,8 +399,10 @@ private class CheckboxRenderer :
     TableCellRenderer {
     init {
         isOpaque = true
-        // The use/disable toggle sits 8px off the row left, 6px to the column's
-        // right edge and 2px inside the row (design px, JBUI-scaled).
+        // The toggle sits 8px off the row left and 6px to the column's right
+        // edge (design px, JBUI-scaled). The 2px vertical inset only feeds the
+        // preferred size: the 261 expUI checkbox icon is 24px and centers over
+        // the full 24px row, so the platform look (and the editor twin) stays.
         border = JBUI.Borders.empty(TOGGLE_VERTICAL_INSET, TOGGLE_LEFT_INSET, TOGGLE_VERTICAL_INSET, TOGGLE_RIGHT_INSET)
     }
 

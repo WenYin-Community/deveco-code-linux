@@ -3,7 +3,6 @@ package org.deveco.code.settings.skillmarket
 import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
-import com.intellij.util.ui.UIUtil
 import org.deveco.code.skill.market.SkillMarketStatus
 import java.awt.AlphaComposite
 import java.awt.Color
@@ -89,73 +88,110 @@ internal fun avatarColorIndices(names: List<String>): IntArray {
     return indices
 }
 
-/** 32×32 rounded square with a white first character (MCP LetterAvatar rule, radius 4). */
+/**
+ * 32×32 scaled rounded square with the skill's first character in the more
+ * readable of white or dark (radius 4, MCP LetterAvatar rule).
+ */
 internal class SkillAvatarIcon(name: String, private val color: Color) : Icon {
     private val letter = name.take(1).uppercase().ifEmpty { "?" }
     private val letterColor = readableLetterColor(color)
 
-    override fun getIconWidth(): Int = 32
+    override fun getIconWidth(): Int = JBUI.scale(SIZE)
 
-    override fun getIconHeight(): Int = 32
+    override fun getIconHeight(): Int = JBUI.scale(SIZE)
 
     override fun paintIcon(c: Component?, g: Graphics, x: Int, y: Int) {
         val g2 = g as Graphics2D
         g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
         g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+        val size = JBUI.scale(SIZE)
         g2.color = color
-        g2.fillRoundRect(x, y, 32, 32, 8, 8)
+        g2.fillRoundRect(x, y, size, size, JBUI.scale(ARC), JBUI.scale(ARC))
         g2.color = letterColor
-        // Base on the scaled label font so the glyph follows the UI scale.
-        g2.font = UIUtil.getLabelFont().deriveFont(Font.BOLD, 15f)
+        // Scaled label-font base so the glyph follows the UI scale.
+        g2.font = JBUI.Fonts.label(LETTER_FONT_SIZE).deriveFont(Font.BOLD)
         val fm = g2.fontMetrics
-        g2.drawString(letter, x + (32 - fm.stringWidth(letter)) / 2, y + (32 + fm.ascent - fm.descent) / 2)
+        g2.drawString(letter, x + (size - fm.stringWidth(letter)) / 2, y + (size + fm.ascent - fm.descent) / 2)
     }
 
     companion object {
-        /** The light palette fills (amber, light green/teal, light orange) keep white under ~2:1. */
-        private fun readableLetterColor(background: Color): Color {
-            fun channel(c: Int): Double {
-                val f = c / 255.0
+        private const val SIZE = 32
+        private const val ARC = 8 // radius 4 -> full arc diameter 8
+        private const val LETTER_FONT_SIZE = 15f
+
+        /** WCAG AA normal-text minimum; a 15px bold glyph is not large text. */
+        internal const val AA_TEXT_CONTRAST = 4.5
+
+        /**
+         * White while it clears AA (4.5:1) — most of the palette is too light
+         * for that — then the dark glyph; pure black covers the mid-luminance
+         * band where even #212121 misses AA.
+         */
+        internal fun readableLetterColor(background: Color): Color = when {
+            contrastRatio(Color.WHITE, background) >= AA_TEXT_CONTRAST -> Color.WHITE
+            contrastRatio(DARK_LETTER, background) >= AA_TEXT_CONTRAST -> DARK_LETTER
+            else -> BLACK_LETTER
+        }
+
+        /** WCAG relative-luminance contrast ratio between two colors. */
+        internal fun contrastRatio(a: Color, b: Color): Double {
+            val la = luminance(a)
+            val lb = luminance(b)
+            return (maxOf(la, lb) + 0.05) / (minOf(la, lb) + 0.05)
+        }
+
+        private fun luminance(c: Color): Double {
+            fun channel(v: Int): Double {
+                val f = v / 255.0
                 return if (f <= 0.03928) f / 12.92 else Math.pow((f + 0.055) / 1.055, 2.4)
             }
-            val luminance =
-                0.2126 * channel(background.red) + 0.7152 * channel(background.green) +
-                    0.0722 * channel(background.blue)
-            return if (luminance > 0.45) DARK_LETTER else Color.WHITE
+            return 0.2126 * channel(c.red) + 0.7152 * channel(c.green) + 0.0722 * channel(c.blue)
         }
 
         private val DARK_LETTER = Color(0x212121)
+        private val BLACK_LETTER = Color(0x000000)
     }
 }
 
-/** 24×24 card action icon from the UCD SVG assets; dimmed when installed, ring while busy. */
+/** Scaled 24×24 card action icon from the UCD SVG assets; dimmed when installed, ring while busy. */
 internal class MarketStatusIcon(private val status: SkillMarketStatus, private val busy: Boolean) : Icon {
-    override fun getIconWidth(): Int = 24
+    override fun getIconWidth(): Int = JBUI.scale(TILE)
 
-    override fun getIconHeight(): Int = 24
+    override fun getIconHeight(): Int = JBUI.scale(TILE)
 
     override fun paintIcon(c: Component?, g: Graphics, x: Int, y: Int) {
         val g2 = g as Graphics2D
         g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+        val tile = JBUI.scale(TILE)
         when {
             busy -> {
                 // In-flight marker: a partial ring.
                 g2.color = JBColor.namedColor("Label.disabledForeground", 0x999999)
-                g2.stroke = java.awt.BasicStroke(1.6f, java.awt.BasicStroke.CAP_ROUND, java.awt.BasicStroke.JOIN_ROUND)
-                g2.drawArc(x + 6, y + 6, 12, 12, 60, 260)
+                g2.stroke = java.awt.BasicStroke(
+                    JBUI.scale(1.6f),
+                    java.awt.BasicStroke.CAP_ROUND,
+                    java.awt.BasicStroke.JOIN_ROUND,
+                )
+                val inset = JBUI.scale(6)
+                g2.drawArc(x + inset, y + inset, tile - 2 * inset, tile - 2 * inset, 60, 260)
             }
 
-            status == SkillMarketStatus.UPDATABLE -> UPDATE_ICON.paintIcon(c, g2, x + 4, y + 4)
+            status == SkillMarketStatus.UPDATABLE -> UPDATE_ICON.centerIn(c, g2, x, y, tile)
 
             else -> {
                 // Installed: the same download glyph, dimmed to read as disabled.
                 if (status == SkillMarketStatus.INSTALLED) {
                     g2.composite = AlphaComposite.getInstance(AlphaComposite.SRC_OVER, DIMMED_ALPHA)
                 }
-                INSTALL_ICON.paintIcon(c, g2, x + 4, y + 4)
+                INSTALL_ICON.centerIn(c, g2, x, y, tile)
                 g2.composite = AlphaComposite.SrcOver
             }
         }
+    }
+
+    /** The inner SVG icon scales itself; center it inside the scaled tile. */
+    private fun Icon.centerIn(c: Component?, g2: Graphics2D, x: Int, y: Int, tile: Int) {
+        paintIcon(c, g2, x + (tile - iconWidth) / 2, y + (tile - iconHeight) / 2)
     }
 
     companion object {
@@ -168,6 +204,7 @@ internal class MarketStatusIcon(private val status: SkillMarketStatus, private v
             "/icons/skill-market-update.svg",
             MarketStatusIcon::class.java,
         )
+        private const val TILE = 24
         private const val DIMMED_ALPHA = 0.4f
     }
 }

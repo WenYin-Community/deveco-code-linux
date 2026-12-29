@@ -120,6 +120,11 @@ class MarketPanelsLayoutTest {
             for (chip in chips) {
                 assertTrue("chip text must be preserved", chip.text == "HMOS" || chip.text == "DevEco")
                 assertTrue("chip must fit its text", chip.width > 26 && chip.height >= 18)
+                assertEquals(
+                    "chip font is the scaled 13f label font",
+                    com.intellij.util.ui.JBUI.Fonts.label(13f).size2D,
+                    chip.font.size2D,
+                )
             }
         } finally {
             frame.dispose()
@@ -128,9 +133,7 @@ class MarketPanelsLayoutTest {
 
     @Test
     fun `card renderer keeps text column at 6px after the icon and status at right`() {
-        // The plain-JUnit bootstrap LaF carries a bold Label.font which masks a
-        // re-added bold derive; pin a regular font around the construction so
-        // the not-bold assertion can actually bite.
+        // The bootstrap LaF's bold Label.font would mask the not-bold assertion below.
         val originalLabelFont = UIManager.getFont("Label.font")
         if (originalLabelFont != null) {
             UIManager.put("Label.font", originalLabelFont.deriveFont(java.awt.Font.PLAIN))
@@ -182,6 +185,13 @@ class MarketPanelsLayoutTest {
             // The card name is the plain scaled 13f label font: no bold derivation on top.
             assertEquals(com.intellij.util.ui.JBUI.Fonts.label(13f).size2D, nameLabel.font.size2D)
             assertFalse("card name must be regular weight", nameLabel.font.isBold)
+            // Chips are 13f and the download count 12f, both scaled label fonts (§5.4).
+            assertEquals("chip font", com.intellij.util.ui.JBUI.Fonts.label(13f).size2D, chip.font.size2D)
+            assertEquals(
+                "download font",
+                com.intellij.util.ui.JBUI.Fonts.label(12f).size2D,
+                downloadProbe(textPanel).font.size2D,
+            )
             // Fixed scaled 24px slots: 8 top + 24×3 rows leaves the 8px bottom margin (§5.4).
             val slot = com.intellij.util.ui.JBUI.scale(24)
             assertEquals("name slot height", slot, nameLabel.height)
@@ -328,6 +338,11 @@ class MarketPanelsLayoutTest {
                 ?: throw AssertionError("divider missing")
             val download = dive(panel, JLabel::class.java) { (it as? JLabel)?.text?.contains("1.93万") == true }
                 ?: throw AssertionError("download label missing")
+            assertEquals(
+                "download count is the scaled 12f label font",
+                com.intellij.util.ui.JBUI.Fonts.label(12f).size2D,
+                download.font.size2D,
+            )
             assertEquals("button row stays at the 28px button height", 28, buttonRow.height)
             assertEquals("tag row stays at its preferred height", tagRow.preferredSize.height, tagRow.height)
             assertEquals("button row to divider gap", 12, divider.y - (buttonRow.y + buttonRow.height))
@@ -393,6 +408,87 @@ class MarketPanelsLayoutTest {
                 "no horizontal scrollbar may be needed above the 614px minimum",
                 bar.maximum,
                 bar.visibleAmount,
+            )
+        } finally {
+            frame.dispose()
+        }
+    }
+
+    @Test
+    fun `a long detail name never widens the scrollable panel`() {
+        // A name wider than the window: the re-ellipsized label text must not
+        // feed back into the preferred width (the old ratchet kept the widened
+        // size and left a horizontal scrollbar behind after narrowing).
+        val longName = "very-long-skill-name-".repeat(6)
+        val panel = MarketSkillDetailPanel({}, {})
+        panel.show(MarketSkillItem(skill().copy(name = longName), SkillMarketStatus.INSTALLABLE))
+        val scroll = JScrollPane(panel)
+        val frame = JFrame()
+        frame.layout = java.awt.BorderLayout()
+        frame.add(scroll, java.awt.BorderLayout.CENTER)
+        frame.pack()
+        try {
+            repeat(3) {
+                javax.swing.SwingUtilities.invokeAndWait {
+                    frame.setSize(1000, 600)
+                    frame.validate()
+                }
+            }
+            val widened = panel.width
+            assertTrue("column must have stretched with the window", widened >= 900)
+            repeat(3) {
+                javax.swing.SwingUtilities.invokeAndWait {
+                    frame.setSize(760, 600)
+                    frame.validate()
+                }
+            }
+            assertEquals("preferred width stays pinned at the 331px minimum", 331, panel.preferredSize.width)
+            assertTrue(
+                "column must shrink back with the window (was $widened, now ${panel.width})",
+                panel.width < widened - 100,
+            )
+            val bar = scroll.horizontalScrollBar
+            assertEquals("no horizontal scrollbar may be needed", bar.maximum, bar.visibleAmount)
+            // The label re-ellipsized to the narrowed width; no stale full text.
+            val name = dive(panel, JLabel::class.java) as? JLabel ?: throw AssertionError("name label missing")
+            assertTrue(
+                "name text must fit the narrowed column",
+                name.getFontMetrics(name.font).stringWidth(name.text) <= panel.width - 24,
+            )
+        } finally {
+            frame.dispose()
+        }
+    }
+
+    @Test
+    fun `a long name re-shown into a wide column uses the column width`() {
+        // show() rebuilds the rows without resizing the column: the name must
+        // re-ellipsize immediately, not stay at the 331px initial clip.
+        val panel = MarketSkillDetailPanel({}, {})
+        panel.show(MarketSkillItem(skill(), SkillMarketStatus.INSTALLABLE))
+        val frame = packInCenter(panel, 700, 600)
+        try {
+            repeat(3) {
+                javax.swing.SwingUtilities.invokeAndWait {
+                    frame.setSize(1000, 600)
+                    frame.validate()
+                }
+            }
+            assertTrue("column must be wide now", panel.width >= 900)
+            // A different skill (the detail signature keys on id/enName, not name).
+            val longName = "long-skill-name-".repeat(8)
+            panel.show(
+                MarketSkillItem(
+                    skill().copy(id = "id-long", enName = longName, name = longName),
+                    SkillMarketStatus.INSTALLABLE,
+                ),
+            )
+            val name = dive(panel, JLabel::class.java) as? JLabel ?: throw AssertionError("name label missing")
+            assertTrue(
+                "re-shown name must use the current column width (text width ${name.getFontMetrics(
+                    name.font,
+                ).stringWidth(name.text)})",
+                name.getFontMetrics(name.font).stringWidth(name.text) > 331,
             )
         } finally {
             frame.dispose()

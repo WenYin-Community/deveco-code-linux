@@ -180,6 +180,23 @@ class MarketTabPanelLogicTest {
         assertNoCloseAvatarNeighbours(probed)
     }
 
+    @Test
+    fun `avatar letters clear AA contrast on every palette fill`() {
+        // A 15px bold glyph is not WCAG large text: every fill needs 4.5:1.
+        for (fill in AVATAR_PALETTE) {
+            val letter = SkillAvatarIcon.readableLetterColor(fill)
+            assertTrue(
+                "letter $letter on $fill must clear AA (${SkillAvatarIcon.contrastRatio(letter, fill)})",
+                SkillAvatarIcon.contrastRatio(letter, fill) >= SkillAvatarIcon.AA_TEXT_CONTRAST,
+            )
+        }
+        // The ladder picks per color: the darkest blue keeps white, the light
+        // amber goes dark, and the mid band where #212121 misses goes black.
+        assertEquals(java.awt.Color.WHITE, SkillAvatarIcon.readableLetterColor(java.awt.Color(0x366ACF)))
+        assertEquals(java.awt.Color(0x212121), SkillAvatarIcon.readableLetterColor(java.awt.Color(0xF5D273)))
+        assertEquals(java.awt.Color.BLACK, SkillAvatarIcon.readableLetterColor(java.awt.Color(0x3574F0)))
+    }
+
     /** Families that read as close on a 32px tile: same family, green/teal, amber/orange. */
     private fun assertNoCloseAvatarNeighbours(indices: IntArray) {
         for (i in 1 until indices.size) {

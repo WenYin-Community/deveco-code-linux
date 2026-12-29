@@ -159,7 +159,7 @@ internal class MarketSkillListPanel(
         })
     }
 
-    /** The 24×24 action icon is hit-tested in table coordinates (row offset). */
+    /** The 24×24 action icon is hit-tested in table coordinates (row offset, design px scaled). */
     private fun attachIconClicks() {
         table.addMouseListener(object : MouseAdapter() {
             override fun mousePressed(e: MouseEvent) {
@@ -167,10 +167,13 @@ internal class MarketSkillListPanel(
                 if (row < 0) return
                 val item = model.items.getOrNull(row) ?: return
                 val rowTop = row * table.rowHeight
-                val iconX = table.width - ACTION_MARGIN - ACTION_SIZE
-                val inIcon = e.point.x >= iconX &&
-                    e.point.y >= rowTop + ACTION_Y &&
-                    e.point.y < rowTop + ACTION_Y + ACTION_SIZE
+                // Same scaled geometry the renderer's status slot is laid out at.
+                val iconX =
+                    table.width - com.intellij.util.ui.JBUI.scale(ACTION_MARGIN) -
+                        com.intellij.util.ui.JBUI.scale(ACTION_SIZE)
+                val iconY = rowTop + com.intellij.util.ui.JBUI.scale(ACTION_Y)
+                val inIcon = e.point.x in iconX until iconX + com.intellij.util.ui.JBUI.scale(ACTION_SIZE) &&
+                    e.point.y in iconY until iconY + com.intellij.util.ui.JBUI.scale(ACTION_SIZE)
                 if (inIcon && !item.busy && item.status != SkillMarketStatus.INSTALLED) {
                     onAction(item)
                 }
@@ -317,7 +320,12 @@ internal class MarketSkillListPanel(
             gbc.weightx = 0.0
             gbc.fill = java.awt.GridBagConstraints.NONE
             gbc.anchor = java.awt.GridBagConstraints.FIRST_LINE_END
-            gbc.insets = java.awt.Insets(com.intellij.util.ui.JBUI.scale(ACTION_Y), 0, 0, ACTION_MARGIN)
+            gbc.insets = java.awt.Insets(
+                com.intellij.util.ui.JBUI.scale(ACTION_Y),
+                0,
+                0,
+                com.intellij.util.ui.JBUI.scale(ACTION_MARGIN),
+            )
             add(statusLabel, gbc)
         }
 
@@ -340,7 +348,11 @@ internal class MarketSkillListPanel(
             }
 
             iconLabel.icon = SkillAvatarIcon(current.skill.name, model.avatarColor(row))
-            val nameMaxWidth = table.columnModel.getColumn(0).width - ACTION_MARGIN - ACTION_SIZE - 12 - TEXT_X
+            // The name reserve follows the scaled action slot and text origin
+            // so the ellipsis lands where the icon column begins.
+            val nameMaxWidth = table.columnModel.getColumn(0).width -
+                com.intellij.util.ui.JBUI.scale(ACTION_MARGIN) - com.intellij.util.ui.JBUI.scale(ACTION_SIZE) - 12 -
+                com.intellij.util.ui.JBUI.scale(TEXT_X)
             nameLabel.text = ellipsize(current.skill.name, nameLabel.getFontMetrics(nameLabel.font), nameMaxWidth)
             nameLabel.foreground = if (isSelected) table.selectionForeground else MarketUi.PRIMARY_TEXT
 

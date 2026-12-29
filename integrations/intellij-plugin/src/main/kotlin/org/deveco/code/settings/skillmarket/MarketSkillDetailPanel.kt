@@ -60,8 +60,16 @@ internal class MarketSkillDetailPanel(
         minimumSize = Dimension(DETAIL_WIDTH, 0)
     }
 
+    /**
+     * Preferred width pinned to the 331px minimum: a re-ellipsized name may be
+     * wider than that, and feeding it into the preferred width makes a
+     * scroll-pane host keep the widened size after the window narrows again.
+     */
+    override fun getPreferredSize(): Dimension = Dimension(DETAIL_WIDTH, super.getPreferredSize().height)
+
     fun showNoSelection() {
         signature = null
+        detachNameReEllipsize()
         content.removeAll()
         add(placeholder, BorderLayout.CENTER)
         revalidate()
@@ -112,15 +120,26 @@ internal class MarketSkillDetailPanel(
 
     /** The flexible column re-ellipsizes the name against its runtime width. */
     private fun attachNameReEllipsize(label: JComponent, name: String) {
-        nameEllipsizeAdapter?.let(content::removeComponentListener)
+        detachNameReEllipsize()
         val adapter = object : java.awt.event.ComponentAdapter() {
             override fun componentResized(e: java.awt.event.ComponentEvent) {
-                val l = label as? JBLabel ?: return
-                l.text = ellipsize(name, l.getFontMetrics(l.font), content.width - 24)
+                (label as? JBLabel)?.let { ellipsizeName(it, name) }
             }
         }
         nameEllipsizeAdapter = adapter
         content.addComponentListener(adapter)
+        // A re-show into an already-laid-out column never fires componentResized:
+        // apply the current width once, or the name stays at the 331px clip.
+        if (content.width > 0) (label as? JBLabel)?.let { ellipsizeName(it, name) }
+    }
+
+    private fun detachNameReEllipsize() {
+        nameEllipsizeAdapter?.let(content::removeComponentListener)
+        nameEllipsizeAdapter = null
+    }
+
+    private fun ellipsizeName(label: JBLabel, name: String) {
+        label.text = ellipsize(name, label.getFontMetrics(label.font), content.width - 24)
     }
 
     private fun nameLabel(name: String): JComponent = JBLabel(name).apply {
