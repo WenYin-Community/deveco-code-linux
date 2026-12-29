@@ -87,14 +87,16 @@ internal fun placeSwingInteropAbove(interopContainer: Any): Boolean = runCatchin
     }
     if (setter != null) {
         setter.invoke(interopContainer, true)
-        return@runCatching flushSwingInteropUpdates(interopContainer)
+    } else {
+        val field = findField(interopContainer.javaClass, "placeInteropAbove") ?: return@runCatching false
+        if (!field.getBoolean(interopContainer)) {
+            field.setBoolean(interopContainer, true)
+            findMethod(interopContainer.javaClass, "updateInteropComponentsOrder")?.invoke(interopContainer)
+        }
     }
-    val field = findField(interopContainer.javaClass, "placeInteropAbove") ?: return@runCatching false
-    if (!field.getBoolean(interopContainer)) {
-        field.setBoolean(interopContainer, true)
-        findMethod(interopContainer.javaClass, "updateInteropComponentsOrder")?.invoke(interopContainer)
-    }
-    flushSwingInteropUpdates(interopContainer)
+    val flushedUpdates = flushSwingInteropUpdates(interopContainer)
+    val reorderedComponents = placeInteropComponentsFirstInPaintOrder(interopContainer)
+    flushedUpdates || reorderedComponents
 }.getOrDefault(false)
 
 private fun flushSwingInteropUpdates(interopContainer: Any): Boolean = runCatching {
@@ -107,6 +109,28 @@ private fun flushSwingInteropUpdates(interopContainer: Any): Boolean = runCatchi
         return@runCatching true
     }
     findMethod(interopContainer.javaClass, "executeScheduledUpdates")?.invoke(interopContainer) != null
+}.getOrDefault(false)
+
+// New interop groups can be installed after setPlaceInteropAbove(true) has
+// already run. Force the actual Swing children into the order required by
+// JComponent's backward paint traversal before that traversal starts.
+private fun placeInteropComponentsFirstInPaintOrder(interopContainer: Any): Boolean = runCatching {
+    val root = findMethod(interopContainer.javaClass, "getRoot")?.invoke(interopContainer) as? Container
+        ?: return@runCatching false
+    val interopComponents = findField(interopContainer.javaClass, "interopComponents")?.get(interopContainer)
+        as? Map<*, *>
+        ?: return@runCatching false
+    val components = root.components
+    val interopGroups = components.filter { interopComponents.containsKey(it) }
+    if (interopGroups.isEmpty()) return@runCatching false
+    val desiredOrder = components.filterNot { interopComponents.containsKey(it) } + interopGroups
+    if (components.asList() == desiredOrder) return@runCatching false
+
+    for (index in desiredOrder.lastIndex downTo desiredOrder.size - interopGroups.size) {
+        val component = desiredOrder[index]
+        if (root.getComponent(index) !== component) root.setComponentZOrder(component, index)
+    }
+    true
 }.getOrDefault(false)
 
 internal fun findFieldValue(owner: Any, typeSimpleName: String): Any? = runCatching {
@@ -141,8 +165,6 @@ private fun findMethod(type: Class<*>, name: String): java.lang.reflect.Method? 
 
 internal class ComposeInteropPlacementBarrier(panel: JComponent, private val placeInteropAbove: () -> Boolean) :
     JPanel(BorderLayout()) {
-    private var interopPlacedAbove = false
-
     init {
         isOpaque = false
         add(panel, BorderLayout.CENTER)
@@ -151,7 +173,9 @@ internal class ComposeInteropPlacementBarrier(panel: JComponent, private val pla
     }
 
     override fun paintChildren(graphics: Graphics) {
-        if (!interopPlacedAbove) interopPlacedAbove = placeInteropAbove()
+        // Tab remounts schedule new interop updates after the initial placement.
+        // Apply the order and drain them before every child-paint traversal.
+        placeInteropAbove()
         super.paintChildren(graphics)
     }
 }

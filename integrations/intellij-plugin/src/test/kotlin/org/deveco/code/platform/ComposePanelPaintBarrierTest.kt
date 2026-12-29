@@ -32,7 +32,7 @@ class ComposePanelPaintBarrierTest {
     }
 
     @Test
-    fun placementBarrierRunsBeforeFirstChildPaintOnlyOnce() {
+    fun placementBarrierRunsBeforeEveryChildPaint() {
         val events = mutableListOf<String>()
         val child = object : JPanel() {
             override fun paintComponent(graphics: java.awt.Graphics) {
@@ -48,7 +48,7 @@ class ComposePanelPaintBarrierTest {
 
         assertNull(paint(barrier))
         assertNull(paint(barrier))
-        assertEquals(listOf("place", "paint", "paint"), events)
+        assertEquals(listOf("place", "paint", "place", "paint"), events)
     }
 
     @Test
@@ -99,6 +99,44 @@ class ComposePanelPaintBarrierTest {
         }
         val field = interopType.getDeclaredField("placeInteropAbove").apply { isAccessible = true }
         assertTrue(field.getBoolean(interop))
+    }
+
+    @Test
+    fun placementMovesInteropGroupsAddedAfterFlagWasEnabledBeforeContentPaint() {
+        SwingUtilities.invokeAndWait {
+            val root = JPanel(null)
+            val interopGroups = List(2) { JPanel().apply { setBounds(0, 0, 20, 20) } }
+            val content = object : JPanel() {
+                override fun paintComponent(graphics: java.awt.Graphics) {
+                    interopGroups.forEach(root::remove)
+                }
+            }.apply { setBounds(0, 0, 20, 20) }
+            val implicitContent = JPanel().apply { setBounds(0, 0, 20, 20) }
+            root.add(interopGroups[0])
+            root.add(interopGroups[1])
+            root.add(implicitContent)
+            root.add(content)
+            root.setSize(100, 100)
+
+            val interopType = Class.forName("androidx.compose.ui.viewinterop.SwingInteropContainer")
+            val interop = interopType.getConstructor(
+                Container::class.java,
+                Boolean::class.javaPrimitiveType,
+                Function0::class.java,
+            ).newInstance(root, true, { Unit })
+
+            @Suppress("UNCHECKED_CAST")
+            val interopComponents = interopType.getDeclaredField("interopComponents").run {
+                isAccessible = true
+                get(interop) as MutableMap<Container, Any?>
+            }
+            interopComponents[interopGroups[0]] = null
+            interopComponents[interopGroups[1]] = null
+
+            assertTrue(placeSwingInteropAbove(interop))
+            assertNull(paint(root))
+            assertEquals(listOf(implicitContent, content), root.components.toList())
+        }
     }
 
     private fun panelWithReentrantRemoval(interopAboveSkia: Boolean): JPanel {
