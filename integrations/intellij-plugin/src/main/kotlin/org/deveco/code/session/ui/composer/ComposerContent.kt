@@ -171,7 +171,7 @@ internal fun ComposerContent(
     var mentionDismissed by remember { mutableStateOf(false) }
     var mentionPickerOpen by remember { mutableStateOf(false) }
     var mentionIndex by remember { mutableStateOf(0) }
-    var mentionCategory by remember { mutableStateOf(MentionCategory.RECENT) }
+    var mentionCategory by remember { mutableStateOf(MentionCategory.FILE) }
     var mentionFileItems by remember { mutableStateOf(emptyList<MentionItem>()) }
     var mentionRecentItems by remember { mutableStateOf(emptyList<MentionItem>()) }
     var mentionTaskItems by remember { mutableStateOf(emptyList<MentionItem>()) }
@@ -446,7 +446,7 @@ internal fun ComposerContent(
             mentionPickerOpen = false
             mentionPopupGeneration++
         } else if (!mentionPickerOpen) {
-            mentionCategory = MentionCategory.RECENT
+            mentionCategory = MentionCategory.FILE
             mentionIndex = 0
         }
     }
