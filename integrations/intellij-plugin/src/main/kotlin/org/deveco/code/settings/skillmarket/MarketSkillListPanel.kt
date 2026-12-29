@@ -29,7 +29,6 @@ import javax.swing.JScrollPane
 import javax.swing.JTable
 import javax.swing.ListSelectionModel
 import javax.swing.ScrollPaneConstants
-import javax.swing.border.EmptyBorder
 import javax.swing.event.ListSelectionEvent
 import javax.swing.table.AbstractTableModel
 import javax.swing.table.TableCellRenderer
@@ -295,7 +294,7 @@ internal class MarketSkillListPanel(
             // Non-opaque: the rounded card shape is painted manually; text lives in
             // real Swing labels so it stays sharp at any scale.
             isOpaque = false
-            iconLabel.border = EmptyBorder(2, 2, 2, 2)
+            iconLabel.border = com.intellij.util.ui.JBUI.Borders.empty(2)
             statusLabel.verticalAlignment = javax.swing.SwingConstants.TOP
             nameLabel.font = com.intellij.util.ui.JBUI.Fonts.label(13f)
             downloadLabel.font = com.intellij.util.ui.JBUI.Fonts.label(12f)
@@ -314,7 +313,13 @@ internal class MarketSkillListPanel(
             gbc.gridx = 1
             gbc.weightx = 1.0
             gbc.fill = java.awt.GridBagConstraints.HORIZONTAL
-            gbc.insets = java.awt.Insets(com.intellij.util.ui.JBUI.scale(NAME_Y), 6, 0, 0)
+            gbc.insets =
+                java.awt.Insets(
+                    com.intellij.util.ui.JBUI.scale(NAME_Y),
+                    com.intellij.util.ui.JBUI.scale(ICON_TEXT_GAP),
+                    0,
+                    0,
+                )
             add(textPanel, gbc)
             gbc.gridx = 2
             gbc.weightx = 0.0
@@ -351,8 +356,8 @@ internal class MarketSkillListPanel(
             // The name reserve follows the scaled action slot and text origin
             // so the ellipsis lands where the icon column begins.
             val nameMaxWidth = table.columnModel.getColumn(0).width -
-                com.intellij.util.ui.JBUI.scale(ACTION_MARGIN) - com.intellij.util.ui.JBUI.scale(ACTION_SIZE) - 12 -
-                com.intellij.util.ui.JBUI.scale(TEXT_X)
+                com.intellij.util.ui.JBUI.scale(ACTION_MARGIN) - com.intellij.util.ui.JBUI.scale(ACTION_SIZE) -
+                com.intellij.util.ui.JBUI.scale(NAME_RIGHT_SLACK) - com.intellij.util.ui.JBUI.scale(TEXT_X)
             nameLabel.text = ellipsize(current.skill.name, nameLabel.getFontMetrics(nameLabel.font), nameMaxWidth)
             nameLabel.foreground = if (isSelected) table.selectionForeground else MarketUi.PRIMARY_TEXT
 
@@ -360,7 +365,7 @@ internal class MarketSkillListPanel(
             // Struts instead of FlowLayout hgap: this runtime adds the hgap
             // before the first chip too, pushing the row off the name's edge.
             current.skill.tags.take(MAX_CHIPS).forEachIndexed { index, tag ->
-                if (index > 0) tagPanel.add(Box.createHorizontalStrut(CHIP_GAP))
+                if (index > 0) tagPanel.add(Box.createHorizontalStrut(com.intellij.util.ui.JBUI.scale(CHIP_GAP)))
                 tagPanel.add(
                     TagChipLabel(tag).apply {
                         foreground = if (isSelected) table.selectionForeground else MarketUi.PRIMARY_TEXT
@@ -398,12 +403,14 @@ internal class MarketSkillListPanel(
         private const val ROW_SLOT = 24
         private const val ICON_X = 8
         private const val ICON_Y = 8
+        private const val ICON_TEXT_GAP = 6
         private const val TEXT_X = 50
         private const val NAME_Y = 8
         private const val ACTION_SIZE = 24
         private const val ACTION_MARGIN = 8
         private const val ACTION_Y = 8
         private const val CHIP_GAP = 8
+        private const val NAME_RIGHT_SLACK = 12
         private const val MAX_CHIPS = 2
         private const val BOTTOM_TRIGGER = 60
 

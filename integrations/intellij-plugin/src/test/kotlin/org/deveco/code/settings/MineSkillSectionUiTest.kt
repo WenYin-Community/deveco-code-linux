@@ -55,6 +55,33 @@ class MineSkillSectionUiTest {
         assertEquals("row height is the scaled 24px design constant", JBUI.scale(24), tables[0].rowHeight)
     }
 
+    @Test
+    fun `icon buttons show the hover fill on rollover`() {
+        val section = MineSkillSection(stubProject(), ::emptyRows, {}, SkillType.GLOBAL)
+        val allButtons = mutableListOf<JButton>()
+        collect(section.component, JButton::class.java, allButtons)
+        val button = allButtons.first { it.toolTipText != null && it.isEnabled }
+        // JButton ships with rollover disabled: the model then never reports
+        // isRollover and the hover fill would stay unreachable.
+        assertTrue("rollover must be enabled or the hover fill never fires", button.isRolloverEnabled)
+        button.size = java.awt.Dimension(26, 26)
+        // Without rollover the paint stays transparent; with it, the rounded
+        // fill covers the button (probed clear of the centered 16px glyph).
+        assertEquals("no fill without rollover", 0, paintToImage(button).getRGB(3, 3) ushr 24)
+        button.model.isRollover = true
+        assertTrue(
+            "hover fill paints on rollover",
+            paintToImage(button).getRGB(3, 3) ushr 24 != 0,
+        )
+    }
+
+    /** Renders the button into a fresh ARGB image; works headless (no peer). */
+    private fun paintToImage(button: JButton): java.awt.image.BufferedImage {
+        val image = java.awt.image.BufferedImage(26, 26, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        button.paint(image.createGraphics())
+        return image
+    }
+
     /** Construction touches no Project methods; a do-nothing proxy is enough. */
     private fun stubProject(): Project = Proxy.newProxyInstance(
         Project::class.java.classLoader,

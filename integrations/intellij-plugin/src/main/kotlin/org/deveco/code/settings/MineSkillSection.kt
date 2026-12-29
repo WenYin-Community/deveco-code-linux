@@ -219,6 +219,9 @@ internal class MineSkillSection(
             isContentAreaFilled = false
             isBorderPainted = false
             isOpaque = false
+            // JButton ships with rollover disabled: without it the model never
+            // reports isRollover and the hover fill below stays unreachable.
+            isRolloverEnabled = true
             preferredSize = JBUI.size(TOOLBAR_BUTTON_SIZE)
             maximumSize = JBUI.size(TOOLBAR_BUTTON_SIZE)
             addActionListener { action() }
