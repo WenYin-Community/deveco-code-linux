@@ -90,7 +90,6 @@ internal object PanelStateMachine {
                 previewLine = line,
                 previewLimit = limit,
                 previewNonce = it.previewNonce + 1,
-                projectTreeVisible = true,
             )
         }
     }
