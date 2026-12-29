@@ -133,17 +133,26 @@ internal fun ProjectFilesTab(
                             path = previewPath,
                             onBack = {
                                 onTabState {
-                                    it.copy(previewPath = null, previewLine = null, previewLimit = null)
+                                    it.copy(previewPath = null, previewLine = null, previewLimit = null, previewColumn = null)
                                 }
                             },
-                            onOpenInIde = { path -> onOpenFile(ToolFileLocation(path)) },
+                            onOpenInIde = { path ->
+                                onOpenFile(
+                                    ToolFileLocation(
+                                        path = path,
+                                        line = tabState.previewLine,
+                                        column = tabState.previewColumn,
+                                    ),
+                                )
+                            },
                             onPreviewPath = { nextPath ->
                                 onTabState {
-                                    it.copy(previewPath = nextPath, previewLine = null, previewLimit = null)
+                                    it.copy(previewPath = nextPath, previewLine = null, previewLimit = null, previewColumn = null)
                                 }
                             },
                             line = tabState.previewLine,
                             limit = tabState.previewLimit,
+                            column = tabState.previewColumn,
                             revision = tabState.previewNonce,
                             allowProjectFileSelection = false,
                             startInReadMode = false,
@@ -184,7 +193,7 @@ internal fun ProjectFilesTab(
                     onToggleTree = { onTreeVisibility(false) },
                     onPreview = { path ->
                         onTabState {
-                            it.copy(previewPath = path, previewLine = null, previewLimit = null)
+                            it.copy(previewPath = path, previewLine = null, previewLimit = null, previewColumn = null)
                         }
                     },
                     // Keep the zero-width tree mounted so hiding it preserves

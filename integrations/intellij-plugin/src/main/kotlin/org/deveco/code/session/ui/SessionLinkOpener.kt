@@ -17,7 +17,7 @@ internal object SessionLinkOpener {
         when (val target = parseSessionLink(raw)) {
             is SessionLinkTarget.Http -> browse(target.url)
             is SessionLinkTarget.Mail -> mail(target.url)
-            is SessionLinkTarget.File, null -> Unit
+            is SessionLinkTarget.File, is SessionLinkTarget.IdeAction, null -> Unit
         }
     }
 

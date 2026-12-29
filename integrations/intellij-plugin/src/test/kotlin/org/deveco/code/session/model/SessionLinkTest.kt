@@ -4,9 +4,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 internal class SessionLinkTest {
+    @get:Rule
+    val temp = TemporaryFolder()
+
     @Test
     fun `http and mail links keep their executable schemes`() {
         assertEquals(
@@ -38,8 +43,12 @@ internal class SessionLinkTest {
             parseSessionLink("src/Main.ets#L10"),
         )
         assertEquals(
-            SessionLinkTarget.File("src/Main.ets", 10, 10),
+            SessionLinkTarget.File("src/Main.ets", 10, 10, 4),
             parseSessionLink("src/Main.ets:10:4"),
+        )
+        assertEquals(
+            SessionLinkTarget.File("src/Main.ets", 10, 10, 4),
+            parseSessionLink("src/Main.ets#L10C4"),
         )
         assertEquals(
             SessionLinkTarget.File("C:\\project\\Main.ets", 7, 7),
@@ -48,23 +57,61 @@ internal class SessionLinkTest {
     }
 
     @Test
+    fun `file uris decode paths and line column ranges`() {
+        val file = temp.newFile("EntryAbility.ets")
+
+        assertEquals(
+            SessionLinkTarget.File(file.path, 10, 10, 4),
+            parseSessionLink("${file.toURI()}#L10C4"),
+        )
+        assertEquals(
+            SessionLinkTarget.File(file.path, 10, 20, 4),
+            parseSessionLink("${file.toURI()}#L10C4-L20"),
+        )
+        assertEquals(
+            SessionLinkTarget.File(file.path, 10, 10),
+            parseSessionLink("${file.toURI()}#L10"),
+        )
+        assertEquals(
+            SessionLinkTarget.File(file.path, 10, 10, 4),
+            parseSessionLink("${file.toURI()}:10:4"),
+        )
+    }
+
+    @Test
     fun `html page links have no line while source references keep their line`() {
         val page = parseSessionLink("docs/Report.HTML") as SessionLinkTarget.File
         val source = parseSessionLink("docs/report.html#L10") as SessionLinkTarget.File
         val markdown = parseSessionLink("docs/report.md") as SessionLinkTarget.File
+        val uriPage = parseSessionLink("file:///C:/project/Report.HTML") as SessionLinkTarget.File
 
         assertTrue(page.isHtmlPage)
         assertFalse(source.isHtmlPage)
         assertFalse(markdown.isHtmlPage)
+        assertTrue(uriPage.isHtmlPage)
     }
 
     @Test
     fun `unsafe and unknown schemes are rejected`() {
         assertNull(parseSessionLink("javascript:alert(1)"))
         assertNull(parseSessionLink("data:image/png;base64,AAAA"))
-        assertNull(parseSessionLink("file:///C:/secret.txt"))
         assertNull(parseSessionLink("vscode://file/C:/secret.txt"))
         assertNull(parseSessionLink(""))
+    }
+
+    @Test
+    fun `profiler jump links classify as ide actions`() {
+        val link = "deveco-studio://profiler?%7B%22type%22%3A%22UNIT_RANGE_JUMP%22%7D"
+
+        assertEquals(SessionLinkTarget.IdeAction(link), parseSessionLink(link))
+        assertEquals(
+            SessionLinkTarget.IdeAction("deveco-studio://profiler"),
+            parseSessionLink("deveco-studio://profiler"),
+        )
+        assertNull(parseSessionLink("deveco-studio://Profiler.NavigationRequest?type=UNIT_RANGE_JUMP"))
+        assertNull(parseSessionLink("deveco-studio://other?sessionID=1"))
+        assertNull(parseSessionLink("deveco-studio://profilerx?sessionID=1"))
+        assertNull(parseSessionLink("deveco-studio%3A%2F%2Fprofiler%3FsessionID%3D1"))
     }
 
     @Test

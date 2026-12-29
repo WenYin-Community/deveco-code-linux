@@ -63,6 +63,7 @@ internal fun PanelFilePreview(
     onPreviewPath: (String) -> Unit,
     line: Int? = null,
     limit: Int? = null,
+    column: Int? = null,
     // Re-open marker of the per-file tab (PanelTabState.previewNonce): changes
     // on every click of an already-open file so the preview re-reads even when
     // path, line and limit are all identical.
@@ -77,13 +78,13 @@ internal fun PanelFilePreview(
     // host identity changes. Keep the same host for file switches so disposing
     // the previous editor cannot detach the new editor's component.
     val host = remember(project) { JPanel(BorderLayout()) }
-    var failed by remember(path, line, limit) { mutableStateOf(false) }
-    var attempt by remember(path, line, limit) { mutableStateOf(0) }
+    var failed by remember(path, line, limit, column) { mutableStateOf(false) }
+    var attempt by remember(path, line, limit, column) { mutableStateOf(0) }
     val isMarkdown = remember(path) { path.endsWith(".md", ignoreCase = true) }
     var readMode by remember(path) { mutableStateOf(isMarkdown && startInReadMode) }
     val currentReadMode by rememberUpdatedState(readMode)
     val previewRef = remember { mutableStateOf<SessionEditorPreview?>(null) }
-    DisposableEffect(project, path, line, limit, revision, attempt) {
+    DisposableEffect(project, path, line, limit, column, revision, attempt) {
         failed = false
         val preview = SessionEditorPreview(
             project,
@@ -132,7 +133,7 @@ internal fun PanelFilePreview(
             startInReadMode = currentReadMode,
         )
         previewRef.value = preview
-        preview.open(ToolFileLocation(path = path, line = line, limit = limit))
+        preview.open(ToolFileLocation(path = path, line = line, limit = limit, column = column))
         // A new file's editor may already be mounted in the shared host when
         // the previous effect is disposed. Release only the old editor.
         onDispose {

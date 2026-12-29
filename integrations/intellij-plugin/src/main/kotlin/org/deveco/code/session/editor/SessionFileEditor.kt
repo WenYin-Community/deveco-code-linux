@@ -28,6 +28,7 @@ import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.AcpClientService
 import org.deveco.code.action.DevEcoSessionActions
 import org.deveco.code.action.PendingChatHandoff
+import org.deveco.code.action.ProfilerJump
 import org.deveco.code.attention.AttentionNavigation
 import org.deveco.code.platform.devEcoComposePanel
 import org.deveco.code.platform.disposeDevEcoComposePanel
@@ -573,7 +574,11 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                         terminals = terminalRuntime,
                         state = state,
                         onState = ::updatePanel,
-                        onOpenFile = { location -> controller.openFileAtLine(location.path, location.line ?: 0) },
+                        onOpenFile = { location ->
+                            val line = location.line?.let { (it - 1).coerceAtLeast(0) } ?: (location.offset ?: 0)
+                            val column = location.column?.let { (it - 1).coerceAtLeast(0) } ?: 0
+                            controller.openFileAtLine(location.path, line, column = column)
+                        },
                         onOpenUrl = ::openSessionLink,
                         newId = ::newPanelId,
                         sideChatDragOver = sideChatDropActive.value,
@@ -1027,8 +1032,17 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                 val limit = target.endLine?.let { end ->
                     target.line?.let { start -> (end - start + 1).coerceAtLeast(1) }
                 }
-                openPanelFileTab(ToolFileLocation(path = target.path, line = target.line, limit = limit))
+                openPanelFileTab(
+                    ToolFileLocation(
+                        path = target.path,
+                        line = target.line,
+                        limit = limit,
+                        column = target.column,
+                    ),
+                )
             }
+
+            is SessionLinkTarget.IdeAction -> ProfilerJump.open(project, target.raw)
 
             null -> Unit
         }

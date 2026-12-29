@@ -440,7 +440,8 @@ internal class SessionEditorPreview(
         val start = document.getLineStartOffset(line)
         val end = document.getLineEndOffset(lastLine)
         val lineText = document.charsSequence.subSequence(start, document.getLineEndOffset(line))
-        val column = lineText.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
+        val column = location.column?.let { (it - 1).coerceIn(0, lineText.length) }
+            ?: lineText.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
         editor.caretModel.moveToLogicalPosition(LogicalPosition(line, column))
         editor.scrollingModel.scrollToCaret(ScrollType.CENTER)
         editor.markupModel.addRangeHighlighter(

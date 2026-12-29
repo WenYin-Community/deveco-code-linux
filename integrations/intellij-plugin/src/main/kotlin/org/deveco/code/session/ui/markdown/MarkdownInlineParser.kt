@@ -388,9 +388,15 @@ private fun isAsciiAlpha(ch: Char): Boolean = ch in 'a'..'z' || ch in 'A'..'Z'
 
 internal fun validLink(url: String): Boolean {
     val lower = url.trim().lowercase()
-    val bad = lower.startsWith("vbscript:") ||
-        lower.startsWith("javascript:") ||
-        lower.startsWith("file:") ||
-        lower.startsWith("data:")
-    return !bad || lower.matches(Regex("""^data:image/(gif|png|jpeg|webp);.*"""))
+    if (lower.startsWith("vbscript:") || lower.startsWith("javascript:")) return false
+    if (!lower.startsWith("data:")) return true
+    return lower.startsWith("data:image/gif;") ||
+        lower.startsWith("data:image/png;") ||
+        lower.startsWith("data:image/jpeg;") ||
+        lower.startsWith("data:image/webp;")
+}
+
+internal fun validImage(url: String): Boolean {
+    if (url.trim().startsWith("file:", ignoreCase = true)) return false
+    return validLink(url)
 }

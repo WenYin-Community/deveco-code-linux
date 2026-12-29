@@ -2450,8 +2450,8 @@ internal class SessionController(
      */
     fun addFileReference(ref: FileReference) = chatSession.draft.addFileReference(ref)
 
-    fun openFileAtLine(path: String, line: Int, endLine: Int? = null) =
-        sessionContext.openFileAtLine(path, line, endLine)
+    fun openFileAtLine(path: String, line: Int, endLine: Int? = null, column: Int = 0) =
+        sessionContext.openFileAtLine(path, line, endLine, column)
 
     fun removeAttachment(index: Int) = chatSession.draft.removeAttachmentAt(index)
 

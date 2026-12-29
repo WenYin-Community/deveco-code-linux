@@ -70,6 +70,7 @@ internal data class PanelTabState(
     val previewPath: String? = null,
     val previewLine: Int? = null,
     val previewLimit: Int? = null,
+    val previewColumn: Int? = null,
     // Bumped whenever a file link opens the preview again:
     // the preview re-runs its read effect when this changes, so a repeat click
     // with unchanged line/limit still re-reads the file.

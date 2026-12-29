@@ -111,7 +111,7 @@ internal fun parseImage(state: MarkdownInlineState, parser: MarkdownInlineParser
         val destination = parseLinkDestination(state.src, pos, max)
         if (destination.ok) {
             href = normalizeMarkdownLink(destination.text)
-            if (validLink(href)) {
+            if (validImage(href)) {
                 pos = destination.pos
             } else {
                 href = ""
@@ -154,6 +154,10 @@ internal fun parseImage(state: MarkdownInlineState, parser: MarkdownInlineParser
         }
         href = reference.href
         title = reference.title
+        if (!validImage(href)) {
+            state.pos = oldPos
+            return false
+        }
     }
 
     if (!silent) {

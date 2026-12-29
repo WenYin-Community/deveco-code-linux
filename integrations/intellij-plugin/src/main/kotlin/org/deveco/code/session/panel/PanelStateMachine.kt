@@ -81,6 +81,7 @@ internal object PanelStateMachine {
         newId: () -> String,
         line: Int? = null,
         limit: Int? = null,
+        column: Int? = null,
     ): PanelState {
         val opened = openView(state, PanelTabType.PROJECT_FILES, newId)
         val tabId = opened.activeTabId ?: return opened
@@ -89,6 +90,7 @@ internal object PanelStateMachine {
                 previewPath = path,
                 previewLine = line,
                 previewLimit = limit,
+                previewColumn = column,
                 previewNonce = it.previewNonce + 1,
             )
         }
@@ -299,6 +301,7 @@ internal object PanelStateMachine {
             previewPath = path,
             previewLine = null,
             previewLimit = null,
+            previewColumn = null,
             previewSource = source,
         )
         return state.copy(
@@ -318,6 +321,7 @@ internal object PanelStateMachine {
             previewPath = null,
             previewLine = null,
             previewLimit = null,
+            previewColumn = null,
             previewSource = null,
         )
         return state.copy(
@@ -333,6 +337,7 @@ internal object PanelStateMachine {
             previewPath = path,
             previewLine = null,
             previewLimit = null,
+            previewColumn = null,
         )
         return state.copy(
             tabs = state.tabs.map { if (it.id == tabId) it.copy(title = panelFileName(path)) else it },
