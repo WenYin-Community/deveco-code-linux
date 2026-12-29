@@ -212,7 +212,9 @@ internal class MineSkillSection(
     private fun iconButton(icon: Icon, tooltip: String, action: () -> Unit): JButton = object : JButton(icon) {
         init {
             toolTipText = tooltip
-            accessibleContext.accessibleName = tooltip
+            // Kotlin resolves `accessibleContext` to the null-until-first-call
+            // JComponent field; go through the getter, which creates it.
+            getAccessibleContext().setAccessibleName(tooltip)
             cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
             isContentAreaFilled = false
             isBorderPainted = false
