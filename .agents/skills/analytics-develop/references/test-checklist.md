@@ -30,7 +30,6 @@
 全新事件没有上一版形状时标记 **N/A**，不要虚构历史版本。既有事件按流分别验证：
 
 - **classic**：从旧 JSON 文件走 `preparePendingBatch`，证明迁移先于精确键集校验，并继续通过 `toHuaweiTracePayload` 生成实际上传 detail。
-- **Magpie**：`preparePendingBatch` 只校验/选择 envelope，返回旧事件不代表可上传。必须继续断言迁移后的 payload 通过 `isMagpieAnalyticsEvent`，并完成脱敏、`transformMagpieAnalyticsEvent`、实际请求与正确 ack。可临时绕过迁移做一次反证：只取到队列但不上传的测试不算通过。
 
 ### 7. 队列与上传外壳往返
 
@@ -41,11 +40,10 @@
 - 事件键序稳定；
 - 本地队列 envelope 字段不进入上传 payload；
 - classic nullable 字段在 detail 中按 `nullToLocalizedString()` 转成字符串 `"null"`，不能把入队对象直接当 wire sample；
-- Magpie 额外断言路径脱敏/HMAC 后的实际 payload，而不是只检查脱敏前 collector 对象。
 
 ### 8. HTTP 与业务码分开判定
 
-两条流共用 `trace-response.ts` 的响应解析，但要分别断言所改流的实际请求、队列保留与 ack：
+使用 `trace-response.ts` 解析响应，分别断言实际请求、队列保留与 ack：
 
 - HTTP 200 + `code:200` → accepted；
 - HTTP 200 + `code:500` 或非 200 `errorCode` → rejected，保留事件；
@@ -79,7 +77,7 @@
 ```sh
 cd packages/opencode && bun test --isolate --timeout 60000 test/plugin/analytics
 cd packages/opencode && bun run typecheck
-cd packages/opencode && bunx oxlint src/plugin/analytics src/plugin/analytics-magpie
+cd packages/opencode && bunx oxlint src/plugin/analytics
 ```
 
 不写恒真断言（例如输入已经保证 `x` 为真，再 `expect(x).toBe(true)`）；评审要专门检查测试是否真的能在旧实现上失败。

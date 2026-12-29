@@ -16,16 +16,10 @@
  *   @/cli/deveco-privacy-settings、@opencode-ai/core/*、@/security/local-crypto
  * 禁止依赖：
  *   ./auth、./login-service           —— 会把整套登录机制（region-policy / http-client / storage）拉进依赖图
- *   ../analytics-magpie/*             —— 本模块被 magpie/storage 引用，反向依赖会造成图变重
  *
- * 理由：本模块的调用方横跨三类上下文——SolidJS 组件（面板/弹窗/设置行，非 Effect）、
- *   auth-plugin 的自定义 fetch（非 Effect）、magpie 的依赖注入表（Effect 侧）。
+ * 理由：本模块由 SolidJS 组件和 auth-plugin 的自定义 fetch 调用。
  *   因此它被实现为**普通 async 模块**而非 Effect Service（同先例：./access.ts），
  *   并保持"只依赖叶子模块"的依赖瘦身。
- *
- * 注意：这不是为了"避免循环依赖"。经静态 import 图核对，login-service 对
- *   analytics-magpie/uploader 的引用是**动态** `await import()`（登出清理），
- *   静态图上并不存在环（设计 §9.1 的 S1 修正）。
  */
 
 import { createHash, randomUUID } from "crypto"
@@ -257,7 +251,7 @@ function isAccountRecord(value: unknown): value is { granted: boolean; at: numbe
 //
 // 对外 API 全景（设计 §4.1）：
 //   有 userId 的调用方（TUI 界面层）      resolveImprovementConsent / setImprovementConsent
-//   没有 userId 的调用方（magpie/请求头） getCurrentImprovementConsent / setCurrentImprovementConsent / isImprovementConsentGranted
+//   没有 userId 的调用方（界面/请求头） getCurrentImprovementConsent / setCurrentImprovementConsent / isImprovementConsentGranted
 //   缓存控制（RPC 联动失效，T2.4）        invalidateImprovementConsentCache
 // 所有函数带可选 state?（默认 Global.Path.state）：Global.Path 在模块加载时求值，
 //   同进程无法重定向，测试靠该参数注入临时目录（设计 §4.1 的可测试性 seam）。
@@ -279,8 +273,7 @@ let cache: { key: string; value: Consent; expires: number } | undefined
  * 路径：缓存命中 → 读快照 →（该账号无记录且未认领时）惰性认领 → 读快照记录。
  * 认领可能写入并改变结论，**必须采用认领返回的最终结果**——不能复用读到的旧快照，
  *   否则首次认领会错误地返回"未表态"（B1 修正）。
- * 认领写入失败降级为"未表态"而非上抛（I-3）：本函数位于 magpie 资格判定与
- *   auth-plugin 请求头路径上，抛错会打断采集与模型请求流程。
+ * 认领写入失败降级为"未表态"（I-3），避免打断 auth-plugin 的模型请求流程。
  */
 export async function resolveImprovementConsent(userId: string, state = Global.Path.state): Promise<Consent> {
   // 空串 = 无账号归属（与 parseJwtUserId 的口径一致），不查询也不认领，
@@ -356,7 +349,7 @@ export async function setCurrentImprovementConsent(granted: boolean, state = Glo
   return setImprovementConsent(userId, granted, state)
 }
 
-/** magpie 资格判定 / 请求头取值共用：未登录或未同意均为 false（FR-6 前两条件） */
+/** 请求头取值：未登录或未同意均为 false（FR-6 前两条件） */
 export async function isImprovementConsentGranted(state = Global.Path.state): Promise<boolean> {
   return (await getCurrentImprovementConsent(state)) === "granted"
 }

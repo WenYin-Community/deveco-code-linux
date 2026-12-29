@@ -9,10 +9,6 @@ import { Heap } from "@/cli/heap"
 import { AppRuntime } from "@/effect/app-runtime"
 import { Effect } from "effect"
 import { disposeAllInstancesAndEmitGlobalDisposed } from "@/server/global-lifecycle"
-import {
-  setAnalyticsMagpieCollectionEnabled,
-  shutdownAnalyticsMagpieCollection,
-} from "@/plugin/analytics-magpie/analytics-plugin"
 import { invalidateImprovementConsentCache } from "@/plugin/deveco/improvement-consent"
 import { refreshAnalyticsPermission } from "@/plugin/analytics/analytics-plugin"
 
@@ -78,13 +74,8 @@ export const rpc = {
       }),
     )
   },
-  async setAnalyticsMagpieEnabled(input: { enabled: boolean }) {
-    await setAnalyticsMagpieCollectionEnabled(input.enabled)
-    // T2.4 / design §4.3: the TUI process just persisted the new decision;
-    // drop this process's consent cache so the next header/eligibility
-    // judgment reads the fresh record instead of waiting out the 30s TTL.
-    invalidateImprovementConsentCache()
-  },
+  // The TUI persisted the decision. The next inference request must see it before the cache TTL expires.
+  invalidateImprovementConsentCache,
   async setAnalyticsEnabled(input: { enabled?: boolean } | undefined) {
     await refreshAnalyticsPermission(input?.enabled)
   },
@@ -93,7 +84,6 @@ export const rpc = {
       const { HdcShimEnv } = await import("@/hdc/shim-env")
       await HdcShimEnv.shutdownHdcGuard()
     } catch {}
-    await shutdownAnalyticsMagpieCollection().catch(() => {})
     await InstanceRuntime.disposeAllInstances()
     if (server) await server.stop(true)
     process.off("unhandledRejection", onUnhandledRejection)

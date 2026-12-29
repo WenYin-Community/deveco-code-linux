@@ -33,6 +33,7 @@ import { PluginCommand } from "./cli/cmd/plug"
 import { Heap } from "./cli/heap"
 import { InstanceRuntime } from "./project/instance-runtime"
 import { checkOnStartup as crashCheckOnStartup, cleanupOnExit as crashCleanupOnExit } from "./cli/crash-detect"
+import { removeRetiredAnalyticsFiles } from "./cli/retired-analytics"
 
 const args = hideBin(process.argv)
 
@@ -89,6 +90,7 @@ const cli = yargs(args)
     }
 
     crashCheckOnStartup()
+    await removeRetiredAnalyticsFiles()
     Heap.start()
 
     process.env.AGENT = "1"

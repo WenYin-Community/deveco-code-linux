@@ -12,13 +12,6 @@
  * No mocks: the child imports the real modules, the real LocalCrypto self-generates
  *   its KEK/DEK inside the redirected config dir, and the real tokenStorage /
  *   saveAuthToDisk write the forged login state before the judgment runs.
- *
- * Not automated here (needs a real signed-in account + network, see verification
- * report "manual" list): the full `deveco run` end-to-end upload (AC-5/AC-6 upload
- * half) and the TUI paths (AC-12/13/16/17). The session-pinning collection half
- * of AC-15 is covered headlessly by
- * test/plugin/analytics/analytics-magpie-plugin.test.ts (the plugin takes its
- * collector/currentAccount dependencies as arguments).
  */
 import { afterAll, describe, expect, test } from "bun:test"
 import { mkdir, mkdtemp, rm, stat, writeFile } from "fs/promises"
@@ -34,7 +27,6 @@ const SRC = path.join(import.meta.dir, "../../../src")
 const MODULE_PATH = path.join(SRC, "plugin/deveco/improvement-consent.ts")
 const STORAGE_PATH = path.join(SRC, "plugin/deveco/storage.ts")
 const TOKEN_STORAGE_PATH = path.join(SRC, "plugin/deveco/token-storage.ts")
-const MAGPIE_STORAGE_PATH = path.join(SRC, "plugin/analytics-magpie/storage.ts")
 
 /**
  * Child program. Runs with cwd = this test dir so `@opencode-ai/core/*` and the
@@ -51,7 +43,6 @@ const path = await import("path")
 const mod = await import(process.env.CHILD_MODULE)
 const storage = await import(process.env.CHILD_STORAGE)
 const { tokenStorage } = await import(process.env.CHILD_TOKEN_STORAGE)
-const magpie = await import(process.env.CHILD_MAGPIE)
 const g = await import("@opencode-ai/core/global")
 
 const userId = process.env.CHILD_USER
@@ -70,7 +61,6 @@ const result = {
   consentFileExists: await Bun.file(path.join(g.Global.Path.state, "improvement-consent.json")).exists(),
   granted: await mod.isImprovementConsentGranted(),
   current: (await mod.getCurrentImprovementConsent()) ?? null,
-  magpieEnabled: await magpie.getAnalyticsMagpieEnabled(),
   decoy: process.env.CHILD_DECOY ? ((await mod.resolveImprovementConsent(userId, process.env.CHILD_DECOY)) ?? null) : null,
 }
 console.log("__RESULT__" + JSON.stringify(result))
@@ -84,7 +74,6 @@ type ChildResult = {
   consentFileExists: boolean
   granted: boolean
   current: string | null
-  magpieEnabled: boolean
   decoy: string | null
 }
 
@@ -144,7 +133,6 @@ async function runChild(
       CHILD_MODULE: MODULE_PATH,
       CHILD_STORAGE: STORAGE_PATH,
       CHILD_TOKEN_STORAGE: TOKEN_STORAGE_PATH,
-      CHILD_MAGPIE: MAGPIE_STORAGE_PATH,
       CHILD_USER: options.userId ?? USER_A,
       CHILD_LOGIN: options.login ? "1" : "0",
       ...(options.decoyState ? { CHILD_DECOY: options.decoyState } : {}),
@@ -203,7 +191,6 @@ describe("improvement gating integration (four XDG vars redirected)", () => {
     expect(result.accessToken).toBe("")
     expect(result.granted).toBe(false)
     expect(result.current).toBeNull()
-    expect(result.magpieEnabled).toBe(false)
   }, 20_000)
 
   test("TC-IG-01c: forged login (real LocalCrypto keys in the redirected config dir) + granted → true", async () => {
@@ -218,8 +205,6 @@ describe("improvement gating integration (four XDG vars redirected)", () => {
     expect(result.tokenFileExists).toBe(true)
     expect(result.granted).toBe(true)
     expect(result.current).toBe("granted")
-    // The consumer seam (magpie eligibility, AC-5/AC-6 judgment half) agrees.
-    expect(result.magpieEnabled).toBe(true)
     await expectSandboxLocalLockDir(sb)
   }, 20_000)
 
@@ -231,7 +216,6 @@ describe("improvement gating integration (four XDG vars redirected)", () => {
     expect(result.hasOAuth).toBe(true)
     expect(result.granted).toBe(false)
     expect(result.current).toBeNull()
-    expect(result.magpieEnabled).toBe(false)
     expect(result.consentFileExists).toBe(false)
   }, 20_000)
 
@@ -243,7 +227,6 @@ describe("improvement gating integration (four XDG vars redirected)", () => {
 
     expect(result.granted).toBe(false)
     expect(result.current).toBe("declined")
-    expect(result.magpieEnabled).toBe(false)
   }, 20_000)
 
   test("TC-IG-04: account scoping survives across processes sharing one state dir", async () => {
@@ -255,6 +238,5 @@ describe("improvement gating integration (four XDG vars redirected)", () => {
 
     expect(a.granted).toBe(true) // A's own record
     expect(b.granted).toBe(false) // A's decision never leaks to B (AC-4)
-    expect(b.magpieEnabled).toBe(false)
   }, 20_000)
 })

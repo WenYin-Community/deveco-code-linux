@@ -1,7 +1,7 @@
 /**
  * analytics 事件本地 JSONL dump —— 端到端集成测试。
  *
- * 走**真实链路**：真实 `AnalyticsUploader` / `MagpieAnalyticsUploader`、真实 storage
+ * 走**真实链路**：真实 `AnalyticsUploader`、真实 storage
  * （`Global.Path.data` 指向临时目录）、真实 `auth.json`（经 `saveAuthToDisk` 加密落盘），
  * 不 mock dump 模块。只桩掉网络（`globalThis.fetch`）。
  *
@@ -14,6 +14,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:tes
 import fs from "fs/promises"
 import path from "path"
 import { Global } from "@opencode-ai/core/global"
+import { removeRetiredAnalyticsFiles } from "@/cli/retired-analytics"
 import { LocalCrypto } from "@/security/local-crypto"
 import { saveAuthToDisk } from "@/plugin/deveco/storage"
 import { ANALYTICS_ACTION } from "@/plugin/analytics/types"
@@ -25,18 +26,13 @@ import {
   getPendingEvents,
   preparePendingBatch,
 } from "@/plugin/analytics/storage"
-import { MAGPIE_ANALYTICS_ACTION } from "@/plugin/analytics-magpie/types"
-import type { AnalyticsEvent } from "@/plugin/analytics-magpie/types"
-import { MagpieAnalyticsUploader } from "@/plugin/analytics-magpie/uploader"
-import type { UploaderDependencies } from "@/plugin/analytics-magpie/uploader"
-import { getPendingEvents as getMagpiePendingEvents, MAGPIE_ANALYTICS_STORAGE_SCHEMA_VERSION } from "@/plugin/analytics-magpie/storage"
 import { tmpdir } from "../../fixture/fixture"
 
 // ─── 类型：plan 定义的 dump 记录契约 ──────────────────────────────────────────
 
 type DumpPhase = "enqueue" | "enqueue-rejected" | "drop-on-read" | "upload"
 
-/** 网关 trace payload（toHuaweiTracePayload / transformMagpieAnalyticsEvent 的输出）。 */
+/** 网关 trace payload（toHuaweiTracePayload 的输出）。 */
 interface TracePayload {
   action: string
   detail: string
@@ -80,10 +76,6 @@ const originalStateDir = Global.Path.state
 const originalDisable = process.env.DEVECO_DISABLE_ANALYTICS
 delete process.env.DEVECO_DISABLE_ANALYTICS
 const originalFetch = globalThis.fetch
-// 模块加载时（globalThis.fetch 还是真实实现）抓一次 preconnect，供 magpie DI 的 fetch 桩补齐类型；
-// stubGlobalFetch() 之后 globalThis.fetch 已被替换成裸函数，没有这个属性。
-const originalFetchPreconnect = globalThis.fetch.preconnect?.bind(globalThis.fetch)
-const activeMagpieUploaders: MagpieAnalyticsUploader[] = []
 
 /** 保存 globalThis.fetch 桩：classic uploader 直接用全局 fetch（无依赖注入）。 */
 let fetchStub: ((input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) | undefined
@@ -97,7 +89,6 @@ beforeEach(() => {
 afterEach(async () => {
   delete process.env.DEVECO_ANALYTICS_DUMP
   globalThis.fetch = originalFetch
-  activeMagpieUploaders.splice(0).forEach((uploader) => uploader.stopPeriodicFlush())
   Global.Path.data = originalDataDir
   Global.Path.state = originalStateDir
 })
@@ -359,43 +350,6 @@ function aiSessionEvent(overrides: Partial<AiSessionEvent> = {}): AiSessionEvent
   }
 }
 
-/** 通过 isMagpieAnalyticsEvent 校验的最小 magpie 事件。 */
-function magpieEvent(overrides: Partial<AnalyticsEvent> = {}): AnalyticsEvent {
-  return {
-    analyticsSchemaVersion: 2,
-    analyticsStream: "magpie",
-    pathRedactionVersion: 1,
-    pathRedactionMode: "hmac-sha256-installation",
-    sourceType: "DevEco-Code-Plugin",
-    sourceVersion: "6.0.1.100",
-    pluginVersion: "6.0.1.100",
-    os_arch: "arm64",
-    os_name: process.platform,
-    os_version: "os-version",
-    providerId: "deveco",
-    modelId: "model-1",
-    sessionid: "session-1",
-    messageId: "message-1",
-    agentName: "build",
-    query: "query",
-    answer: "answer",
-    inputTokens: 1,
-    outputTokens: 1,
-    cacheTokens: 14960,
-    projectId: "550e8400-e29b-41d4-a716-446655440000",
-    bundleName: "",
-    modifiedFileList: [],
-    operations: { builtinTools: [], mcpTools: [], skillTools: [] },
-    toolExecutions: [],
-    isSuccess: true,
-    totalElapsed: 10,
-    firstResultElapsed: 5,
-    startedAt: 1,
-    assistantExecutions: [],
-    ...overrides,
-  }
-}
-
 /**
  * 直接落盘一个 classic 队列文件（与 storage.test.ts 的 stageEncryptedStorage 同一做法）。
  * 用于构造「信封非法」的 pendingEvent：入队口走的是真实 enqueue，但这种坏数据只能来自
@@ -420,24 +374,6 @@ async function stageClassicQueue(entries: unknown[]): Promise<void> {
   )
 }
 
-/** 直接落盘一个 magpie 队列文件（与 analytics-magpie-uploader.test.ts 的 stageQueue 同一做法）。 */
-async function stageMagpieQueue(entries: unknown[]): Promise<void> {
-  const file = path.join(Global.Path.data, "analytics", "analytics-magpie.json")
-  await fs.mkdir(path.dirname(file), { recursive: true })
-  await fs.writeFile(
-    file,
-    JSON.stringify(
-      LocalCrypto.encryptForLocalStorage(
-        JSON.stringify({
-          schemaVersion: MAGPIE_ANALYTICS_STORAGE_SCHEMA_VERSION,
-          pendingEvents: entries,
-          lastFlush: 1,
-        }),
-      ),
-    ),
-  )
-}
-
 function classicUploader(overrides: Partial<ConstructorParameters<typeof AnalyticsUploader>[0]> = {}) {
   // batchSize 足够大：不让 upload() 自动触发 flush，由测试显式控制 flush 时机。
   return new AnalyticsUploader({
@@ -449,29 +385,6 @@ function classicUploader(overrides: Partial<ConstructorParameters<typeof Analyti
     retryDelay: 0,
     ...overrides,
   })
-}
-
-/** magpie uploader：真实 storage，桩掉网络 / 鉴权 / 脱敏 / 同意读取。 */
-function magpieUploader(input: { consent?: () => Promise<"granted" | "declined" | undefined> } = {}) {
-  const stubFetch: typeof globalThis.fetch = Object.assign(
-    async (_input: RequestInfo | URL, init?: RequestInit) => {
-      fetchCalls.push({ url: fetchUrl(_input), body: typeof init?.body === "string" ? init.body : "" })
-      return fetchStub!(_input, init)
-    },
-    { preconnect: originalFetchPreconnect },
-  )
-  const dependencies: Partial<UploaderDependencies> = {
-    consent: input.consent ?? (async () => "granted"),
-    getAuthToken: async () => "test-token",
-    redactEvent: async (event) => event,
-    fetch: stubFetch,
-  }
-  const uploader = new MagpieAnalyticsUploader(
-    { batchSize: 100, flushInterval: 3_600_000, maxQueueSize: 100, maxRetries: 0, retryDelay: 1 },
-    dependencies,
-  )
-  activeMagpieUploaders.push(uploader)
-  return uploader
 }
 
 const okResponse = () => new Response("{}", { status: 200 })
@@ -507,6 +420,38 @@ describe("event dump — switch", () => {
 // ─── classic 流 ─────────────────────────────────────────────────────────────
 
 describe("event dump — classic stream", () => {
+  test("upgrade preserves the encrypted classic queue for restore and acknowledgement", async () => {
+    await using tmp = await tmpdir()
+    Global.Path.data = tmp.path
+    Global.Path.state = tmp.path
+    await stageAuth()
+    stubGlobalFetch(okResponse)
+    const event = aiSessionEvent({ sessionid: "before-upgrade" })
+    expect(await classicUploader().upload({ action: ANALYTICS_ACTION.AI_SESSION, event })).toBe(true)
+    const queue = Bun.file(path.join(tmp.path, "analytics", "analytics.json"))
+    const original = await queue.text()
+    const retired = path.join(tmp.path, "analytics", "analytics-magpie.json")
+    await Bun.write(retired, "retired-sentinel")
+
+    await removeRetiredAnalyticsFiles()
+    expect(await Bun.file(retired).exists()).toBe(false)
+    expect(await queue.text()).toBe(original)
+    expect(fetchCalls).toHaveLength(0)
+    const restored = classicUploader()
+    await restored.restorePending()
+    expect((await restored.flush()).success).toBe(true)
+    expect(fetchCalls).toHaveLength(1)
+    expect(JSON.parse(fetchCalls[0].body)).toEqual([
+      {
+        action: ANALYTICS_ACTION.AI_SESSION,
+        detail: expect.stringContaining("before-upgrade"),
+        timestamp: expect.any(Number),
+        countryCode: "CN",
+      },
+    ])
+    expect(await getPendingEvents()).toEqual([])
+  })
+
   test("upload → flush(200) writes enqueue + upload(ok) with matching queueId and payload", async () => {
     await using tmp = await tmpdir()
     Global.Path.data = tmp.path
@@ -755,222 +700,5 @@ describe("event dump — classic stream", () => {
     expect(isAnalyticsDumpEnabled()).toBe(false)
     process.env.DEVECO_ANALYTICS_DUMP = "1"
     expect(isAnalyticsDumpEnabled()).toBe(true)
-  })
-})
-
-// ─── magpie 流 ──────────────────────────────────────────────────────────────
-
-describe("event dump — magpie stream", () => {
-  test("upload → flush(200) writes enqueue + upload(ok)", async () => {
-    await using tmp = await tmpdir()
-    Global.Path.data = tmp.path
-    process.env.DEVECO_ANALYTICS_DUMP = "1"
-    stubGlobalFetch(okResponse)
-
-    const uploader = magpieUploader()
-    await uploader.enable()
-    const event = magpieEvent({ sessionid: "magpie-dump-1", inputTokens: 7 })
-    expect(await uploader.upload(event)).toBe(true)
-
-    const afterEnqueue = await readDump(1)
-    expect(afterEnqueue.meta._meta).toBe(true)
-    const enqueue = phaseRecords(afterEnqueue.records, "enqueue")
-    expect(enqueue).toHaveLength(1)
-    expect(only(enqueue).action).toBe(MAGPIE_ANALYTICS_ACTION)
-    // 测试桩 redactEvent 为恒等，所以入队的 event 与传入 deep-equal
-    expect(only(enqueue).event).toEqual(event)
-    const queueId = requireString(only(enqueue).queueId, "enqueue.queueId")
-
-    const result = await uploader.flush()
-    expect(result).toEqual({ success: true })
-    expect(fetchCalls).toHaveLength(1)
-
-    const { records } = await readDump(2)
-    const upload = phaseRecords(records, "upload")
-    expect(upload).toHaveLength(1)
-    expect(only(upload).ok).toBe(true)
-    expect(only(upload).status).toBe(200)
-    expect(only(upload).batch).toEqual([queueId])
-    expect(only(upload).payload).toHaveLength(1)
-    const entry = tracePayload(only(upload))
-    expect(entry.action).toBe(MAGPIE_ANALYTICS_ACTION)
-    expect(JSON.parse(entry.detail)).toEqual(event)
-  })
-
-  test("flush(500) and fetch throwing both write upload ok=false", async () => {
-    await using tmp = await tmpdir()
-    Global.Path.data = tmp.path
-    process.env.DEVECO_ANALYTICS_DUMP = "1"
-
-    // 500
-    stubGlobalFetch(() => new Response("boom", { status: 500 }))
-    const uploader = magpieUploader()
-    await uploader.enable()
-    expect(await uploader.upload(magpieEvent({ sessionid: "magpie-500" }))).toBe(true)
-    expect((await uploader.flush()).error).toBe("HTTP 500")
-    let upload = phaseRecords((await readDump(2)).records, "upload")
-    expect(upload).toHaveLength(1)
-    expect(only(upload).ok).toBe(false)
-    expect(only(upload).status).toBe(500)
-    // 失败分支也应带 payload：与 classic 流同一契约（plan 的 upload 记录不区分成败）
-    expect(only(upload).payload).toHaveLength(1)
-
-    // 抛异常：清空队列后重新入队，再 flush
-    stubGlobalFetch(() => {
-      throw new Error("socket hang up")
-    })
-    await uploader.disableAndClear("test reset")
-    await uploader.enable()
-    expect(await uploader.upload(magpieEvent({ sessionid: "magpie-throw" }))).toBe(true)
-    expect((await uploader.flush()).success).toBe(false)
-    upload = phaseRecords((await readDump(4)).records, "upload")
-    expect(upload).toHaveLength(2)
-    expect(upload[1]?.ok).toBe(false)
-    expect(typeof upload[1]?.error).toBe("string")
-    expect(upload[1]?.status).toBeUndefined()
-  })
-
-  test("config.enabled=false rejects and writes enqueue-rejected reason=disabled", async () => {
-    await using tmp = await tmpdir()
-    Global.Path.data = tmp.path
-    process.env.DEVECO_ANALYTICS_DUMP = "1"
-    stubGlobalFetch(okResponse)
-
-    // 直接构造 enabled=false 的实例
-    const disabled = new MagpieAnalyticsUploader(
-      { enabled: false, batchSize: 100, flushInterval: 3_600_000, maxQueueSize: 100, maxRetries: 0, retryDelay: 1 },
-      {
-        consent: async () => "granted",
-        getAuthToken: async () => "test-token",
-        redactEvent: async (event) => event,
-        fetch: globalThis.fetch,
-      },
-    )
-    activeMagpieUploaders.push(disabled)
-    expect(await disabled.upload(magpieEvent())).toBe(false)
-
-    const { records } = await readDump(1)
-    const rejected = phaseRecords(records, "enqueue-rejected")
-    expect(rejected).toHaveLength(1)
-    expect(only(rejected).reason).toBe("disabled")
-    expect(only(rejected).action).toBe(MAGPIE_ANALYTICS_ACTION)
-    expect(phaseRecords(records, "enqueue")).toHaveLength(0)
-  })
-
-  test("consent declined rejects and writes enqueue-rejected reason=consent", async () => {
-    await using tmp = await tmpdir()
-    Global.Path.data = tmp.path
-    process.env.DEVECO_ANALYTICS_DUMP = "1"
-    stubGlobalFetch(okResponse)
-
-    const uploader = magpieUploader({ consent: async () => "declined" })
-    await uploader.enable()
-    expect(await uploader.upload(magpieEvent())).toBe(false)
-
-    const { records } = await readDump(1)
-    const rejected = phaseRecords(records, "enqueue-rejected")
-    expect(rejected).toHaveLength(1)
-    expect(only(rejected).reason).toBe("consent")
-    expect(phaseRecords(records, "enqueue")).toHaveLength(0)
-  })
-
-  test("consent unknown (undefined) also rejects with reason=consent and does not clear the queue", async () => {
-    await using tmp = await tmpdir()
-    Global.Path.data = tmp.path
-    process.env.DEVECO_ANALYTICS_DUMP = "1"
-    stubGlobalFetch(okResponse)
-
-    // 先用 granted 入队一条；再换一个 consent=undefined 的 uploader 实例（队列在磁盘上共享）：
-    // undefined 的语义是「不清空、只拒收」
-    const granted = magpieUploader()
-    await granted.enable()
-    expect(await granted.upload(magpieEvent())).toBe(true)
-    granted.stopPeriodicFlush()
-
-    const unknown = magpieUploader({ consent: async () => undefined })
-    await unknown.enable()
-    expect(await unknown.upload(magpieEvent({ sessionid: "magpie-consent-unknown" }))).toBe(false)
-
-    const { records } = await readDump(2)
-    const rejected = phaseRecords(records, "enqueue-rejected")
-    expect(rejected).toHaveLength(1)
-    expect(only(rejected).reason).toBe("consent")
-    // 第一条仍在队列里：unknown 不清空
-    expect((await getMagpiePendingEvents()).length).toBe(1)
-  })
-
-  test("shutdown rejects and writes enqueue-rejected reason=shutdown", async () => {
-    await using tmp = await tmpdir()
-    Global.Path.data = tmp.path
-    process.env.DEVECO_ANALYTICS_DUMP = "1"
-    stubGlobalFetch(okResponse)
-
-    const uploader = magpieUploader()
-    await uploader.enable()
-    await uploader.shutdown()
-    expect(await uploader.upload(magpieEvent())).toBe(false)
-
-    const { records } = await readDump(1)
-    const rejected = phaseRecords(records, "enqueue-rejected")
-    expect(rejected).toHaveLength(1)
-    expect(only(rejected).reason).toBe("shutdown")
-    expect(phaseRecords(records, "enqueue")).toHaveLength(0)
-  })
-
-  test.skipIf(process.platform === "win32")("dump file mode is 0600 and directory mode is 0700 (magpie)", async () => {
-    await using tmp = await tmpdir()
-    Global.Path.data = tmp.path
-    process.env.DEVECO_ANALYTICS_DUMP = "1"
-    stubGlobalFetch(okResponse)
-
-    const uploader = magpieUploader()
-    await uploader.enable()
-    expect(await uploader.upload(magpieEvent())).toBe(true)
-
-    await waitForDumpLines(1)
-    const fileStat = await fs.stat(dumpFile())
-    expect(fileStat.mode & 0o777).toBe(0o600)
-    const dirStat = await fs.stat(dumpDir())
-    expect(dirStat.mode & 0o777).toBe(0o700)
-  })
-
-  test("magpie loadStorage drops malformed pending envelopes and writes drop-on-read", async () => {
-    await using tmp = await tmpdir()
-    Global.Path.data = tmp.path
-    process.env.DEVECO_ANALYTICS_DUMP = "1"
-
-    // 设计事实：magpie 的磁盘读门是 `isPendingEnvelope`（只校验信封形状 + action + event 是对象），
-    // 刻意**不**校验 payload（否则会删掉其他 build 写入的条目）。所以「payload 读不懂」的条目
-    // 不会被 drop-on-read，而是留在队列里由 uploader 的 collectUnreadable 跳过。
-    // 这里放一条这类条目作为对照：它必须存活。
-    const good = { action: MAGPIE_ANALYTICS_ACTION, event: magpieEvent(), queueId: "magpie-good", sealed: false }
-    const unreadablePayload = { action: MAGPIE_ANALYTICS_ACTION, event: { foo: "bar" }, queueId: "magpie-keep", sealed: false }
-    const wrongAction = { action: "NOT_MAGPIE", event: magpieEvent(), queueId: "magpie-bad-action", sealed: false }
-    const halfEnvelope = { event: magpieEvent(), queueId: "magpie-half" }
-    const sealedNotBoolean = {
-      action: MAGPIE_ANALYTICS_ACTION,
-      event: magpieEvent(),
-      queueId: "magpie-bad-sealed",
-      sealed: "yes",
-    }
-    await stageMagpieQueue([good, unreadablePayload, wrongAction, halfEnvelope, sealedNotBoolean])
-
-    const { loadStorage: loadMagpieStorage } = await import("@/plugin/analytics-magpie/storage")
-    const storage = await loadMagpieStorage()
-    expect(storage.pendingEvents.map((item) => item.queueId)).toEqual(["magpie-good", "magpie-keep"])
-
-    const { records } = await readDump(3)
-    const dropped = phaseRecords(records, "drop-on-read")
-    expect(dropped).toHaveLength(3)
-    expect(dropped.map((record) => record.queueId ?? null).sort(compareNullable)).toEqual([
-      "magpie-bad-action",
-      "magpie-bad-sealed",
-      "magpie-half",
-    ])
-    // action 只在信封里是 string 时才带；wrongAction 带的是它自己的（非 magpie）action 值
-    expect(dropped.find((record) => record.queueId === "magpie-bad-action")?.action).toBe("NOT_MAGPIE")
-    expect(dropped.find((record) => record.queueId === "magpie-bad-sealed")?.action).toBe(MAGPIE_ANALYTICS_ACTION)
-    expect(dropped.find((record) => record.queueId === "magpie-half")?.action).toBeUndefined()
-    expect(dropped.every((record) => typeof record.at === "number")).toBe(true)
   })
 })
