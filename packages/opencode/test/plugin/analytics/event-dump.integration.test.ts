@@ -41,6 +41,7 @@ interface TracePayload {
   action: string
   detail: string
   timestamp: number
+  countryCode: string
 }
 
 interface DumpRecord {
@@ -270,11 +271,16 @@ function tracePayload(record: DumpRecord, index = 0): TracePayload {
   if (!entry || typeof entry !== "object") {
     throw new Error(`record has no payload[${index}]: ${JSON.stringify(record)}`)
   }
-  const { action, detail, timestamp } = entry as Partial<TracePayload>
-  if (typeof action !== "string" || typeof detail !== "string" || typeof timestamp !== "number") {
+  const { action, detail, timestamp, countryCode } = entry as Partial<TracePayload>
+  if (
+    typeof action !== "string" ||
+    typeof detail !== "string" ||
+    typeof timestamp !== "number" ||
+    typeof countryCode !== "string"
+  ) {
     throw new Error(`malformed trace payload: ${JSON.stringify(entry)}`)
   }
-  return { action, detail, timestamp }
+  return { action, detail, timestamp, countryCode }
 }
 
 /** `(string | null)[]` 的显式排序：null 排最前，其后按字典序；结果可预测，不依赖引擎默认的字符串化。 */
@@ -546,11 +552,12 @@ describe("event dump — classic stream", () => {
     expect(only(upload).status).toBe(200)
     expect(only(upload).batch).toEqual([queueId])
     expect(only(upload).payload).toHaveLength(1)
-    // payload 是 toHuaweiTracePayload 的输出：action + detail(JSON 字符串) + timestamp
+    // payload 是 toHuaweiTracePayload 的输出：action + detail(JSON 字符串) + timestamp + countryCode
     const entry = tracePayload(only(upload))
-    expect(Object.keys(entry).sort()).toEqual(["action", "detail", "timestamp"])
+    expect(Object.keys(entry).sort()).toEqual(["action", "countryCode", "detail", "timestamp"])
     expect(entry.action).toBe(ANALYTICS_ACTION.AI_SESSION)
     expect(typeof entry.timestamp).toBe("number")
+    expect(entry.countryCode).toBe("CN")
     const detail = JSON.parse(entry.detail)
     // 与 toHuaweiTracePayload 的字段转换一致：null → "null"，其余原样
     const expectedDetail = JSON.parse(

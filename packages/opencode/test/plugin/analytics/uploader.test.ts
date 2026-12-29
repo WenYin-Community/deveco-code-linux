@@ -15,7 +15,7 @@ import { readAnalyticsEnabled } from "@/plugin/analytics/enabled"
 import { tmpdir } from "../../fixture/fixture"
 import { pollWithTimeout } from "../../lib/effect"
 import { ANALYTICS_ACTION } from "@/plugin/analytics/types"
-import type { QueuedAnalyticsSubmission } from "@/plugin/analytics/types"
+import type { AnalyticsSubmission, QueuedAnalyticsSubmission } from "@/plugin/analytics/types"
 
 const { devecoAuth, saveAuthToDisk } = await import("@/plugin/deveco")
 const tokenRefresh = await import("@/plugin/deveco/token-refresh")
@@ -98,7 +98,8 @@ test("Huawei trace omits the local queue uid from the request payload", () => {
   // The numeric -1 sentinel is a real value, not a null to localize: it must survive as-is.
   expect(detail.taskType).toBe("default")
   expect(detail.uiReconstructionScore).toBe(-1)
-  expect(Object.keys(payload).sort()).toEqual(["action", "detail", "timestamp"])
+  expect(Object.keys(payload).sort()).toEqual(["action", "countryCode", "detail", "timestamp"])
+  expect(payload.countryCode).toBe("CN")
 })
 
 test("code attribution sends the environment and session fields with the four final line totals", () => {
@@ -140,7 +141,8 @@ test("code attribution sends the environment and session fields with the four fi
     "totalGeneratedLines",
     "unknownGeneratedLines",
   ])
-  expect(Object.keys(payload).sort()).toEqual(["action", "detail", "timestamp"])
+  expect(Object.keys(payload).sort()).toEqual(["action", "countryCode", "detail", "timestamp"])
+  expect(payload.countryCode).toBe("CN")
 })
 
 test("expired access token uses the unified token refresh result without another disk write", async () => {
@@ -238,6 +240,53 @@ test("flush omits the authorization header when no access token is available", a
   }
 })
 
+test("upload payload carries the country code read at upload time and defaults to CN when unknown", async () => {
+  await using tmp = await tmpdir()
+  Global.Path.data = tmp.path
+  const submission: AnalyticsSubmission = {
+    action: ANALYTICS_ACTION.AI_CODE_ATTRIBUTION,
+    event: {
+      projectId: "550e8400-e29b-41d4-a716-446655440000",
+      aiGeneratedLines: 1,
+      humanGeneratedLines: 0,
+      unknownGeneratedLines: 0,
+      totalGeneratedLines: 1,
+    },
+  }
+  await enqueuePendingEvent(submission)
+
+  const bodies: string[] = []
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    bodies.push(typeof init.body === "string" ? init.body : "")
+    return new Response("", { status: 200 })
+  }) as unknown as typeof fetch
+  try {
+    const withCountry = new AnalyticsUploader(
+      { endpoint: "https://trace.invalid/upload", batchSize: 10 },
+      async () => true,
+      async () => "CN",
+    )
+    expect(await withCountry.flush()).toEqual({ success: true })
+    const payload = JSON.parse(bodies[0] ?? "[]") as { countryCode: string; detail: string }[]
+    expect(payload[0]?.countryCode).toBe("CN")
+    // 国家码只在 payload 顶层，事件正文保持原样。
+    expect(JSON.parse(payload[0]?.detail ?? "{}")).not.toHaveProperty("countryCode")
+
+    await enqueuePendingEvent(submission)
+    const withoutCountry = new AnalyticsUploader(
+      { endpoint: "https://trace.invalid/upload", batchSize: 10 },
+      async () => true,
+      async () => undefined,
+    )
+    expect(await withoutCountry.flush()).toEqual({ success: true })
+    const second = JSON.parse(bodies[1] ?? "[]") as { countryCode: string }[]
+    expect(second[0]?.countryCode).toBe("CN")
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
 test("upload body carries no hardware-derived device identifier", () => {
   // 红线：MAC 及任何硬件/系统指纹（含其哈希）不得进入打点事件正文。
   // HTTP header 里的 deviceid 是既有决定（不在本条约束内），正文必须干净。
@@ -253,8 +302,9 @@ test("upload body carries no hardware-derived device identifier", () => {
     },
   })
 
-  // 外层只有协议规定的三个字段；detail 解析后不得出现任何设备标识键。
-  expect(Object.keys(payload).sort()).toEqual(["action", "detail", "timestamp"])
+  // 外层只有协议规定的四个字段；detail 解析后不得出现任何设备标识键。
+  expect(Object.keys(payload).sort()).toEqual(["action", "countryCode", "detail", "timestamp"])
+  expect(payload.countryCode).toBe("CN")
   const detail = JSON.parse(payload.detail) as Record<string, unknown>
   expect(detail).not.toHaveProperty("deviceId")
   expect(detail).not.toHaveProperty("deviceid")

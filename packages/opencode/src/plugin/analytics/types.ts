@@ -438,6 +438,8 @@ export interface HuaweiTracePayload {
   action: AnalyticsAction
   detail: string
   timestamp: number
+  /** Country code read from the shared country/region file at upload time; defaults to CN when unknown. */
+  countryCode: string
 }
 
 // Keep aligned with the built-in tool IDs in tool/registry.ts, including conditional tools.

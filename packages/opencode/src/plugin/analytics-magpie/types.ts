@@ -191,6 +191,8 @@ export interface HuaweiTracePayload {
   action: typeof MAGPIE_ANALYTICS_ACTION
   detail: string
   timestamp: number
+  /** Country code read from the shared country/region file at upload time; defaults to CN when unknown. */
+  countryCode: string
 }
 
 export const BUILTIN_TOOLS = new Set([

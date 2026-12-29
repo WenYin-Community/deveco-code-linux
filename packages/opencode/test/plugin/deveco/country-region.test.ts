@@ -8,6 +8,7 @@ import {
   countryRegionDir,
   countryRegionFileIsUsable,
   countryRegionFilePath,
+  readCountryRegion,
   renameWithRetry,
   renderCountryRegionXml,
   saveCountryRegion,
@@ -101,6 +102,34 @@ describe("countryRegionFilePath", () => {
     const home = process.env.DEVECO_TEST_HOME ?? os.homedir()
     expect(countryRegionDir()).toBe(path.join(home, ".config", "deveco"))
     expect(countryRegionFilePath()).toBe(path.join(home, ".config", "deveco", "country.region.xml"))
+  })
+})
+
+describe("readCountryRegion", () => {
+  test("reads the code written by saveCountryRegion", async () => {
+    await saveCountryRegion("JP", dir)
+    expect(await readCountryRegion(dir)).toBe("JP")
+  })
+
+  test("normalises case and surrounding whitespace", async () => {
+    await fs.writeFile(countryRegionFilePath(dir), '<application><countryregion name=" cn "/></application>')
+    expect(await readCountryRegion(dir)).toBe("CN")
+  })
+
+  test("returns undefined when the file is missing, empty, or has no valid code", async () => {
+    expect(await readCountryRegion(dir)).toBeUndefined()
+
+    await fs.writeFile(countryRegionFilePath(dir), "")
+    expect(await readCountryRegion(dir)).toBeUndefined()
+
+    await fs.writeFile(
+      countryRegionFilePath(dir),
+      '<application><component name="CountryRegionSetting"/></application>',
+    )
+    expect(await readCountryRegion(dir)).toBeUndefined()
+
+    await fs.writeFile(countryRegionFilePath(dir), '<application><countryregion name="C1"/></application>')
+    expect(await readCountryRegion(dir)).toBeUndefined()
   })
 })
 
