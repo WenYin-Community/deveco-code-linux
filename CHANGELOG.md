@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-30 (Linux x64 / arm64)
+
+### DevEco Code Linux
+
+#### 新特性
+
+- 支持无头服务器登录：登录界面直接显示 Huawei ID 登录 URL（按 `c` 复制），配合 SSH 端口转发 `ssh -L 10101:127.0.0.1:10101 <user>@<server>` 即可在本地浏览器完成登录，回调经隧道送达服务器
+- 浏览器无法自动打开时不再中断登录流程，改为提示手动打开登录 URL
+
 ## 2026-12-26 (Linux x64 / arm64)
 
 ### DevEco Code Linux

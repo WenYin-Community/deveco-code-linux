@@ -207,6 +207,18 @@ The first time you run `deveco`, sign in with a Huawei account from the terminal
 
 The Linux build does not provide standalone login or logout commands: `deveco auth` is an alias for AI provider authentication and is unrelated to the Huawei account.
 
+### Headless login
+
+Without a graphical desktop the login page cannot be opened automatically; the sign-in screen shows the login URL instead (press `c` to copy).
+Huawei's OAuth callback only listens on the server's loopback at `127.0.0.1:10101` (falling back to 34567-34570 when that port is taken),
+so open an SSH port forward on your local machine and open the URL in your local browser:
+
+```bash
+ssh -L 10101:127.0.0.1:10101 <user>@<server>
+```
+
+If the login URL uses a different `port=`, forward that port instead.
+
 ## Model Configuration
 
 After signing in, you can use the free model channels provided by DevEco Code.
