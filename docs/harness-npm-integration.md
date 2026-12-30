@@ -79,7 +79,7 @@ IntelliJ 插件的 `bundleLocalCli` 在复制 CLI 平台产物后，调用 `scri
 
 Studio 启动时从插件资源中解压完整的 `node_modules`，在 `<IDE-system>/@deveco/node_modules/@<scope>/deveco-harness` 解析服务器入口，复用现有 PluginLoader。外层 `@deveco` 目录保持不变。切换 scope 时请递增插件版本，以便 Studio 重新解压。运行时不需要联网安装，也不需要用户添加 `plugin` 配置。
 
-Harness 在 `config` Hook 中把包内 `dist/skill/` 追加到 `skills.paths`，同时在内存中用 `Symbol.for("deveco.harness.skillRoot")` 标注来源。宿主仍从数据目录加载原生 Skill，直接从包内各一级子目录读取 Harness 的 `SKILL.md`。Studio 通过 `/skill/status` 的 `bundled` 字段识别包内 Skill，保留全局启用设置和斜杠菜单入口，禁止从设置页删除包内文件。
+Harness 在 `config` Hook 中把包内 `dist/skill/` 追加到 `skills.paths`，同时在内存中用 `Symbol.for("deveco.harness.skillRoot")` 标注来源。npm 版从 `deveco-code/dist/skill/` 加载原生 Skill，从 `deveco-harness/dist/skill/` 加载 Harness Skill。Studio 通过 `/skill/status` 的 `bundled` 字段识别包内 Skill，保留全局启用设置和斜杠菜单入口，禁止从设置页删除包内文件。
 
 已成功加载的内置 Skill 按 `name` 跳过全局配置目录 `skills/` 中的同名副本。旧副本和本地修改均保留。包内某个 Skill 缺失或无法解析时，仍可使用全局同名项。项目级 Skill 继续生效。
 
@@ -89,7 +89,7 @@ DevEco Code 的发布产物和源码开发均使用清单中指定的 Harness �
 
 源码开发直接安装 `packages/opencode/package.json` 声明的 Harness 依赖，并优先从源码包目录解析。手工复制 exe 或解压不含依赖的 ZIP 不提供 CLI 回退；应使用包含 Harness 依赖安装步骤的交付入口。OpenHarmony 独立交付需遵循相同依赖契约。
 
-宿主只构建自身维护的 Skill，ArkUI、DFX、CLI、One SDK 和 DeepLink 验证 Skill 由 Harness 交付。升级时旧的原生 Skill 依靠已有 `.version` 标记清理，保留配置目录中的插件资源和用户修改。
+宿主只构建自身维护的 Skill，ArkUI、DFX、CLI、One SDK 和 DeepLink 验证 Skill 由 Harness 交付。正常 npm 安装跳过旧的解压目录，只有回退到内嵌资源时才依据 `.version` 刷新原生 Skill。
 
 测试使用本地归档服务器及真实 npm 安装，覆盖 curl/irm 首次安装、带空格路径、依赖修复、npm 失败后保留旧启动器、Windows PowerShell 5.1/7 以及启动器的版本目录回退定位。curl 流程在 Git Bash 中模拟 macOS，尚未进行 macOS 实机验证。
 

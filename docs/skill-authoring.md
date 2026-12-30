@@ -8,7 +8,7 @@ Decide by intent, not by convenience:
 
 | Kind                | Source you edit                                                            | Runtime location                                                             | Use for                                                                         |
 | ------------------- | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| **Built-in (repo)** | `packages/opencode/resources/skills/<name>/SKILL.md` — the project owns it | `~/.local/share/deveco/skills/<name>/`, extracted from the binary at startup | Skills that must evolve with releases, be reviewed in a PR, or reach every user |
+| **Built-in (repo)** | `packages/opencode/resources/skills/<name>/SKILL.md` — the project owns it | `<deveco-code-package>/dist/skill/<name>/` for npm installs                   | Skills that must evolve with releases, be reviewed in a PR, or reach every user |
 | **Harness**         | The Harness repository, or its pinned CLI package                          | `<harness-package>/dist/skill/<name>/`, registered by the plugin config hook  | CLI, ArkUI, DFX, One SDK and DeepLink verification Skills                       |
 | **User (global)**   | `~/.config/deveco/skills/<name>/SKILL.md` — you own it                     | The same directory                                                           | Personal skills for one machine                                                 |
 | **User (project)**  | `<repo>/.deveco/skills/<name>/SKILL.md` — you own it                       | The same directory                                                           | Skills that travel with a repository                                            |
@@ -23,8 +23,8 @@ cannot be recalled from releases that already went out.
 
 ### Do not hand-edit the runtime directory
 
-`~/.local/share/deveco/skills/` is a **runtime artifact**, not a workspace. It is
-wiped and re-extracted on every version change, so anything written there is lost.
+Standalone builds extract built-in Skills under `~/.local/share/deveco/skills/`.
+Upgrades can replace local edits in both the extraction directory and npm package.
 Under the IDE plugin the same directory lives under the DevEco Studio cache path.
 
 ### Every location that gets scanned
@@ -34,7 +34,7 @@ more than the directories named in the table:
 
 | Location                                                     | Scope            | Default                                                          |
 | ------------------------------------------------------------ | ---------------- | ---------------------------------------------------------------- |
-| The built-in data directory (see above)                      | builtin          | on                                                               |
+| The host package's `dist/skill/` or the extraction directory  | builtin          | on                                                               |
 | `<harness-package>/dist/skill/*/SKILL.md`                     | global           | on when Harness and default Skills are enabled                    |
 | `<repo>/.deveco/{skill,skills}/`, walking up to the worktree | project          | on                                                               |
 | `~/.config/deveco/skills/`, `~/.deveco/skills/`              | global           | on                                                               |
@@ -51,6 +51,8 @@ never loads.
 ## How built-in skills are delivered
 
 Host-owned Skills are embedded from `packages/opencode/resources/skills/`.
+npm installs read the matching main package's `dist/skill/` directly. Studio,
+standalone binaries and installs missing required files use the embedded copy.
 Harness independently packages `deveco-cli`, `hmos-arkui-develop-skill`,
 `hmos-dfx-analyzer`, `hmos-one-sdk-skill` and `ui-verification-with-deeplink`. Do not duplicate these
 resources or add a CLI dependency to the host build.
@@ -165,7 +167,7 @@ Frontmatter:
   presence is the only thing that marks a directory as program-owned. Adding one
   to a user skill gets it deleted on the next upgrade; removing one from a
   built-in skill freezes it at its old content permanently.
-- **Built-in detection is by marker file, not by name.** Do not change that check
+- **In the extraction directory, marker files identify built-in skills.** Do not change that check
   to a name-based one.
 - **Built-in skills are never written to a user directory**, and user skills are
   never loaded from `resources/skills/` at runtime.

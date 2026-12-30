@@ -7,6 +7,7 @@ import { fileURLToPath } from "url"
 import path from "path"
 import fs from "node:fs/promises"
 import { checkHarness, harnessPackage } from "./prepare-harness"
+import { stageNpmSkills } from "./skill-sources"
 
 const dir = fileURLToPath(new URL("..", import.meta.url))
 process.chdir(dir)
@@ -93,6 +94,7 @@ await fs.mkdir(host, { recursive: true })
 await fs.cp("./bin", path.join(host, "bin"), { recursive: true })
 await fs.copyFile("./script/postinstall.mjs", path.join(host, "postinstall.mjs"))
 await copyLicenses(host)
+const skillFiles = await stageNpmSkills(host)
 await fs.copyFile("../../README.md", path.join(host, "README.md"))
 await fs.copyFile("../../CHANGELOG.md", path.join(host, "CHANGELOG.md"))
 
@@ -132,6 +134,7 @@ await Bun.file(`./dist/${pkg.name}/package.json`).write(
       cpu: ["arm64", "x64"],
       files: [
         "bin/**/*",
+        "dist/skill/**/*",
         "postinstall.mjs",
         "README.md",
         "CHANGELOG.md",
@@ -158,11 +161,16 @@ const tasks = Object.entries(binaries).map(async ([name, { version, dir }]) => {
 })
 await Promise.all(tasks)
 await publish(`./dist/${pkg.name}`, `@${scope}/deveco-code`, version)
-if (harnessDir) {
-  const entries = new Set((await $`tar -tf package.tgz`.cwd(host).text()).split(/\r?\n/))
+const entries = packOnly ? new Set((await $`tar -tf package.tgz`.cwd(host).text()).split(/\r?\n/)) : undefined
+if (entries) {
+  for (const file of skillFiles) {
+    if (!entries.has(`package/${file}`)) throw new Error(`Missing built-in Skill file: ${file}`)
+  }
   for (const entry of entries) {
     if (entry.endsWith(".node")) throw new Error(`Unexpected native addon in the cross-platform main package: ${entry}`)
   }
+}
+if (harnessDir && entries) {
   for (const file of [
     "package.json",
     "dist/index.js",

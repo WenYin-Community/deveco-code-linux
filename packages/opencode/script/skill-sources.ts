@@ -46,15 +46,31 @@ export async function walkSkillDir(skillPath: string): Promise<SkillFileMap> {
 /** Read every skill directory under `resources/skills/`. */
 export async function loadResourceSkills(resourcesDir: string): Promise<SkillsData> {
   if (!fs.existsSync(resourcesDir)) return {}
-  const dirs = (await fs.promises.readdir(resourcesDir, { withFileTypes: true })).filter(
-    (entry) => entry.isDirectory() && fs.existsSync(path.join(resourcesDir, entry.name, "SKILL.md")),
-  )
+  // Keep incomplete directories so validateSkills can report a missing SKILL.md.
+  const dirs = (await fs.promises.readdir(resourcesDir, { withFileTypes: true })).filter((entry) => entry.isDirectory())
   const pairs = await Promise.all(
     dirs.map(
       async (entry) => [entry.name, await walkSkillDir(path.join(resourcesDir, entry.name))] as [string, SkillFileMap],
     ),
   )
   return Object.fromEntries(pairs)
+}
+
+export async function stageNpmSkills(host: string) {
+  const skills = await loadResourceSkills(path.resolve(import.meta.dirname, "../resources/skills"))
+  if (!Object.keys(skills).length) throw new Error("No built-in Skills found to package")
+  const problems = validateSkills(skills)
+  if (problems.length) throw new Error(problems.join("\n"))
+  const paths: string[] = []
+  for (const [name, files] of Object.entries(skills)) {
+    for (const [file, data] of Object.entries(files)) {
+      const relative = `dist/skill/${name}/${file}`
+      const bytes = typeof data === "string" ? data : Buffer.from(data.content, data.encoding)
+      await Bun.write(path.toNamespacedPath(path.join(host, relative)), bytes)
+      paths.push(relative)
+    }
+  }
+  return paths
 }
 
 /**

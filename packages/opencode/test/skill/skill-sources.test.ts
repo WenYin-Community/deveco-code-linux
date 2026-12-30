@@ -192,6 +192,17 @@ describe("loadResourceSkills", () => {
     expect(data["hmos-design-to-arkts"]?.["SKILL.md"]).toBeString()
   })
 
+  test("keeps directories with missing manifests visible to validation", async () => {
+    const root = await tempRoot("skill-sources-missing-")
+    try {
+      await writeSkill(root, "incomplete", { "README.md": "x" })
+      const skills = await loadResourceSkills(root)
+      expect(validateSkills(skills)).toEqual(['skill "incomplete" has no readable SKILL.md'])
+    } finally {
+      await fs.promises.rm(root, { recursive: true, force: true })
+    }
+  })
+
   test("returns an empty map when the directory is absent", async () => {
     expect(await loadResourceSkills(path.join(packageDir, "resources/does-not-exist"))).toEqual({})
   })

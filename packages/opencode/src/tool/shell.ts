@@ -41,6 +41,7 @@ import { loadSavedDevEcoHome } from "./lib/env"
 import { HdcHostEnforcement } from "@/hdc/host-enforcement"
 import { ASK_DOCS_PREVIEW_CHARS, DOCS_PREVIEW_CHARS_ENV, resolveShellTimeout } from "@/agent/shell-policy"
 import { Global } from "@opencode-ai/core/global"
+import { npmSkillDir } from "@/skill/defaults"
 import { Agent } from "@/agent/agent"
 import { readD2aWorkflowStateFile, projectD2aWorkflowState } from "@/plugin/analytics/d2a"
 import type { D2aBuildResult, D2aOperation, D2aObservationBinding, D2aShellSnapshot } from "@/plugin/analytics/d2a"
@@ -379,7 +380,7 @@ function d2aPathKey(value: string): string {
 // same commands.
 const d2aControllerScriptRealpaths = lazy(async (): Promise<Set<string>> => {
   const candidates = [
-    path.join(Global.Path.data, "skills", D2A_SCRIPT_REL),
+    path.join((await npmSkillDir()) ?? path.join(Global.Path.data, "skills"), D2A_SCRIPT_REL),
     path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "resources", "skills", D2A_SCRIPT_REL),
   ]
   const real = new Set<string>()
