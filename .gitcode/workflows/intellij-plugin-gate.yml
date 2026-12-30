@@ -95,17 +95,32 @@ stages:
               fi
 
               wrapper_is_valid() {
-                [ -s "$WRAPPER_JAR" ] &&
-                  unzip -tq "$WRAPPER_JAR" >/dev/null &&
-                  unzip -Z1 "$WRAPPER_JAR" | grep -qx 'org/gradle/wrapper/GradleWrapperMain.class'
+                local jar="$1"
+                [ -s "$jar" ] &&
+                  unzip -tq "$jar" >/dev/null &&
+                  unzip -Z1 "$jar" | grep -qx 'org/gradle/wrapper/GradleWrapperMain.class'
               }
 
-              if ! wrapper_is_valid; then
+              # 缓存放 /tmp 以跨 job 复用（tmpfs，重启后失效）；wrapper jar 本身不带版本号，
+              # 用版本目录和 version 标记保证切版本后不复用旧缓存。
+              WRAPPER_CACHE_DIR="/tmp/deveco-code-gradle-wrapper/$GRADLE_VERSION"
+              WRAPPER_CACHE_JAR="$WRAPPER_CACHE_DIR/gradle-wrapper.jar"
+              WRAPPER_CACHE_VERSION="$WRAPPER_CACHE_DIR/version"
+
+              wrapper_cache_is_valid() {
+                [ "$(cat "$WRAPPER_CACHE_VERSION" 2>/dev/null || true)" = "$GRADLE_VERSION" ] &&
+                  wrapper_is_valid "$WRAPPER_CACHE_JAR"
+              }
+
+              if wrapper_cache_is_valid; then
+                echo "Using cached Gradle Wrapper bootstrap jar for Gradle $GRADLE_VERSION"
+              else
                 TMP_DIR=$(mktemp -d)
                 trap 'rm -rf "$TMP_DIR"' EXIT
                 GRADLE_ARCHIVE="$TMP_DIR/gradle-$GRADLE_VERSION-bin.zip"
                 GRADLE_HOME="$TMP_DIR/gradle-$GRADLE_VERSION"
                 WRAPPER_MAIN="$GRADLE_HOME/lib/plugins/gradle-wrapper-main-$GRADLE_VERSION.jar"
+                EXTRACTED_WRAPPER_JAR="$TMP_DIR/gradle-wrapper.jar"
 
                 echo "Restoring missing Gradle Wrapper bootstrap jar for Gradle $GRADLE_VERSION"
                 curl -fsSL --retry 3 --retry-delay 2 \
@@ -114,10 +129,18 @@ stages:
                 unzip -q "$GRADLE_ARCHIVE" \
                   "gradle-$GRADLE_VERSION/lib/plugins/gradle-wrapper-main-$GRADLE_VERSION.jar" \
                   -d "$TMP_DIR"
-                unzip -p "$WRAPPER_MAIN" gradle-wrapper.jar > "$WRAPPER_JAR"
+                unzip -p "$WRAPPER_MAIN" gradle-wrapper.jar > "$EXTRACTED_WRAPPER_JAR"
+                wrapper_is_valid "$EXTRACTED_WRAPPER_JAR" || {
+                  echo "ERROR: Extracted Gradle Wrapper bootstrap jar is invalid"
+                  exit 1
+                }
+                mkdir -p "$WRAPPER_CACHE_DIR"
+                install -m 0644 "$EXTRACTED_WRAPPER_JAR" "$WRAPPER_CACHE_JAR"
+                printf '%s\n' "$GRADLE_VERSION" > "$WRAPPER_CACHE_VERSION"
               fi
 
-              wrapper_is_valid || {
+              install -m 0644 "$WRAPPER_CACHE_JAR" "$WRAPPER_JAR"
+              wrapper_is_valid "$WRAPPER_JAR" || {
                 echo "ERROR: Gradle Wrapper bootstrap jar is missing or invalid"
                 exit 1
               }
