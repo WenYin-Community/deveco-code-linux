@@ -2681,6 +2681,13 @@ internal class SessionController(
         addSystemMessage = { message ->
             addSystemMessage(MyMessageBundle.message("session.message.system"), message)
         },
+        appendOrphanFailedAssistant = { messageId, errorText ->
+            // handle() already drains on the session update queue: appending in
+            // the same task keeps the placeholder inside the failed turn. A
+            // second enqueue would land after later replay notifications and
+            // mark the NEXT turn failed via ConversationActivity.refreshState.
+            if (!disposed) conversationThread.appendOrphanTerminalError(messageId, errorText)
+        },
         log = log,
     )
     private val canonicalResultHandler = CanonicalResultHandler(

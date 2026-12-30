@@ -11,8 +11,11 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * The durable snapshot stays the authority: the handler always asks for a
  * refresh first, then attributes the failure to the activity that owns the real
- * assistant message id. A synthetic live id, or an id no activity can claim,
- * gets one session-level notice instead of a guess pinned to the newest turn.
+ * assistant message id. A real id no activity claims yet gets a local Failed
+ * assistant placeholder carrying that server id — visible immediately even when
+ * the best-effort refresh never lands, and deduplicated by the next snapshot
+ * that projects the same failure. Only a synthetic or missing id, which nothing
+ * durable ever projects, falls back to one session-level notice.
  */
 internal class UnownedTerminalErrorHandler(
     private val sessionId: () -> String,
@@ -20,6 +23,7 @@ internal class UnownedTerminalErrorHandler(
     private val applyCanonicalTurnResult: (activityId: String, messageId: String, error: ActivityError) -> Boolean,
     private val refreshSnapshot: (String) -> Unit,
     private val addSystemMessage: (String) -> Unit,
+    private val appendOrphanFailedAssistant: (messageId: String, errorText: String) -> Unit,
     private val log: Logger = Logger.getInstance(UnownedTerminalErrorHandler::class.java),
 ) {
     /** In-memory only: a duplicate event must not stack identical notices. */
@@ -31,9 +35,13 @@ internal class UnownedTerminalErrorHandler(
         val key = errorKey(sessionId(), messageId, error)
         if (!shownKeys.add(key)) return
         refreshSnapshot(UNOWNED_REFRESH_REASON)
-        val activityId = messageId
-            .takeIf { it.isNotBlank() && !it.startsWith(SYNTHETIC_MESSAGE_ID_PREFIX) }
-            ?.let(activityIdForMessage)
+        if (messageId.isBlank() || messageId.startsWith(SYNTHETIC_MESSAGE_ID_PREFIX)) {
+            // Nothing durable ever projects a synthetic or missing terminal id,
+            // so the notice is the only place this failure becomes visible.
+            addSystemMessage(error.message ?: error.name ?: UNKNOWN_ERROR)
+            return
+        }
+        val activityId = activityIdForMessage(messageId)
         if (activityId != null) {
             if (!applyCanonicalTurnResult(activityId, messageId, error)) {
                 // The transcript already shows a terminal this read may not
@@ -46,7 +54,16 @@ internal class UnownedTerminalErrorHandler(
             }
             return
         }
-        addSystemMessage(error.message ?: error.name ?: UNKNOWN_ERROR)
+        // A real message id cannot be equated with "already shown": the snapshot
+        // refresh above is best-effort (failed or empty reads stay silent), so a
+        // Failed placeholder carrying the server id keeps the failure visible
+        // until a durable snapshot projects it — and deduplicates it away once
+        // one does.
+        log.info(
+            "Unowned terminal error projected locally: " +
+                "sessionId=${sessionId()}, messageId=$messageId",
+        )
+        appendOrphanFailedAssistant(messageId, error.message ?: error.name ?: UNKNOWN_ERROR)
     }
 
     /**
