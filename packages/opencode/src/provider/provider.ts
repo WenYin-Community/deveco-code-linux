@@ -1162,7 +1162,7 @@ export type DefaultModelError = ModelNotFoundError | NoProvidersError | NoModels
 export type Error = ModelNotFoundError | InitError | NoProvidersError | NoModelsError
 
 export interface Interface {
-  readonly list: () => Effect.Effect<Record<ProviderV2.ID, Info>>
+  readonly list: (options?: { waitForModels?: boolean }) => Effect.Effect<Record<ProviderV2.ID, Info>>
   /** Rebuild provider state after credential changes, using the currently cached configuration. */
   readonly refresh: () => Effect.Effect<void>
   readonly getProvider: (providerID: ProviderV2.ID) => Effect.Effect<Info>
@@ -1177,6 +1177,7 @@ export interface Interface {
 }
 
 interface State {
+  pendingCatalog?: () => Promise<void>
   models: Map<string, LanguageModelV3>
   providers: Record<ProviderV2.ID, Info>
   catalog: Record<ProviderV2.ID, Record<string, string | undefined>>
@@ -1439,30 +1440,25 @@ export const layer = Layer.effect(
         // === DevEco Code: inject provider config if authenticated ===
         // Set when `cfg.model` names a model the built-in catalog does not have.
         let ignoredModel: string | undefined
+        let startCatalog: (() => { ready: () => Promise<void>; stop: () => void }) | undefined
         const devecoAuth = yield* auth.get("deveco").pipe(Effect.orElseSucceed(() => undefined))
         if (devecoAuth?.type === "oauth" && !cfg.disabled_providers?.includes("deveco") && (!cfg.enabled_providers || cfg.enabled_providers.includes("deveco"))) {
           const otherCredentials = Object.keys(yield* auth.all().pipe(Effect.orDie)).some((id) => id !== "deveco")
           const otherConfig = configProviders.some(([id]) => id !== "deveco")
           const otherEnv = Object.values(database).some((p) => p.id !== "deveco" && p.env.some((name) => process.env[name]))
           const useBuiltIn = cfg.model?.startsWith("deveco/") || (!cfg.model && !otherCredentials && !otherConfig && !otherEnv)
-          const { getDevecoProviderConfig } = yield* Effect.promise(() => import("@/plugin/deveco-models"))
-          const { ensureValidToken, pendingAccessToken } = yield* Effect.promise(() => import("@/plugin/deveco/token-refresh"))
-          // Login reporting can still be renewing the expired token when the provider list loads.
-          // Third-party startup may join that refresh, but must not start one.
-          const accessToken = useBuiltIn
-            ? yield* Effect.promise(() => ensureValidToken())
-            : devecoAuth.expires > Date.now()
-              ? devecoAuth.access
-              : yield* Effect.promise(() => pendingAccessToken(devecoAuth.access)).pipe(
-                  // Bound only this caller's wait. The shared refresh can still finish in the background.
-                  Effect.timeoutOrElse({ duration: "2 seconds", orElse: () => Effect.succeed(null) }),
-                )
-          const cloud = accessToken
-            ? yield* Effect.promise(() => getDevecoProviderConfig(accessToken))
-            : null
-          const config = cloud ?? (yield* Effect.promise(() =>
-            getDevecoProviderConfig(accessToken ?? devecoAuth.access, { cachedOnly: true }),
-          ))
+          const { getDevecoProviderConfig, watchDevecoModels } = yield* Effect.promise(() => import("@/plugin/deveco-models"))
+          const config = yield* Effect.promise(() => getDevecoProviderConfig(devecoAuth.access, { cachedOnly: true }))
+          startCatalog = () => watchDevecoModels({
+            access: devecoAuth.access,
+            builtin: useBuiltIn,
+            cached: config,
+            read: () => bridge.promise(auth.get("deveco").pipe(Effect.orElseSucceed(() => undefined))),
+            changed: async () => {
+              const { refreshInstanceConfig } = await import("@/server/config-refresh")
+              await bridge.promise(refreshInstanceConfig("deveco"))
+            },
+          })
           if (config) {
             // The user's `provider.deveco` entry is ignored above, so a model that
             // only existed there cannot resolve any more. Drop the config model
@@ -1786,7 +1782,10 @@ export const layer = Layer.effect(
           }
         }
 
+        const watcher = startCatalog?.()
+        if (watcher) yield* Effect.addFinalizer(() => Effect.sync(watcher.stop))
         return {
+          pendingCatalog: watcher?.ready,
           models: languages,
           providers,
           catalog,
@@ -1796,7 +1795,7 @@ export const layer = Layer.effect(
           ignoredModel,
         }
       }),
-      { category: "config" },
+      { category: "provider" },
     )
 
     const refresh = Effect.fn("Provider.refresh")(function* () {
@@ -1804,7 +1803,12 @@ export const layer = Layer.effect(
       yield* InstanceState.get(state)
     })
 
-    const list = Effect.fn("Provider.list")(() => InstanceState.use(state, (s) => s.providers))
+    const list = Effect.fn("Provider.list")(function* (options?: { waitForModels?: boolean }) {
+      const current = yield* InstanceState.get(state)
+      if (!options?.waitForModels || !current.pendingCatalog) return current.providers
+      yield* Effect.promise(current.pendingCatalog)
+      return (yield* InstanceState.get(state)).providers
+    })
 
     async function resolveSDK(model: Model, s: State, envs: Record<string, string | undefined>) {
       try {
@@ -1945,6 +1949,10 @@ export const layer = Layer.effect(
     )
 
     const getModel = Effect.fn("Provider.getModel")(function* (providerID: ProviderV2.ID, modelID: ModelV2.ID) {
+      if (providerID === "deveco") {
+        const current = yield* InstanceState.get(state)
+        if (!current.providers[providerID]?.models[modelID] && current.pendingCatalog) yield* Effect.promise(current.pendingCatalog)
+      }
       // Explicit selection can request Huawei models even when startup used a third-party default.
       // Refresh only here; listing third-party providers must not require a Huawei connection.
       if (providerID === "deveco" && !(yield* InstanceState.get(state)).providers[providerID]) {

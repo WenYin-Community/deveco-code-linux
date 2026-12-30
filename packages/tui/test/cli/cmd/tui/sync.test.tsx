@@ -1,7 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { describe, expect, test } from "bun:test"
 import { tmpdir } from "../../../fixture/fixture"
-import { json, mount, wait } from "./sync-fixture"
+import { directory, json, mount, wait } from "./sync-fixture"
 import type { GlobalEvent } from "@opencode-ai/sdk/v2"
 import { providerRevision } from "../../../../src/context/sync"
 
@@ -59,6 +59,34 @@ describe("tui sync", () => {
       await wait(() => sync.data.vcs?.branch === "feature")
 
       expect(sync.data.vcs?.branch).toBe("feature")
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
+  test("a renewed catalog reloads the active directory without invalidating providers again", async () => {
+    await using tmp = await tmpdir()
+    await Bun.write(`${tmp.path}/kv.json`, "{}")
+    const calls: string[] = []
+    let updated = false
+    const { app, sync, emit } = await mount((url) => {
+      if (!updated) return undefined
+      calls.push(url.pathname)
+      const provider = { id: "deveco", name: "DevEco", models: { fresh: { id: "fresh" } } }
+      if (url.pathname === "/provider") return json({ all: [provider], default: {}, connected: ["deveco"] })
+      if (url.pathname === "/config/providers") return json({ providers: [provider], default: { deveco: "fresh" } })
+    }, tmp.path)
+    try {
+      updated = true
+      const payload = { id: "evt_catalog", type: "config.updated", properties: { providerID: "deveco" } } as const
+      emit({ directory: "/other", project: "proj_test", payload })
+      emit({ directory, project: "proj_test", payload: { ...payload, id: "evt_here" } })
+      await wait(() => providerRevision(sync.data) === 2)
+      expect(calls.filter((url) => url === "/config/providers")).toHaveLength(1)
+      expect(calls).not.toContain("/provider/refresh")
+      expect(calls).not.toContain("/provider/auth")
+      expect(sync.data.provider_default.deveco).toBe("fresh")
+      expect(sync.data.provider_next.connected).toContain("deveco")
     } finally {
       app.renderer.destroy()
     }

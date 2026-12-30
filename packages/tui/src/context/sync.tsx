@@ -226,7 +226,18 @@ export const {
         .then((x) => (x.data ?? []).toSorted((a, b) => a.id.localeCompare(b.id)))
     }
 
+    let catalogRevision = 0
+    let appliedCatalog = 0
+    function reloadCatalog() {
+      catalogRevision++
+      void refreshProviders(undefined, true).catch((error) => console.error("Failed to reload model catalog", error))
+    }
+
     event.subscribe((event, { directory, workspace }) => {
+      if (event.type === "config.updated" && event.properties.providerID === "deveco") {
+        if (workspace === project.workspace.current() && (!sdk.directory || directory === sdk.directory)) reloadCatalog()
+        return
+      }
       switch (event.type) {
         case "server.instance.disposed":
           void bootstrap()
@@ -555,6 +566,7 @@ export const {
       const sessionListPromise = projectPromise.then(() => listSessions())
 
       // blocking - include session.list when continuing a session
+      const revision = catalogRevision
       const providersPromise = sdk.client.config.providers({ workspace }, { throwOnError: true })
       const providerListPromise = sdk.client.provider.list({ workspace }, { throwOnError: true })
       const capabilitiesPromise = sdk.client.experimental.capabilities
@@ -603,10 +615,13 @@ export const {
             const sessions = responses[6]
 
             batch(() => {
-              setStore("provider", reconcile(providers.providers))
-              setStore("provider_default", reconcile(providers.default))
-              setStore("provider_next", reconcile(slimProviderList(providerList)))
-              bumpProviderRevision(store)
+              // A renewal can finish while bootstrap still holds the cached response.
+              if (appliedCatalog <= revision) {
+                setStore("provider", reconcile(providers.providers))
+                setStore("provider_default", reconcile(providers.default))
+                setStore("provider_next", reconcile(slimProviderList(providerList)))
+                bumpProviderRevision(store)
+              }
               setStore("capabilities", "experimentalBackgroundSubagents", capabilities?.backgroundSubagents === true)
               setStore("console_state", reconcile(consoleState))
               setStore("agent", reconcile(agents))
@@ -658,18 +673,27 @@ export const {
         })
     }
 
-    async function refreshProviders(signal?: AbortSignal) {
+    async function refreshProviders(signal?: AbortSignal, readOnly = false) {
+      const revision = catalogRevision
       const workspace = project.workspace.current()
-      const providerList = await sdk.client.provider.refresh({ workspace }, { throwOnError: true, signal })
+      const providerList = readOnly
+        ? await sdk.client.provider.list({ workspace }, { throwOnError: true, signal })
+        : await sdk.client.provider.refresh({ workspace }, { throwOnError: true, signal })
       const [providers, providerAuth] = await Promise.all([
         sdk.client.config.providers({ workspace }, { throwOnError: true, signal }),
-        sdk.client.provider.auth({ workspace }, { throwOnError: true, signal }),
+        readOnly ? undefined : sdk.client.provider.auth({ workspace }, { throwOnError: true, signal }),
       ])
+      if (workspace !== project.workspace.current()) return
+      if (revision !== catalogRevision) {
+        if (!readOnly) reloadCatalog()
+        return
+      }
       batch(() => {
         setStore("provider", reconcile(providers.data.providers))
         setStore("provider_default", reconcile(providers.data.default))
         setStore("provider_next", reconcile(slimProviderList(providerList.data)))
-        setStore("provider_auth", reconcile(providerAuth.data))
+        if (providerAuth) setStore("provider_auth", reconcile(providerAuth.data))
+        appliedCatalog = revision
         bumpProviderRevision(store)
       })
     }

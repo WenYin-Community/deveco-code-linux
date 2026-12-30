@@ -1006,7 +1006,7 @@ describe("ACP service sessions", () => {
     expect(calls).toEqual({ providers: 1, agents: 1, commands: 1, skills: 1, mcpAdds: 0 })
   })
 
-  it("switches model against the warm provider snapshot without refetching", async () => {
+  it("reuses a warm model snapshot until a provider refresh updates the live session", async () => {
     const calls = {
       providers: 0,
       agents: 0,
@@ -1017,7 +1017,8 @@ describe("ACP service sessions", () => {
       config: {
         providers: () => {
           calls.providers++
-          return Promise.resolve({ data: { providers: [provider], default: { test: modelID } } })
+          const fresh = { ...provider, models: { [secondModelID]: provider.models[secondModelID] } }
+          return Promise.resolve({ data: { providers: [calls.providers === 1 ? provider : fresh], default: {} } })
         },
         get: () => Promise.resolve({ data: {} }),
       },
@@ -1057,6 +1058,14 @@ describe("ACP service sessions", () => {
 
     expect(select(updated, "model")?.currentValue).toBe("test/second-model")
     expect(calls).toEqual({ providers: 1, agents: 1, commands: 1, skills: 1 })
+
+    await refreshConfigInstance("/workspace", "provider")
+    const fresh = await Effect.runPromise(
+      service.setSessionConfigOption({ sessionId: session.sessionId, configId: "model", value: "test/second-model" }),
+    )
+    expect(calls.providers).toBe(2)
+    expect(select(fresh, "model")?.currentValue).toBe("test/second-model")
+    expect(JSON.stringify(select(fresh, "model")?.options)).not.toContain("test/test-model")
   })
 
   it("reuses the warm directory snapshot for a second new session in the same cwd", async () => {

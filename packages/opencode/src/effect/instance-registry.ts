@@ -1,4 +1,4 @@
-export type DisposerCategory = "runtime" | "config"
+export type DisposerCategory = "runtime" | "config" | "provider"
 
 interface DisposerEntry {
   readonly fn: (directory: string) => Promise<void>
@@ -21,10 +21,10 @@ export async function disposeInstance(directory: string) {
 
 // Config-category refresh: invalidates only config-derived caches; runtime
 // disposers never run, so in-flight sessions and MCP/LSP clients survive.
-export async function refreshConfigInstance(directory: string) {
+export async function refreshConfigInstance(directory: string, scope: "config" | "provider" = "config") {
   await Promise.allSettled(
     [...disposers]
-      .filter((entry) => entry.category === "config")
+      .filter((entry) => entry.category === "provider" || entry.category === scope)
       .map((entry) => entry.fn(directory)),
   )
 }

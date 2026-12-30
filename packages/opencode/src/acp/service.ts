@@ -84,27 +84,18 @@ export function make(input: {
   const session = input.session ?? makeSessionService()
   const directoryService = input.directory ?? makeDirectoryService(input.sdk)
   const registeredMcp = new Map<string, Set<string>>()
-  const sessionSnapshots = new Map<string, Directory.Snapshot>()
-
-  // Invalidate the directory snapshot and per-session caches on a config
-  // refresh (or dispose), so the next loadSession returns fresh config.
+  // Directory owns the shared snapshot. A session created during a refresh
+  // must not put its old options back into a second cache after invalidation.
   const unregisterDisposer = registerDisposer(async (directory) => {
     try {
       await Effect.runPromise(directoryService.invalidate(directory))
-      let cleared = 0
-      for (const [id, snapshot] of sessionSnapshots) {
-        if (snapshot.directory === directory) {
-          sessionSnapshots.delete(id)
-          cleared++
-        }
-      }
       // eslint-disable-next-line no-console
-      console.log(`[disposer] directory=${directory} cacheInvalidated=true sessionSnapshotsCleared=${cleared}`)
+      console.log(`[disposer] directory=${directory} cacheInvalidated=true`)
     } catch (e) {
       // eslint-disable-next-line no-console
       console.error(`[disposer] directory=${directory} ERROR:`, e)
     }
-  }, "config")
+  }, "provider")
   // Unregister on connection close; defer the signal hookup (the SDK
   // constructor hasn't assigned the inner connection yet).
   const connection = input.connection
@@ -191,14 +182,6 @@ export function make(input: {
     return snapshot
   })
 
-  const configSnapshot = Effect.fn("ACP.configSnapshot")(function* (state: ACPSession.Info) {
-    const snapshot = sessionSnapshots.get(state.id)
-    if (snapshot) return snapshot
-    const loaded = yield* directorySnapshot(state.cwd)
-    sessionSnapshots.set(state.id, loaded)
-    return loaded
-  })
-
   const newSession = Effect.fn("ACP.newSession")(function* (params: NewSessionRequest) {
     const started = performance.now()
     const snapshot = yield* directorySnapshot(params.cwd)
@@ -230,7 +213,6 @@ export function make(input: {
       variant,
       modeId,
     })
-    sessionSnapshots.set(state.id, snapshot)
 
     yield* registerMcpServers(input.sdk, registeredMcp, params.cwd, state.id, params.mcpServers)
     yield* sendAvailableCommands(input.connection, state.id, snapshot)
@@ -271,7 +253,6 @@ export function make(input: {
       modeId: restored.modeId ?? defaultModeId(snapshot, sideChat),
       sideChat,
     })
-    sessionSnapshots.set(state.id, snapshot)
 
     yield* registerMcpServers(input.sdk, registeredMcp, params.cwd, state.id, params.mcpServers)
     yield* sendAvailableCommands(input.connection, state.id, snapshot)
@@ -367,7 +348,6 @@ export function make(input: {
       modeId: restored.modeId ?? defaultModeId(snapshot, sideChat),
       sideChat,
     })
-    sessionSnapshots.set(state.id, snapshot)
 
     yield* registerMcpServers(input.sdk, registeredMcp, params.cwd, state.id, params.mcpServers ?? [])
     yield* sendAvailableCommands(input.connection, state.id, snapshot)
@@ -398,7 +378,6 @@ export function make(input: {
   const closeSession = Effect.fn("ACP.closeSession")(function* (params: CloseSessionRequest) {
     const removed = yield* session.remove(params.sessionId)
     registeredMcp.delete(params.sessionId)
-    sessionSnapshots.delete(params.sessionId)
     if (!removed) return {}
 
     yield* abortBackingSession(removed)
@@ -438,7 +417,6 @@ export function make(input: {
       variant: restored.variant ?? selectVariant(snapshot, model),
       modeId: restored.modeId ?? (snapshot.availableModes.length > 0 ? snapshot.defaultModeID : undefined),
     })
-    sessionSnapshots.set(state.id, snapshot)
 
     yield* registerMcpServers(input.sdk, registeredMcp, params.cwd, state.id, params.mcpServers ?? [])
     yield* sendAvailableCommands(input.connection, state.id, snapshot)
@@ -460,7 +438,7 @@ export function make(input: {
     params: SetSessionConfigOptionRequest,
   ) {
     const current = yield* session.get(params.sessionId)
-    const snapshot = yield* configSnapshot(current)
+    const snapshot = yield* directorySnapshot(current.cwd)
     if (typeof params.value !== "string") {
       return yield* new ACPError.InvalidConfigOptionError({ configId: params.configId })
     }
@@ -521,7 +499,7 @@ export function make(input: {
 
   const setSessionMode = Effect.fn("ACP.setSessionMode")(function* (params: SetSessionModeRequest) {
     const current = yield* session.get(params.sessionId)
-    const snapshot = yield* configSnapshot(current)
+    const snapshot = yield* directorySnapshot(current.cwd)
     if (!snapshot.availableModes.some((mode) => mode.id === params.modeId)) {
       return yield* new ACPError.InvalidModeError({ mode: params.modeId })
     }
@@ -531,7 +509,7 @@ export function make(input: {
 
   const setSessionModel = Effect.fn("ACP.setSessionModel")(function* (params: SetSessionModelRequest) {
     const current = yield* session.get(params.sessionId)
-    const snapshot = yield* configSnapshot(current)
+    const snapshot = yield* directorySnapshot(current.cwd)
     const selected = yield* parseSelectedModel(snapshot, params.modelId)
     yield* session
       .setVariant(

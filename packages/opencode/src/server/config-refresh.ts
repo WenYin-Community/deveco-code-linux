@@ -9,16 +9,16 @@ import { Event } from "./event"
 import { Effect } from "effect"
 
 // Invalidates only config-derived caches and emits config.updated.
-export const refreshInstanceConfig = Effect.fn("Server.refreshInstanceConfig")(function* () {
+export const refreshInstanceConfig = Effect.fn("Server.refreshInstanceConfig")(function* (providerID?: "deveco") {
   const ctx = yield* InstanceState.context
-  yield* Effect.promise(() => refreshConfigInstance(ctx.directory))
+  yield* Effect.promise(() => refreshConfigInstance(ctx.directory, providerID ? "provider" : "config"))
   GlobalBus.emit("event", {
     directory: ctx.directory,
     project: ctx.project.id,
     workspace: WorkspaceContext.workspaceID,
     payload: {
       type: Event.ConfigUpdated.type,
-      properties: { directory: ctx.directory },
+      properties: { directory: ctx.directory, ...(providerID && { providerID }) },
     },
   })
   return true

@@ -1,3 +1,4 @@
+import { GlobalBus, type GlobalEvent } from "@/bus/global"
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { mkdir, unlink } from "fs/promises"
 import path from "path"
@@ -2173,6 +2174,7 @@ it.instance(
   () =>
     Effect.gen(function* () {
       yield* withDevecoCloudCatalog(["test-deveco-model", "untouched-deveco-model"])
+      yield* Provider.use.list({ waitForModels: true })
       // `custom-deveco-model` only existed in the ignored user entry. Rather than
       // selecting a model that cannot resolve, the default model is resolved.
       const resolved = yield* Provider.use.defaultModel()
@@ -2199,6 +2201,7 @@ it.instance(
   () =>
     Effect.gen(function* () {
       yield* withDevecoCloudCatalog(["test-deveco-model", "untouched-deveco-model"])
+      yield* Provider.use.list({ waitForModels: true })
       const resolved = yield* Provider.use.defaultModel()
       expect(resolved.providerID).toBe(ProviderV2.ID.make("deveco"))
       expect(resolved.modelID).toBe(ModelV2.ID.make("untouched-deveco-model"))
@@ -2238,7 +2241,7 @@ it.instance(
   },
 )
 
-for (const { available, expired, cached, renewing = false } of [
+for (const { available, expired, cached, renewing = false, builtin = false } of [
   { available: true, expired: false, cached: false },
   { available: false, expired: false, cached: false },
   { available: false, expired: true, cached: false },
@@ -2246,12 +2249,16 @@ for (const { available, expired, cached, renewing = false } of [
   { available: true, expired: false, cached: true },
   { available: false, expired: false, cached: true },
   { available: true, expired: true, cached: true },
-  { available: true, expired: true, cached: true, renewing: true },
+  { available: false, expired: true, cached: true, renewing: true },
+  { available: true, expired: true, cached: true, renewing: "late" },
+  { available: true, expired: false, cached: true, renewing: "forced" },
   { available: true, expired: true, cached: true, renewing: "slow" },
   { available: true, expired: true, cached: false, renewing: "slow" },
+  { available: true, expired: true, cached: true, renewing: "slow", builtin: true },
+  { available: true, expired: true, cached: false, renewing: "slow", builtin: true },
 ]) {
   it.instance(
-    `signed-in deveco with a third-party default: cloud available=${available}, expired=${expired}, cached=${cached}, renewing=${renewing}`,
+    `signed-in deveco with a ${builtin ? "built-in" : "third-party"} default: cloud available=${available}, expired=${expired}, cached=${cached}, renewing=${renewing}`,
     () => Effect.gen(function* () {
       const { devecoAuth } = yield* Effect.promise(() => import("@/plugin/deveco/auth"))
       const refresh = spyOn(devecoAuth, "refreshToken").mockResolvedValue(null)
@@ -2262,8 +2269,10 @@ for (const { available, expired, cached, renewing = false } of [
       const usageReport = yield* Effect.promise(() => import("@/plugin/deveco/usage-report"))
       const reportLoginStatus = spyOn(usageReport, "reportLoginStatus").mockResolvedValue(true)
       yield* Effect.addFinalizer(() => Effect.sync(() => reportLoginStatus.mockRestore()))
+      const cloud = Promise.withResolvers<void>()
       const fetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: Parameters<typeof globalThis.fetch>[0]) => {
         expect(String(input)).toContain("/codeGenie/modelConfig?")
+        await cloud.promise
         if (!available) throw new Error("Model catalog unavailable")
         return Response.json({ code: 200, body: { version: 1, inner_models: [{
           protocol: "openai", group_name: "default",
@@ -2271,6 +2280,7 @@ for (const { available, expired, cached, renewing = false } of [
         }] } })
       }, { preconnect: globalThis.fetch.preconnect }))
       yield* Effect.addFinalizer(() => Effect.sync(() => {
+        cloud.resolve()
         fetch.mockRestore()
         clearDevecoModelCache()
         Global.Path.cache = cache
@@ -2293,42 +2303,45 @@ for (const { available, expired, cached, renewing = false } of [
         clearDevecoModelCache()
         fetch.mockClear()
       }
-      const slow = renewing === "slow"
+      const tokens = yield* Effect.promise(() => import("@/plugin/deveco/token-refresh"))
+      const started = Promise.withResolvers<void>()
       const release = Promise.withResolvers<void>()
-      const renewal = renewing ? yield* Effect.gen(function* () {
-        const tokens = yield* Effect.promise(() => import("@/plugin/deveco/token-refresh"))
-        const started = Promise.withResolvers<void>()
-        const pending = tokens.pendingAccessToken
-        const wait = spyOn(tokens, "pendingAccessToken").mockImplementation((access) => {
-          if (!slow) release.resolve()
-          return pending(access)
-        })
-        yield* Effect.addFinalizer(() => Effect.sync(() => {
-          wait.mockRestore()
-          tokens.__resetTokenRefreshState()
-        }))
+      const updates: string[] = []
+      const listener = (event: GlobalEvent) => {
+        if (event.payload.type === "config.updated" && event.payload.properties.providerID === "deveco") {
+          updates.push(event.payload.type)
+        }
+      }
+      GlobalBus.on("event", listener)
+      yield* Effect.addFinalizer(() => Effect.sync(() => {
+        GlobalBus.off("event", listener)
+        release.resolve()
+        tokens.__resetTokenRefreshState()
+      }))
+      if (renewing) {
         refresh.mockImplementationOnce(async () => {
           started.resolve()
           await release.promise
           return { accessToken: "renewed-access", refreshToken: "renewed-refresh", isRealName: true }
         })
-        const result = tokens.ensureValidToken()
-        yield* Effect.promise(() => started.promise)
-        expect(yield* Effect.promise(() => pending("another-access"))).toBeNull()
-        return { result, wait }
-      }) : undefined
-      const providers = yield* list
-      if (slow && renewal) {
-        release.resolve()
-        expect(yield* Effect.promise(() => renewal.result)).toBe("renewed-access")
-        expect(renewal.wait).toHaveBeenCalledWith("test-login-access")
-        expect(refresh).toHaveBeenCalledTimes(1)
-        expect(fetch).not.toHaveBeenCalled()
-        expect(providers[ProviderV2.ID.openai]).toBeDefined()
-        const fallback = providers[ProviderV2.ID.make("deveco")]
-        expect(Object.keys(fallback?.models ?? {})).toEqual(cached ? ["GLM5.3"] : [])
-        return
       }
+      const renewal = !builtin && renewing && renewing !== "late"
+        ? tokens.ensureValidToken(renewing === "forced" ? { expectedAccess: "test-login-access" } : undefined)
+        : undefined
+      if (renewal) yield* Effect.promise(() => started.promise)
+      const initial = yield* list
+      if (builtin) yield* Effect.promise(() => started.promise)
+      expect(initial[ProviderV2.ID.openai]).toBeDefined()
+      expect(Object.keys(initial[ProviderV2.ID.make("deveco")]?.models ?? {})).toEqual(cached ? ["GLM5.3"] : [])
+      if (renewing) {
+        expect(fetch).not.toHaveBeenCalled()
+        expect(updates).toHaveLength(0)
+        release.resolve()
+        if (!builtin) expect(yield* Effect.promise(() => renewal ?? tokens.ensureValidToken())).toBe("renewed-access")
+      }
+      cloud.resolve()
+      const providers = yield* Provider.use.list({ waitForModels: true })
+      expect(updates).toHaveLength(available && (!expired || renewing) ? 1 : 0)
       expect(fetch).toHaveBeenCalledTimes(expired && !renewing ? 0 : 1)
       expect(refresh).toHaveBeenCalledTimes(renewing ? 1 : 0)
       if (renewing) {
@@ -2339,11 +2352,13 @@ for (const { available, expired, cached, renewing = false } of [
       if (cached) {
         const expected = available && (!expired || renewing) ? "test-deveco-model" : "GLM5.3"
         expect(Object.keys(builtIn?.models ?? {})).toEqual([expected])
+        if (renewing && !available) return
+        clearDevecoModelCache()
         const disk = yield* Effect.promise(() => getDevecoProviderConfig(renewing ? "renewed-access" : "test-login-access", { cachedOnly: true }))
         expect(Object.keys(disk?.models ?? {})).toEqual([expected])
         return
       }
-      if (available && expired) {
+      if (available && expired && !renewing) {
         expect(builtIn).toBeUndefined()
         refresh.mockResolvedValue({ accessToken: "renewed-access", refreshToken: "renewed-refresh", isRealName: true })
         const model = yield* Provider.use.getModel(ProviderV2.ID.make("deveco"), ModelV2.ID.make("test-deveco-model"))
@@ -2357,6 +2372,6 @@ for (const { available, expired, cached, renewing = false } of [
       }
       expect(builtIn).toBeUndefined()
     }),
-    { config: { model: "openai/gpt-4o", enabled_providers: ["openai", "deveco"] } },
+    { config: { model: builtin ? "deveco/GLM5.3" : "openai/gpt-4o", enabled_providers: ["openai", "deveco"] } },
   )
 }

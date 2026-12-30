@@ -21,6 +21,17 @@ class SessionModelSelectionTest {
     private val manual = model("manual/local", "Local")
 
     @Test
+    fun `catalog refresh uses catalog order for cold starts and removed builtins only`() {
+        val ids = listOf("deveco/new", deveco.id)
+        assertEquals("deveco/new", catalogRefreshModel(null, ids))
+        assertEquals("deveco/new", catalogRefreshModel("deveco/removed", ids))
+        assertEquals(deveco.id, catalogRefreshModel(deveco.id, ids))
+        assertEquals(manual.id, catalogRefreshModel(manual.id, ids))
+        assertEquals(deveco.id, catalogRefreshModel(deveco.id, emptyList()))
+        assertNull(catalogRefreshModel(null, emptyList()))
+    }
+
+    @Test
     fun `provider filters keep connected and manual models and drop blacklisted ids`() {
         val filtered = filterSessionModels(
             backendModels = listOf(deveco, alibaba, manual),
