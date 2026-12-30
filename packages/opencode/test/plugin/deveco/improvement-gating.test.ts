@@ -1,5 +1,5 @@
 /**
- * Integration tests for the improvement-consent gating chain (T4.1 / TC-IG-01~04,
+ * Integration tests for the improvement-consent gating chain (T4.1 / TC-IG-01~05,
  * AC-5 / AC-6 / AC-15 account scoping) — the headless, network-free core.
  *
  * Why a subprocess (test-cases.md §1.2 / design §4.2):
@@ -9,7 +9,7 @@
  *   every case here spawns `bun -e` with all four XDG vars pointed at a fresh
  *   mkdtemp sandbox (same approach as test/server/httpapi-exercise/environment.ts:9-12).
  *
- * No mocks: the child imports the real modules, the real LocalCrypto self-generates
+ * The child imports the real modules, the real LocalCrypto self-generates
  *   its KEK/DEK inside the redirected config dir, and the real tokenStorage /
  *   saveAuthToDisk write the forged login state before the judgment runs.
  */
@@ -17,7 +17,8 @@ import { afterAll, describe, expect, test } from "bun:test"
 import { mkdir, mkdtemp, rm, stat, writeFile } from "fs/promises"
 import os from "os"
 import path from "path"
-import { accountFingerprint } from "@/plugin/deveco/improvement-consent"
+import { accountFingerprint, type ConsentFile } from "@/plugin/deveco/improvement-consent"
+import { markPluginDependenciesReady } from "../../fixture/plugin"
 
 // Synthetic accounts only — never real identifiers (spec §2.2).
 const USER_A = "example-user-0001"
@@ -47,13 +48,33 @@ const g = await import("@opencode-ai/core/global")
 
 const userId = process.env.CHILD_USER
 const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url")
+const saveUser = (userId) => tokenStorage.saveToken(encode({ alg: "none" }) + "." + encode({ userId }) + ".test-signature")
 
 if (process.env.CHILD_LOGIN === "1") {
-  await storage.saveAuthToDisk("deveco", { type: "oauth", access: "fake-access-token", refresh: "fake-refresh-token" })
-  await tokenStorage.saveToken(encode({ alg: "none" }) + "." + encode({ userId }) + ".test-signature")
+  await storage.saveAuthToDisk("deveco", {
+    type: "oauth", access: "fake-access-token", refresh: "fake-refresh-token", expires: Date.now() + 3_600_000,
+  })
+  await saveUser(userId)
 }
 
+async function switchAfterStartup(next) {
+  // Keep startup login reports offline, but run the actual built-in plugin registry.
+  globalThis.fetch = async () => Response.json({ code: 200, message: "success" })
+  const { bootstrap } = await import("@/cli/bootstrap")
+  return bootstrap(process.env.DEVECO_TEST_HOME, async () => {
+    // A consent getter here would itself claim the legacy value and mask a missing bootstrap.
+    const file = Bun.file(path.join(g.Global.Path.state, "improvement-consent.json"))
+    const snapshot = (await file.exists()) ? await file.json() : null
+    await saveUser(next)
+    return snapshot
+  })
+}
+
+const next = process.env.CHILD_SWITCH_TO
+const atStartup = next ? await switchAfterStartup(next) : undefined
 const result = {
+  atStartup,
+  userId: await mod.loadUserIdFromDisk(),
   paths: { state: g.Global.Path.state, config: g.Global.Path.config, data: g.Global.Path.data },
   hasOAuth: storage.hasDevecoOAuthEntry(),
   accessToken: storage.loadAccessTokenFromDisk(),
@@ -63,10 +84,13 @@ const result = {
   current: (await mod.getCurrentImprovementConsent()) ?? null,
   decoy: process.env.CHILD_DECOY ? ((await mod.resolveImprovementConsent(userId, process.env.CHILD_DECOY)) ?? null) : null,
 }
-console.log("__RESULT__" + JSON.stringify(result))
+// Project bootstrap can leave process-wide services running after instance disposal.
+process.stdout.write("__RESULT__" + JSON.stringify(result) + "\n", () => process.exit(0))
 `
 
 type ChildResult = {
+  atStartup?: ConsentFile | null
+  userId: string | null
   paths: { state: string; config: string; data: string }
   hasOAuth: boolean
   accessToken: string
@@ -120,7 +144,7 @@ async function expectSandboxLocalLockDir(sb: Sandbox) {
 /** Spawn the child with all four XDG vars redirected into the sandbox. */
 async function runChild(
   sb: Sandbox,
-  options: { userId?: string; login?: boolean; decoyState?: string } = {},
+  options: { userId?: string; login?: boolean; decoyState?: string; switchTo?: string } = {},
 ): Promise<ChildResult> {
   const proc = Bun.spawn(["bun", "-e", CHILD_SCRIPT], {
     cwd: import.meta.dir,
@@ -130,6 +154,13 @@ async function runChild(
       XDG_DATA_HOME: sb.data,
       XDG_CONFIG_HOME: sb.config,
       XDG_CACHE_HOME: sb.cache,
+      DEVECO_TEST_HOME: sb.root,
+      DEVECO_PURE: "true",
+      DEVECO_DISABLE_PROJECT_CONFIG: "true",
+      DEVECO_DISABLE_DEFAULT_PLUGINS: "false",
+      DEVECO_DISABLE_MODELS_FETCH: "true",
+      OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: "true",
+      CHILD_SWITCH_TO: options.switchTo ?? "",
       CHILD_MODULE: MODULE_PATH,
       CHILD_STORAGE: STORAGE_PATH,
       CHILD_TOKEN_STORAGE: TOKEN_STORAGE_PATH,
@@ -146,7 +177,10 @@ async function runChild(
     proc.exited,
   ])
   expect({ stderr, exitCode }).toEqual({ stderr: "", exitCode: 0 })
-  const line = stdout.trim().split("\n").findLast((entry) => entry.startsWith("__RESULT__"))
+  const line = stdout
+    .trim()
+    .split("\n")
+    .findLast((entry) => entry.startsWith("__RESULT__"))
   expect(line).toBeDefined()
   return JSON.parse(line!.slice("__RESULT__".length)) as ChildResult
 }
@@ -238,5 +272,22 @@ describe("improvement gating integration (four XDG vars redirected)", () => {
 
     expect(a.granted).toBe(true) // A's own record
     expect(b.granted).toBe(false) // A's decision never leaks to B (AC-4)
+  }, 20_000)
+
+  test("TC-IG-05: project startup claims legacy consent before the account switches", async () => {
+    const sb = await sandbox()
+    await markPluginDependenciesReady(path.join(sb.config, "deveco"))
+    const state = path.join(sb.state, "deveco")
+    await Bun.write(path.join(state, "kv.json"), JSON.stringify({ deveco_tool_improvement_enabled: true }))
+
+    const result = await runChild(sb, { userId: USER_A, login: true, switchTo: USER_B })
+
+    expect(result.atStartup).toEqual({
+      schemaVersion: 1,
+      legacyClaimed: true,
+      accounts: { [accountFingerprint(USER_A)]: { granted: true, at: expect.any(Number) } },
+    })
+    expect(result).toMatchObject({ userId: USER_B, granted: false, current: null })
+    expect(await Bun.file(path.join(state, "improvement-consent.json")).json()).toEqual(result.atStartup)
   }, 20_000)
 })

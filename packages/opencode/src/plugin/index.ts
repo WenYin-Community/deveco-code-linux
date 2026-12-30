@@ -20,6 +20,7 @@ import { CloudflareAIGatewayAuthPlugin, CloudflareWorkersAuthPlugin } from "./cl
 import { AzureAuthPlugin } from "./azure"
 import { DigitalOceanAuthPlugin } from "./digitalocean"
 import { DevEcoAuthPlugin } from "./deveco"
+import { ImprovementConsentBootstrapPlugin } from "./deveco/improvement-consent-bootstrap"
 import { HdcGuardEnvPlugin } from "./hdc-guard-env"
 import AnalyticsPlugin from "./analytics/analytics-plugin"
 import { XaiAuthPlugin } from "./xai"
@@ -89,6 +90,7 @@ function internalPlugins(flags: RuntimeFlags.Info): PluginInstance[] {
     DevEcoAuthPlugin,
     HdcGuardEnvPlugin,
     AnalyticsPlugin,
+    ImprovementConsentBootstrapPlugin,
     SnowflakeCortexAuthPlugin,
     XaiAuthPlugin,
     ...(flags.disableMemory ? [] : [MemoryPlugin]),
