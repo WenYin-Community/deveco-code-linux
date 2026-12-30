@@ -1,8 +1,5 @@
 package org.deveco.code.session.panel
 
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.ScrollbarStyle
-import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -18,7 +15,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
@@ -179,8 +175,8 @@ private fun BranchRangeChips(
     }
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         BranchLabelChip(
-            label = branchSourceLabel(selection.branchSource, info),
-            tooltip = branchSourceLabel(selection.branchSource, info),
+            label = currentBranchLabel(info),
+            tooltip = currentBranchLabel(info),
             modifier = Modifier.weight(BRANCH_CHIP_MAX_WIDTH_WEIGHT, fill = false),
         )
         Text("→", color = DevEcoTheme.muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 5.dp))
@@ -349,7 +345,6 @@ private fun BranchPickerChip(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BranchPickerContent(
     store: PanelDataStore,
@@ -475,17 +470,9 @@ private fun BranchPickerContent(
             }
             val layout = listState.layoutInfo
             if (layout.visibleItemsInfo.isNotEmpty() && layout.totalItemsCount > layout.visibleItemsInfo.size) {
-                VerticalScrollbar(
-                    adapter = rememberScrollbarAdapter(listState),
+                PanelVerticalScrollbar(
+                    listState = listState,
                     modifier = Modifier.align(Alignment.CenterEnd).height(listHeight.dp).padding(end = 2.dp),
-                    style = ScrollbarStyle(
-                        minimalHeight = 16.dp,
-                        thickness = 6.dp,
-                        shape = RoundedCornerShape(3.dp),
-                        hoverDurationMillis = 300,
-                        unhoverColor = DevEcoTheme.scrollbarThumb.copy(alpha = 0.55f),
-                        hoverColor = DevEcoTheme.scrollbarThumbHover.copy(alpha = 0.8f),
-                    ),
                 )
             }
         }

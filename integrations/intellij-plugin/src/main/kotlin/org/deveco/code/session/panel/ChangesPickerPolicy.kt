@@ -1,22 +1,17 @@
 package org.deveco.code.session.panel
 
 import androidx.compose.ui.geometry.Rect
-import com.intellij.openapi.ui.popup.MaskProvider
 import com.intellij.ui.ScreenUtil
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.DevEcoHttpApi
-import java.awt.Dimension
 import java.awt.Rectangle
-import java.awt.Shape
-import java.awt.geom.Area
-import java.awt.geom.RoundRectangle2D
 import javax.swing.JComponent
 import kotlin.math.roundToInt
 
 /**
  * Geometry of one popup window in the panel host's user-space coordinates.
- * [submenuOnLeft] only matters for the connected range menu: the commit pane
- * flips to the left of the main menu when the screen's right edge is close.
+ * [submenuOnLeft] only matters for the range menu: the commit pane flips to
+ * the left of the main menu when the screen's right edge is close.
  */
 internal data class PickerPopupBounds(
     val x: Int,
@@ -28,42 +23,40 @@ internal data class PickerPopupBounds(
     fun toRectangle(): Rectangle = Rectangle(x, y, width, height)
 }
 
-internal class RangePopupMask(
-    private val menuWidth: Int,
-    private val menuHeight: Int,
-    private val submenuWidth: Int,
-    private val submenuOnLeft: Boolean,
-    private val gap: Int = 4,
-) : MaskProvider {
-    var expanded: Boolean = false
-    var submenuHeight: Int = 0
+/** The separate popup rectangles of the range menu and the commit list. */
+internal data class RangePopupRects(val menu: Rectangle, val commit: Rectangle)
 
-    override fun getMask(size: Dimension): Shape {
-        val shape = Area()
-        if (expanded) {
-            val menuX = if (submenuOnLeft) submenuWidth + gap else 0
-            val submenuX = if (submenuOnLeft) 0 else menuWidth + gap
-            shape.add(card(menuX, menuWidth, menuHeight))
-            shape.add(card(submenuX, submenuWidth, submenuHeight))
-        } else {
-            shape.add(card(0, menuWidth, menuHeight))
-        }
-        return shape
-    }
-
-    private fun card(x: Int, width: Int, height: Int): Area {
-        if (width <= 0 || height <= 0) return Area()
-        return Area(RoundRectangle2D.Float(x.toFloat(), 0f, width.toFloat(), height.toFloat(), 12f, 12f))
-    }
+/**
+ * Splits a two-pane footprint from [pickerPopupBounds] into the popup of the
+ * range menu and the popup of the commit list. Both keep the footprint's top
+ * edge; the menu keeps [menuWidth] and the commit list takes the remaining
+ * width beside [gap], so a footprint fitted to a narrow screen never yields
+ * a commit popup wider than the space that was reserved for it.
+ */
+internal fun splitRangePopupRects(
+    combined: PickerPopupBounds,
+    menuWidth: Int,
+    menuHeight: Int,
+    commitHeight: Int,
+    gap: Int,
+): RangePopupRects {
+    val fittedMenuWidth = menuWidth.coerceAtMost(combined.width)
+    val commitWidth = (combined.width - fittedMenuWidth - gap).coerceAtLeast(0)
+    val menuX = if (combined.submenuOnLeft) combined.x + combined.width - fittedMenuWidth else combined.x
+    val commitX = if (combined.submenuOnLeft) combined.x else combined.x + fittedMenuWidth + gap
+    return RangePopupRects(
+        menu = Rectangle(menuX, combined.y, fittedMenuWidth, menuHeight),
+        commit = Rectangle(commitX, combined.y, commitWidth, commitHeight),
+    )
 }
 
 /**
  * Places a popup below [anchor] inside [container] (the usable screen area in
  * host coordinates), flipping above when the bottom is full and keeping the
- * whole window inside the screen. When [submenuWidth] is non-zero the popup is
- * one connected two-pane window: the submenu sits right of the menu, or left
- * of it when the right side cannot fit. Sizes are in the same units as the
- * host rectangle (AWT user-space pixels, which equal dp at 100% scaling).
+ * whole footprint inside the screen. When [submenuWidth] is non-zero the
+ * footprint covers two side-by-side panes: the submenu sits right of the menu,
+ * or left of it when the right side cannot fit. Sizes are in the same units as
+ * the host rectangle (AWT user-space pixels, which equal dp at 100% scaling).
  */
 internal fun pickerPopupBounds(
     anchor: Rectangle,
@@ -161,12 +154,6 @@ internal fun currentBranchLabel(info: DevEcoHttpApi.VcsInfo): String {
     } else {
         MyMessageBundle.message("panel.changes.vcs.detached")
     }
-}
-
-/** What the source chip shows: the checked-out branch or the fixed ref. */
-internal fun branchSourceLabel(source: BranchEndpoint, info: DevEcoHttpApi.VcsInfo): String = when (source) {
-    BranchEndpoint.Current -> currentBranchLabel(info)
-    is BranchEndpoint.Fixed -> shortRefName(source.ref)
 }
 
 private fun commitSummaryText(shortOid: String, subject: String?, merge: Boolean): String {

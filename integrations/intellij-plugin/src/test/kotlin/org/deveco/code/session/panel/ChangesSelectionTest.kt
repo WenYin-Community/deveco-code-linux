@@ -118,20 +118,20 @@ internal class ChangesSelectionTest {
             ),
         )
         assertEquals(
-            ChangesReadiness.EndpointMissing("target", "refs/heads/develop"),
+            ChangesReadiness.BranchesFailed,
             readiness(
                 ChangesFilter.BRANCH,
                 selection,
                 branches = branchList(branch("feature", head)),
+                failed = true,
             ),
         )
-        val fixedSource = selection.copy(branchSource = BranchEndpoint.Fixed("refs/heads/gone"))
         assertEquals(
-            ChangesReadiness.EndpointMissing("source", "refs/heads/gone"),
+            ChangesReadiness.EndpointMissing("target", "refs/heads/develop"),
             readiness(
                 ChangesFilter.BRANCH,
-                fixedSource,
-                branches = branchList(branch("feature", head), branch("develop", target)),
+                selection,
+                branches = branchList(branch("feature", head), branch("release", target)),
             ),
         )
     }
@@ -163,30 +163,6 @@ internal class ChangesSelectionTest {
             )
 
         assertEquals(ChangesReadiness.SameCommit, ready)
-    }
-
-    @Test
-    fun `fixed source uses its own OID instead of the checked-out head`() {
-        val ready =
-            readiness(
-                ChangesFilter.BRANCH,
-                ChangesSelection(
-                    branchSource = BranchEndpoint.Fixed("refs/heads/release"),
-                    branchTargetRef = "refs/heads/develop",
-                ),
-                branches = branchList(
-                    branch("feature", head),
-                    branch("release", other),
-                    branch("develop", target),
-                ),
-            )
-
-        assertEquals(
-            ChangesReadiness.Ready(
-                ChangesReadKey(ChangesFilter.BRANCH, sourceOid = other, targetOid = target),
-            ),
-            ready,
-        )
     }
 
     @Test
@@ -322,12 +298,10 @@ internal class ChangesSelectionTest {
     }
 
     @Test
-    fun `branch source label names the checked-out branch or the fixed ref`() {
-        assertTrue(branchSourceLabel(BranchEndpoint.Current, info()).contains("feature"))
-        assertEquals("release", branchSourceLabel(BranchEndpoint.Fixed("refs/heads/release"), info()))
+    fun `branch source label names the checked-out branch`() {
+        assertTrue(currentBranchLabel(info()).contains("feature"))
         assertTrue(
-            branchSourceLabel(
-                BranchEndpoint.Current,
+            currentBranchLabel(
                 info(headOid = null).copy(branch = null),
             ).contains("detached HEAD"),
         )

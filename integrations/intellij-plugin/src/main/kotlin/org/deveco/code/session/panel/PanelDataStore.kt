@@ -521,11 +521,6 @@ internal class PanelDataStore(
         selectScope(tabId, ChangesFilter.COMMITTED, selection)
     }
 
-    fun selectBranchSource(tabId: String, endpoint: BranchEndpoint) {
-        val selection = vcsPicker.selection(tabId).copy(branchSource = endpoint)
-        selectScope(tabId, ChangesFilter.BRANCH, selection)
-    }
-
     fun selectBranchTarget(tabId: String, ref: String) {
         val selection = vcsPicker.selection(tabId).copy(branchTargetRef = ref)
         selectScope(tabId, ChangesFilter.BRANCH, selection)

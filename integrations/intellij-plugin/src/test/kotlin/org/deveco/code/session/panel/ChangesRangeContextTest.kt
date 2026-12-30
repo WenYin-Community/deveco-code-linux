@@ -118,6 +118,57 @@ internal class ChangesRangeContextTest {
     }
 
     @Test
+    fun `expanded range menu splits into a menu popup and a commit popup 4dp apart`() {
+        val combined = pickerPopupBounds(
+            anchor = Rectangle(100, 40, 176, 32),
+            container = screen,
+            menuWidth = 176,
+            menuHeight = 178,
+            submenuWidth = 280 + 4,
+            submenuHeight = 336,
+        )
+        val rects = splitRangePopupRects(combined, menuWidth = 176, menuHeight = 178, commitHeight = 336, gap = 4)
+
+        assertEquals(Rectangle(100, 74, 176, 178), rects.menu)
+        assertEquals(Rectangle(280, 74, 280, 336), rects.commit)
+    }
+
+    @Test
+    fun `commit popup flips left of the menu while the menu keeps the anchor`() {
+        val combined = pickerPopupBounds(
+            anchor = Rectangle(1700, 40, 176, 32),
+            container = screen,
+            menuWidth = 176,
+            menuHeight = 178,
+            submenuWidth = 280 + 4,
+            submenuHeight = 336,
+        )
+        val rects = splitRangePopupRects(combined, menuWidth = 176, menuHeight = 178, commitHeight = 336, gap = 4)
+
+        assertTrue(combined.submenuOnLeft)
+        assertEquals(Rectangle(1700, 74, 176, 178), rects.menu)
+        assertEquals(Rectangle(1416, 74, 280, 336), rects.commit)
+    }
+
+    @Test
+    fun `commit popup fits the width reserved on a narrow screen`() {
+        val container = Rectangle(0, 0, 360, 800)
+        val combined = pickerPopupBounds(
+            anchor = Rectangle(40, 20, 100, 30),
+            container = container,
+            menuWidth = 176,
+            menuHeight = 178,
+            submenuWidth = 280 + 4,
+            submenuHeight = 336,
+        )
+        val rects = splitRangePopupRects(combined, menuWidth = 176, menuHeight = 178, commitHeight = 336, gap = 4)
+
+        assertEquals(Rectangle(0, 52, 176, 178), rects.menu)
+        assertEquals(Rectangle(180, 52, 180, 336), rects.commit)
+        assertTrue(rects.commit.x + rects.commit.width <= container.width)
+    }
+
+    @Test
     fun `branch dropdown aligns its right edge to the chip and stays on screen`() {
         val aligned = pickerPopupBounds(
             anchor = Rectangle(1500, 40, 180, 24),

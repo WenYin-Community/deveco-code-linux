@@ -11,12 +11,6 @@ internal sealed interface CommitChoice {
     data class Pinned(val oid: String, val shortOid: String, val subject: String) : CommitChoice
 }
 
-/** Left endpoint of the branch range. */
-internal sealed interface BranchEndpoint {
-    data object Current : BranchEndpoint
-    data class Fixed(val ref: String) : BranchEndpoint
-}
-
 /**
  * Runtime-only selection of one changes tab. The branch target is also stored
  * in the existing persisted [PanelTabState.branchBaseRef]; nothing else is
@@ -24,7 +18,6 @@ internal sealed interface BranchEndpoint {
  */
 internal data class ChangesSelection(
     val commit: CommitChoice = CommitChoice.FollowHead,
-    val branchSource: BranchEndpoint = BranchEndpoint.Current,
     val branchTargetRef: String? = null,
 )
 
@@ -76,14 +69,12 @@ internal fun changesReadiness(
     val targetRef = selection.branchTargetRef ?: return ChangesReadiness.BranchTargetUnselected
     val list =
         branches ?: return if (branchesFailed) ChangesReadiness.BranchesFailed else ChangesReadiness.BranchesLoading
-    val target = list.branches.firstOrNull { it.ref == targetRef }
-        ?: return ChangesReadiness.EndpointMissing("target", targetRef)
-    val sourceOid = when (val source = selection.branchSource) {
-        BranchEndpoint.Current -> info.headOid ?: return ChangesReadiness.NoHead
-
-        is BranchEndpoint.Fixed -> list.branches.firstOrNull { it.ref == source.ref }?.oid
-            ?: return ChangesReadiness.EndpointMissing("source", source.ref)
+    val target = list.branches.firstOrNull { it.ref == targetRef } ?: return if (branchesFailed) {
+        ChangesReadiness.BranchesFailed
+    } else {
+        ChangesReadiness.EndpointMissing("target", targetRef)
     }
+    val sourceOid = info.headOid ?: return ChangesReadiness.NoHead
     if (sourceOid == target.oid) return ChangesReadiness.SameCommit
     return ChangesReadiness.Ready(
         ChangesReadKey(ChangesFilter.BRANCH, sourceOid = sourceOid, targetOid = target.oid),

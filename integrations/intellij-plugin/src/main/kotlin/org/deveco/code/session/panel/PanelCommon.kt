@@ -1,7 +1,9 @@
 package org.deveco.code.session.panel
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.ScrollbarStyle
+import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
-import org.deveco.code.util.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +14,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,10 +34,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupFactory
-import com.intellij.openapi.ui.popup.MaskProvider
-import com.intellij.openapi.ui.popup.PopupCornerType
 import com.intellij.ui.awt.RelativePoint
 import com.intellij.openapi.editor.colors.EditorColorsManager
+import org.deveco.code.util.clickable
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.platform.devEcoComposePanel
@@ -46,6 +49,7 @@ import java.awt.BorderLayout
 import java.awt.Dimension
 import java.awt.Point
 import java.awt.Rectangle
+import java.awt.event.KeyEvent
 import javax.swing.JComponent
 import javax.swing.JPanel
 
@@ -60,12 +64,16 @@ internal val LocalPanelSwingHost = staticCompositionLocalOf<JComponent?> { null 
 /**
  * Shows Compose content in a native popup so it stays above panel SwingPanels.
  * The fixed Swing wrapper gives JBPopup compact bounds instead of the unbounded
- * preferred size of a standalone ComposePanel.
+ * preferred size of a standalone ComposePanel. [focusable] = false creates a
+ * non-activating popup (like the hover tooltips) that still receives mouse and
+ * wheel input but never takes keyboard focus away from the popup that owns it.
+ * [onCancelKey] replaces the default Escape handling when the popup is shown.
  */
 internal fun showPanelPopup(
     host: JComponent,
     bounds: Rectangle,
-    maskProvider: MaskProvider? = null,
+    focusable: Boolean = true,
+    onCancelKey: (() -> Unit)? = null,
     content: @Composable (dismiss: () -> Unit) -> Unit,
 ): JBPopup {
     lateinit var popup: JBPopup
@@ -86,25 +94,49 @@ internal fun showPanelPopup(
     val builder =
         JBPopupFactory.getInstance()
             .createComponentPopupBuilder(container, panel)
-            .setRequestFocus(true)
+            .setRequestFocus(focusable)
+            .setFocusable(focusable)
             .setResizable(false)
             .setMovable(false)
             .setShowBorder(false)
-            .setShowShadow(maskProvider == null)
+            .setShowShadow(true)
             .setCancelOnClickOutside(true)
             .setCancelOnOtherWindowOpen(true)
-    if (maskProvider != null) builder.setMaskProvider(maskProvider)
-    popup = builder.createPopup()
-    if (maskProvider != null) {
-        popup.setUserData(listOf(PopupCornerType.None))
-        popup.content.background = java.awt.Color(0, 0, 0, 0)
+    if (onCancelKey != null) {
+        builder.setCancelKeyEnabled(false)
+        builder.setKeyEventHandler { event ->
+            if (event.id == KeyEvent.KEY_PRESSED && event.keyCode == KeyEvent.VK_ESCAPE) {
+                onCancelKey()
+                true
+            } else {
+                false
+            }
+        }
     }
+    popup = builder.createPopup()
     popup.setSize(bounds.size)
     popup.show(RelativePoint(host, bounds.location))
-    if (maskProvider != null) {
-        javax.swing.SwingUtilities.getWindowAncestor(popup.content)?.background = java.awt.Color(0, 0, 0, 0)
-    }
     return popup
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun PanelVerticalScrollbar(
+    listState: LazyListState,
+    modifier: Modifier = Modifier,
+) {
+    VerticalScrollbar(
+        adapter = rememberScrollbarAdapter(listState),
+        modifier = modifier,
+        style = ScrollbarStyle(
+            minimalHeight = 16.dp,
+            thickness = 6.dp,
+            shape = RoundedCornerShape(3.dp),
+            hoverDurationMillis = 300,
+            unhoverColor = DevEcoTheme.scrollbarThumb.copy(alpha = 0.55f),
+            hoverColor = DevEcoTheme.scrollbarThumbHover.copy(alpha = 0.8f),
+        ),
+    )
 }
 
 /**

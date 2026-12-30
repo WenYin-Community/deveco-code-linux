@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -14,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -93,10 +94,19 @@ private fun changesCommitPaneHeight(controller: ChangesVcsController): Int {
     return COMMIT_HEADER_HEIGHT + contentHeight.coerceAtMost(COMMIT_LIST_MAX_HEIGHT)
 }
 
+/** State shared by the range-menu popup and the commit-list popup. */
+private class ChangesRangeMenuState {
+    var expanded by mutableStateOf(false)
+    var pinnedOpen by mutableStateOf(false)
+    var commitRowHovered by mutableStateOf(false)
+    var commitPaneHovered by mutableStateOf(false)
+    var highlight by mutableStateOf(0)
+}
+
 /**
  * Range selector: the current range on the left, its total additions/deletions
- * on the right. Hovering "Committed" expands the commit list inside the same
- * popup so moving across both panes never loses focus.
+ * on the right. "Committed" opens a separate commit-list popup beside the menu
+ * so each card lives in its own window and gets its own native border.
  */
 @Composable
 internal fun ChangesRangeBar(
@@ -109,13 +119,21 @@ internal fun ChangesRangeBar(
     val density = LocalDensity.current
     var anchor by remember { mutableStateOf<Rect?>(null) }
     var popup by remember { mutableStateOf<JBPopup?>(null) }
+    var commitPopup by remember { mutableStateOf<JBPopup?>(null) }
     var hovered by remember { mutableStateOf(false) }
     val changes = store.changes
     val additions = remember(changes) { changes.sumOf { it.additions.coerceAtLeast(0) } }
     val deletions = remember(changes) { changes.sumOf { it.deletions.coerceAtLeast(0) } }
     val countsComplete = remember(changes) { changeCountsComplete(changes) }
 
+    fun closeCommitPopup() {
+        val current = commitPopup
+        commitPopup = null
+        current?.cancel()
+    }
+
     fun closeMenu() {
+        closeCommitPopup()
         val current = popup
         popup = null
         current?.cancel()
@@ -138,62 +156,98 @@ internal fun ChangesRangeBar(
         val anchorRect = logicalAnchor(anchorBounds, density.density)
         val menuHeight = changesRangeMenuHeight()
         val collapsed = pickerPopupBounds(anchorRect, screen, RANGE_MENU_WIDTH, menuHeight)
-        fun expandedBounds(commitPaneHeight: Int): PickerPopupBounds =
-            pickerPopupBounds(
-                anchor = anchorRect,
-                container = screen,
+        fun expandedLayout(commitPaneHeight: Int): RangePopupRects =
+            splitRangePopupRects(
+                combined =
+                    pickerPopupBounds(
+                        anchor = anchorRect,
+                        container = screen,
+                        menuWidth = RANGE_MENU_WIDTH,
+                        menuHeight = menuHeight,
+                        submenuWidth = COMMIT_PANE_WIDTH + RANGE_MENU_GAP,
+                        submenuHeight = commitPaneHeight,
+                    ),
                 menuWidth = RANGE_MENU_WIDTH,
                 menuHeight = menuHeight,
-                submenuWidth = COMMIT_PANE_WIDTH + RANGE_MENU_GAP,
-                submenuHeight = commitPaneHeight,
-            )
-        val expanded = expandedBounds(changesCommitPaneHeight(store.vcsPicker))
-        val mask =
-            RangePopupMask(
-                menuWidth = RANGE_MENU_WIDTH,
-                menuHeight = menuHeight,
-                submenuWidth = COMMIT_PANE_WIDTH,
-                submenuOnLeft = expanded.submenuOnLeft,
+                commitHeight = commitPaneHeight,
+                gap = RANGE_MENU_GAP,
             )
         closeMenu()
+        val state = ChangesRangeMenuState()
         lateinit var created: JBPopup
+
+        fun showCommitPopup(layout: RangePopupRects) {
+            if (commitPopup != null || layout.commit.width <= 0) return
+            lateinit var commit: JBPopup
+            commit =
+                showPanelPopup(
+                    hostComponent,
+                    layout.commit,
+                    focusable = false,
+                    onCancelKey = { closeMenu() },
+                ) {
+                    ChangesCommitPopupContent(
+                        store = store,
+                        tabState = tabState,
+                        state = state,
+                        onPickCommit = { choice ->
+                            pickCommit(choice)
+                            closeMenu()
+                        },
+                    )
+                }
+            commit.addListener(
+                object : JBPopupListener {
+                    override fun onClosed(event: LightweightWindowEvent) {
+                        if (commitPopup === commit) commitPopup = null
+                        if (state.expanded) state.expanded = false
+                        state.pinnedOpen = false
+                        state.commitPaneHovered = false
+                    }
+                },
+            )
+            commitPopup = commit
+        }
+
         created =
-            showPanelPopup(hostComponent, collapsed.toRectangle(), maskProvider = mask) { dismiss ->
+            showPanelPopup(hostComponent, collapsed.toRectangle()) {
                 ChangesRangeMenuContent(
                     store = store,
                     tabState = tabState,
-                    menuWidth = RANGE_MENU_WIDTH,
-                    commitPaneWidth = COMMIT_PANE_WIDTH,
-                    submenuOnLeft = expanded.submenuOnLeft,
+                    state = state,
                     onPickFilter = { option ->
                         pickFilter(option)
-                        if (popup === created) popup = null
-                        dismiss()
+                        closeMenu()
                     },
                     onPickCommit = { choice ->
                         pickCommit(choice)
-                        if (popup === created) popup = null
-                        dismiss()
+                        closeMenu()
                     },
                     onExpandedChange = { open, commitPaneHeight ->
-                        mask.expanded = open
-                        mask.submenuHeight = commitPaneHeight
-                        val target = if (open) expandedBounds(commitPaneHeight) else collapsed
-                        val current = popup
-                        if (current != null && current === created) {
-                            updatePanelPopupBounds(created, hostComponent, target.toRectangle())
+                        if (popup === created && !created.isDisposed) {
+                            if (open) {
+                                val layout = expandedLayout(commitPaneHeight)
+                                updatePanelPopupBounds(created, hostComponent, layout.menu)
+                                val currentCommit = commitPopup
+                                if (currentCommit == null) {
+                                    showCommitPopup(layout)
+                                } else if (!currentCommit.isDisposed) {
+                                    updatePanelPopupBounds(currentCommit, hostComponent, layout.commit)
+                                }
+                            } else {
+                                updatePanelPopupBounds(created, hostComponent, collapsed.toRectangle())
+                                closeCommitPopup()
+                            }
                         }
                     },
-                    onDismiss = {
-                        if (popup === created) popup = null
-                        dismiss()
-                    },
+                    onDismiss = { closeMenu() },
                 )
             }
         created.addListener(
             object : JBPopupListener {
                 override fun onClosed(event: LightweightWindowEvent) {
                     if (popup === created) popup = null
+                    if (commitPopup != null) closeCommitPopup()
                 }
             },
         )
@@ -201,7 +255,10 @@ internal fun ChangesRangeBar(
     }
 
     DisposableEffect(Unit) {
-        onDispose { popup?.cancel() }
+        onDispose {
+            commitPopup?.cancel()
+            popup?.cancel()
+        }
     }
 
     Column(Modifier.fillMaxWidth()) {
@@ -268,60 +325,109 @@ internal fun ChangesRangeBar(
 }
 
 /**
- * Content of the single range popup. The range and commit menus use separate
- * cards inside one native popup so hover stays stable while their heights
- * follow their own content.
+ * Content of the range-menu popup. It owns the hover timers, keyboard focus
+ * and expansion reporting; the commit list is a sibling popup that never
+ * takes keyboard focus away from this window.
  */
 @Composable
 private fun ChangesRangeMenuContent(
     store: PanelDataStore,
     tabState: PanelTabState,
-    menuWidth: Int,
-    commitPaneWidth: Int,
-    submenuOnLeft: Boolean,
+    state: ChangesRangeMenuState,
     onPickFilter: (ChangesFilter) -> Unit,
     onPickCommit: (CommitChoice) -> Unit,
     onExpandedChange: (Boolean, Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val menuHeight = changesRangeMenuHeight()
     val commitPaneHeight = changesCommitPaneHeight(store.vcsPicker)
-    var expanded by remember { mutableStateOf(false) }
-    var pinnedOpen by remember { mutableStateOf(false) }
+    val commits = store.vcsPicker.commits
     var reportedExpanded by remember { mutableStateOf(false) }
     var reportedCommitPaneHeight by remember { mutableStateOf(0) }
-    var commitRowHovered by remember { mutableStateOf(false) }
-    var commitPaneHovered by remember { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(expanded) {
-        if (expanded) {
+    LaunchedEffect(state.expanded) {
+        if (state.expanded) {
             store.vcsPicker.loadCommits(reset = true)
+            withFrameNanos { }
+            runCatching { focusRequester.requestFocus() }
         } else {
-            pinnedOpen = false
+            state.pinnedOpen = false
+            state.highlight = 0
         }
     }
-    LaunchedEffect(commitRowHovered) {
-        if (commitRowHovered) {
+    LaunchedEffect(state.commitRowHovered) {
+        if (state.commitRowHovered) {
             delay(HOVER_OPEN_DELAY_MS)
-            expanded = true
+            state.expanded = true
         }
     }
-    LaunchedEffect(expanded, pinnedOpen, commitRowHovered, commitPaneHovered) {
-        if (expanded && !pinnedOpen && !commitRowHovered && !commitPaneHovered) {
+    LaunchedEffect(state.expanded, state.pinnedOpen, state.commitRowHovered, state.commitPaneHovered) {
+        if (state.expanded && !state.pinnedOpen && !state.commitRowHovered && !state.commitPaneHovered) {
             delay(HOVER_CLOSE_DELAY_MS)
-            if (!pinnedOpen && !commitRowHovered && !commitPaneHovered) expanded = false
+            if (!state.pinnedOpen && !state.commitRowHovered && !state.commitPaneHovered) state.expanded = false
         }
     }
-    LaunchedEffect(expanded, commitPaneHeight) {
-        val height = if (expanded) commitPaneHeight else 0
-        if (expanded != reportedExpanded || height != reportedCommitPaneHeight) {
-            reportedExpanded = expanded
+    LaunchedEffect(state.expanded, commitPaneHeight) {
+        val height = if (state.expanded) commitPaneHeight else 0
+        if (state.expanded != reportedExpanded || height != reportedCommitPaneHeight) {
+            reportedExpanded = state.expanded
             reportedCommitPaneHeight = height
-            onExpandedChange(expanded, height)
+            onExpandedChange(state.expanded, height)
         }
     }
 
-    val menu: @Composable () -> Unit = {
+    fun pickHighlighted() {
+        if (state.highlight == 0) {
+            onPickCommit(CommitChoice.FollowHead)
+        } else {
+            commits.getOrNull(state.highlight - 1)?.let { commit ->
+                onPickCommit(CommitChoice.Pinned(commit.oid, commit.shortOid, commit.subject))
+            }
+        }
+    }
+
+    val shape = RoundedCornerShape(6.dp)
+    Box(
+        Modifier
+            .fillMaxSize()
+            .clip(shape)
+            .background(DevEcoTheme.popupBackground)
+            .border(1.dp, DevEcoTheme.popupBorder, shape)
+            .focusRequester(focusRequester)
+            .focusable()
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (!state.expanded) {
+                    if (event.key == Key.Escape) {
+                        onDismiss()
+                        return@onPreviewKeyEvent true
+                    }
+                    return@onPreviewKeyEvent false
+                }
+                when (event.key) {
+                    Key.DirectionDown -> {
+                        state.pinnedOpen = true
+                        state.highlight = (state.highlight + 1).coerceAtMost(commits.size)
+                        true
+                    }
+                    Key.DirectionUp -> {
+                        state.pinnedOpen = true
+                        state.highlight = (state.highlight - 1).coerceAtLeast(0)
+                        true
+                    }
+                    Key.Enter, Key.NumPadEnter -> {
+                        state.pinnedOpen = true
+                        pickHighlighted()
+                        true
+                    }
+                    Key.Escape -> {
+                        onDismiss()
+                        true
+                    }
+                    else -> false
+                }
+            },
+    ) {
         Column(
             Modifier
                 .fillMaxSize()
@@ -334,17 +440,18 @@ private fun ChangesRangeMenuContent(
                     showSubmenuHint = option == ChangesFilter.COMMITTED,
                     onHover = { hovered ->
                         if (option == ChangesFilter.COMMITTED) {
-                            commitRowHovered = hovered
+                            state.commitRowHovered = hovered
                         } else if (hovered) {
-                            pinnedOpen = false
-                            commitRowHovered = false
-                            expanded = false
+                            state.pinnedOpen = false
+                            state.commitRowHovered = false
+                            state.expanded = false
                         }
                     },
                 ) {
                     if (option == ChangesFilter.COMMITTED) {
-                        pinnedOpen = true
-                        expanded = true
+                        state.pinnedOpen = true
+                        state.expanded = true
+                        onExpandedChange(true, commitPaneHeight)
                     } else {
                         onPickFilter(option)
                     }
@@ -357,46 +464,35 @@ private fun ChangesRangeMenuContent(
             }
         }
     }
+}
+
+/**
+ * Content of the commit-list popup: the commit card in its own non-activating
+ * window, so its native border hugs the card.
+ */
+@Composable
+private fun ChangesCommitPopupContent(
+    store: PanelDataStore,
+    tabState: PanelTabState,
+    state: ChangesRangeMenuState,
+    onPickCommit: (CommitChoice) -> Unit,
+) {
     val shape = RoundedCornerShape(6.dp)
-    val menuCardModifier =
+    Box(
         Modifier
-            .width(menuWidth.dp)
-            .height(menuHeight.dp)
+            .fillMaxSize()
             .clip(shape)
             .background(DevEcoTheme.popupBackground)
-            .border(1.dp, DevEcoTheme.popupBorder, shape)
-    val commitCardModifier =
-        Modifier
-            .width(commitPaneWidth.dp)
-            .height(commitPaneHeight.dp)
-            .clip(shape)
-            .background(DevEcoTheme.popupBackground)
-            .border(1.dp, DevEcoTheme.popupBorder, shape)
-    val commitPane: @Composable () -> Unit = {
+            .border(1.dp, DevEcoTheme.popupBorder, shape),
+    ) {
         CommitListPane(
             store = store,
             commitScopeActive = tabState.changesFilter == ChangesFilter.COMMITTED,
+            highlight = state.highlight,
             onPickCommit = onPickCommit,
-            onHover = { commitPaneHovered = it },
-            onPin = { pinnedOpen = true },
-            onDismiss = onDismiss,
+            onHover = { state.commitPaneHovered = it },
             modifier = Modifier.fillMaxSize(),
         )
-    }
-    Row(Modifier.fillMaxSize()) {
-        if (submenuOnLeft) {
-            if (expanded) {
-                Box(commitCardModifier) { commitPane() }
-                Spacer(Modifier.width(RANGE_MENU_GAP.dp))
-            }
-            Box(menuCardModifier) { menu() }
-        } else {
-            Box(menuCardModifier) { menu() }
-            if (expanded) {
-                Spacer(Modifier.width(RANGE_MENU_GAP.dp))
-                Box(commitCardModifier) { commitPane() }
-            }
-        }
     }
 }
 
@@ -480,22 +576,17 @@ internal val RangeCheckIconKey = PathIconKey("/icons/checkmark.svg", DevEcoTheme
 private fun CommitListPane(
     store: PanelDataStore,
     commitScopeActive: Boolean,
+    highlight: Int,
     onPickCommit: (CommitChoice) -> Unit,
     onHover: (Boolean) -> Unit,
-    onPin: () -> Unit,
-    onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val picker = store.vcsPicker
     val commits = picker.commits
     val selection = store.activeSelection
     val listState = rememberLazyListState()
-    val focusRequester = remember { FocusRequester() }
-    // Item 0 is "follow HEAD"; commit i sits at i + 1.
-    var highlight by remember { mutableStateOf(0) }
     val selectedPinnedOid = (selection.commit as? CommitChoice.Pinned)?.oid
 
-    LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
     LaunchedEffect(highlight) {
         runCatching { listState.animateScrollToItem(highlight.coerceAtLeast(0)) }
     }
@@ -509,45 +600,8 @@ private fun CommitListPane(
         if (nearEnd) picker.loadCommits(reset = false)
     }
 
-    fun pickHighlighted() {
-        if (highlight == 0) {
-            onPickCommit(CommitChoice.FollowHead)
-        } else {
-            commits.getOrNull(highlight - 1)?.let { commit ->
-                onPickCommit(CommitChoice.Pinned(commit.oid, commit.shortOid, commit.subject))
-            }
-        }
-    }
-
     Column(
         modifier
-            .focusRequester(focusRequester)
-            .focusable()
-            .onPreviewKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                when (event.key) {
-                    Key.DirectionDown -> {
-                        onPin()
-                        highlight = (highlight + 1).coerceAtMost(commits.size)
-                        true
-                    }
-                    Key.DirectionUp -> {
-                        onPin()
-                        highlight = (highlight - 1).coerceAtLeast(0)
-                        true
-                    }
-                    Key.Enter, Key.NumPadEnter -> {
-                        onPin()
-                        pickHighlighted()
-                        true
-                    }
-                    Key.Escape -> {
-                        onDismiss()
-                        true
-                    }
-                    else -> false
-                }
-            }
             .hoverable { onHover(it) },
     ) {
         Box(
@@ -560,45 +614,54 @@ private fun CommitListPane(
                 fontSize = 10.sp,
             )
         }
-        LazyColumn(Modifier.fillMaxSize(), state = listState) {
-            item(key = "follow-head") {
-                FollowHeadRow(
-                    selected = commitScopeActive && selection.commit == CommitChoice.FollowHead,
-                    highlighted = highlight == 0,
-                ) { onPickCommit(CommitChoice.FollowHead) }
-            }
-            itemsIndexed(commits, key = { _, commit -> commit.oid }) { position, commit ->
-                val index = position + 1
-                CommitRow(
-                    commit = commit,
-                    selected = commitScopeActive && commit.oid == selectedPinnedOid,
-                    highlighted = highlight == index,
-                ) {
-                    onPickCommit(CommitChoice.Pinned(commit.oid, commit.shortOid, commit.subject))
+        Box(Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize(), state = listState) {
+                item(key = "follow-head") {
+                    FollowHeadRow(
+                        selected = commitScopeActive && selection.commit == CommitChoice.FollowHead,
+                        highlighted = highlight == 0,
+                    ) { onPickCommit(CommitChoice.FollowHead) }
                 }
-            }
-            if (commits.isEmpty() && picker.commitsLoading) {
-                item(key = "loading") { CommitMessage(MyMessageBundle.message("panel.changes.loading")) }
-            }
-            if (commits.isEmpty() && !picker.commitsLoading && picker.commitsFailed) {
-                item(key = "failed") {
-                    CommitMessage(MyMessageBundle.message("panel.changes.commits.failed")) {
-                        picker.loadCommits(reset = true)
+                itemsIndexed(commits, key = { _, commit -> commit.oid }) { position, commit ->
+                    val index = position + 1
+                    CommitRow(
+                        commit = commit,
+                        selected = commitScopeActive && commit.oid == selectedPinnedOid,
+                        highlighted = highlight == index,
+                    ) {
+                        onPickCommit(CommitChoice.Pinned(commit.oid, commit.shortOid, commit.subject))
+                    }
+                }
+                if (commits.isEmpty() && picker.commitsLoading) {
+                    item(key = "loading") { CommitMessage(MyMessageBundle.message("panel.changes.loading")) }
+                }
+                if (commits.isEmpty() && !picker.commitsLoading && picker.commitsFailed) {
+                    item(key = "failed") {
+                        CommitMessage(MyMessageBundle.message("panel.changes.commits.failed")) {
+                            picker.loadCommits(reset = true)
+                        }
+                    }
+                }
+                if (commits.isEmpty() && !picker.commitsLoading && !picker.commitsFailed && picker.commitsLoaded) {
+                    item(key = "empty") { CommitMessage(MyMessageBundle.message("panel.changes.commits.empty")) }
+                }
+                if (commits.isNotEmpty() && picker.commitsLoading) {
+                    item(key = "loading-more") { CommitMessage(MyMessageBundle.message("panel.changes.loading")) }
+                }
+                if (commits.isNotEmpty() && picker.commitsFailed && !picker.commitsLoading) {
+                    item(key = "failed-more") {
+                        CommitMessage(MyMessageBundle.message("panel.changes.commits.failed")) {
+                            picker.loadCommits(reset = false)
+                        }
                     }
                 }
             }
-            if (commits.isEmpty() && !picker.commitsLoading && !picker.commitsFailed && picker.commitsLoaded) {
-                item(key = "empty") { CommitMessage(MyMessageBundle.message("panel.changes.commits.empty")) }
-            }
-            if (commits.isNotEmpty() && picker.commitsLoading) {
-                item(key = "loading-more") { CommitMessage(MyMessageBundle.message("panel.changes.loading")) }
-            }
-            if (commits.isNotEmpty() && picker.commitsFailed && !picker.commitsLoading) {
-                item(key = "failed-more") {
-                    CommitMessage(MyMessageBundle.message("panel.changes.commits.failed")) {
-                        picker.loadCommits(reset = false)
-                    }
-                }
+            val layout = listState.layoutInfo
+            if (layout.visibleItemsInfo.isNotEmpty() && layout.totalItemsCount > layout.visibleItemsInfo.size) {
+                PanelVerticalScrollbar(
+                    listState = listState,
+                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = 2.dp),
+                )
             }
         }
     }

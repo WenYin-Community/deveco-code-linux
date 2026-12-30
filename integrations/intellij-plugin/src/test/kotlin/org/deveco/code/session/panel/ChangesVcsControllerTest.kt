@@ -69,7 +69,6 @@ internal class ChangesVcsControllerTest {
         val chosen =
             ChangesSelection(
                 commit = CommitChoice.Pinned(oid(3), "0000003", "third"),
-                branchSource = BranchEndpoint.Fixed("refs/heads/release"),
                 branchTargetRef = "refs/heads/develop",
             )
         controller.activate("tab-1", null)
