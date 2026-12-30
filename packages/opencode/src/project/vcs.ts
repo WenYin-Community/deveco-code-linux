@@ -203,56 +203,82 @@ const patchForItem = Effect.fnUntraced(function* (
   return yield* nativePatch(git, cwd, ref, item, prefix, options)
 })
 
+type UntrackedSniff = { readonly binary: boolean; readonly sniffed: number }
+
+const binaryStat = (file: string): Git.Stat => ({ file, additions: 0, deletions: 0, binary: true })
+
+const containsNulByte = (buf: Buffer, length: number) => {
+  for (let i = 0; i < length; i++) {
+    if (buf[i] === 0) return true
+  }
+  return false
+}
+
+const countNewlines = (buf: Buffer, length: number) => {
+  let lines = 0
+  for (let i = 0; i < length; i++) {
+    if (buf[i] === 0x0a) lines++
+  }
+  return lines
+}
+
+const sniffChunk = (buf: Buffer, bytesRead: number, sniffed: number): UntrackedSniff => {
+  if (sniffed >= UNTRACKED_BINARY_SNIFF_BYTES) return { binary: false, sniffed }
+  const checkLen = Math.min(bytesRead, UNTRACKED_BINARY_SNIFF_BYTES - sniffed)
+  if (containsNulByte(buf, checkLen)) return { binary: true, sniffed }
+  return { binary: false, sniffed: sniffed + checkLen }
+}
+
+async function statOpenFile(
+  handle: fs.FileHandle,
+  info: { isFile(): boolean; size: number },
+  relative: string,
+): Promise<Git.Stat | undefined> {
+  if (!info.isFile()) return undefined
+  if (info.size === 0) return { file: relative, additions: 0, deletions: 0 }
+  const oversized = info.size > MAX_UNTRACKED_STAT_BYTES
+  const buf = Buffer.allocUnsafe(Math.min(info.size, UNTRACKED_STAT_CHUNK_BYTES))
+  const limit = Math.min(info.size, MAX_UNTRACKED_STAT_BYTES)
+  let offset = 0
+  let lines = 0
+  let lastByte = 0x0a
+  let sniffed = 0
+  while (offset < limit) {
+    const { bytesRead } = await handle.read(buf, 0, Math.min(buf.length, limit - offset), offset)
+    if (bytesRead <= 0) break
+    const sniff = sniffChunk(buf, bytesRead, sniffed)
+    if (sniff.binary) return binaryStat(relative)
+    sniffed = sniff.sniffed
+    // Oversized text files skip the line scan; single-file detail reads compute counts on demand.
+    if (!oversized) {
+      lines += countNewlines(buf, bytesRead)
+      lastByte = buf[bytesRead - 1]!
+    } else if (sniffed >= UNTRACKED_BINARY_SNIFF_BYTES) {
+      return undefined
+    }
+    offset += bytesRead
+  }
+  if (oversized) return undefined
+  if (lastByte !== 0x0a) lines++
+  return { file: relative, additions: lines, deletions: 0 }
+}
+
+async function readUntrackedStat(cwd: string, relative: string): Promise<Git.Stat | undefined> {
+  const handle = await fs.open(path.resolve(cwd, relative), "r")
+  try {
+    return await statOpenFile(handle, await handle.stat(), relative)
+  } finally {
+    await handle.close()
+  }
+}
+
 /**
  * Fast, bounded in-process line & binary counter for untracked files.
  * Avoids spawning one `git diff --no-index --numstat` subprocess per file.
  */
 const statUntrackedFile = Effect.fnUntraced(function* (cwd: string, relative: string) {
   return yield* Effect.tryPromise({
-    try: async () => {
-      const fullPath = path.resolve(cwd, relative)
-      const handle = await fs.open(fullPath, "r")
-      try {
-        const info = await handle.stat()
-        if (!info.isFile()) return undefined
-        if (info.size === 0) return { file: relative, additions: 0, deletions: 0 } satisfies Git.Stat
-        const buf = Buffer.allocUnsafe(Math.min(info.size, UNTRACKED_STAT_CHUNK_BYTES))
-        let offset = 0
-        let lines = 0
-        let lastByte = 0x0a
-        let sniffed = 0
-        const limit = Math.min(info.size, MAX_UNTRACKED_STAT_BYTES)
-        while (offset < limit) {
-          const toRead = Math.min(buf.length, limit - offset)
-          const { bytesRead } = await handle.read(buf, 0, toRead, offset)
-          if (bytesRead <= 0) break
-          if (sniffed < UNTRACKED_BINARY_SNIFF_BYTES) {
-            const checkLen = Math.min(bytesRead, UNTRACKED_BINARY_SNIFF_BYTES - sniffed)
-            for (let i = 0; i < checkLen; i++) {
-              if (buf[i] === 0) {
-                return { file: relative, additions: 0, deletions: 0, binary: true } satisfies Git.Stat
-              }
-            }
-            sniffed += checkLen
-          }
-          if (info.size > MAX_UNTRACKED_STAT_BYTES) {
-            // Oversized text file: skip full line scan; single-file detail read handles it on demand.
-            if (sniffed >= UNTRACKED_BINARY_SNIFF_BYTES) return undefined
-          } else {
-            for (let i = 0; i < bytesRead; i++) {
-              if (buf[i] === 0x0a) lines++
-            }
-            lastByte = buf[bytesRead - 1]!
-          }
-          offset += bytesRead
-        }
-        if (info.size > MAX_UNTRACKED_STAT_BYTES) return undefined
-        if (lastByte !== 0x0a) lines++
-        return { file: relative, additions: lines, deletions: 0 } satisfies Git.Stat
-      } finally {
-        await handle.close()
-      }
-    },
+    try: () => readUntrackedStat(cwd, relative),
     catch: () => undefined,
   }).pipe(Effect.catch(() => Effect.succeed(undefined)))
 })
