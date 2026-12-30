@@ -31,10 +31,12 @@ test("npm postinstall installs host resources without a direct CLI dependency or
   })
   const [code, stderr] = await Promise.all([child.exited, Bun.readableStreamToText(child.stderr)])
   expect(code, stderr).toBe(0)
+  // Non-Windows platforms land the platform-named binary beside the launcher.
   // OpenHarmony lands no redundant copy: the bin/deveco launcher resolves the
   // platform package under node_modules directly (stale .exe landings are cleaned).
   // Widened to string: @types/node's Platform union lacks "openharmony" (TS2367).
-  expect(await Bun.file(path.join(root, "bin", "deveco.exe")).exists()).toBe((process.platform as string) !== "openharmony")
+  const landedBinary = path.join(root, "bin", process.platform === "win32" ? "deveco.exe" : "deveco")
+  expect(await Bun.file(landedBinary).exists()).toBe((process.platform as string) !== "openharmony")
   expect(await Bun.file(path.join(root, "vendor", "fixture", "resource.txt")).text()).toBe("host resource")
   expect(await Bun.file(path.join(root, "vendor", ".deveco-cli-entry")).exists()).toBe(false)
 })
