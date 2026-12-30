@@ -89,35 +89,128 @@ class SideChatControllersTest : LightPlatformTestCase() {
     }
 
     fun testAcquireReusesLoadedControllerAndKeepsStore() {
-        val first = sideChats.acquire("owner", "side-1", 2)
+        val firstToken = Any()
+        val first = sideChats.acquire("owner", "side-1", 2, firstToken)
         markLoaded(first)
         val store = sideChats.store("side-1")
         assertNotNull(store)
 
-        sideChats.detach("side-1")
+        sideChats.detach("side-1", firstToken)
         UIUtil.dispatchAllInvocationEvents()
-        val second = sideChats.acquire("owner", "side-1", 2)
+        val second = sideChats.acquire("owner", "side-1", 2, Any())
 
         assertSame(first, second)
         assertSame("the store survives detach/reattach", store, sideChats.store("side-1"))
         assertEquals("owner", sideChats.ownerOf("side-1"))
     }
 
-    fun testDetachEvictsControllerThatNeverLoaded() {
-        val first = sideChats.acquire("owner", "side-1", 2)
+    fun testDetachKeepsControllerWhileAnotherViewIsAttached() {
+        val firstToken = Any()
+        val secondToken = Any()
+        val controller = sideChats.acquire("owner", "side-1", 2, firstToken)
+        markLoaded(controller)
+        sideChats.acquire("owner", "side-1", 2, secondToken)
 
-        sideChats.detach("side-1")
+        sideChats.detach("side-1", firstToken)
+        sideChats.detach("side-1", Any())
+
+        assertFalse("another editor still renders this side chat", controller.detached)
+        assertSame(controller, sideChats.controller("side-1"))
+
+        sideChats.detach("side-1", secondToken)
+
+        assertTrue(controller.detached)
+        assertSame(controller, sideChats.controller("side-1"))
+    }
+
+    fun testReleaseOwnerKeepsAttachedViewsAlive() {
+        val firstToken = Any()
+        val secondToken = Any()
+        val controller = sideChats.acquire("owner", "side-1", 2, firstToken)
+        markLoaded(controller)
+        sideChats.acquire("owner", "side-1", 2, secondToken)
+
+        sideChats.releaseOwner("owner")
+
+        assertFalse("mounted views still own their attachments", controller.detached)
+
+        sideChats.detach("side-1", firstToken)
+        assertFalse("another editor still renders this side chat", controller.detached)
+
+        sideChats.detach("side-1", secondToken)
+        assertTrue(controller.detached)
+    }
+
+    fun testClosingSideChatIsSingleFlightAndSurvivesDetach() {
+        val token = Any()
+        val controller = sideChats.acquire("owner", "side-1", 2, token)
+
+        assertTrue(sideChats.beginClose("side-1"))
+        assertTrue(sideChats.isClosing("side-1"))
+        assertFalse("a second close must not start another delete", sideChats.beginClose("side-1"))
+
+        sideChats.detach("side-1", token)
+        UIUtil.dispatchAllInvocationEvents()
+
+        assertSame(
+            "an unloaded controller is kept while close is in flight",
+            controller,
+            sideChats.controller("side-1"),
+        )
+        assertTrue(controller.detached)
+
+        sideChats.endClose("side-1")
+        assertFalse(sideChats.isClosing("side-1"))
+        assertSame(
+            "a failed delete reattaches the same controller",
+            controller,
+            sideChats.acquire("owner", "side-1", 2, Any()),
+        )
+    }
+
+    fun testDetachEvictsControllerThatNeverLoaded() {
+        val token = Any()
+        val first = sideChats.acquire("owner", "side-1", 2, token)
+
+        sideChats.detach("side-1", token)
         UIUtil.dispatchAllInvocationEvents()
         assertNull("a never-loaded controller must not stay cached", sideChats.controller("side-1"))
         assertNull("its store goes with it", sideChats.store("side-1"))
         assertNull(sideChats.ownerOf("side-1"))
 
-        val second = sideChats.acquire("owner", "side-1", 2)
+        val second = sideChats.acquire("owner", "side-1", 2, Any())
         assertNotSame("reopening rebuilds and retries the load", first, second)
     }
 
+    fun testDetachedIdleControllerExpiresAfterIdleTtl() {
+        val token = Any()
+        val controller = sideChats.acquire("owner", "side-1", 2, token)
+        markLoaded(controller)
+        sideChats.detach("side-1", token)
+        UIUtil.dispatchAllInvocationEvents()
+        assertSame(controller, sideChats.controller("side-1"))
+
+        sideChats.prune(System.currentTimeMillis() + 16 * 60 * 1000L)
+
+        assertNull(sideChats.controller("side-1"))
+        assertNull(sideChats.store("side-1"))
+        assertNull(sideChats.ownerOf("side-1"))
+    }
+
+    fun testAcquireAfterDisposeIsRejected() {
+        sideChats.dispose()
+        var rejected = false
+        try {
+            sideChats.acquire("owner", "side-1", 2, Any())
+        } catch (_: IllegalStateException) {
+            rejected = true
+        }
+
+        assertTrue("a disposed registry must not create an uncollectable controller", rejected)
+    }
+
     fun testCloseReleasesControllerAndStore() {
-        val controller = sideChats.acquire("owner", "side-1", 2)
+        val controller = sideChats.acquire("owner", "side-1", 2, Any())
         markLoaded(controller)
         assertNotNull(sideChats.store("side-1"))
 
@@ -130,7 +223,8 @@ class SideChatControllersTest : LightPlatformTestCase() {
     }
 
     fun testMainRegistryDoesNotAdoptSideChatController() {
-        val side = sideChats.acquire("owner", "side-1", 2)
+        val token = Any()
+        val side = sideChats.acquire("owner", "side-1", 2, token)
         markLoaded(side)
 
         val main = registry.acquire("side-1") {
@@ -140,7 +234,7 @@ class SideChatControllersTest : LightPlatformTestCase() {
         assertNotSame("side-chat ownership never transfers to the main registry", side, main)
         assertSame(side, sideChats.controller("side-1"))
         assertNotNull(sideChats.store("side-1"))
-        sideChats.detach("side-1")
+        sideChats.detach("side-1", token)
         UIUtil.dispatchAllInvocationEvents()
         assertSame(main, registry.find("side-1"))
     }

@@ -170,7 +170,13 @@ internal fun updatePanelPopupBounds(popup: JBPopup, host: JComponent, bounds: Re
 
 /** Shared empty state (§9.4 / §10.2 / §11.3 / §13.4): icon, headline, hint. */
 @Composable
-internal fun PanelEmptyState(type: PanelTabType, headlineKey: String, hintKey: String? = null) {
+internal fun PanelEmptyState(
+    type: PanelTabType,
+    headlineKey: String,
+    hintKey: String? = null,
+    actionKey: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
     Column(
         Modifier.fillMaxSize().padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -187,6 +193,10 @@ internal fun PanelEmptyState(type: PanelTabType, headlineKey: String, hintKey: S
         if (hintKey != null) {
             Spacer(Modifier.height(6.dp))
             Text(MyMessageBundle.message(hintKey), color = DevEcoTheme.muted, fontSize = 12.sp)
+        }
+        if (actionKey != null && onAction != null) {
+            Spacer(Modifier.height(16.dp))
+            PanelTextButton(MyMessageBundle.message(actionKey), onClick = onAction)
         }
     }
 }

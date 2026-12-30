@@ -4,7 +4,6 @@ import org.deveco.code.session.model.ToolFileLocation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Paths
@@ -91,34 +90,60 @@ internal class PanelStateMachineTest {
         val routed = routePanelView(state, PanelTabType.CHANGES, "src/a.kt", newId, owner = "ses-side")
 
         assertEquals("ses-side", routed.tabState(routed.activeTabId!!).changesOwnerSessionId)
+        assertEquals("src/a.kt", routed.tabState(routed.activeTabId!!).selectedPath)
         assertEquals(PanelTabType.CHANGES, routed.tabs.last().type)
     }
 
     @Test
-    fun `failed close restores the tab and keeps a present tab untouched`() {
-        val tab = PanelTab("side-tab", PanelTabType.SIDE_CHAT, "Side")
-        val tabState = PanelTabState(sideChatSessionId = "ses-side")
-        val closed = PanelState(opened = false)
+    fun `activating a side chat from a notification reveals the collapsed panel`() {
+        val side = PanelStateMachine.openView(PanelState(), PanelTabType.SIDE_CHAT, newId)
+        val sideTabId = side.tabs.single().id
+        val withId = PanelStateMachine.updateTabState(side, sideTabId) { it.copy(sideChatSessionId = "ses-side") }
+        val collapsed = withId.copy(opened = false)
 
-        val restored = restoreClosedSideChatTab(closed, tab, tabState)
-        assertTrue(restored.opened)
-        assertEquals(listOf(tab), restored.tabs)
-        assertEquals("side-tab", restored.activeTabId)
-        assertEquals("ses-side", restored.tabState("side-tab").sideChatSessionId)
+        val bySession = PanelStateMachine.activateSideChatBySessionId(collapsed, "ses-side")
+        assertTrue(bySession.opened)
+        assertEquals(sideTabId, bySession.activeTabId)
 
-        // A retry that races a restored tab must not duplicate it.
-        assertSame(restored, restoreClosedSideChatTab(restored, tab, tabState))
+        val byTab = PanelStateMachine.activateAndReveal(collapsed, sideTabId)
+        assertTrue(byTab.opened)
+        assertEquals(sideTabId, byTab.activeTabId)
+        assertEquals(collapsed, PanelStateMachine.activateSideChatBySessionId(collapsed, "ses-missing"))
+    }
 
-        // Restoring into a panel that moved on keeps the current activation.
-        val other =
-            PanelState(
-                opened = true,
-                tabs = listOf(PanelTab("browser", PanelTabType.BROWSER, "Web")),
-                activeTabId = "browser",
-            )
-        val merged = restoreClosedSideChatTab(other, tab, tabState)
-        assertEquals("browser", merged.activeTabId)
-        assertEquals(2, merged.tabs.size)
+    @Test
+    fun `closing a side chat removes owned tabs and activates the original right neighbour`() {
+        val side = PanelStateMachine.openView(PanelState(), PanelTabType.SIDE_CHAT, newId)
+        val sideTabId = side.tabs.single().id
+        val owned = PanelStateMachine.updateTabState(side, sideTabId) { it.copy(sideChatSessionId = "ses-side") }
+        val withSideChanges = PanelStateMachine.openChangesView(owned, newId, owner = "ses-side")
+        val sideChangesId = withSideChanges.activeTabId!!
+        val withSideSubagents = PanelStateMachine.openSubagentList(withSideChanges, newId, owner = "ses-side")
+        val sideSubagentsId = withSideSubagents.activeTabId!!
+        val withTerminal = PanelStateMachine.openView(withSideSubagents, PanelTabType.TERMINAL, newId)
+        val terminalId = withTerminal.activeTabId!!
+        val withMain = PanelStateMachine.openChangesView(withTerminal, newId)
+        val mainChangesId = withMain.activeTabId!!
+        val withOtherSide = PanelStateMachine.openSubagentList(withMain, newId, owner = "ses-other")
+        val otherSideTabId = withOtherSide.activeTabId!!
+        val reordered = withOtherSide.copy(
+            tabs = listOf(
+                withOtherSide.tabs.first { it.id == sideChangesId },
+                withOtherSide.tabs.first { it.id == sideTabId },
+                withOtherSide.tabs.first { it.id == terminalId },
+                withOtherSide.tabs.first { it.id == mainChangesId },
+                withOtherSide.tabs.first { it.id == sideSubagentsId },
+                withOtherSide.tabs.first { it.id == otherSideTabId },
+            ),
+        )
+
+        val closed = PanelStateMachine.closeTab(
+            PanelStateMachine.activate(reordered, sideChangesId),
+            sideTabId,
+        )
+
+        assertEquals(listOf(terminalId, mainChangesId, otherSideTabId), closed.tabs.map { it.id })
+        assertEquals(terminalId, closed.activeTabId)
     }
 
     @Test
@@ -161,6 +186,44 @@ internal class PanelStateMachineTest {
         assertEquals(tabId, opened.tabs.single().id)
         assertEquals(PanelTabType.CHANGES, opened.tabs.single().type)
         assertEquals(tabId, opened.activeTabId)
+    }
+
+    @Test
+    fun `closing an earlier terminal keeps remaining titles stable`() {
+        val firstBlank = PanelStateMachine.newBlankTab(PanelState(), newId)
+        val firstId = firstBlank.activeTabId!!
+        val first = PanelStateMachine.openViewInTab(
+            firstBlank,
+            firstId,
+            PanelTabType.TERMINAL,
+            projectName = "demo",
+        )
+        val firstTitle = first.tabs.single().title
+
+        val secondBlank = PanelStateMachine.newBlankTab(first, newId)
+        val secondId = secondBlank.activeTabId!!
+        val second = PanelStateMachine.openViewInTab(
+            secondBlank,
+            secondId,
+            PanelTabType.TERMINAL,
+            projectName = "demo",
+        )
+        val secondTitle = second.tabs.first { it.id == secondId }.title
+        assertTrue(firstTitle != secondTitle)
+
+        val afterClose = PanelStateMachine.closeTab(second, firstId)
+        assertEquals(secondTitle, afterClose.tabs.single().title)
+
+        val thirdBlank = PanelStateMachine.newBlankTab(afterClose, newId)
+        val thirdId = thirdBlank.activeTabId!!
+        val third = PanelStateMachine.openViewInTab(
+            thirdBlank,
+            thirdId,
+            PanelTabType.TERMINAL,
+            projectName = "demo",
+        )
+        val thirdTitle = third.tabs.first { it.id == thirdId }.title
+        assertTrue(thirdTitle != firstTitle && thirdTitle != secondTitle)
     }
 
     @Test

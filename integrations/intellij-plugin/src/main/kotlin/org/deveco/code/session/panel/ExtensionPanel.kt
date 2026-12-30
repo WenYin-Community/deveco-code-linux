@@ -86,7 +86,7 @@ internal fun ExtensionPanel(
             activeTabId = state.activeTab?.id,
             fullscreen = state.fullscreen,
             onActivate = { id -> onState { PanelStateMachine.activate(it, id) } },
-            onClose = { id -> closeTab(id, project, controller, state, onState) },
+            onClose = { id -> closeTab(id, project, controller, sideChats, state, onState) },
             onNewTab = { onState { PanelStateMachine.newBlankTab(it, newId) } },
             onToggleFullscreen = {
                 onState { if (it.fullscreen) PanelStateMachine.exitFullscreen(it) else PanelStateMachine.enterFullscreen(it) }
@@ -141,6 +141,7 @@ private fun closeTab(
     tabId: String,
     project: Project,
     controller: SessionController,
+    sideChats: SideChatControllers,
     state: PanelState,
     onState: ((PanelState) -> PanelState) -> Unit,
 ) {
@@ -149,75 +150,96 @@ private fun closeTab(
         onState { PanelStateMachine.closeTab(it, tabId) }
         return
     }
-    if (!SideChatCloseConfirmation.confirm(project)) return
     val tabState = state.tabState(tabId)
     val sessionId = tabState.sideChatSessionId
-    val ownerSessionId = controller.sessionId
-    // The state machine removes the tab (and releases its controller) right
-    // away; the backend delete runs afterwards. A failed delete restores the
-    // tab so the branch stays reachable and the close can be retried, instead
-    // of leaving an unlisted session the user can no longer open or delete.
-    onState { PanelStateMachine.closeTab(it, tabId) }
-    if (sessionId != null) {
-        deleteSideChatBackend(project, controller, ownerSessionId, tab, tabState, sessionId, onState)
+    if (sessionId != null && sideChats.isClosing(sessionId)) return
+    if (!SideChatCloseConfirmation.confirm(project)) return
+    if (sessionId == null) {
+        // The fork is still being created; disposing the view cancels it and
+        // the creation effect cleans up any branch that already came back.
+        onState { PanelStateMachine.closeTab(it, tabId) }
+        return
+    }
+    if (!sideChats.beginClose(sessionId)) return
+    // Keep the tab mounted (in its closing state) and the controller/store alive
+    // until the backend confirms the delete; only then remove the tab and
+    // release the runtime. A failed delete leaves the conversation usable.
+    deleteSideChatBackend(project, controller.sessionId, tabId, sessionId, sideChats)
+}
+
+/**
+ * Runs on a pooled thread: cancel and delete on the server, then finish on the
+ * EDT. The controller and store are not torn down before the backend confirms.
+ */
+private fun deleteSideChatBackend(
+    project: Project,
+    ownerSessionId: String,
+    tabId: String,
+    sessionId: String,
+    sideChats: SideChatControllers,
+) {
+    val service = project.getService(org.deveco.code.acp.AcpClientService::class.java)
+    ApplicationManager.getApplication().executeOnPooledThread {
+        val outcome = runCatching {
+            runCatching { service.cancelSession(sessionId) }
+            service.deleteSession(sessionId)
+        }
+        // A 404 means another path already removed the server session.
+        val deleted = outcome.isSuccess ||
+            generateSequence(outcome.exceptionOrNull()) { it.cause }.any {
+                it is org.deveco.code.acp.HttpStatusException && it.statusCode == 404
+            }
+        if (deleted) {
+            runCatching {
+                org.deveco.code.session.SessionStorage.deleteLocalSession(project, sessionId)
+            }.onFailure {
+                log.warn("panel: failed to delete local side chat state for $sessionId", it)
+            }
+        } else {
+            log.warn("panel: side chat deletion failed for $sessionId", outcome.exceptionOrNull())
+        }
+        javax.swing.SwingUtilities.invokeLater {
+            if (project.isDisposed) return@invokeLater
+            if (deleted) {
+                finishSideChatClose(project, ownerSessionId, tabId, sessionId, sideChats)
+            } else {
+                sideChats.endClose(sessionId)
+                notifyDeleteFailed(project)
+            }
+        }
     }
 }
 
 /**
- * Puts a failed-close tab back. Pure so both restore paths (live editor and
- * persisted owner state) apply the exact same transition; an already-present
- * tab id is left alone.
+ * Backend session is gone. Drop the side chat and its owned tabs from the
+ * owner's panel while the closing marker is still set, so the panel's release
+ * pass tears the runtime down without cancelling the already-deleted session.
+ * Every live editor bound to the owner must drop the tab: split editors keep
+ * independent panel snapshots and would otherwise resurrect the deleted tab.
  */
-internal fun restoreClosedSideChatTab(panel: PanelState, tab: PanelTab, tabState: PanelTabState): PanelState {
-    if (panel.tabs.any { it.id == tab.id }) return panel
-    return panel.copy(
-        opened = true,
-        tabs = panel.tabs + tab,
-        activeTabId = panel.activeTabId ?: tab.id,
-        tabStates = panel.tabStates + (tab.id to tabState),
-    )
-}
-
-/** Runs on a pooled thread: cancel, server-side delete, then local cache. */
-private fun deleteSideChatBackend(
+private fun finishSideChatClose(
     project: Project,
-    controller: SessionController,
     ownerSessionId: String,
-    tab: PanelTab,
-    tabState: PanelTabState,
+    tabId: String,
     sessionId: String,
-    onState: ((PanelState) -> PanelState) -> Unit,
+    sideChats: SideChatControllers,
 ) {
-    val service = project.getService(org.deveco.code.acp.AcpClientService::class.java)
-    com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
-        runCatching { service.cancelSession(sessionId) }
-        val deleted = runCatching {
-            service.deleteSession(sessionId)
-        }.onFailure {
-            log.warn("panel: side chat deletion failed for $sessionId", it)
-        }.isSuccess
-        if (deleted) {
-            org.deveco.code.session.SessionStorage.deleteLocalSession(project, sessionId)
-            return@executeOnPooledThread
-        }
-        // The delete failed: put the tab back into its owning session so the user
-        // can retry the close. While the editor still renders the owner, go through
-        // its live state writer; after a session switch, write the owner's persisted
-        // view state directly — never the newly bound session's panel.
-        javax.swing.SwingUtilities.invokeLater {
-            if (project.isDisposed) return@invokeLater
-            notifyDeleteFailed(project)
-            if (controller.sessionId == ownerSessionId) {
-                onState { restoreClosedSideChatTab(it, tab, tabState) }
-            } else {
-                val store = project.getService(org.deveco.code.session.SessionViewStateStore::class.java)
-                store.update(ownerSessionId) { existing ->
-                    val view = existing ?: org.deveco.code.session.model.SessionViewState.initial()
-                    view.copy(panel = restoreClosedSideChatTab(view.panel ?: PanelState(), tab, tabState))
-                }
-            }
+    val editors = project.getService(org.deveco.code.session.editor.SessionEditorRegistry::class.java)
+        ?.editors()
+        ?.filter { it.boundSession == ownerSessionId }
+        .orEmpty()
+    if (editors.isNotEmpty()) {
+        editors.forEach { it.closePanelTab(tabId) }
+    } else {
+        val store = project.getService(org.deveco.code.session.SessionViewStateStore::class.java)
+        store.update(ownerSessionId) { existing ->
+            val view = existing ?: org.deveco.code.session.model.SessionViewState.initial()
+            val panel = view.panel
+            if (panel == null) view else view.copy(panel = PanelStateMachine.closeTab(panel, tabId))
         }
     }
+    // Covers the persisted-panel path, where updatePanel's release pass did not run.
+    sideChats.close(sessionId, cancel = false)
 }
 
 private fun notifyDeleteFailed(project: Project) {
@@ -280,7 +302,15 @@ private fun PanelTabContent(
             } else {
                 NewTabView(
                     onOpenView = { type, target ->
-                        onState { PanelStateMachine.openViewInTab(it, tab.id, type, target) }
+                        onState {
+                            PanelStateMachine.openViewInTab(
+                                it,
+                                tab.id,
+                                type,
+                                target,
+                                projectName = project.name,
+                            )
+                        }
                     },
                     canOpenSideChat = controller.conversationThread.items()
                         .any { it is ConversationItem.User && !it.internalOnly },
@@ -305,7 +335,10 @@ private fun PanelTabContent(
                     PanelTabType.CHANGES,
                     "panel.sidechat.changes.unavailable",
                     "panel.sidechat.changes.unavailable.hint",
-                )
+                    "panel.sidechat.open.action",
+                ) {
+                    onState { PanelStateMachine.activateSideChatBySessionId(it, ownerId) }
+                }
                 return@PanelTabContent
             }
             val changesStore = sideStore ?: store
@@ -341,18 +374,20 @@ private fun PanelTabContent(
             TerminalView(
                 project,
                 terminals.terminal(controller.sessionId, tab.id),
+                terminals,
+                controller.sessionId,
                 visible,
-                terminalTabTitle(project.name, state, tab.id),
-                onTitle,
+                tab.title,
             )
         }
 
         PanelTabType.SIDE_CHAT -> if (visible) {
+            val closing = sideChats.isClosing(tabState.sideChatSessionId)
             // Compose effects run after the tab swap recomposition applied, so
             // the outgoing browser/terminal embeds are already out of the AWT
             // tree — the right moment for the host to re-claim the subtree.
-            DisposableEffect(tab.id) {
-                onSideChatShown()
+            DisposableEffect(tab.id, closing) {
+                if (!closing) onSideChatShown()
                 onDispose { }
             }
             SideChatView(
@@ -374,6 +409,7 @@ private fun PanelTabContent(
                     openPanelLocation(project, location, onState, newId)
                 },
                 dragOverHighlight = sideChatDragOver,
+                closing = closing,
             )
         }
 
@@ -435,8 +471,23 @@ private fun PanelTabContent(
 
         PanelTabType.SUBAGENTS -> if (visible) {
             // The tab's owner picks the controller: a side-chat-owned tab reads
-            // that side chat's session, never the main chat's.
-            val paneController = sideChats.controller(tabState.subagentOwnerSessionId) ?: controller
+            // that side chat's session, never the main chat's. A missing side
+            // chat controller (evicted, or restored before the side chat is
+            // opened) is an unavailable state, not a reason to fall back.
+            val sideChatOwnerId = tabState.subagentOwnerSessionId
+            val paneController = if (sideChatOwnerId == null) controller else sideChats.controller(sideChatOwnerId)
+            if (paneController == null) {
+                val ownerId = sideChatOwnerId ?: return@PanelTabContent
+                PanelEmptyState(
+                    PanelTabType.SUBAGENTS,
+                    "panel.sidechat.subagents.unavailable",
+                    "panel.sidechat.subagents.unavailable.hint",
+                    "panel.sidechat.open.action",
+                ) {
+                    onState { PanelStateMachine.activateSideChatBySessionId(it, ownerId) }
+                }
+                return@PanelTabContent
+            }
             // The panel host is its own Compose tree, so the session screen's
             // SessionMarkdownTheme never reaches it; the transcript reuses the
             // main-list markdown renderer, which reads LocalMarkdownTheme.
@@ -476,16 +527,6 @@ private fun PanelTabContent(
     }
 }
 
-internal fun terminalTabTitle(projectName: String, state: PanelState, tabId: String): String {
-    val terminal = MyMessageBundle.message("panel.tab.terminal")
-    val base = projectName.ifBlank { terminal }
-    val index = state.tabs
-        .filter { it.type == PanelTabType.TERMINAL }
-        .indexOfFirst { it.id == tabId }
-        .coerceAtLeast(0) + 1
-    return "$base · $terminal $index"
-}
-
 /**
  * Click-source routing into the panel: SUBAGENTS tabs carry a child-session
  * identity (null target = the list tab) plus the owner session they belong to.
@@ -499,7 +540,15 @@ internal fun routePanelView(
     newId: () -> String,
     owner: String? = null,
 ): PanelState = when {
-    type == PanelTabType.CHANGES -> PanelStateMachine.openChangesView(state, newId, owner)
+    type == PanelTabType.CHANGES -> {
+        val opened = PanelStateMachine.openChangesView(state, newId, owner)
+        val tabId = opened.activeTabId
+        if (target != null && tabId != null) {
+            PanelStateMachine.updateTabState(opened, tabId) { it.copy(selectedPath = target) }
+        } else {
+            opened
+        }
+    }
     type != PanelTabType.SUBAGENTS -> PanelStateMachine.openView(state, type, newId)
     target != null -> PanelStateMachine.openSubagentView(state, target, newId, owner)
     else -> PanelStateMachine.openSubagentList(state, newId, owner)

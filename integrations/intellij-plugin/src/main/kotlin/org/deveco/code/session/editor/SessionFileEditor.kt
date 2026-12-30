@@ -258,7 +258,9 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         previous.tabs.filter { it.type == PanelTabType.SIDE_CHAT }
             .mapNotNull { previous.tabState(it.id).sideChatSessionId }
             .filterNot { it in surviving }
-            .forEach { sideChats.close(it) }
+            // A session whose backend delete just succeeded keeps its closing
+            // marker until this release pass, so do not cancel it a second time.
+            .forEach { sideChats.close(it, cancel = !sideChats.isClosing(it)) }
     }
 
     /**
@@ -477,15 +479,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                             },
                             turnChangesByPromptOrdinal = store.turnChangesByPromptOrdinal,
                             onOpenPanelView = { type, path ->
-                                updatePanel { state ->
-                                    val next = routePanelView(state, type, path, ::newPanelId)
-                                    val tabId = next.activeTabId
-                                    if (type == PanelTabType.CHANGES && path != null && tabId != null) {
-                                        PanelStateMachine.updateTabState(next, tabId) { it.copy(selectedPath = path) }
-                                    } else {
-                                        next
-                                    }
-                                }
+                                updatePanel { state -> routePanelView(state, type, path, ::newPanelId) }
                             },
                             rightPanelVisible = panelVisible(),
                             onOpenUrl = ::openSessionLink,
@@ -782,7 +776,9 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         val state = panelRenderState.value
         val tab = state.activeTab ?: return null
         if (tab.type != PanelTabType.SIDE_CHAT) return null
-        return sideChats.controller(state.tabState(tab.id).sideChatSessionId)
+        val sessionId = state.tabState(tab.id).sideChatSessionId
+        if (sideChats.isClosing(sessionId)) return null
+        return sideChats.controller(sessionId)
     }
 
     /** Session id of the side chat this editor's active panel tab renders, if any. */
@@ -796,7 +792,12 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
 
     /** Notification navigation: activate this editor's side-chat tab by id. */
     internal fun activateSideChatTab(tabId: String) {
-        updatePanel { PanelStateMachine.activate(it, tabId) }
+        updatePanel { PanelStateMachine.activateAndReveal(it, tabId) }
+    }
+
+    /** Another editor finished deleting a side chat: drop its tab from this snapshot too. */
+    internal fun closePanelTab(tabId: String) {
+        if (!disposed) updatePanel { PanelStateMachine.closeTab(it, tabId) }
     }
 
     // Runs when a side chat session composes: components that arrived while

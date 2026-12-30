@@ -600,6 +600,10 @@ object SessionStorage {
         putValue(project, "$BACKEND_MSG_COUNT_KEY.$sessionId", null)
         runCatching { project.getService(SessionModelStore::class.java)?.removeSession(sessionId) }
         runCatching { project.getService(SessionViewStateStore::class.java)?.remove(sessionId) }
+        runCatching {
+            project.getService(org.deveco.code.session.panel.TerminalRuntimeRegistry::class.java)
+                ?.releaseSession(sessionId)
+        }
     }
 
     fun loadLastDurations(project: Project): Map<String, Long> {

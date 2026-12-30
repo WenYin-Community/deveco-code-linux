@@ -60,7 +60,19 @@ internal fun SideChatView(
     // Whether an OS file drag is over the panel host; the composer shows the
     // same drop affordance as the main chat.
     dragOverHighlight: Boolean = false,
+    // Delete confirmed, waiting for the backend: non-interactive until it settles.
+    closing: Boolean = false,
 ) {
+    if (closing) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(
+                MyMessageBundle.message("panel.sidechat.closing"),
+                color = DevEcoTheme.muted,
+                fontSize = 12.sp,
+            )
+        }
+        return
+    }
     val sessionId = tabState.sideChatSessionId
     if (sessionId == null) {
         var attempt by remember(controllers) { mutableStateOf(0) }
@@ -155,16 +167,32 @@ private fun SideChatSession(
     onOpenFileTab: (ToolFileLocation) -> Unit = {},
     dragOverHighlight: Boolean = false,
 ) {
-    val controller = remember(sessionId) {
-        controllers.acquire(owner.sessionId, sessionId, tabState.sideChatInheritedMessages).also {
-            it.onInheritedMessagesKnown = { count ->
-                onTabState { state -> state.copy(sideChatInheritedMessages = count) }
+    val attachToken = remember(sessionId) { Any() }
+    val controller = remember(sessionId, attachToken) {
+        if (controllers.isDisposed) {
+            null
+        } else {
+            controllers.acquire(owner.sessionId, sessionId, tabState.sideChatInheritedMessages, attachToken)
+        }
+    }
+    if (controller == null) {
+        Box(Modifier.fillMaxSize())
+        return
+    }
+    DisposableEffect(controller, onTabState) {
+        val callback: (Int) -> Unit = { count ->
+            onTabState { state -> state.copy(sideChatInheritedMessages = count) }
+        }
+        controller.onInheritedMessagesKnown = callback
+        onDispose {
+            if (controller.onInheritedMessagesKnown === callback) {
+                controller.onInheritedMessagesKnown = null
             }
         }
     }
     val store = controllers.store(sessionId)
-    DisposableEffect(controller) {
-        onDispose { controllers.detach(sessionId) }
+    DisposableEffect(sessionId, attachToken) {
+        onDispose { controllers.detach(sessionId, attachToken) }
     }
     Column(Modifier.fillMaxSize()) {
         // The welcome hero becomes the side-chat identity block instead of the

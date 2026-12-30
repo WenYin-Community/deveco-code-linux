@@ -49,7 +49,12 @@ internal object PanelStateMachine {
             val next = openedState.copy(activeTabId = existing.id)
             return if (type == PanelTabType.BROWSER) recordBrowserTab(next, existing.id) else next
         }
-        val tab = PanelTab(newId(), type, PanelTitles.of(type))
+        val title = if (type == PanelTabType.TERMINAL) {
+            nextTerminalTitle("", openedState.tabs)
+        } else {
+            PanelTitles.of(type)
+        }
+        val tab = PanelTab(newId(), type, title)
         val next = openedState.copy(tabs = openedState.tabs + tab, activeTabId = tab.id)
         return if (type == PanelTabType.BROWSER) recordBrowserTab(next, tab.id) else next
     }
@@ -275,18 +280,41 @@ internal object PanelStateMachine {
      * tab id survives so its remembered scroll state does not leak into a
      * different view kind.
      */
-    fun openViewInTab(state: PanelState, tabId: String, type: PanelTabType, target: String? = null): PanelState {
+    fun openViewInTab(
+        state: PanelState,
+        tabId: String,
+        type: PanelTabType,
+        target: String? = null,
+        projectName: String = "",
+    ): PanelState {
         val index = state.tabs.indexOfFirst { it.id == tabId }
         if (index < 0) return state
         val tabs = state.tabs.toMutableList()
         val url = if (type == PanelTabType.BROWSER) target?.let(::normalizeAddress) else null
-        tabs[index] = tabs[index].copy(type = type, title = PanelTitles.of(type))
+        val title = if (type == PanelTabType.TERMINAL) {
+            nextTerminalTitle(projectName, state.tabs.filterNot { it.id == tabId })
+        } else {
+            PanelTitles.of(type)
+        }
+        tabs[index] = tabs[index].copy(type = type, title = title)
         val next = state.copy(
             tabs = tabs,
             activeTabId = tabId,
             tabStates = state.tabStates - tabId + (tabId to PanelTabState(url = url)),
         )
         return if (type == PanelTabType.BROWSER) recordBrowserTab(next, tabId) else next
+    }
+
+    private fun nextTerminalTitle(projectName: String, tabs: List<PanelTab>): String {
+        val terminal = PanelTitles.of(PanelTabType.TERMINAL)
+        val base = projectName.ifBlank { terminal }
+        val maxNumber = tabs.asSequence()
+            .filter { it.type == PanelTabType.TERMINAL }
+            .mapNotNull { tab ->
+                tab.title.substringAfterLast(' ', missingDelimiterValue = "").toIntOrNull()
+            }
+            .maxOrNull() ?: 0
+        return "$base · $terminal ${maxNumber + 1}"
     }
 
     /** Search turns into a file tab but remembers that Back must return to the search page. */
@@ -349,8 +377,22 @@ internal object PanelStateMachine {
     fun closeTab(state: PanelState, tabId: String): PanelState {
         val index = state.tabs.indexOfFirst { it.id == tabId }
         if (index < 0) return state
-        val tabs = state.tabs.filterNot { it.id == tabId }
-        val states = state.tabStates - tabId
+        val closed = state.tabs[index]
+        val sideChatId = if (closed.type == PanelTabType.SIDE_CHAT) state.tabState(tabId).sideChatSessionId else null
+        // Tabs derived from a side chat cannot outlive it: their controller/store
+        // is gone with the side chat, so remove them in the same transition.
+        val removedIds = if (sideChatId == null) {
+            setOf(tabId)
+        } else {
+            state.tabs.filter { tab ->
+                val tabState = state.tabState(tab.id)
+                tab.id == tabId ||
+                    tabState.changesOwnerSessionId == sideChatId ||
+                    tabState.subagentOwnerSessionId == sideChatId
+            }.map { it.id }.toSet()
+        }
+        val tabs = state.tabs.filterNot { it.id in removedIds }
+        val states = state.tabStates.filterKeys { it !in removedIds }
         // Last tab out closes the panel and remembers it (§6).
         if (tabs.isEmpty()) {
             return state.copy(
@@ -363,10 +405,15 @@ internal object PanelStateMachine {
                 browserHistoryIndex = -1,
             )
         }
-        val active = if (state.activeTabId == tabId) {
-            tabs.getOrNull(index)?.id ?: tabs.last().id
+        val activeId = state.activeTabId
+        val active = if (activeId != null && activeId in removedIds) {
+            // Pick the original right neighbour: tabs removed before the closed
+            // one shift the remaining list left by removedBefore positions.
+            val removedBefore = state.tabs.take(index).count { it.id in removedIds }
+            val adjustedIndex = (index - removedBefore).coerceAtLeast(0)
+            tabs.getOrNull(adjustedIndex)?.id ?: tabs.last().id
         } else {
-            state.activeTabId
+            activeId
         }
         val next = forgetBrowserTab(state.copy(tabs = tabs, activeTabId = active, tabStates = states), tabId)
         val activeTab = next.tabs.firstOrNull { it.id == next.activeTabId }
@@ -377,6 +424,18 @@ internal object PanelStateMachine {
         val tab = state.tabs.firstOrNull { it.id == tabId } ?: return state
         val next = state.copy(activeTabId = tabId)
         return if (tab.type == PanelTabType.BROWSER) recordBrowserTab(next, tabId) else next
+    }
+
+    /** Activate [tabId] and expand a collapsed panel, e.g. for notification navigation. */
+    fun activateAndReveal(state: PanelState, tabId: String): PanelState = activate(reveal(state), tabId)
+
+    /** Activates the SIDE_CHAT tab that renders [sessionId], so its view reloads the runtime. */
+    fun activateSideChatBySessionId(state: PanelState, sessionId: String): PanelState {
+        val tab = state.tabs.firstOrNull { candidate ->
+            candidate.type == PanelTabType.SIDE_CHAT &&
+                state.tabState(candidate.id).sideChatSessionId == sessionId
+        } ?: return state
+        return activateAndReveal(state, tab.id)
     }
 
     /** True when Back on [tabId] can switch to the previous browser tab. */

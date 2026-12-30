@@ -22,7 +22,7 @@ internal class TerminalRuntimeRegistryTest {
         var attempts = 0
         val host = host(platform = {
             object : TerminalPlatform {
-                override fun start(tabId: String): TerminalSession {
+                override fun start(tabId: String, onTerminated: () -> Unit): TerminalSession {
                     attempts++
                     if (attempts == 1) error("shell failed")
                     return FakeSession()
@@ -48,7 +48,7 @@ internal class TerminalRuntimeRegistryTest {
         val host = host(
             platform = {
                 object : TerminalPlatform {
-                    override fun start(tabId: String): TerminalSession {
+                    override fun start(tabId: String, onTerminated: () -> Unit): TerminalSession {
                         attempts++
                         return FakeSession()
                     }
@@ -70,7 +70,7 @@ internal class TerminalRuntimeRegistryTest {
         var attempts = 0
         val host = host(platform = {
             object : TerminalPlatform {
-                override fun start(tabId: String): TerminalSession {
+                override fun start(tabId: String, onTerminated: () -> Unit): TerminalSession {
                     attempts++
                     return FakeSession()
                 }
@@ -107,7 +107,7 @@ internal class TerminalRuntimeRegistryTest {
         val session = FakeSession()
         val host = host(platform = {
             object : TerminalPlatform {
-                override fun start(tabId: String): TerminalSession {
+                override fun start(tabId: String, onTerminated: () -> Unit): TerminalSession {
                     attempts++
                     return session
                 }
@@ -126,11 +126,83 @@ internal class TerminalRuntimeRegistryTest {
         assertEquals(2, session.viewportSyncs)
     }
 
-    private fun host(platform: () -> TerminalPlatform?, canStart: () -> Boolean = { true }): TerminalHost =
-        TerminalHost("tab", platform, canStart)
+    @Test
+    fun `process exit releases runtime keeps snapshot and permits restart`() {
+        var terminate: (() -> Unit)? = null
+        var attempts = 0
+        var runtimeChanges = 0
+        val host = host(
+            platform = {
+                object : TerminalPlatform {
+                    override fun start(tabId: String, onTerminated: () -> Unit): TerminalSession {
+                        attempts++
+                        terminate = onTerminated
+                        return FakeSession(if (attempts == 1) "last output" else "")
+                    }
+                }
+            },
+            onRuntimeChanged = { runtimeChanges++ },
+        )
+
+        assertTrue(host.attachIfViewportReady(showing = true, width = 400, height = 500))
+        assertEquals(1, runtimeChanges)
+        terminate!!()
+
+        assertEquals(TerminalHostStatus.Exited, host.status)
+        assertFalse(host.hasRuntime)
+        assertEquals("last output", host.snapshot())
+        assertEquals(2, runtimeChanges)
+        assertFalse(host.retry())
+        assertEquals(TerminalHostStatus.Idle, host.status)
+        assertTrue(host.attachIfViewportReady(showing = true, width = 400, height = 500))
+        assertEquals(TerminalHostStatus.Ready, host.status)
+        assertEquals(2, attempts)
+        assertEquals(3, runtimeChanges)
+    }
+
+    @Test
+    fun `stopping runtime keeps the host restartable and ignores its stale exit callback`() {
+        val terminateCallbacks = mutableListOf<() -> Unit>()
+        var attempts = 0
+        val host = host(
+            platform = {
+                object : TerminalPlatform {
+                    override fun start(tabId: String, onTerminated: () -> Unit): TerminalSession {
+                        attempts++
+                        terminateCallbacks += onTerminated
+                        return FakeSession("output-$attempts")
+                    }
+                }
+            },
+        )
+
+        assertTrue(host.attachIfViewportReady(showing = true, width = 400, height = 500))
+        host.stopRuntime()
+
+        assertEquals(TerminalHostStatus.Exited, host.status)
+        assertFalse(host.hasRuntime)
+        assertEquals("output-1", host.snapshot())
+
+        assertFalse(host.retry())
+        assertTrue(host.attachIfViewportReady(showing = true, width = 400, height = 500))
+        assertEquals(TerminalHostStatus.Ready, host.status)
+        assertEquals(2, attempts)
+
+        terminateCallbacks.first()()
+        assertEquals("a stale exit callback must not end the restarted terminal", TerminalHostStatus.Ready, host.status)
+
+        terminateCallbacks.last()()
+        assertEquals(TerminalHostStatus.Exited, host.status)
+    }
+
+    private fun host(
+        platform: () -> TerminalPlatform?,
+        canStart: () -> Boolean = { true },
+        onRuntimeChanged: () -> Unit = {},
+    ): TerminalHost = TerminalHost("tab", platform, canStart, onRuntimeChanged) { it() }
 }
 
-private class FakeSession(@Volatile var text: String = "") : TerminalSession {
+private class FakeSession(var text: String = "") : TerminalSession {
     private val content = JPanel()
     var viewportSyncs = 0
 
