@@ -31,7 +31,7 @@ export const ModelsCommand = effectCmd({
     }
 
     const provider = yield* Provider.Service
-    const providers = yield* provider.list()
+    const providers = yield* provider.list({ waitForModels: true })
 
     const print = (providerID: ProviderV2.ID, verbose?: boolean) => {
       const p = providers[providerID]

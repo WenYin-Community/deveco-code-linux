@@ -12,7 +12,9 @@ validator in `storage.ts`.
 
 Every classic event is a flat JSON object; `AnalyticsEnvironmentFields` is the common base.
 The queue stores `{ action, event, uid, queueId, sealed }`; the uploader sends
-`{ action, detail: JSON.stringify(event), timestamp: uploadTime }`.
+`{ action, detail: JSON.stringify(event), timestamp: uploadTime, countryCode }`, where
+`countryCode` is read at upload time from the shared `country.region.xml` (defaults to
+`CN` when the file is missing or invalid; it is a payload key, never part of the event body).
 
 | action | event interface | env6 | timestamp | sessionid | projectId |
 | --- | --- | --- | --- | --- | --- |

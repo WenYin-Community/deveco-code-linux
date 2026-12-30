@@ -1,7 +1,9 @@
+import { isDeepStrictEqual } from "node:util"
+import type { Auth } from "@/auth"
 import { Schema } from "effect"
 import { Effect } from "effect"
 
-async function log(effect: Effect.Effect<void>) {
+async function log(effect: Effect.Effect<void>): Promise<void> {
   const { AppRuntime } = await import("@/effect/app-runtime")
   return AppRuntime.runPromise(effect)
 }
@@ -10,6 +12,7 @@ import { ModelsDev } from "@opencode-ai/core/models-dev"
 import { Global } from "@opencode-ai/core/global"
 import path from "path"
 import { createHash } from "node:crypto"
+import { ensureValidToken, pendingAccessToken, watchTokenRenewal } from "./deveco/token-refresh"
 import { tokenStorage } from "./deveco/token-storage"
 
 import HuaweiEndpoints from "../../huawei-endpoints.json"
@@ -369,10 +372,22 @@ async function fetchModelConfig(accessToken: string): Promise<ApiResponse> {
 
 // ============ Public API ============
 
-export async function getDevEcoModelCatalog(accessToken: string): Promise<DevEcoModelCatalog | null> {
-  if (cachedCatalog && cachedAccess === accessToken) return cachedCatalog
-  clearDevecoModelCache()
+type CatalogRequest = { isCurrent?: () => Promise<boolean> }
+let generation = 0
+let loading: { access: string; task: Promise<DevEcoModelCatalog | null> } | undefined
 
+export async function getDevEcoModelCatalog(accessToken: string, options?: CatalogRequest): Promise<DevEcoModelCatalog | null> {
+  if (loading?.access === accessToken) return loading.task
+  if (cachedCatalog && cachedAccess === accessToken) return cachedCatalog
+  const task = downloadCatalog(accessToken, options).finally(() => {
+    if (loading?.task === task) loading = undefined
+  })
+  loading = { access: accessToken, task }
+  return task
+}
+
+async function downloadCatalog(accessToken: string, options?: CatalogRequest) {
+  const revision = ++generation
   try {
     const data = await fetchModelConfig(accessToken)
     if (data.code !== 200) {
@@ -382,7 +397,9 @@ export async function getDevEcoModelCatalog(accessToken: string): Promise<DevEco
     const catalog = toCatalog(data)
     const provider = catalogToProvider(catalog)
 
-    if (catalog.groups.every((group) => group.models.length === 0)) {
+    if (options?.isCurrent && !(await options.isCurrent())) return null
+    if (revision !== generation) return null
+    if (!Object.keys(provider.models).length) {
       await log(Effect.logWarning("API returned empty models", { service: "deveco-models" }))
       return null
     }
@@ -405,7 +422,8 @@ export async function getDevEcoModelCatalog(accessToken: string): Promise<DevEco
   }
 }
 
-export async function getDevecoProviderConfig(accessToken: string, options?: { cachedOnly?: boolean }): Promise<ModelsDev.Provider | null> {
+export async function getDevecoProviderConfig(accessToken: string, options?: CatalogRequest & { cachedOnly?: boolean }): Promise<ModelsDev.Provider | null> {
+  if (options?.cachedOnly && cachedAccess === accessToken && cachedProvider) return cachedProvider
   const jwt = await tokenStorage.loadToken()
   const owner = createHash("sha256").update(jwt ?? accessToken).digest("hex")
   const file = path.join(Global.Path.cache, `deveco-models-${owner}.json`)
@@ -416,17 +434,16 @@ export async function getDevecoProviderConfig(accessToken: string, options?: { c
       const catalog = toCatalog(decodeResponse(stored, { onExcessProperty: "preserve" }))
       const provider = catalogToProvider(catalog)
       // Disk data supplies task defaults but must not suppress the next cloud request.
-      cachedAccess = undefined
-      cachedCatalog = catalog
-      cachedProvider = provider
-      return cachedProvider
+      if (!cachedAccess) cachedCatalog = catalog
+      return provider
     } catch {
       return null
     }
   }
-  await getDevEcoModelCatalog(accessToken)
-  const catalog = cachedCatalog
-  if (catalog) {
+  const catalog = await getDevEcoModelCatalog(accessToken, options)
+  if (!catalog || catalog !== cachedCatalog || cachedAccess !== accessToken) return null
+  const provider = cachedProvider
+  if (provider) {
     // Persist the cloud shape so cache reads pass the same schema validation.
     const inner_models = catalog.groups.map((group) => ({
       protocol: group.protocol,
@@ -437,10 +454,12 @@ export async function getDevecoProviderConfig(accessToken: string, options?: { c
     }))
     await Bun.write(file, JSON.stringify({ code: 200, body: { version: catalog.version, inner_models } })).catch(() => {})
   }
-  return cachedProvider
+  return provider
 }
 
 export function clearDevecoModelCache() {
+  generation++
+  loading = undefined
   cachedAccess = undefined
   cachedCatalog = null
   cachedProvider = null
@@ -448,4 +467,49 @@ export function clearDevecoModelCache() {
 
 export function getTaskDefaultModelMap(): Record<string, string> | undefined {
   return cachedCatalog?.taskDefaultModelMap
+}
+
+// The initial snapshot is already usable. Each live registry follows renewals
+// until it is invalidated, without making third-party startup initiate a login.
+export function watchDevecoModels(input: {
+  access: string
+  builtin: boolean
+  cached: ModelsDev.Provider | null
+  read: () => Promise<Auth.Info | undefined>
+  changed: () => Promise<void>
+}) {
+  let active = true
+  let attempted: string | undefined
+
+  async function sync() {
+    await pendingAccessToken(input.access)
+    const current = await input.read()
+    if (!active || current?.type !== "oauth") return
+    const token = current.expires > Date.now() ? current.access : input.builtin ? await ensureValidToken() : null
+    // The initial wait and the renewal notification can resolve to the same token.
+    if (!active || !token || attempted === token) return
+    attempted = token
+    if (token === cachedAccess && input.cached === cachedProvider) return
+
+    const isCurrent = async () => {
+      const latest = await input.read()
+      return latest?.type === "oauth" && latest.access === token
+    }
+    const cloud = await getDevecoProviderConfig(token, { isCurrent })
+    if (!cloud || isDeepStrictEqual(input.cached, cloud) || !(await isCurrent()) || !active) return
+    await input.changed()
+  }
+
+  const run = () => sync().catch(() => log(Effect.logWarning("Failed to refresh built-in models")))
+  let task = run()
+  const unsubscribe = watchTokenRenewal(() => {
+    if (active) task = task.then(() => active ? run() : undefined)
+  })
+  return {
+    ready: () => task,
+    stop() {
+      active = false
+      unsubscribe()
+    },
+  }
 }

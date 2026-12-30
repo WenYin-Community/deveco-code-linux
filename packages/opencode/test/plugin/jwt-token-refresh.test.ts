@@ -10,6 +10,7 @@ import {
   stopAuthWatcher,
 } from "@/plugin/deveco"
 import { loginService } from "@/plugin/deveco/login-service"
+import { pendingAccessToken } from "@/plugin/deveco/token-refresh"
 import * as usageReport from "@/plugin/deveco/usage-report"
 import { tokenStorage } from "@/plugin/deveco/token-storage"
 import { tmpdir } from "../fixture/fixture"
@@ -351,6 +352,25 @@ describe("ensureValidToken — accessToken 过期时通过 jwtToken 刷新", () 
 
     expect(await ensureValidToken()).toBeNull()
     expect(spy.mock.calls).toHaveLength(0)
+  })
+
+  test("模型加载在登录观察期间也能加入同一凭证的续期", async () => {
+    await using tmp = await tmpdir()
+    Global.Path.data = tmp.path
+    await seedAuth({ type: "oauth", access: "expired", refresh: "refresh", expires: 1 })
+    const observation = Promise.withResolvers<string | null>()
+    mockLoadToken(() => observation.promise)
+    const refresh = mockDevecoRefresh(async () => ({
+      accessToken: "renewed",
+      refreshToken: "refresh",
+      isRealName: true,
+    }))
+
+    const login = ensureValidToken()
+    const catalog = pendingAccessToken("expired")
+    observation.resolve(null)
+    expect(await Promise.all([login, catalog])).toEqual(["renewed", "renewed"])
+    expect(refresh).toHaveBeenCalledTimes(1)
   })
 
   test("协议 session 超时会强制续期并保留普通 OAuth 持久化", async () => {

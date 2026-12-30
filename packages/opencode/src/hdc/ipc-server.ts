@@ -1,7 +1,7 @@
 export * as HdcIpcServer from "./ipc-server"
 
 import crypto from "node:crypto"
-import { unlink } from "node:fs"
+import { unlinkSync } from "node:fs"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
@@ -86,6 +86,10 @@ type StdinFrameRead =
 
 type StdinStep = { kind: "wait" } | { kind: "ok" } | { kind: "denied"; message: string }
 
+// How long a finished connection stays open for a late shim write before
+// the server closes it on its own.
+const FINISHED_SOCKET_LINGER_MS = 2_000
+
 class Connection {
   private buffer = Buffer.alloc(0)
   private requestSeen = false
@@ -96,6 +100,7 @@ class Connection {
   private pendingStdin: Buffer[] = []
   private pendingStdinEnd = false
   private stdinClosed = false
+  private closeTimer: ReturnType<typeof setTimeout> | undefined
 
   constructor(
     private socket: net.Socket,
@@ -105,7 +110,10 @@ class Connection {
   ) {
     socket.on("data", (chunk: Buffer) => this.onData(chunk))
     socket.on("error", () => this.controller.abort())
-    socket.on("close", () => this.controller.abort())
+    socket.on("close", () => {
+      if (this.closeTimer) clearTimeout(this.closeTimer)
+      this.controller.abort()
+    })
   }
 
   private send(frame: HdcProtocol.ServerFrame) {
@@ -128,7 +136,21 @@ class Connection {
     if (this.finished) return
     this.finished = true
     if (this.active) this.onActiveChange(-1)
-    this.socket.end()
+    // Keep the connection open briefly after the terminal frame: the shim
+    // may still be writing its trailing stdinEnd frame, and closing first
+    // makes that write fail with EPIPE (notably on Windows named pipes),
+    // discarding the terminal frame the client needs. The client destroys
+    // its end after reading the terminal frame; the timer is only a
+    // fallback for clients that never do.
+    this.socket.unref()
+    this.closeTimer = setTimeout(() => {
+      if (!this.socket.destroyed) this.socket.end()
+    }, FINISHED_SOCKET_LINGER_MS)
+    this.closeTimer.unref?.()
+  }
+
+  abort() {
+    this.controller.abort()
   }
 
   private onData(chunk: Buffer) {
@@ -325,19 +347,44 @@ export function startHdcIpcServer(handler: HdcRequestHandler): Promise<HdcIpcSer
   const endpoint = generateEndpoint()
   const token = generateToken()
   const limiter: ConnectionLimiter = { token, handler, active: 0 }
+  const sockets = new Set<net.Socket>()
+  const connections = new Set<Connection>()
+  let closing: Promise<void> | undefined
 
   return new Promise((resolve, reject) => {
-    const server = net.createServer((socket) => acceptConnection(socket, limiter))
-    server.on("error", (error) => {
-      if (!listening) reject(error)
-    })
-
     let listening = false
+    const server = net.createServer((socket) => trackSocket(socket, limiter, sockets, connections))
+    server.on("error", (error) => onServerError(error, listening, reject))
     server.listen(endpoint, () => {
       listening = true
-      resolve({ endpoint, token, close: () => closeServer(server, endpoint) })
+      // An idle guard server must never keep its host process alive on its own.
+      server.unref()
+      resolve({
+        endpoint,
+        token,
+        close: () => (closing ??= closeServer(server, endpoint, sockets, connections)),
+      })
     })
   })
+}
+
+function trackSocket(
+  socket: net.Socket,
+  limiter: ConnectionLimiter,
+  sockets: Set<net.Socket>,
+  connections: Set<Connection>,
+): void {
+  sockets.add(socket)
+  const connection = acceptConnection(socket, limiter)
+  if (connection) connections.add(connection)
+  socket.once("close", () => {
+    sockets.delete(socket)
+    if (connection) connections.delete(connection)
+  })
+}
+
+function onServerError(error: Error, listening: boolean, reject: (reason?: unknown) => void): void {
+  if (!listening) reject(error)
 }
 
 interface ConnectionLimiter {
@@ -346,30 +393,57 @@ interface ConnectionLimiter {
   active: number
 }
 
-function acceptConnection(socket: net.Socket, limiter: ConnectionLimiter): void {
+function acceptConnection(socket: net.Socket, limiter: ConnectionLimiter): Connection | undefined {
   // Concurrency limit: fail closed rather than queue unboundedly.
   if (limiter.active >= HdcProtocol.MAX_CONCURRENT_REQUESTS) {
     rejectBusy(socket)
-    return
+    return undefined
   }
   socket.on("error", () => {})
-  void new Connection(socket, limiter.token, limiter.handler, (delta) => {
+  return new Connection(socket, limiter.token, limiter.handler, (delta) => {
     limiter.active += delta
   })
 }
 
 function rejectBusy(socket: net.Socket): void {
   socket.on("error", () => {})
-  // end() inside the connection callback leaves server.close() hanging on Bun/Windows
-  // named pipes; destroy on write-callback instead (frame is flushed to the OS first).
-  socket.write(HdcProtocol.encodeFrame({ type: "denied", reasonCode: "guard_unavailable", message: "server busy" }), () =>
-    socket.destroy(),
-  )
+  // Let the client read the busy denial before the pipe goes away: an
+  // immediate destroy (or end()) can race the shim's stdinEnd write into
+  // EPIPE on Windows, masking the busy denial. Fall back to destroy if the
+  // client never closes after receiving it.
+  socket.unref()
+  socket.write(HdcProtocol.encodeFrame({ type: "denied", reasonCode: "guard_unavailable", message: "server busy" }))
+  const timer = setTimeout(() => {
+    if (!socket.destroyed) socket.destroy()
+  }, FINISHED_SOCKET_LINGER_MS)
+  timer.unref?.()
+  socket.once("close", () => clearTimeout(timer))
 }
 
-function closeServer(server: net.Server, endpoint: string): Promise<void> {
-  return new Promise((resolveClose) => {
-    server.close(() => resolveClose())
-    if (process.platform !== "win32") unlink(endpoint, () => {})
-  })
+function closeServer(
+  server: net.Server,
+  endpoint: string,
+  sockets: Set<net.Socket>,
+  connections: Set<Connection>,
+): Promise<void> {
+  for (const connection of connections) connection.abort()
+  connections.clear()
+  for (const socket of sockets) socket.destroy()
+  sockets.clear()
+  const closed = closeNetServer(server)
+  removeEndpoint(endpoint)
+  return closed
+}
+
+function closeNetServer(server: net.Server): Promise<void> {
+  return new Promise((resolveClose) => server.close(() => resolveClose()))
+}
+
+function removeEndpoint(endpoint: string): void {
+  if (process.platform === "win32") return
+  try {
+    unlinkSync(endpoint)
+  } catch {
+    // The socket file may already be gone; closing must stay best-effort.
+  }
 }

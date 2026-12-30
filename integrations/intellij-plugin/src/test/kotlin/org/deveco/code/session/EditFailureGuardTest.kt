@@ -1,52 +1,11 @@
 package org.deveco.code.session
 
-import org.deveco.code.session.panel.ChangeFileSide
-import org.deveco.code.session.panel.readTurnChangeFile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
-import java.nio.file.Files
 
 internal class EditFailureGuardTest {
-    @get:Rule
-    val tmp = TemporaryFolder()
-
-    @Test
-    fun `unchanged post-revert file is not a conflict`() {
-        val path = tmp.newFile("a.txt").toPath()
-        Files.writeString(path, "before")
-        val guard = EditFileGuard(path, "a.txt", ChangeFileSide(true, "before"))
-
-        assertTrue(conflictingEditFiles(listOf(guard), ::readTurnChangeFile).isEmpty())
-    }
-
-    @Test
-    fun `manual edit after revert is a conflict and is not overwritten`() {
-        val path = tmp.newFile("a.txt").toPath()
-        Files.writeString(path, "before")
-        val guard = EditFileGuard(path, "a.txt", ChangeFileSide(true, "before"))
-        Files.writeString(path, "manual")
-
-        assertEquals(listOf("a.txt"), conflictingEditFiles(listOf(guard), ::readTurnChangeFile))
-        assertEquals("manual", Files.readString(path))
-    }
-
-    @Test
-    fun `unreadable leave side is a conflict`() {
-        val guards = listOf(
-            EditFileGuard(null, "missing-path.txt", ChangeFileSide(true, "before")),
-            EditFileGuard(tmp.newFile("b.txt").toPath(), "b.txt", null),
-        )
-
-        assertEquals(
-            listOf("missing-path.txt", "b.txt"),
-            conflictingEditFiles(guards, ::readTurnChangeFile),
-        )
-    }
-
     @Test
     fun `ordinary send is blocked while edit state or revert is pending`() {
         assertTrue(

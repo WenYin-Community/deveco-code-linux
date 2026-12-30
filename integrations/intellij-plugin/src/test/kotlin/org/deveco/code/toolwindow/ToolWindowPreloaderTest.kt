@@ -63,6 +63,50 @@ class ToolWindowPreloaderTest {
     }
 
     @Test
+    fun `font cache initialization loads the compose class through the given loader`() {
+        // The 243 line's Compose desktop jar also carries this class, so the load
+        // request must be observable on every platform line — no silent skip.
+        // The initialize flag itself is not observable from the loader side —
+        // Class.forName always calls loadClass with resolve=false — so this
+        // asserts the load request the helper must issue; that request is the
+        // wiring under test, and the initializer's font parsing is verified by
+        // bytecode (the <clinit> calls cacheJetBrainsRuntimeEmbeddedFonts).
+        val fontCache = Class.forName(
+            "androidx.compose.ui.text.platform.JetBrainsRuntimeFontFamilies",
+            false,
+            javaClass.classLoader,
+        )
+        val requested = mutableListOf<String>()
+        val loader = object : ClassLoader(javaClass.classLoader) {
+            override fun loadClass(name: String, resolve: Boolean): Class<*> {
+                requested.add(name)
+                return super.loadClass(name, resolve)
+            }
+        }
+        ToolWindowPreloader.initializeComposeFontCache(loader)
+        assertTrue(requested.contains(fontCache.name))
+    }
+
+    @Test
+    fun `font cache warmup future completes`() {
+        val warmup = ToolWindowPreloader.scheduleFontCacheWarmup()
+        warmup.get(30, TimeUnit.SECONDS)
+        assertTrue(warmup.isDone)
+    }
+
+    @Test
+    fun `schedule triggers the font cache warmup`() {
+        // The warmup is wired into schedule(), not only into the explicit
+        // scheduledFontCacheWarmup call sites; dropping that wiring would leave
+        // tool-window-first compositions (which wait on schedule()) without the
+        // font cache. reset keeps this assertion order-independent.
+        ToolWindowPreloader.resetFontCacheWarmupForTest()
+        assertFalse(ToolWindowPreloader.fontCacheWarmupStarted())
+        ToolWindowPreloader.schedule()
+        assertTrue(ToolWindowPreloader.fontCacheWarmupStarted())
+    }
+
+    @Test
     fun `startup and tool window callers share a completed preload`() {
         val first = ToolWindowPreloader.schedule()
         val second = ToolWindowPreloader.schedule()

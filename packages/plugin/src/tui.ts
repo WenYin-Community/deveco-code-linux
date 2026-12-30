@@ -259,9 +259,34 @@ export type TuiAttentionSoundboard = {
   setCustomSound(event: TuiAttentionSoundName, soundId: string | undefined): void
 }
 
+export type TuiAttentionNotification =
+  | boolean
+  | {
+      when?: TuiAttentionWhen
+    }
+
 export type TuiAttentionNotifyInput = {
+  title?: string
   message: string
+  notification?: TuiAttentionNotification
   sound?: TuiAttentionSound
+  /**
+   * Internal built-in marker: omit per-channel `when` defaults, let the host
+   * `suppress_when_focused` switch decide focus behaviour, and let the host
+   * preserve a line break before the permission allow scope.
+   */
+  hostControlled?: boolean
+  /** Session the notification belongs to; toast click opens it. */
+  sessionId?: string
+  /** Permission request id; toast buttons answer it. */
+  requestId?: string
+  /** Permission buttons the toast should render. */
+  choices?: TuiAttentionChoice[]
+}
+
+export type TuiAttentionChoice = {
+  id: string
+  label: string
 }
 
 export type TuiAttentionNotifySkipReason =
@@ -274,12 +299,15 @@ export type TuiAttentionNotifySkipReason =
 
 export type TuiAttentionNotifyResult = {
   ok: boolean
+  notification: boolean
   sound: boolean
   skipped?: TuiAttentionNotifySkipReason
 }
 
 export type TuiAttention = {
   notify(input: TuiAttentionNotifyInput): Promise<TuiAttentionNotifyResult>
+  /** Closes a toast whose request was resolved in the TUI. */
+  closeNotification?(requestId: string): void
   soundboard: TuiAttentionSoundboard
 }
 

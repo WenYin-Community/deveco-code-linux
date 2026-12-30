@@ -306,13 +306,13 @@ internal class PanelStateMachineTest {
     }
 
     @Test
-    fun `file links reuse the project files tab with its directory tree`() {
+    fun `file links reuse the project files tab without resetting its directory tree`() {
         val first = PanelStateMachine.openFileTab(PanelState(), projectPath("entry", "A.ets"), newId, line = 10)
         val firstTab = first.tabs.single()
 
         assertTrue(first.opened)
         assertEquals(PanelTabType.PROJECT_FILES, firstTab.type)
-        assertEquals(true, first.tabState(firstTab.id).projectTreeVisible)
+        assertNull(first.tabState(firstTab.id).projectTreeVisible)
         assertEquals(firstTab.id, first.activeTabId)
         assertEquals(projectPath("entry", "A.ets"), first.tabState(firstTab.id).previewPath)
         assertEquals(10, first.tabState(firstTab.id).previewLine)
@@ -368,7 +368,7 @@ internal class PanelStateMachineTest {
             it.copy(projectTreeVisible = false)
         }
         val reopened = PanelStateMachine.openFileTab(hidden, projectPath("entry", "A.ets"), newId, line = 10)
-        assertEquals(true, reopened.tabState(tabId).projectTreeVisible)
+        assertFalse(reopened.tabState(tabId).projectTreeVisible!!)
     }
 
     @Test

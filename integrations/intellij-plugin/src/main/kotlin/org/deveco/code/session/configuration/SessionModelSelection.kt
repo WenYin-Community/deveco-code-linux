@@ -109,3 +109,10 @@ internal fun isDefaultModelChoice(choice: ModelChoice): Boolean {
         normalized.substring(0, prefix.length).equals(prefix, ignoreCase = true) &&
         normalized.substring(prefix.length).equals(DEFAULT_MODEL_NAME, ignoreCase = true)
 }
+
+// An empty startup snapshot or a removed built-in selection needs a valid ACP
+// model id before set_config_option can return the updated choices.
+internal fun catalogRefreshModel(current: String?, builtins: List<String>): String? {
+    if (current != null && (!current.startsWith("deveco/") || current in builtins)) return current
+    return builtins.firstOrNull() ?: current
+}

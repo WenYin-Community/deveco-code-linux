@@ -1,54 +1,19 @@
 package org.deveco.code.session.panel
 
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Why a turn's change card may not be reverted, as a message key. */
 internal class TurnChangeRevertGateTest {
     @Test
-    fun `a fully reversible group is allowed`() {
-        assertNull(turnChangeRevertBlockedKey(listOf(change("a.txt", "a0", "a1"))))
-    }
-
-    @Test
-    fun `an empty group cannot be reverted`() {
-        assertEquals("session.action.error.turnChangesData", turnChangeRevertBlockedKey(emptyList()))
-    }
-
-    @Test
-    fun `one move blocks every file of the turn`() {
-        val changes = listOf(
-            change("a.txt", "a0", "a1"),
-            change("b.txt", "b0", "b1").copy(isMove = true),
-        )
-
-        assertEquals("session.action.error.turnChangesMove", turnChangeRevertBlockedKey(changes))
-    }
-
-    @Test
-    fun `one file without two complete sides blocks the turn`() {
-        val hunkOnly = ChangeEntry(
-            path = "b.txt",
-            status = ChangeStatus.MODIFIED,
-            additions = 1,
-            deletions = 1,
-            beforeText = null,
-            afterText = null,
-        )
-
-        assertEquals(
-            "session.action.error.turnChangesData",
-            turnChangeRevertBlockedKey(listOf(change("a.txt", "a0", "a1"), hunkOnly)),
-        )
-    }
-
-    @Test
-    fun `identical sides would be a successful no-op and are blocked`() {
-        assertEquals(
-            "session.action.error.turnChangesData",
-            turnChangeRevertBlockedKey(listOf(change("a.txt", "same", "same"))),
-        )
+    fun `only confirmed text rows qualify for the change card`() {
+        val text = change("a.txt", "a0", "a1")
+        assertTrue(text.isTurnCardEntry())
+        assertFalse(text.copy(binary = true, hasFullSnapshot = false).isTurnCardEntry())
+        assertFalse(text.copy(historyDiscontinuous = true).isTurnCardEntry())
+        assertFalse(text.copy(ledgerManaged = false).isTurnCardEntry())
+        assertFalse(text.copy(ledgerReversible = false).isTurnCardEntry())
+        assertFalse(text.copy(isMove = true).isTurnCardEntry())
     }
 
     private fun change(path: String, before: String, after: String) = ChangeEntry(
@@ -61,5 +26,7 @@ internal class TurnChangeRevertGateTest {
         hasFullSnapshot = true,
         beforeExists = true,
         afterExists = true,
+        ledgerManaged = true,
+        ledgerReversible = true,
     )
 }

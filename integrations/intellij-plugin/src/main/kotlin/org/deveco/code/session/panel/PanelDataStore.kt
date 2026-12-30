@@ -12,7 +12,6 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectFileIndex
 import com.intellij.openapi.vcs.BranchChangeListener
 import com.intellij.openapi.vcs.changes.ChangeListListener
-import com.intellij.openapi.vcs.changes.ChangeListManager
 import com.intellij.openapi.vfs.VirtualFileAdapter
 import com.intellij.openapi.vfs.VirtualFileEvent
 import com.intellij.openapi.vfs.VirtualFileManager
@@ -22,6 +21,7 @@ import org.deveco.code.acp.AcpToolInputParser
 import org.deveco.code.acp.DevEcoHttpApi
 import org.deveco.code.session.SessionController
 import org.deveco.code.session.SessionStorage
+import org.deveco.code.session.ledger.ChangeCardLog
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.status
 import org.deveco.code.session.tool.ToolEditTracker
@@ -177,7 +177,6 @@ internal class PanelDataStore(
     private val turnPending = AtomicBoolean(false)
     private val turnChangePersistGeneration = AtomicLong(0)
     private val turnWorkspace = TurnWorkspaceObserver()
-    private var observingTurn = false
     private var lastCapturedOrdinal = -1
     private var panelVisible = false
     private var vcsRefreshPending = false
@@ -254,10 +253,14 @@ internal class PanelDataStore(
         override fun onTurnEvent(event: TurnEvent) {
             if (event.sessionId != sessionId) return
             if (event is TurnEvent.Started) {
+                currentTurnId = event.activityId
+                attributionHub.setTurnActive(sessionId, currentTurnId)
                 lastCapturedOrdinal = -1
                 return
             }
             if (event !is TurnEvent.Settled) return
+            attributionHub.setTurnActive(sessionId, null)
+            currentTurnId = null
             // A refined settle only corrects the terminal state of a turn already
             // captured; its files have not moved.
             if (event.refined) return
@@ -269,6 +272,11 @@ internal class PanelDataStore(
         }
     }
     private val projectRoot = project.basePath?.replace('\\', '/')?.trimEnd('/')
+    private val attributionHub = WorkspaceChangeAttributionRegistry.acquire(project.basePath)
+    private val toolPathProbe = ToolPathProbe()
+
+    @Volatile
+    private var currentTurnId: String? = null
 
     // IDE-side VCS changes (stage/unstage/commit/branch) and raw VFS changes
     // (manual edits, .git/index, .git/HEAD) both invalidate the selected range.
@@ -457,9 +465,9 @@ internal class PanelDataStore(
 
     private fun noteVfsChange(event: VirtualFileEvent, status: ChangeStatus) {
         val path = event.file.path.replace('\\', '/')
+        recordWorkspaceChange(event, path, status)
         val root = projectRoot ?: return
         if (path != root && !path.startsWith("$root/")) return
-        recordWorkspaceChange(event, path, status)
         val invalidation = changesInvalidation(path) ?: return
         if (!path.contains("/.git/")) {
             val fileIndex = ProjectFileIndex.getInstance(project)
@@ -528,18 +536,26 @@ internal class PanelDataStore(
      * model.
      */
     private fun recordWorkspaceChange(event: VirtualFileEvent, path: String, status: ChangeStatus) {
+        val attribution = attributionHub.resolve(path) ?: return
+        val activeTurnId = currentTurnId ?: return
+        if (attribution.sessionId != sessionId) return
+        if (attribution.turnId != null && attribution.turnId != activeTurnId) return
         if (!isObservedWorkspaceFile(event, path)) return
-        if (!observingTurn) {
-            turnWorkspace.startNewObservation()
-            observingTurn = true
-        }
-        turnWorkspace.record(path, status)
+        turnWorkspace.record(path, status, listOf(attribution.evidence))
+        log.debug(
+            "turn-change evidence sessionId=$sessionId turnId=${attribution.turnId} " +
+                "callId=${attribution.callId} source=${attribution.evidence.source} " +
+                "confidence=${attribution.confidence} basis=${attribution.basis} " +
+                "path=$path result=recorded",
+        )
     }
 
     private fun captureWorkspaceBefore(event: VirtualFileEvent) {
         val path = event.file.path.replace('\\', '/')
-        val root = projectRoot ?: return
-        if (path != root && !path.startsWith("$root/")) return
+        val attribution = attributionHub.resolve(path) ?: return
+        val activeTurnId = currentTurnId ?: return
+        if (attribution.sessionId != sessionId) return
+        if (attribution.turnId != null && attribution.turnId != activeTurnId) return
         if (!isObservedWorkspaceFile(event, path)) return
         val before = runCatching {
             when (val snapshot = readTextFileSnapshot(event.file.contentsToByteArray())) {
@@ -552,10 +568,8 @@ internal class PanelDataStore(
     }
 
     private fun isObservedWorkspaceFile(event: VirtualFileEvent, path: String): Boolean {
-        if (!turnInProgress() || event.file.isDirectory || isTurnWorkspaceMetadataPath(path)) return false
-        val fileIndex = ProjectFileIndex.getInstance(project)
-        if (!fileIndex.isInContent(event.file) || fileIndex.isExcluded(event.file)) return false
-        return !ChangeListManager.getInstance(project).isIgnoredFile(event.file)
+        if (event.file.isDirectory || isTurnWorkspaceMetadataPath(path)) return false
+        return event.file.isInLocalFileSystem
     }
 
     /** Switches the listed range, applying a cached snapshot before any read. */
@@ -668,36 +682,53 @@ internal class PanelDataStore(
         val completedTurns = completedCards.count {
             (it as? ConversationItem.User)?.internalOnly == false
         }
-        if (!turnChangeSnapshotsNeedBackfill(persisted, completedTurns)) return
+        val needsBackfill = turnChangeSnapshotsNeedBackfill(persisted, completedTurns)
         ApplicationManager.getApplication().executeOnPooledThread {
-            val reconstructed = reconstructTurnChangeSnapshots(completedCards, project.basePath)
-            val repaired = LinkedHashMap(
-                mergeReconstructedTurnChanges(persisted, reconstructed, project.basePath),
-            )
-            // Replayed tool items often carry only a hunk, and a turn that only
-            // ran a shell command has no tool item at all. The turn-scoped diff
-            // is authoritative for both, so read it wherever the stored snapshot
-            // is missing or still cannot render a badge.
-            promptMessageIds(completedCards).forEach { (ordinal, messageId) ->
-                val snapshot = repaired[ordinal]
-                if (snapshot != null && !snapshot.needsTurnCountRecovery()) return@forEach
-                val diffs = runCatching { service.sessionTurnDiff(sessionId, messageId) }
-                    .onFailure { log.debug("Turn diff repair failed for $sessionId/$messageId", it) }
-                    .getOrDefault(emptyList())
-                if (diffs.isEmpty()) return@forEach
-                val previous = snapshot?.takeUnless { it.undone }?.changes.orEmpty()
-                val changes = mergeWorkspaceTurnChanges(
-                    previous = previous,
-                    entries = emptyList(),
-                    observed = emptyMap(),
-                    diffs = diffs,
-                    basePath = project.basePath,
+            val repaired = if (needsBackfill) {
+                val reconstructed = reconstructTurnChangeSnapshots(completedCards, project.basePath)
+                LinkedHashMap(
+                    mergeReconstructedTurnChanges(persisted, reconstructed, project.basePath),
                 )
-                if (changes.isEmpty()) return@forEach
+            } else {
+                LinkedHashMap(persisted)
+            }
+            if (needsBackfill) {
+                // Replayed tool items often carry only a hunk, and a turn that only
+                // ran a shell command has no tool item at all. The turn-scoped diff
+                // repairs legacy display snapshots; ledger entries below replace it.
+                promptMessageIds(completedCards).forEach { (ordinal, messageId) ->
+                    val snapshot = repaired[ordinal]
+                    if (snapshot != null && !snapshot.needsTurnCountRecovery()) return@forEach
+                    val diffs = runCatching { service.sessionTurnDiff(sessionId, messageId) }
+                        .onFailure { log.debug("Turn diff repair failed for $sessionId/$messageId", it) }
+                        .getOrDefault(emptyList())
+                    if (diffs.isEmpty()) return@forEach
+                    val previous = snapshot?.takeUnless { it.undone }?.changes.orEmpty()
+                    val changes = mergeWorkspaceTurnChanges(
+                        previous = previous,
+                        entries = emptyList(),
+                        observed = emptyMap(),
+                        diffs = diffs,
+                        basePath = project.basePath,
+                    )
+                    if (changes.isEmpty()) return@forEach
+                    repaired[ordinal] = TurnChangeSnapshot(
+                        changes = changes,
+                        fromTools = snapshot?.fromTools == true,
+                        undone = snapshot?.undone == true,
+                    )
+                }
+            }
+            promptMessageIds(completedCards).forEach { (ordinal, messageId) ->
+                val branchId = controller.fileLedger.activeBranchId()
+                val previous = repaired[ordinal]
+                val view = controller.fileLedger.projectTurnView(branchId, messageId)
+                if (!view.ledgerBacked) return@forEach
                 repaired[ordinal] = TurnChangeSnapshot(
-                    changes = changes,
-                    fromTools = snapshot?.fromTools == true,
-                    undone = snapshot?.undone == true,
+                    changes = view.changes,
+                    fromTools = true,
+                    undone = view.undone
+                        ?: previous?.undone == true,
                 )
             }
             if (repaired == persisted) return@executeOnPooledThread
@@ -746,6 +777,22 @@ internal class PanelDataStore(
 
             else -> return
         }
+        val callId = when (update) {
+            is SessionUpdate.ToolCall -> update.toolCallId.value
+            is SessionUpdate.ToolCallUpdate -> update.toolCallId.value
+            else -> ""
+        }
+        val terminal = call.status == ToolCallStatus.COMPLETED || call.status == ToolCallStatus.FAILED
+        attributionHub.setTurnActive(sessionId, currentTurnId)
+        attributionHub.noteToolCall(
+            sessionId = sessionId,
+            turnId = currentTurnId,
+            callId = callId,
+            rawInput = call.rawInput,
+            terminal = terminal,
+            basePath = project.basePath,
+        )
+        probeToolPaths(callId, call.rawInput, terminal)
         if (call.status == ToolCallStatus.FAILED) return
         // The turn card is captured once when the turn ends. If the edit tool's
         // completion update lands after that single shot, the card saw the tool
@@ -767,6 +814,42 @@ internal class PanelDataStore(
         // event. Invalidate here so [scheduleRefresh] cannot hit a stale entry.
         markSummariesStale(*toolWriteFilters.toTypedArray())
         scheduleRefresh()
+    }
+
+    private fun probeToolPaths(callId: String, rawInput: Any?, terminal: Boolean) {
+        if (callId.isBlank()) return
+        if (!terminal) {
+            toolPathProbe.start(sessionId, callId, currentTurnId, rawInput, project.basePath)
+            return
+        }
+        ApplicationManager.getApplication().executeOnPooledThread {
+            if (disposed) return@executeOnPooledThread
+            val changes = toolPathProbe.finish(sessionId, callId)
+            if (changes.isEmpty()) return@executeOnPooledThread
+            onEdt {
+                if (disposed) return@onEdt
+                val activeTurnId = currentTurnId
+                if (activeTurnId == null && turnInProgress()) return@onEdt
+                var recordedLate = false
+                changes.forEach { change ->
+                    if (change.evidence.turnId != null && activeTurnId != null &&
+                        change.evidence.turnId != activeTurnId
+                    ) {
+                        return@forEach
+                    }
+                    turnWorkspace.captureBefore(change.path, change.before)
+                    turnWorkspace.record(change.path, change.status, listOf(change.evidence))
+                    if (activeTurnId == null) recordedLate = true
+                    log.debug(
+                        "turn-change evidence sessionId=$sessionId turnId=${change.evidence.turnId} " +
+                            "callId=${change.evidence.callId} source=${change.evidence.source} " +
+                            "confidence=${change.evidence.confidence} basis=${change.evidence.basis} " +
+                            "path=${change.path} result=recorded",
+                    )
+                }
+                if (recordedLate && !turnInProgress()) captureTurnChanges()
+            }
+        }
     }
 
     private data class LiveCall(val rawInput: Any?, val rawOutput: Any?, val status: ToolCallStatus?)
@@ -944,7 +1027,7 @@ internal class PanelDataStore(
         val request = diffGeneration.incrementAndGet()
         changesLoading = true
         ApplicationManager.getApplication().executeOnPooledThread {
-            val entries = lastChangedTurnChangeEntries(cards, active, snapshots, project.basePath)
+            val entries = lastChangedTurnChangeEntries(cards, active, snapshots)
             onEdt {
                 if (disposed || request != diffGeneration.get()) return@onEdt
                 changes = entries
@@ -1117,6 +1200,15 @@ internal class PanelDataStore(
             val entries = toolChangeEntries(window).map { it.copy(path = panelPath(project.basePath, it.path)) }
             val promptOrdinal = cards.count { (it as? ConversationItem.User)?.internalOnly == false } - 1
             val ownsCard = showCard && promptOrdinal >= 0
+            val messageId = if (ownsCard) promptMessageIds(cards)[promptOrdinal] else null
+            val ledgerView = if (ownsCard && !messageId.isNullOrBlank()) {
+                val branchId = controller.fileLedger.activeBranchId()
+                controller.fileLedger.settleTurn(branchId, messageId)
+                controller.fileLedger.projectTurnView(branchId, messageId)
+            } else {
+                null
+            }
+            val ledgerBacked = ledgerView?.ledgerBacked == true
             // A capture that lands after the same turn (the tool-debounce pass)
             // must keep files this pass no longer sees. A different turn owns a
             // fresh card, so stale entries never leak into it.
@@ -1126,8 +1218,7 @@ internal class PanelDataStore(
                 emptyList()
             }
             val diffs = if (ownsCard) {
-                val messageId = promptMessageIds(cards)[promptOrdinal]
-                if (messageId.isNullOrBlank()) {
+                if (ledgerBacked || messageId.isNullOrBlank()) {
                     emptyList()
                 } else {
                     runCatching { service.sessionTurnDiff(sessionId, messageId) }
@@ -1140,19 +1231,45 @@ internal class PanelDataStore(
                 emptyList()
             }
             val observed = if (ownsCard) turnWorkspace.drain() else emptyMap()
-            val changes = mergeWorkspaceTurnChanges(
-                previous = previous,
-                entries = entries,
-                observed = observed,
-                diffs = diffs,
-                basePath = project.basePath,
-            )
+            val changes = if (ledgerBacked) {
+                ledgerView.changes
+            } else if (showCard) {
+                // A live turn is card-visible only when complete before/after
+                // versions were committed to the ledger. Unmanaged VFS or turn
+                // diff observations remain available to historical display only.
+                emptyList()
+            } else {
+                mergeWorkspaceTurnChanges(
+                    previous = previous,
+                    entries = entries,
+                    observed = observed,
+                    diffs = diffs,
+                    basePath = project.basePath,
+                )
+            }
+            if (ChangeCardLog.enabled()) {
+                log.info(
+                    "[change-card] panel-card session=$sessionId message=$messageId ordinal=$promptOrdinal " +
+                        "show=$showCard owns=$ownsCard ledger=$ledgerBacked changes=${changes.size}",
+                )
+            }
+            changes.forEach { change ->
+                val strongest = change.strongestEvidence
+                if (ChangeCardLog.enabled()) {
+                    log.info(
+                        "turn-change committed sessionId=$sessionId " +
+                            "turnId=${currentTurnId ?: "completed-$promptOrdinal"} " +
+                            "callId=${strongest?.callId} source=${strongest?.source} " +
+                            "confidence=${strongest?.confidence} basis=${strongest?.basis} " +
+                            "path=${change.path} result=card-entry",
+                    )
+                }
+            }
             val snapshot = TurnChangeSnapshot(
                 changes = changes,
-                fromTools = entries.isNotEmpty() || observed.isNotEmpty() || diffs.isNotEmpty(),
+                fromTools = ledgerBacked || entries.isNotEmpty() || observed.isNotEmpty() || diffs.isNotEmpty(),
             )
             onEdt {
-                observingTurn = false
                 if (showCard && promptOrdinal >= 0) lastCapturedOrdinal = promptOrdinal
                 turnChangesLoading = false
                 turnChanges = snapshot.changes
@@ -1199,6 +1316,10 @@ internal class PanelDataStore(
     override fun dispose() {
         if (disposed) return
         disposed = true
+        attributionHub.setTurnActive(sessionId, null)
+        attributionHub.releaseSession(sessionId)
+        toolPathProbe.discardSession(sessionId)
+        WorkspaceChangeAttributionRegistry.release(project.basePath, attributionHub)
         artifacts.dispose()
         debounce.stop()
         turnDebounce.stop()

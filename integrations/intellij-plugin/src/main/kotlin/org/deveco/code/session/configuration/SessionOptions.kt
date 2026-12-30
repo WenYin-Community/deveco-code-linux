@@ -41,6 +41,9 @@ internal class SessionOptions(
     private val dispatchUi: (() -> Unit) -> Unit,
     initialEffortId: String? = null,
     private val onEffortSelected: (String) -> Unit = {},
+    private val setConfigOption: (String, String) -> List<SessionConfigOption> = { id, value ->
+        service.setSessionConfigOption(sessionId(), id, value)
+    },
     private val log: Logger = Logger.getInstance(SessionOptions::class.java),
 ) {
     var models by mutableStateOf(emptyList<ModelChoice>())
@@ -175,7 +178,7 @@ internal class SessionOptions(
         setStatus(MyMessageBundle.message("session.effort.switching", option.name))
         ApplicationManager.getApplication().executeOnPooledThread {
             try {
-                val options = service.setSessionConfigOption(sessionId(), configId, option.id)
+                val options = setConfigOption(configId, option.id)
                 dispatchUi {
                     if (!isDisposed() && effortSelectionGeneration.get() == generation) {
                         updateEfforts(options.filterIsInstance<SessionConfigOption.Select>())
@@ -218,7 +221,7 @@ internal class SessionOptions(
         // the in-flight cloud-default write scheduled by the initial load.
         val generation = effortSelectionGeneration.incrementAndGet()
         if (selectedEffort?.id == target) return
-        runCatching { service.setSessionConfigOption(sessionId(), configId, target) }
+        runCatching { setConfigOption(configId, target) }
             .onSuccess { options ->
                 dispatchUi {
                     if (!isDisposed() && effortSelectionGeneration.get() == generation) {
@@ -280,7 +283,15 @@ internal class SessionOptions(
         }
         if (safeCatalog.isEmpty()) return
         val previousProviders = previousCatalog.map { it.providerId.lowercase() }.toSet()
-        if (previousProviders == safeCatalog.map { it.providerId.lowercase() }.toSet()) return
+        // The renewal event can precede the initial ACP response. Compare the
+        // session's own options, since another session may have updated the shared cache.
+        val builtinIds = safeCatalog.filter { it.providerId == "deveco" }.map { it.modelId }.toSet()
+        val loadedIds = backendModels.filter { it.providerId == "deveco" }.map { it.modelId }.toSet()
+        if (builtinIds == loadedIds &&
+            previousProviders == safeCatalog.map { it.providerId.lowercase() }.toSet()
+        ) {
+            return
+        }
         // Runs even mid-prompt, same as refreshModels: set_config_option is an
         // adapter-local update and the dropdown change is EDT-serialized, so
         // the running turn keeps its model while the dropdown catches up.
@@ -316,16 +327,20 @@ internal class SessionOptions(
         }
     }
 
-    private fun refreshConfigOptions(): List<SessionConfigOption>? {
+    internal fun refreshConfigOptions(): List<SessionConfigOption>? {
         val configId = modelConfigId ?: return null
-        val current = selectedModel?.id
+        val builtins = modelStore.getCachedCatalog()
+            .filter { it.providerId == "deveco" }
+            .map { "deveco/${it.modelId}" }
+        val current = catalogRefreshModel(selectedModel?.id, builtins)
             ?: models.firstOrNull(::isDefaultModelChoice)?.id
             ?: return null
-        runCatching { writeModelAndApplyDefault(configId, current) }
+        // Both attempts only fetch a snapshot. Resolve the selected model before applying effort.
+        runCatching { setConfigOption(configId, current) }
             .onSuccess { return it }
         val fallback = models.firstOrNull(::isDefaultModelChoice)?.id ?: return null
         if (fallback == current) return null
-        return runCatching { writeModelAndApplyDefault(configId, fallback) }.getOrNull()
+        return runCatching { setConfigOption(configId, fallback) }.getOrNull()
     }
 
     private fun rebuildRawModels() {
@@ -471,7 +486,7 @@ internal class SessionOptions(
     }
 
     private fun writeModelAndApplyDefault(configId: String, modelId: String): List<SessionConfigOption> {
-        val options = service.setSessionConfigOption(sessionId(), configId, modelId)
+        val options = setConfigOption(configId, modelId)
         dispatchUi {
             if (!isDisposed()) {
                 val selects = options.filterIsInstance<SessionConfigOption.Select>()
@@ -494,7 +509,7 @@ internal class SessionOptions(
         val generation = effortSelectionGeneration.get()
         ApplicationManager.getApplication().executeOnPooledThread {
             if (effortSelectionGeneration.get() != generation) return@executeOnPooledThread
-            runCatching { service.setSessionConfigOption(sessionId(), option.id.value, target) }
+            runCatching { setConfigOption(option.id.value, target) }
                 .onSuccess { options ->
                     dispatchUi {
                         if (!isDisposed() && effortSelectionGeneration.get() == generation) {

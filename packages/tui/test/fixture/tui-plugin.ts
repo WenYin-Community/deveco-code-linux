@@ -7,6 +7,7 @@ type Opts = {
   keymap?: TuiPluginApi["keymap"]
   attention?: Partial<TuiPluginApi["attention"]>
   event?: TuiPluginApi["event"]
+  plugins?: TuiPluginApi["plugins"]
   state?: { session?: Partial<TuiPluginApi["state"]["session"]> }
 }
 
@@ -28,7 +29,8 @@ export function createTuiPluginApi(opts: Opts = {}) {
       },
       ready: true,
     },
-    state: { session: { get: () => undefined, ...opts.state?.session } },
+    plugins: opts.plugins ?? { list: () => [] },
+    state: { config: {}, session: { get: () => undefined, ...opts.state?.session } },
     theme: { current: new Proxy({}, { get: () => color }) },
     tuiConfig: createTuiResolvedConfig(),
     ui: { dialog },

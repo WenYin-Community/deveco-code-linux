@@ -757,6 +757,29 @@ internal class SessionSnapshotTest {
     }
 
     @Test
+    fun `edit file rollback notice survives a snapshot after the edited turn is resent`() {
+        val noticeText = "files were not rolled back"
+        val noticeId = "LOCAL-NOTICE-1"
+        val previous = listOf(
+            ConversationItem.user("USER-1", "edited prompt"),
+            ConversationItem.system(noticeId, "System", noticeText),
+        )
+        val snapshot = listOf(
+            user("u1", 10, text = "edited prompt"),
+            assistant("a1", "u1", 20, 30, parts = listOf(text("p1", "a1", "reply"))),
+        )
+
+        val plan = planSessionSnapshot(
+            snapshot = snapshot,
+            previousItems = previous,
+            previousOrigins = mapOf("USER-1" to "u1"),
+        )
+
+        assertEquals(listOf("USER-1", noticeId, "a1"), plan.merged.map { it.id })
+        assertEquals(noticeText, (plan.merged[1] as ConversationItem.System).text)
+    }
+
+    @Test
     fun `local terminal error card survives an authoritative snapshot`() {
         val snapshot = listOf(
             user("u1", 10),

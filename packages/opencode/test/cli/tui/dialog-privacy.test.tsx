@@ -59,7 +59,7 @@ afterEach(resetAccountState)
  * created for the synthetic account first — the improvement row is
  * account-scoped now (T3.4), so without an account it renders locked.
  */
-async function mountPrivacy(withAccount = false) {
+async function mountPrivacy(withAccount = false, onAnalyticsChange?: (enabled: boolean) => void | Promise<void>) {
   const tmp = await tmpdir()
   await Bun.write(`${tmp.path}/kv.json`, "{}")
   if (withAccount) await seedAccount("privacy-row-user")
@@ -73,6 +73,7 @@ async function mountPrivacy(withAccount = false) {
           openUrl={async (url) => {
             opened.push(url)
           }}
+          onToolAnalyticsEnabledChange={onAnalyticsChange}
         />
       )),
     )
@@ -92,6 +93,7 @@ async function mountPrivacy(withAccount = false) {
     setup,
     frame,
     opened,
+    stateDir: tmp.path,
     async [Symbol.asyncDispose]() {
       setup.renderer.destroy()
       await tmp[Symbol.asyncDispose]()
@@ -176,6 +178,24 @@ test("privacy toggles stay open for Enter and Space", async () => {
   } finally {
     setup.renderer.destroy()
   }
+})
+
+test("analytics toggle persists the decision before notifying the worker", async () => {
+  const changes: boolean[] = []
+  const onDiskAtNotify: (boolean | undefined)[] = []
+  await using harness = await mountPrivacy(false, async (enabled) => {
+    const kv = (await Bun.file(path.join(harness.stateDir, "kv.json")).json()) as Record<string, unknown>
+    onDiskAtNotify.push(kv.analytics_enabled as boolean | undefined)
+    changes.push(enabled)
+  })
+  await harness.frame("Disable Analytics")
+  harness.setup.mockInput.pressArrow("down")
+  harness.setup.mockInput.pressArrow("down")
+  harness.setup.mockInput.pressEnter()
+  await harness.frame("Enable Analytics")
+  for (let i = 0; i < 200 && changes.length === 0; i++) await Bun.sleep(10)
+  expect(changes).toEqual([false])
+  expect(onDiskAtNotify).toEqual([false])
 })
 
 test("improvement row is locked with a sign-in hint when no account is present", async () => {

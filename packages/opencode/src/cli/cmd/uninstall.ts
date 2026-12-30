@@ -15,12 +15,21 @@ interface UninstallArgs {
   keepData: boolean
   dryRun: boolean
   force: boolean
+  purgeNotifications: boolean
 }
 
 export interface RemovalTargets {
   directories: Array<{ path: string; label: string; keep: boolean }>
   shellConfig: string | null
   binary: string | null
+  windows: WindowsRemovalTargets | null
+}
+
+export interface WindowsRemovalTargets {
+  // AUMID identity under HKCU. The per-app preference key
+  // (Notifications\Settings\<AUMID>) is deliberately not part of this list.
+  registryKeys: string[]
+  files: string[]
 }
 
 export const UninstallCommand = {
@@ -49,6 +58,12 @@ export const UninstallCommand = {
         alias: "f",
         type: "boolean",
         describe: "skip confirmation prompts",
+        default: false,
+      })
+      .option("purge-notifications", {
+        type: "boolean",
+        describe:
+          "also remove the TUI's Windows notification identity (AUMID registry key and notification icon); the IDE plugin's identity and user notification preferences are always kept",
         default: false,
       }),
 
@@ -99,8 +114,29 @@ async function collectRemovalTargets(args: UninstallArgs, method: Installation.M
   const shellConfig = method === "curl" || method === "irm" ? await getShellConfigFile() : null
   const binName = process.platform === "win32" ? "deveco.exe" : "deveco"
   const binary = method === "curl" || method === "irm" ? path.join(os.homedir(), ".local", "bin", binName) : null
+  const windows = windowsRemovalTargetsFor({
+    platform: process.platform,
+    purge: args.purgeNotifications,
+  })
 
-  return { directories, shellConfig, binary }
+  return { directories, shellConfig, binary, windows }
+}
+
+// The Windows identity and icon are TUI-only, but the IDE plugin keeps its own
+// AUMID in the same per-user directory, so uninstall leaves the notification
+// identity alone unless the user asks for a full purge. The per-app preference
+// key under Notifications\Settings is user configuration and is never removed.
+export function windowsRemovalTargetsFor(input: {
+  platform: string
+  purge: boolean
+  env?: NodeJS.ProcessEnv
+}): WindowsRemovalTargets | null {
+  if (input.platform !== "win32" || !input.purge) return null
+  const localAppData = (input.env ?? process.env).LOCALAPPDATA
+  return {
+    registryKeys: ["HKCU\\Software\\Classes\\AppUserModelId\\DevEcoCode.Tui"],
+    files: localAppData ? [path.win32.join(localAppData, "deveco", "tui-code.ico")] : [],
+  }
 }
 
 async function showRemovalSummary(targets: RemovalTargets, method: Installation.Method) {
@@ -136,6 +172,14 @@ async function showRemovalSummary(targets: RemovalTargets, method: Installation.
     prompts.log.info(`  ✓ Shell PATH in ${shortenPath(targets.shellConfig)}`)
   }
 
+  if (targets.windows) {
+    prompts.log.info(`  ✓ Notification identity: AUMID registry, icon`)
+  } else if (process.platform === "win32") {
+    // Kept by default: removing the identity changes what Windows shows in its
+    // notification settings, so it needs an explicit opt-in.
+    prompts.log.info(`  ○ Notification identity: kept (use --purge-notifications to remove)`)
+  }
+
   if (method !== "curl" && method !== "irm" && method !== "unknown") {
     const cmds: Record<string, string> = {
       npm: `npm uninstall -g ${InstallationPackage}`,
@@ -151,6 +195,7 @@ async function executeUninstall(method: Installation.Method, targets: RemovalTar
   const errors: string[] = []
 
   await removeDirectories(targets, spinner, errors)
+  if (targets.windows) await removeWindowsArtifacts(targets.windows, spinner, errors)
   await cleanShellConfigSafe(targets, spinner, errors)
   await uninstallPackage(method, spinner)
   showBinaryRemovalInstructions(method, targets)
@@ -190,6 +235,47 @@ async function removeDirectories(
     }
     spinner.stop(`Removed ${dir.label}`)
   }
+}
+
+// Only the TUI identity and its stable icon live outside the versioned installation.
+async function removeWindowsArtifacts(
+  targets: WindowsRemovalTargets,
+  spinner: ReturnType<typeof prompts.spinner>,
+  errors: string[],
+) {
+  spinner.start("Cleaning Windows notification artifacts...")
+  const failures: string[] = []
+
+  for (const key of targets.registryKeys) {
+    const failure = await removeRegistryKey(key)
+    if (failure) failures.push(failure)
+  }
+
+  for (const target of targets.files) {
+    const failure = await fs.rm(target, { force: true }).then(
+      () => undefined,
+      (error: Error) => `${target}: ${error.message}`,
+    )
+    if (failure) failures.push(failure)
+  }
+
+  if (failures.length > 0) {
+    spinner.stop("Some notification artifacts could not be removed", 1)
+    errors.push(...failures)
+    return
+  }
+  spinner.stop("Cleaned notification artifacts")
+}
+
+async function removeRegistryKey(key: string): Promise<string | undefined> {
+  // `reg query` keeps a missing key from being reported as a failure; only a
+  // real delete failure is surfaced.
+  const exists = await Process.run(["reg", "query", key], { nothrow: true })
+  if (exists.code !== 0) return undefined
+
+  const deleted = await Process.run(["reg", "delete", key, "/f"], { nothrow: true })
+  if (deleted.code === 0) return undefined
+  return `Registry: ${key}: ${deleted.stderr.toString().trim() || `exit code ${deleted.code}`}`
 }
 
 async function cleanShellConfigSafe(
@@ -245,7 +331,7 @@ export function showBinaryRemovalInstructions(method: Installation.Method, targe
   }
 
   UI.empty()
-  prompts.log.message('To finish removing the binary symlink, run:')
+  prompts.log.message('To finish removing the launcher, run:')
   if (process.platform === 'win32') {
     prompts.log.info(`  Remove-Item "${targets.binary}" -Force`)
     prompts.log.info(`  # Remove "${path.dirname(targets.binary)}" from user PATH via System Settings or PowerShell`)

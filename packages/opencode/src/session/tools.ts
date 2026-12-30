@@ -8,6 +8,7 @@ import { Tool } from "@/tool/tool"
 import { ToolJsonSchema } from "@/tool/json-schema"
 import { ToolRegistry } from "@/tool/registry"
 import { Truncate } from "@/tool/truncate"
+import { fileCaptureTargetsForMcpTool, prepareFileCapture } from "@/tool/file-capture"
 
 import { Plugin } from "@/plugin"
 import type { TaskPromptOps } from "@/tool/task"
@@ -141,7 +142,10 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     })
   }
 
-  for (const [key, item] of Object.entries(yield* mcp.tools())) {
+  const mcpTools = (yield* mcp.toolCollections()).flatMap((collection) =>
+    Object.entries(collection.tools).map(([key, item]) => ({ client: collection.client, key, item })),
+  )
+  for (const { client, key, item } of mcpTools) {
     const execute = item.execute
     if (!execute) continue
 
@@ -160,7 +164,20 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
             )
             const result: Awaited<ReturnType<NonNullable<typeof execute>>> = yield* Effect.gen(function* () {
               yield* ctx.ask({ permission: key, metadata: {}, patterns: ["*"], always: ["*"] })
-              return yield* Effect.promise(() => execute(args, opts))
+              const targets = fileCaptureTargetsForMcpTool(client, key, args, input.session.directory)
+              if (targets.length === 0) return yield* Effect.promise(() => execute(args, opts))
+              const capture = yield* Effect.promise(() =>
+                prepareFileCapture({
+                  sessionID: ctx.sessionID,
+                  messageID: ctx.messageID,
+                  callID: ctx.callID,
+                  adapter: key,
+                  targets,
+                }),
+              )
+              return yield* Effect.promise(() => execute(args, opts)).pipe(
+                Effect.ensuring(Effect.promise(() => capture.complete())),
+              )
             }).pipe(
               Effect.withSpan("Tool.execute", {
                 attributes: {

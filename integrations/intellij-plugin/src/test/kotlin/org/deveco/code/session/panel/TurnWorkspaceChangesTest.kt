@@ -406,7 +406,6 @@ internal class TurnWorkspaceChangesTest {
         assertEquals("22\n33\n44\n55\n66\n77\n", entry.afterText)
         assertTrue(entry.hasFullSnapshot)
         assertTrue(entry.hasReversibleSides())
-        assertNull(turnChangeRevertBlockedKey(changes))
     }
 
     @Test
@@ -434,7 +433,6 @@ internal class TurnWorkspaceChangesTest {
 
         val nextTurn = TurnWorkspaceObserver()
         nextTurn.captureBefore(path("d.txt"), ChangeFileSide(true, "one\ntwo\n"))
-        nextTurn.startNewObservation()
         nextTurn.record(path("d.txt"), ChangeStatus.MODIFIED)
         val observation = nextTurn.drain().values.single()
         assertEquals(ChangeStatus.MODIFIED, observation.status)
@@ -523,5 +521,167 @@ internal class TurnWorkspaceChangesTest {
         assertEquals("test.txt", panelPath(workspace, path("test.txt")))
         assertEquals("entry/Index.ets", panelPath(workspace, path("entry", "Index.ets")))
         assertEquals("entry/Index.ets", panelPath(workspace, "entry/Index.ets"))
+    }
+
+    @Test
+    fun `deduplication keeps tool observation and turn diff evidence on one entry`() {
+        val file = path("evidence.txt")
+        val toolEvidence = ChangeEvidence(
+            ChangeEvidenceSource.TOOL,
+            ChangeEvidenceConfidence.AUTHORITATIVE,
+            ChangeEvidenceBasis.TOOL_RESULT,
+            callId = "call-1",
+        )
+        val observationEvidence = ChangeEvidence(
+            ChangeEvidenceSource.WORKSPACE,
+            ChangeEvidenceConfidence.CORRELATED,
+            ChangeEvidenceBasis.DECLARED_PATH,
+            callId = "call-1",
+        )
+        val tool = ChangeEntry(
+            path = file,
+            status = ChangeStatus.MODIFIED,
+            additions = 1,
+            deletions = 1,
+            beforeText = "a\n",
+            afterText = "b\n",
+            hasFullSnapshot = true,
+            evidence = listOf(toolEvidence),
+        )
+        val diff = DevEcoHttpApi.FileEditDiff(
+            path = file,
+            additions = 1,
+            deletions = 1,
+            beforeText = "a\n",
+            afterText = "b\n",
+            status = "modified",
+            patch = "@@ -1 +1 @@\n-a\n+b\n",
+            fullContext = true,
+        )
+
+        val merged = mergeWorkspaceTurnChanges(
+            previous = emptyList(),
+            entries = listOf(tool),
+            observed = mapOf(
+                file to ObservedWorkspaceChange(ChangeStatus.MODIFIED, evidence = listOf(observationEvidence)),
+            ),
+            diffs = listOf(diff),
+            basePath = workspace,
+            readCurrentFile = { ChangeFileSide(true, "b\n") },
+        ).single()
+
+        assertEquals(
+            setOf(
+                ChangeEvidenceSource.TOOL,
+                ChangeEvidenceSource.WORKSPACE,
+                ChangeEvidenceSource.TURN_DIFF,
+            ),
+            merged.evidence.map { it.source }.toSet(),
+        )
+        assertEquals(ChangeEvidenceConfidence.AUTHORITATIVE, merged.evidenceConfidence)
+        assertEquals(2, merged.evidence.count { it.callId == "call-1" })
+        assertEquals(3, merged.evidence.size)
+    }
+
+    @Test
+    fun `a discontinuous observation cannot rewrite an authoritative tool snapshot`() {
+        val file = path("authoritative.txt")
+        val tool = ChangeEntry(
+            path = file,
+            status = ChangeStatus.MODIFIED,
+            additions = 1,
+            deletions = 1,
+            beforeText = "a\n",
+            afterText = "b\n",
+            hasFullSnapshot = true,
+            beforeExists = true,
+            afterExists = true,
+            evidence = listOf(
+                ChangeEvidence(
+                    ChangeEvidenceSource.TOOL,
+                    ChangeEvidenceConfidence.AUTHORITATIVE,
+                    ChangeEvidenceBasis.TOOL_RESULT,
+                    callId = "tool-1",
+                ),
+            ),
+        )
+        val observed = ObservedWorkspaceChange(
+            status = ChangeStatus.MODIFIED,
+            before = ChangeFileSide(true, "user-edit\n"),
+            evidence = listOf(
+                ChangeEvidence(
+                    ChangeEvidenceSource.WORKSPACE,
+                    ChangeEvidenceConfidence.CORRELATED,
+                    ChangeEvidenceBasis.DECLARED_PATH,
+                    callId = "shell-1",
+                ),
+            ),
+        )
+
+        val merged = mergeWorkspaceTurnChanges(
+            previous = emptyList(),
+            entries = listOf(tool),
+            observed = mapOf(file to observed),
+            diffs = emptyList(),
+            basePath = workspace,
+            readCurrentFile = { ChangeFileSide(true, "user-edit-2\n") },
+        ).single()
+
+        assertEquals("a\n", merged.beforeText)
+        assertEquals("b\n", merged.afterText)
+        assertEquals(1, merged.additions)
+        assertEquals(1, merged.deletions)
+        assertTrue(merged.evidence.any { it.source == ChangeEvidenceSource.WORKSPACE })
+    }
+
+    @Test
+    fun `a continuous formatter observation advances an authoritative after side`() {
+        val file = path("formatted.txt")
+        val tool = ChangeEntry(
+            path = file,
+            status = ChangeStatus.MODIFIED,
+            additions = 1,
+            deletions = 1,
+            beforeText = "a\n",
+            afterText = "b\n",
+            hasFullSnapshot = true,
+            beforeExists = true,
+            afterExists = true,
+            evidence = listOf(
+                ChangeEvidence(
+                    ChangeEvidenceSource.TOOL,
+                    ChangeEvidenceConfidence.AUTHORITATIVE,
+                    ChangeEvidenceBasis.TOOL_RESULT,
+                    callId = "tool-1",
+                ),
+            ),
+        )
+        val observed = ObservedWorkspaceChange(
+            status = ChangeStatus.MODIFIED,
+            before = ChangeFileSide(true, "b\n"),
+            evidence = listOf(
+                ChangeEvidence(
+                    ChangeEvidenceSource.PATH_PROBE,
+                    ChangeEvidenceConfidence.TURN_SCOPED,
+                    ChangeEvidenceBasis.COMMAND_PATH,
+                    callId = "format-1",
+                ),
+            ),
+        )
+
+        val merged = mergeWorkspaceTurnChanges(
+            previous = emptyList(),
+            entries = listOf(tool),
+            observed = mapOf(file to observed),
+            diffs = emptyList(),
+            basePath = workspace,
+            readCurrentFile = { ChangeFileSide(true, "formatted-b\n") },
+        ).single()
+
+        assertEquals("a\n", merged.beforeText)
+        assertEquals("formatted-b\n", merged.afterText)
+        assertEquals(1, merged.additions)
+        assertEquals(1, merged.deletions)
+        assertTrue(merged.allowsEvidenceBasedRevert)
     }
 }

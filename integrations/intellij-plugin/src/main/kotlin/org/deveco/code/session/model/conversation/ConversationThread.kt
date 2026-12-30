@@ -235,6 +235,26 @@ internal class ConversationThread(
         idPrefix = idPrefix,
     )
 
+    /**
+     * Fallback projection for a terminal error whose assistant message is durable
+     * on the server but owned by no live activity. The placeholder carries the
+     * server message id, so a later durable snapshot that projects the same
+     * failure deduplicates it away (mergeSnapshotItems id check) instead of
+     * duplicating the card, while a snapshot that never arrives (failed or empty
+     * read) still leaves the failure visible.
+     */
+    fun appendOrphanTerminalError(messageId: String, errorText: String): ConversationItem.Assistant.Text? =
+        inTransaction {
+            if (message(messageId) != null) return@inTransaction null
+            append(
+                ConversationItem.agent(
+                    id = messageId,
+                    text = "",
+                    state = AssistantContentState.Failed(errorText),
+                ),
+            ) as ConversationItem.Assistant.Text
+        }
+
     fun appendRejectedPrompt(prompt: Prompt, advice: String) {
         appendPromptUser(prompt)
         appendSystemNotice(advice)

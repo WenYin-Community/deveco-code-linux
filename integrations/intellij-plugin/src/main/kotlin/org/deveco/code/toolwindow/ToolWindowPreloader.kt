@@ -68,8 +68,52 @@ object ToolWindowPreloader {
         }
     }
 
+    @Volatile
+    private var fontCacheCompletion: CompletableFuture<Unit>? = null
+
+    @Synchronized
+    private fun fontCacheWarmup(): CompletableFuture<Unit> =
+        fontCacheCompletion ?: CompletableFuture<Unit>().also { future ->
+            Thread(
+                {
+                    runCatching { initializeComposeFontCache(ToolWindowPreloader::class.java.classLoader) }
+                        .onSuccess { future.complete(Unit) }
+                        .onFailure { failure ->
+                            log.warn("Compose JBR font cache warmup failed", failure)
+                            future.completeExceptionally(failure)
+                        }
+                },
+                "DevEco Code font cache warmup",
+            ).apply {
+                isDaemon = true
+                start()
+            }
+        }.also { fontCacheCompletion = it }
+
     // Startup hooks and first-use callers share completion, not just a "started" flag.
-    fun schedule(): CompletableFuture<Unit> = completion
+    fun schedule(): CompletableFuture<Unit> {
+        fontCacheWarmup()
+        return completion
+    }
+
+    /**
+     * Completes once the Compose JBR font cache is initialized off the EDT.
+     * First compositions — the tool window, the session file editor's panels —
+     * gate on this (plus [schedule]) so the font parsing never lands on the EDT.
+     */
+    internal fun scheduleFontCacheWarmup(): CompletableFuture<Unit> = fontCacheWarmup()
+
+    /**
+     * Whether the warmup has been started at least once. Guards the wiring
+     * assertion that schedule() triggers the warmup on its own.
+     */
+    @TestOnly
+    internal fun fontCacheWarmupStarted(): Boolean = fontCacheCompletion != null
+
+    @TestOnly
+    internal fun resetFontCacheWarmupForTest() {
+        fontCacheCompletion = null
+    }
 
     fun stop() {
         stopping = true
@@ -89,6 +133,29 @@ object ToolWindowPreloader {
         log.info(
             "Defined $defined of ${names.size} DevEco Code UI classes off the EDT in ${System.currentTimeMillis() - startedAt} ms",
         )
+    }
+
+    // Compose converts AWT fonts through JetBrainsRuntimeFontFamilies, whose class
+    // initializer parses every font bundled in the JBR with Skia — seconds of work that
+    // would otherwise block the EDT at the first session panel composition. The warmup
+    // runs on its own thread started by schedule(), in parallel with the class
+    // enumeration, so it never waits for the (potentially slow) predefine walk. The
+    // class exists on both platform lines (243's compose desktop jar carries it too),
+    // so the debug-level miss branch below only fires if a future Compose line removes
+    // or renames the class.
+    internal fun initializeComposeFontCache(loader: ClassLoader) {
+        // Clinit cannot be interrupted once started, so the stopping check only
+        // bounds the classloader retention to the moment this call begins; the
+        // font parse itself (seconds) holds the plugin loader until it returns,
+        // the same trade-off predefineClasses documents for in-flight definitions.
+        if (stopping) return
+        try {
+            Class.forName("androidx.compose.ui.text.platform.JetBrainsRuntimeFontFamilies", true, loader)
+        } catch (missing: ClassNotFoundException) {
+            log.debug("Compose JBR font cache class is unavailable", missing)
+        } catch (linkage: LinkageError) {
+            log.warn("Compose JBR font cache cannot be initialized", linkage)
+        }
     }
 
     internal fun predefineClasses(names: Iterable<String>, loader: ClassLoader): Int = names.asSequence()

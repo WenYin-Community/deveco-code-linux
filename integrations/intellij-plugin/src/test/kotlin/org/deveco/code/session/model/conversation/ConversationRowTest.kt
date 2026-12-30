@@ -2,6 +2,7 @@ package org.deveco.code.session.model.conversation
 
 import org.deveco.code.session.ui.messages.tool.ToolItemTestFactory
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -563,5 +564,54 @@ internal class ConversationRowTest {
                 fallbackOffset = 80,
             ),
         )
+    }
+
+    @Test
+    fun `assistant row after user gets the reply spacing`() {
+        val rows = conversationRows(
+            groupMessages(
+                listOf(
+                    ConversationItem.user("u1", "prompt"),
+                    ConversationItem.agent("a1", "reply"),
+                ),
+            ),
+        )
+
+        assertTrue(rows.isAssistantReplyAfterUser(1))
+        assertFalse(rows.isAssistantReplyAfterUser(0))
+    }
+
+    @Test
+    fun `consecutive user messages do not get the reply spacing`() {
+        val rows = conversationRows(
+            groupMessages(
+                listOf(
+                    ConversationItem.user("u1", "first"),
+                    ConversationItem.user("u2", "second"),
+                    ConversationItem.agent("a1", "reply"),
+                ),
+            ),
+        )
+
+        assertFalse(rows.isAssistantReplyAfterUser(1))
+        assertTrue(rows.isAssistantReplyAfterUser(2))
+    }
+
+    @Test
+    fun `standalone system card after user does not get the reply spacing`() {
+        val rows = conversationRows(
+            groupMessages(
+                listOf(
+                    ConversationItem.user("u1", "prompt"),
+                    ConversationItem.system("s1", "Notice", "notice"),
+                    ConversationItem.agent("a1", "reply"),
+                ),
+            ),
+            expandedTurnStartIndex = null,
+            standaloneSystemIds = setOf("s1"),
+        )
+
+        assertFalse(rows.isAssistantReplyAfterUser(1))
+        assertFalse(rows.isAssistantReplyAfterUser(2))
     }
 }

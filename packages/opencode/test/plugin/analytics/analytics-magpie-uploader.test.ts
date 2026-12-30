@@ -142,6 +142,7 @@ async function createUploader(input: {
   respond?: () => Response
   /** 覆盖退避基数（毫秒）。默认 1 让失败分支不排重试定时器；测冷却窗口时要放大。 */
   retryDelay?: number
+  getCountryCode?: () => Promise<string | undefined>
 }): Promise<UploadHarness> {
   const requests: string[] = []
   // Bun 的 typeof fetch 还带一个 preconnect 方法，所以桩函数用 Object.assign 补齐
@@ -158,6 +159,7 @@ async function createUploader(input: {
     getAuthToken: async () => "test-token",
     redactEvent: async (event) => event,
     fetch: stubFetch,
+    ...(input.getCountryCode ? { getCountryCode: input.getCountryCode } : {}),
   }
   const uploader = new MagpieAnalyticsUploader(
     // maxRetries=0：失败分支不排重试定时器，测试也不必等退避延时。
@@ -257,6 +259,33 @@ describe("magpie uploader consent gate", () => {
     expect(payload[0].action).toBe(MAGPIE_ANALYTICS_ACTION)
     expect(await getPendingEvents()).toHaveLength(0)
     expect(await readLog()).toContain("Magpie upload succeeded: HTTP 200, 1 event(s)")
+  })
+})
+
+describe("magpie uploader country code", () => {
+  test("carries the country code read at upload time and defaults to CN when unknown", async () => {
+    await using tmp = await tmpdir()
+    Global.Path.data = tmp.path
+    await enqueuePendingEvent(magpieEvent())
+
+    const withCountry = await createUploader({
+      consent: async () => "granted",
+      getCountryCode: async () => "CN",
+    })
+    expect(await withCountry.uploader.flush()).toEqual({ success: true })
+    const payload = JSON.parse(withCountry.requests[0] ?? "[]") as { countryCode: string; detail: string }[]
+    expect(payload[0]?.countryCode).toBe("CN")
+    // 国家码只在 payload 顶层，事件正文保持原样。
+    expect(JSON.parse(payload[0]?.detail ?? "{}")).not.toHaveProperty("countryCode")
+
+    await enqueuePendingEvent(magpieEvent({ sessionid: "session-2" }))
+    const withoutCountry = await createUploader({
+      consent: async () => "granted",
+      getCountryCode: async () => undefined,
+    })
+    expect(await withoutCountry.uploader.flush()).toEqual({ success: true })
+    const second = JSON.parse(withoutCountry.requests[0] ?? "[]") as { countryCode: string }[]
+    expect(second[0]?.countryCode).toBe("CN")
   })
 })
 

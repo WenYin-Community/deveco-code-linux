@@ -289,7 +289,7 @@ internal fun UserMessage(
                         Text(
                             text = MessageTimeFormatter.format(item.createdAt, now),
                             color = DevEcoTheme.muted,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             modifier = Modifier
                                 .fillMaxHeight()
                                 .wrapContentHeight(Alignment.CenterVertically)
@@ -298,7 +298,7 @@ internal fun UserMessage(
                         Text(
                             text = MessageTimeFormatter.formatHover(item.createdAt),
                             color = DevEcoTheme.muted,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             fontFamily = FontFamily.SansSerif,
                             modifier = Modifier
                                 .fillMaxHeight()
@@ -340,15 +340,13 @@ internal fun UserMessage(
                     if (controller != null && !controller.isSideChat) {
                         Spacer(Modifier.width(2.dp))
                         Box(modifier = Modifier.hoverable(editInteractionSource)) {
-                            val editBlockedReason = controller.editPromptBlockedReason(item)
                             ActionButton(
                                 onClick = { controller.beginEditPrompt(item) },
                                 tint = DevEcoTheme.messageActionIcon,
                                 hoverTint = DevEcoTheme.messageActionIcon,
                                 hoverBackground = DevEcoTheme.copyActionHoverBackground,
-                                enabled = editBlockedReason == null,
+                                enabled = controller.canEditPrompt(item),
                                 tooltipText = if (overlayVisible) MyMessageBundle.message("message.tooltip.edit") else null,
-                                disabledTooltipText = editBlockedReason?.let { MyMessageBundle.message(it) },
                                 contentDescription = MyMessageBundle.message("message.tooltip.edit"),
                                 interactionSource = editInteractionSource,
                             ) { color ->
@@ -381,6 +379,7 @@ private fun InlineUserMessageEditor(
 ) {
     val focusRequester = remember { FocusRequester() }
     var viewerBytes by remember(edit.sourceLocalId) { mutableStateOf<ByteArray?>(null) }
+    var previewing by remember(edit.sourceLocalId) { mutableStateOf(false) }
 
     LaunchedEffect(edit.sourceLocalId) {
         runCatching { focusRequester.requestFocus() }
@@ -390,11 +389,38 @@ private fun InlineUserMessageEditor(
     }
 
     fun submit() {
-        // The controller owns the refusal reason; it shows the blocker itself
-        // so a rejected send never looks like a dead button.
+        if (previewing) return
+        val expectedSourceServerId = edit.sourceServerId
         val typed = edit.draft.text.trim()
         edit.draft.text = resolveMentions(controller.project, typed)
-        controller.submitEditedPrompt()
+        previewing = true
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val preview = controller.previewEditedPromptRestore(expectedSourceServerId)
+            ApplicationManager.getApplication().invokeLater {
+                val stillEditing = !controller.isDisposed &&
+                    !controller.project.isDisposed &&
+                    controller.editingPrompt?.let {
+                        it.sourceLocalId == edit.sourceLocalId &&
+                            it.sourceServerId == expectedSourceServerId
+                    } == true
+                if (!stillEditing || preview == null) {
+                    previewing = false
+                    return@invokeLater
+                }
+                if (!preview.requiresConfirmation) {
+                    previewing = false
+                    if (controller.canSubmitEditPrompt()) controller.submitEditedPrompt()
+                    return@invokeLater
+                }
+                if (!controller.canSubmitEditPrompt()) {
+                    previewing = false
+                    return@invokeLater
+                }
+                val confirmed = EditPromptRestoreConfirmDialog(controller.project, preview).showAndGet()
+                previewing = false
+                if (confirmed) controller.submitEditedPrompt(preview)
+            }
+        }
     }
 
     val hasContent = edit.draft.hasContent
@@ -412,10 +438,10 @@ private fun InlineUserMessageEditor(
             input = edit.draft.text,
             onInputChanged = { edit.draft.text = it },
             placeholder = MyMessageBundle.message("session.edit.placeholder"),
-            enabled = !controller.editSubmitting,
+            enabled = !controller.editSubmitting && !previewing,
             onSend = { submit() },
             onStop = {},
-            sendEnabled = !controller.editSubmitting && hasContent,
+            sendEnabled = hasContent && controller.canSubmitEditPrompt() && !previewing,
             isResponding = false,
             onPreviewImage = { viewerBytes = it },
             onDraftChanged = {},
@@ -430,51 +456,15 @@ private fun InlineUserMessageEditor(
             editMode = true,
             footerContent = {
                 Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                    if (controller.editReconcilePending) {
-                        Text(
-                            text = MyMessageBundle.message("session.edit.keepFiles.hint"),
-                            color = DevEcoTheme.muted,
-                            fontSize = 11.sp,
-                            modifier = Modifier.padding(bottom = 4.dp),
-                        )
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Spacer(Modifier.weight(1f))
-                            InlineEditButton(
-                                label = MyMessageBundle.message("session.edit.retryQuery"),
-                                primary = false,
-                                enabled = !controller.editSubmitting,
-                            ) {
-                                controller.retryEditReconcile()
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            InlineEditButton(
-                                label = MyMessageBundle.message("session.edit.keepFiles"),
-                                primary = false,
-                                enabled = !controller.editSubmitting && controller.canKeepFilesAndAbandonEdit,
-                            ) {
-                                controller.keepFilesAndAbandonEdit()
-                            }
-                        }
-                    }
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (controller.editSubmitting) {
-                            Text(
-                                text = MyMessageBundle.message("session.edit.progress"),
-                                color = DevEcoTheme.muted,
-                                fontSize = 11.sp,
-                            )
-                        }
                         Spacer(Modifier.weight(1f))
                         InlineEditButton(
                             label = MyMessageBundle.message("session.edit.cancel"),
                             primary = false,
-                            enabled = !controller.editSubmitting,
+                            enabled = !controller.editSubmitting && !previewing,
                         ) {
                             controller.cancelEditPrompt()
                         }
@@ -482,9 +472,7 @@ private fun InlineUserMessageEditor(
                         InlineEditButton(
                             label = MyMessageBundle.message("session.edit.resend"),
                             primary = true,
-                            // A refused send must stay clickable so the
-                            // controller can explain the current blocker.
-                            enabled = !controller.editSubmitting && hasContent,
+                            enabled = hasContent && controller.canSubmitEditPrompt() && !previewing,
                         ) {
                             submit()
                         }

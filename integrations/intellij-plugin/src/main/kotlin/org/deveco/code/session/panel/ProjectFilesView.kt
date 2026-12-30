@@ -110,10 +110,14 @@ internal fun ProjectFilesTab(
         val loFraction = minListPx / available
         val hiFraction = ((available - previewMinPx) / available).coerceAtLeast(loFraction)
         val previewPath = tabState.previewPath
-        val treeVisible = tabState.projectTreeVisible != false
+        val treeVisible = tabState.projectTreeVisible ?: ProjectFilesTreeStore.read()
         val dividerInteraction = remember { MutableInteractionSource() }
         val dividerHovered by dividerInteraction.collectIsHoveredAsState()
         val resizeCursor = remember { PointerIcon(Cursor.getPredefinedCursor(Cursor.W_RESIZE_CURSOR)) }
+        val onTreeVisibility = { visible: Boolean ->
+            ProjectFilesTreeStore.write(visible)
+            onTabState { it.copy(projectTreeVisible = visible) }
+        }
 
         Row(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(1f).fillMaxHeight().background(panelBackground)) {
@@ -129,17 +133,26 @@ internal fun ProjectFilesTab(
                             path = previewPath,
                             onBack = {
                                 onTabState {
-                                    it.copy(previewPath = null, previewLine = null, previewLimit = null)
+                                    it.copy(previewPath = null, previewLine = null, previewLimit = null, previewColumn = null)
                                 }
                             },
-                            onOpenInIde = { path -> onOpenFile(ToolFileLocation(path)) },
+                            onOpenInIde = { path ->
+                                onOpenFile(
+                                    ToolFileLocation(
+                                        path = path,
+                                        line = tabState.previewLine,
+                                        column = tabState.previewColumn,
+                                    ),
+                                )
+                            },
                             onPreviewPath = { nextPath ->
                                 onTabState {
-                                    it.copy(previewPath = nextPath, previewLine = null, previewLimit = null)
+                                    it.copy(previewPath = nextPath, previewLine = null, previewLimit = null, previewColumn = null)
                                 }
                             },
                             line = tabState.previewLine,
                             limit = tabState.previewLimit,
+                            column = tabState.previewColumn,
                             revision = tabState.previewNonce,
                             allowProjectFileSelection = false,
                             startInReadMode = false,
@@ -177,10 +190,10 @@ internal fun ProjectFilesTab(
                     project = project,
                     targetPath = tabState.projectTreeTargetPath,
                     targetNonce = tabState.projectTreeTargetNonce,
-                    onToggleTree = { onTabState { it.copy(projectTreeVisible = false) } },
+                    onToggleTree = { onTreeVisibility(false) },
                     onPreview = { path ->
                         onTabState {
-                            it.copy(previewPath = path, previewLine = null, previewLimit = null)
+                            it.copy(previewPath = path, previewLine = null, previewLimit = null, previewColumn = null)
                         }
                     },
                     // Keep the zero-width tree mounted so hiding it preserves
@@ -190,9 +203,7 @@ internal fun ProjectFilesTab(
                         .fillMaxHeight(),
                 )
                 if (!treeVisible) {
-                    ProjectTreeToggle(treeVisible = false, onToggle = {
-                        onTabState { it.copy(projectTreeVisible = true) }
-                    })
+                    ProjectTreeToggle(treeVisible = false, onToggle = { onTreeVisibility(true) })
                 }
         }
     }

@@ -58,10 +58,13 @@ body 是数组，每个元素的结构如下。Magpie 使用自己的上传器�
   {
     "action": "<EventName>",
     "detail": "<事件 JSON 字符串>",
-    "timestamp": 1795503643694
+    "timestamp": 1795503643694,
+    "countryCode": "CN" // 上传时从 country.region.xml 读取；未知时默认 CN
   }
 ]
 ```
+
+`countryCode` 是 payload 顶层必选键，不进入事件 `detail`；读不到合法两位国家码时默认 `CN`。
 
 classic 的 `toHuaweiTracePayload()` 会把事件里的 JSON `null` 递归转换为字符串 `"null"` 后再写入 `detail`；wire sample 必须反映这一实际上传形状。
 

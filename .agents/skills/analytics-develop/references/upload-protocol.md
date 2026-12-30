@@ -12,17 +12,22 @@ authorization: <access token 原文>  # 仅拿到 token 时带；没有 Bearer �
 deviceid: <32 位小写 hex>          # 请求头设备标识
 ```
 
-body 是**数组**，每个元素恒为三键：
+body 是**数组**，每个元素恒为四键：
 
 ```jsonc
 [
   {
     "action": "DevEcoCodeSession", // 事件 action，决定下游列映射
     "detail": "{...事件 JSON...}",  // 字符串化的完整事件，不是对象
-    "timestamp": 1795503643694      // 上传时刻（毫秒）
+    "timestamp": 1795503643694,     // 上传时刻（毫秒）
+    "countryCode": "CN"             // 上传时从 country.region.xml 读取的国家码；未知时默认 CN
   }
 ]
 ```
+
+`countryCode` 在 payload 顶层，不进入 `detail` 事件体。来源是本地共享文件
+`~/.config/deveco/country.region.xml`（登录写入、启动回填），每次上传读一次；文件缺失或
+内容非法时默认 `CN`（包括未登录/匿名场景）。未登录上传只要能读到实际国家码就带上实际值。
 
 ## 登录态与身份
 

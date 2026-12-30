@@ -16,9 +16,10 @@ class MarkdownChipRenderingTest {
     }
 
     @Test
-    fun `does not classify web links or file uris as local file chips`() {
+    fun `classifies local file uris as local file chips but keeps web links out`() {
         assertNull(localFileTarget("https://example.com/a.html"))
-        assertNull(localFileTarget("file:///C:/secret.txt"))
+        assertEquals("file:///C:/secret.txt", localFileTarget("file:///C:/secret.txt"))
+        assertEquals("file:///C:/project/Main.ets#L10", localFileTarget("file:///C:/project/Main.ets#L10"))
         assertNull(localFileTarget("README"))
     }
 

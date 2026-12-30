@@ -142,6 +142,48 @@ export async function countryRegionFileIsUsable(dir: string = countryRegionDir()
 }
 
 /**
+ * Read the country/region code from the shared country/region document.
+ *
+ * Returns `undefined` when the file is missing, unreadable, or has no valid
+ * two-letter code. The analytics uploader calls this once per batch, so a
+ * missing or broken file must stay silent and must never fail the upload:
+ * the uploader falls back to CN for unknown, never to a guessed country.
+ */
+export async function readCountryRegion(dir: string = countryRegionDir()): Promise<string | undefined> {
+  let document: string
+  try {
+    document = await fs.readFile(countryRegionFilePath(dir), "utf8")
+  } catch {
+    return undefined
+  }
+  return parseCountryRegion(document)
+}
+
+/**
+ * Extract `<countryregion name="XX"/>` without a quote-bearing regex literal
+ * (the static checker mis-scans regex literals that contain quotes).
+ */
+function parseCountryRegion(document: string): string | undefined {
+  const open = document.indexOf("<countryregion")
+  if (open < 0) return undefined
+  const close = document.indexOf(">", open)
+  if (close < 0) return undefined
+  const tag = document.slice(open, close)
+  const attribute = tag.indexOf("name")
+  if (attribute < 0) return undefined
+  const rest = tag.slice(attribute + "name".length).trimStart()
+  if (!rest.startsWith("=")) return undefined
+  const value = rest.slice(1).trimStart()
+  const quote = value[0]
+  if (quote !== '"' && quote !== "'") return undefined
+  const end = value.indexOf(quote, 1)
+  if (end < 0) return undefined
+  const code = value.slice(1, end).trim()
+  if (!COUNTRY_CODE_INPUT_PATTERN.test(code)) return undefined
+  return code.toUpperCase()
+}
+
+/**
  * Render the country/region document for `countryCode`.
  *
  * Accepts lower case and surrounding whitespace and normalises both. Returns `null` when the

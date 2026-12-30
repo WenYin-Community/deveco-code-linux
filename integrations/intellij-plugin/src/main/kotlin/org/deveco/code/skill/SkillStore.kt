@@ -75,7 +75,9 @@ object SkillStore {
                 backend.joinToString { "${it.name}:${it.scope}" })
         }
         return entries
-            .filter { it.scope != DevEcoHttpApi.SkillScope.BUILTIN }
+            // Project-level skills are retired from the UI: GLOBAL only; PROJECT entries
+            // stay session-loaded via filterSlashSkills but are unmanaged.
+            .filter { it.scope != DevEcoHttpApi.SkillScope.BUILTIN && it.scope != DevEcoHttpApi.SkillScope.PROJECT }
             // Within-scope de-dup only: a global and a project skill may share a
             // name (cross-scope is allowed), but two skills with the same name
             // in the SAME scope are collapsed to one.
@@ -212,44 +214,26 @@ object SkillStore {
         return current
     }
 
-    /**
-     * Synchronous on-disk check for whether a skill with [name] already
-     * exists in [type]'s target directory. Used at selection time so a
-     * same-scope duplicate is rejected immediately (before Apply) even if the
-     * async Settings reload hasn't populated `currentSkills` yet — Apply's
-     * SkillInstaller would otherwise hit FileAlreadyExists and report a
-     * "duplicate" error for a skill that is already on disk.
-     */
+    /** On-disk duplicate check at selection time (project scopes are retired; only GLOBAL resolves). */
     fun targetExists(name: String, type: SkillType, project: Project): Boolean {
-        // PROJECT resolves from projectConfig (deveco-studio: <config>/projects/<id>/.deveco;
-        // CLI: <worktree>/.deveco); GLOBAL from /path with a cached-config fallback —
-        // both work before the ACP/HTTP bridge is up via cached values.
         val dir = when (type) {
-            SkillType.PROJECT -> {
-                val service = project.getService(AcpClientService::class.java)
-                val paths = runCatching { service.skillPaths() }.getOrNull()
-                val key = projectKey(project)
-                if (paths != null) paths.projectConfig?.let { cachedProjectConfigPaths[key] = it }
-                val projectConfig = paths?.projectConfig ?: cachedProjectConfigPaths[key]
-                if (projectConfig != null) {
-                    Path.of(projectConfig).resolve("skills").resolve(name)
-                } else {
-                    project.basePath?.let { Path.of(it).resolve(".deveco").resolve("skills").resolve(name) }
-                }
-            }
             SkillType.GLOBAL -> {
                 val service = project.getService(AcpClientService::class.java)
                 val config = runCatching { service.skillPaths() }.getOrNull()?.config
                 if (config != null) cachedConfigPath = config
                 (config ?: cachedConfigPath)?.let { Path.of(it).resolve("skills").resolve(name) }
             }
-            SkillType.BUILTIN -> null
+            SkillType.PROJECT, SkillType.BUILTIN -> null
         } ?: return false
         return Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)
     }
 
     fun importSkill(file: Path, type: SkillType, project: Project, refresh: Boolean = true): ImportResult {
         val service = project.getService(AcpClientService::class.java)
+        if (type != SkillType.GLOBAL) {
+            // Retired from the UI; the enum value stays for backend PROJECT scope recognition.
+            return ImportResult(ImportOutcome.IO_ERROR, "Project-level skills are no longer managed")
+        }
         // Ensure the ACP/HTTP bridge is up so /path can resolve the skill dir;
         // otherwise users see "DevEco Code is not connected" intermittently.
         if (!service.isConnected()) service.connect()
@@ -293,7 +277,7 @@ object SkillStore {
     }
 
     fun delete(entry: SkillEntry, project: Project, refresh: Boolean = true) {
-        if (entry.type == SkillType.BUILTIN || entry.bundled) return
+        if (entry.type != SkillType.GLOBAL || entry.bundled) return
         try {
             val skillDir = entry.skillMdPath.parent
             if (skillDir != null && !skillDir.endsWith("skills") && Files.isDirectory(skillDir, LinkOption.NOFOLLOW_LINKS)) {
@@ -307,13 +291,8 @@ object SkillStore {
             log.warn("Partial delete failure for '${entry.name}'", e)
         }
         when (entry.type) {
-            SkillType.PROJECT -> {
-                val state = loadState(project).toMutableMap()
-                state.remove(stateKey(entry.name, entry.type))
-                saveState(project, state)
-            }
             SkillType.GLOBAL -> GlobalSkillStateService.getInstance().remove(entry.name)
-            SkillType.BUILTIN -> {}
+            SkillType.PROJECT, SkillType.BUILTIN -> {}
         }
         if (refresh) {
             val targets = if (entry.type == SkillType.GLOBAL) {
@@ -334,12 +313,8 @@ object SkillStore {
         // Local state — instant, reliable, survives backend re-scan delays.
         when (type) {
             SkillType.GLOBAL -> GlobalSkillStateService.getInstance().setEnabled(name, enabled)
-            SkillType.PROJECT -> {
-                val state = loadState(project).toMutableMap()
-                state[stateKey(name, type)] = enabled
-                saveState(project, state)
-            }
-            SkillType.BUILTIN -> return
+            // Retired from the UI; the legacy `.idea` preference file stays untouched.
+            SkillType.PROJECT, SkillType.BUILTIN -> return
         }
         // Best-effort backend sync. apply() already waits for the backend to
         // re-discover skills after a structural change (stableSkillEntries)
@@ -511,18 +486,6 @@ object SkillStore {
             log.warn("Failed to load skill state", e)
         }
         return props.mapKeys { it.key.toString() }.mapValues { it.value.toString() == "true" }
-    }
-
-    private fun saveState(project: Project, state: Map<String, Boolean>) {
-        val file = stateFile(project) ?: return
-        try {
-            Files.createDirectories(file.parent)
-            val props = Properties()
-            state.forEach { (k, v) -> props[k] = v.toString() }
-            Files.newOutputStream(file).use { props.store(it, "Skill enabled state (UI preference)") }
-        } catch (e: Exception) {
-            log.warn("Failed to save skill state", e)
-        }
     }
 
     fun notifyChanged(project: Project) {

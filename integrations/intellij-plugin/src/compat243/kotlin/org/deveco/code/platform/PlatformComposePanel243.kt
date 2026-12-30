@@ -1,9 +1,16 @@
 package org.deveco.code.platform
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposePanel
+import org.deveco.code.session.ui.composer.ComposerPopupOverlayHost
+import org.deveco.code.session.ui.composer.ComposerPopupOverlayState
+import org.deveco.code.session.ui.composer.LocalComposerPopupOverlay
+import org.deveco.code.session.ui.composer.composerPopupOutsidePressModifier
 import org.jetbrains.jewel.bridge.JewelComposePanel
 import java.awt.AWTEvent
 import java.awt.BorderLayout
@@ -29,8 +36,18 @@ internal fun devEcoComposePanel(content: @Composable () -> Unit): JComponent {
     val jewelPanel = JewelComposePanel(
         config = { composePanel = this },
         content = {
-            CompositionLocalProvider(LocalDevEcoComposeFocusLost provides composeFocusLost.value) {
-                content()
+            // Mirror of the 261 panel: composer completion popups render inside
+            // this panel via the overlay slot instead of their own top-level
+            // window, which on Windows captures the AWT input method context.
+            val popupOverlay = androidx.compose.runtime.remember { ComposerPopupOverlayState() }
+            CompositionLocalProvider(
+                LocalDevEcoComposeFocusLost provides composeFocusLost.value,
+                LocalComposerPopupOverlay provides popupOverlay,
+            ) {
+                Box(Modifier.fillMaxSize().then(composerPopupOutsidePressModifier(popupOverlay))) {
+                    content()
+                    ComposerPopupOverlayHost()
+                }
             }
         },
     )

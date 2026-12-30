@@ -414,10 +414,19 @@ private fun PanelTabContent(
                 PanelFilePreview(
                     project = project,
                     path = filePath,
-                    onOpenInIde = { openPath -> onOpenFile(ToolFileLocation(openPath)) },
+                    onOpenInIde = { openPath ->
+                        onOpenFile(
+                            ToolFileLocation(
+                                path = openPath,
+                                line = tabState.previewLine,
+                                column = tabState.previewColumn,
+                            ),
+                        )
+                    },
                     onPreviewPath = {},
                     line = tabState.previewLine,
                     limit = tabState.previewLimit,
+                    column = tabState.previewColumn,
                     revision = tabState.previewNonce,
                     showBack = false,
                 )
@@ -512,7 +521,14 @@ internal fun openFilePanelTab(
     newId: () -> String,
 ): PanelState {
     val path = location.path.takeIf { it.isNotBlank() }?.let { resolvePanelPreviewPath(basePath, it) } ?: return state
-    return PanelStateMachine.openFileTab(state, path, newId, location.line ?: location.offset?.plus(1), location.limit)
+    return PanelStateMachine.openFileTab(
+        state,
+        path,
+        newId,
+        location.line ?: location.offset?.plus(1),
+        location.limit,
+        location.column,
+    )
 }
 
 internal fun openPanelLocation(

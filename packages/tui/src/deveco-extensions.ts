@@ -96,6 +96,7 @@ export type DevEcoExtensions = {
   openComplainPage?: DevEcoComplainOpener
   pluralize?: DevEcoPluralize
   privacyDialog?: DevEcoPrivacyDialog
+  onToolAnalyticsEnabledChange?: (enabled: boolean) => void | Promise<void>
   agreementReviewDialog?: DevEcoAgreementReviewDialog
   improvementConsentDialog?: DevEcoImprovementConsentDialog
   isAgreementReviewError?: (message: string) => boolean

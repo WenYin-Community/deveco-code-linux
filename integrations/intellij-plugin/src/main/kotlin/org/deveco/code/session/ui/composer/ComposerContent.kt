@@ -53,12 +53,9 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.ui.popup.JBPopup
-import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.JBColor
-import com.intellij.ui.awt.RelativePoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -87,16 +84,17 @@ import org.jetbrains.jewel.bridge.toComposeColor
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.Tooltip
-import java.awt.BorderLayout
-import java.awt.Dimension
+import java.awt.AWTEvent
 import java.awt.KeyboardFocusManager
-import java.awt.Point
+import java.awt.Toolkit
+import java.awt.event.AWTEventListener
 import java.awt.event.KeyEvent
+import java.awt.event.MouseEvent
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
 import java.io.FileInputStream
 import java.nio.charset.StandardCharsets
 import java.nio.file.Path
-import javax.swing.JComponent
-import javax.swing.JPanel
 import javax.swing.SwingUtilities
 import kotlin.math.roundToInt
 
@@ -173,7 +171,7 @@ internal fun ComposerContent(
     var mentionDismissed by remember { mutableStateOf(false) }
     var mentionPickerOpen by remember { mutableStateOf(false) }
     var mentionIndex by remember { mutableStateOf(0) }
-    var mentionCategory by remember { mutableStateOf(MentionCategory.RECENT) }
+    var mentionCategory by remember { mutableStateOf(MentionCategory.FILE) }
     var mentionFileItems by remember { mutableStateOf(emptyList<MentionItem>()) }
     var mentionRecentItems by remember { mutableStateOf(emptyList<MentionItem>()) }
     var mentionTaskItems by remember { mutableStateOf(emptyList<MentionItem>()) }
@@ -448,7 +446,7 @@ internal fun ComposerContent(
             mentionPickerOpen = false
             mentionPopupGeneration++
         } else if (!mentionPickerOpen) {
-            mentionCategory = MentionCategory.RECENT
+            mentionCategory = MentionCategory.FILE
             mentionIndex = 0
         }
     }
@@ -988,7 +986,7 @@ internal fun ComposerContent(
                     accent = accent,
                     isolateSelection = editMode,
                 )
-                val mentionPopupContent: @Composable () -> Unit = {
+                val mentionPopupState = rememberUpdatedState<@Composable () -> Unit>({
                     val query = mentionQueryAt(fieldState.text.toString(), fieldState.selection.end)?.text.orEmpty()
                     val items = mentionCatalog[mentionCategory]
                     val popupBody: @Composable () -> Unit = {
@@ -1011,37 +1009,21 @@ internal fun ComposerContent(
                     }
                     // Same selection isolation as the slash popup in edit mode.
                     if (editMode) DisableSelection { popupBody() } else popupBody()
-                }
-                DisposableEffect(
-                    mentionVisible,
-                    composePanel,
-                    composerCardBounds,
-                    density,
-                    background,
-                    muted,
-                    accent,
-                ) {
-                    if (!mentionVisible || composePanel == null || composerCardBounds.width <= 0f) {
-                        return@DisposableEffect onDispose {}
-                    }
-                    val popup = showComposerPopup(
-                        host = composePanel,
-                        anchor = composerCardBounds,
-                        density = density,
-                        size = Dimension(
-                            MENTION_POPUP_TOTAL_WIDTH.value.roundToInt(),
-                            MENTION_POPUP_HEIGHT.value.roundToInt(),
-                        ),
-                        content = mentionPopupContent,
-                        onDismiss = {
-                            if (mentionGeneration == mentionPopupGeneration) {
-                                mentionDismissed = true
-                                mentionPickerOpen = false
-                            }
-                        },
-                    )
-                    onDispose { popup.cancel() }
-                }
+                })
+                ComposerPopupPlacement(
+                    visible = mentionVisible,
+                    host = composePanel,
+                    anchor = composerCardBounds,
+                    density = density,
+                    heightDp = MENTION_POPUP_HEIGHT.value,
+                    content = mentionPopupState,
+                    onDismiss = {
+                        if (mentionGeneration == mentionPopupGeneration) {
+                            mentionDismissed = true
+                            mentionPickerOpen = false
+                        }
+                    },
+                )
             }
             if (showToolbar) {
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -1102,7 +1084,6 @@ internal fun ComposerContent(
                         if (showTokenUsage && controller.conversationThread.tokenUsage.effectiveTotalTokens > 0L) {
                             TokenUsageRing(
                                 controller = controller,
-                                muted = muted,
                                 textColor = textColor,
                                 caretColor = caretColor,
                                 borderColor = borderColor,
@@ -1365,23 +1346,15 @@ private fun ComposerPopups(
         // clicks cannot interfere with selection handling.
         if (isolateSelection) DisableSelection { popupBody() } else popupBody()
     })
-    DisposableEffect(slashVisible, host, anchor, density, background, muted, accent) {
-        if (!slashVisible || host == null || anchor.width <= 0f) {
-            return@DisposableEffect onDispose {}
-        }
-        val popup = showComposerPopup(
-            host = host,
-            anchor = anchor,
-            density = density,
-            size = Dimension(
-                SLASH_POPUP_TOTAL_WIDTH.value.roundToInt(),
-                SLASH_POPUP_HEIGHT.value.roundToInt(),
-            ),
-            content = { slashContent.value() },
-            onDismiss = onSlashDismiss,
-        )
-        onDispose { popup.cancel() }
-    }
+    ComposerPopupPlacement(
+        visible = slashVisible,
+        host = host,
+        anchor = anchor,
+        density = density,
+        heightDp = SLASH_POPUP_HEIGHT.value,
+        content = slashContent,
+        onDismiss = onSlashDismiss,
+    )
 }
 
 @Composable
@@ -1396,7 +1369,7 @@ private fun ComposerFooter(onOpenUrl: (String) -> Unit) {
             Text(
                 MyMessageBundle.message("composer.disclaimer"),
                 color = DevEcoTheme.disclaimerFg,
-                fontSize = 11.sp,
+                fontSize = 10.sp,
                 softWrap = false,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1416,7 +1389,7 @@ private fun ComposerFooter(onOpenUrl: (String) -> Unit) {
             Text(
                 MyMessageBundle.message("composer.termsOfUse"),
                 color = if (termsHovered) linkColor.copy(alpha = DevEcoTheme.mutedActionAlpha) else linkColor,
-                fontSize = 11.sp,
+                fontSize = 10.sp,
                 softWrap = false,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1437,7 +1410,7 @@ private fun ComposerFooter(onOpenUrl: (String) -> Unit) {
             Text(
                 MyMessageBundle.message("composer.privacyPolicy"),
                 color = if (privacyHovered) linkColor.copy(alpha = DevEcoTheme.mutedActionAlpha) else linkColor,
-                fontSize = 11.sp,
+                fontSize = 10.sp,
                 softWrap = false,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1467,7 +1440,7 @@ private fun ComposerFooter(onOpenUrl: (String) -> Unit) {
                 Text(
                     MyMessageBundle.message("composer.complain"),
                     color = if (complainHovered) linkColor.copy(alpha = DevEcoTheme.mutedActionAlpha) else linkColor,
-                    fontSize = 11.sp,
+                    fontSize = 10.sp,
                     softWrap = false,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1521,69 +1494,72 @@ internal fun readExternalResourceText(path: String): String {
         content
 }
 
-private fun showComposerPopup(
-    host: ComposePanel,
+/**
+ * Places a composer completion popup in the panel's in-window overlay slot
+ * above the composer card, falling back to below when the panel is too short.
+ * The overlay lives in the same ComposePanel (and therefore the same top-level
+ * window) as the input field: a separate popup window would capture the AWT
+ * input method context on Windows and starve the field's IME while open.
+ */
+@Composable
+private fun ComposerPopupPlacement(
+    visible: Boolean,
+    host: ComposePanel?,
     anchor: Rect,
     density: Float,
-    size: Dimension,
-    content: @Composable () -> Unit,
+    heightDp: Float,
+    content: State<@Composable () -> Unit>,
     onDismiss: () -> Unit,
-): JBPopup {
-    val popupContent = devEcoComposePanel(content).apply { makeTransparent() }
-    val container = JPanel(BorderLayout()).apply {
-        makeTransparent()
-        preferredSize = size
-        minimumSize = size
-        maximumSize = size
-        add(popupContent, BorderLayout.CENTER)
-    }
-    val popup = JBPopupFactory.getInstance()
-        .createComponentPopupBuilder(container, popupContent)
-        .setRequestFocus(false)
-        .setFocusable(false)
-        .setResizable(false)
-        .setMovable(false)
-        .setShowBorder(false)
-        .setShowShadow(false)
-        .setCancelOnClickOutside(true)
-        .setCancelOnOtherWindowOpen(true)
-        .setCancelOnWindowDeactivation(true)
-        // Keep the platform popup window type. A NORMAL-level AWT window is
-        // decorated by Windows 11 with a rounded system border, which showed
-        // through the transparent area under the slash detail card.
-        .setCancelKeyEnabled(false)
-        .setFocusOwners(arrayOf(host))
-        .setCancelCallback {
-            onDismiss()
-            true
+) {
+    val overlay = LocalComposerPopupOverlay.current
+    DisposableEffect(visible, host, anchor, density, overlay) {
+        if (!visible || host == null || anchor.width <= 0f || overlay == null) {
+            return@DisposableEffect onDispose {}
         }
-        .createPopup()
-    popup.setSize(size)
-    popup.content.makeTransparent()
-    popup.show(RelativePoint(host, mentionPopupPoint(anchor, size, host.height, density)))
-    WindowsPopupBorder.removeSystemBorder(popupContent)
-    return popup
-}
-
-private fun JComponent.makeTransparent() {
-    isOpaque = false
-    background = java.awt.Color(0, 0, 0, 0)
-    (this as? java.awt.Container)?.components?.forEach { child ->
-        (child as? JComponent)?.makeTransparent()
+        val heightPx = heightDp * density
+        val gapPx = MENTION_POPUP_GAP * density
+        val aboveTop = anchor.top - heightPx - gapPx
+        val top = if (aboveTop >= 0f) {
+            aboveTop
+        } else {
+            (anchor.bottom + gapPx)
+                .coerceAtMost((host.height * density - heightPx).coerceAtLeast(0f))
+        }
+        val placement = ComposerPopupPlacement(
+            leftPx = anchor.left.roundToInt(),
+            topPx = top.roundToInt(),
+            content = { content.value() },
+            onOutsidePress = onDismiss,
+        )
+        overlay.placement = placement
+        // JBPopup parity: the old popup cancelled on window deactivation and on
+        // any outside click. Presses inside the panel are caught by the root
+        // Box's Initial-pass handler; presses anywhere else in the IDE are seen
+        // by a global AWT mouse listener checking the clicked component, which
+        // unlike a FocusListener on the host cannot misfire on intra-panel
+        // focus transfers (embedded Compose moves AWT focus transiently during
+        // in-card clicks, which dismissed the popup mid-interaction).
+        val window = SwingUtilities.getWindowAncestor(host)
+        val deactivationListener = object : WindowAdapter() {
+            override fun windowDeactivated(event: WindowEvent) = onDismiss()
+        }
+        window?.addWindowFocusListener(deactivationListener)
+        val outsideClickListener = AWTEventListener { event ->
+            if (event is MouseEvent &&
+                event.id == MouseEvent.MOUSE_PRESSED &&
+                event.component !== host &&
+                !SwingUtilities.isDescendingFrom(event.component, host)
+            ) {
+                onDismiss()
+            }
+        }
+        Toolkit.getDefaultToolkit().addAWTEventListener(outsideClickListener, AWTEvent.MOUSE_EVENT_MASK)
+        onDispose {
+            Toolkit.getDefaultToolkit().removeAWTEventListener(outsideClickListener)
+            window?.removeWindowFocusListener(deactivationListener)
+            if (overlay.placement === placement) overlay.placement = null
+        }
     }
-}
-
-internal fun mentionPopupPoint(
-    anchor: Rect,
-    popupSize: Dimension,
-    hostHeight: Int,
-    density: Float,
-): Point {
-    val left = (anchor.left / density).roundToInt()
-    val above = (anchor.top / density).roundToInt() - popupSize.height - MENTION_POPUP_GAP
-    if (above >= 0) return Point(left, above)
-    val below = (anchor.bottom / density).roundToInt() + MENTION_POPUP_GAP
-    return Point(left, below.coerceAtMost((hostHeight - popupSize.height).coerceAtLeast(0)))
 }
 
 private const val MENTION_POPUP_GAP = 4

@@ -91,6 +91,36 @@ internal class PromptDraftTest {
     }
 
     @Test
+    fun `edit restore skips unsupported attachments but keeps text and supported parts`() {
+        val source = PromptDraft().apply {
+            text = "edited message"
+            addFileAttachment("/tmp/notes.txt", "notes.txt", "text/plain", "attached notes")
+            addFileMention("/tmp/Main.kt")
+            addImageAttachment("/tmp/icon.png", "icon.png", "image/png")
+            addLegacyBlob("/tmp/archive.zip", "archive.zip", "application/zip", "AA==")
+        }
+        val draft = PromptDraft()
+
+        draft.restoreForEdit(source.snapshot())
+
+        assertEquals("edited message", draft.text)
+        assertEquals(null, draft.unsupportedAttachmentAdvice())
+        assertEquals(listOf("Main.kt"), draft.fileReferences.map { it.fileName })
+        assertEquals(listOf("notes.txt", "icon.png"), draft.attachments.map { it.promptName() })
+    }
+
+    @Test
+    fun `ordinary restore keeps unsupported attachments`() {
+        val source = PromptDraft().apply {
+            addLegacyBlob("/tmp/archive.zip", "archive.zip", "application/zip", "AA==")
+        }
+
+        val draft = PromptDraft().apply { restore(source.snapshot()) }
+
+        assertEquals(listOf("archive.zip (application/zip)"), draft.unsupportedAttachmentNames())
+    }
+
+    @Test
     fun `restore derives file references directly from submitted parts`() {
         val source = PromptDraft().apply {
             addFileMention("/tmp/notes.txt")

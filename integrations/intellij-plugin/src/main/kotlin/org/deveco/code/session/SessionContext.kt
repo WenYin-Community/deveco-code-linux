@@ -74,12 +74,12 @@ internal class SessionContext(
 
     override fun replyQuestion(questionId: String, answers: List<List<String>>) = acp.replyQuestion(questionId, answers)
 
-    fun openFileAtLine(path: String, line: Int, endLine: Int? = null) {
+    fun openFileAtLine(path: String, line: Int, endLine: Int? = null, column: Int = 0) {
         val rangeEnd = endLine
         ApplicationManager.getApplication().executeOnPooledThread {
             val virtualFile = project.resolveVirtualFileWithRefresh(path) ?: return@executeOnPooledThread
             project.runInEdt {
-                val descriptor = OpenFileDescriptor(project, virtualFile, line, 0)
+                val descriptor = OpenFileDescriptor(project, virtualFile, line, column.coerceAtLeast(0))
                 val editor = if (rangeEnd != null && rangeEnd > line) {
                     FileEditorManager.getInstance(project).openTextEditor(descriptor, true)
                 } else {
@@ -93,7 +93,9 @@ internal class SessionContext(
                 if (document.lineCount == 0) return@runInEdt
                 val startLine = line.coerceIn(0, document.lineCount - 1)
                 val lastLine = (rangeEnd ?: line).coerceIn(startLine, document.lineCount - 1)
-                val start = document.getLineStartOffset(startLine)
+                val lineStart = document.getLineStartOffset(startLine)
+                val lineEnd = document.getLineEndOffset(startLine)
+                val start = (lineStart + column).coerceIn(lineStart, lineEnd)
                 val end = document.getLineEndOffset(lastLine)
                 editor.caretModel.moveToOffset(start)
                 editor.selectionModel.setSelection(start, end)

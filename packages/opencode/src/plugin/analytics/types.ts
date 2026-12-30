@@ -163,6 +163,11 @@ export interface AiSessionEvent extends AnalyticsEnvironmentFields {
   // Prompt submission to first/final executed build_project completion, in ms; null when no build ran
   firstBuildElapsed: number | null
   finalBuildElapsed: number | null
+  // Total devecocli invocations in this window: the sum of operations.devecoCliCommands[].count,
+  // computed from that same tally instead of a second collection path. Optional because events
+  // queued before the field existed must keep uploading: a missing key means "not measured",
+  // a measured zero is 0.
+  devecoCliCommands?: number
 }
 
 // Line totals one attribution window aggregated: the project they belong to plus the four
@@ -433,6 +438,8 @@ export interface HuaweiTracePayload {
   action: AnalyticsAction
   detail: string
   timestamp: number
+  /** Country code read from the shared country/region file at upload time; defaults to CN when unknown. */
+  countryCode: string
 }
 
 // Keep aligned with the built-in tool IDs in tool/registry.ts, including conditional tools.

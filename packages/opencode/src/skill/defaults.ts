@@ -4,6 +4,8 @@ import { fileURLToPath } from "url"
 import { Effect } from "effect"
 import type { FSUtil } from "@opencode-ai/core/fs-util"
 import { Global } from "@opencode-ai/core/global"
+import { InstallationPackage, InstallationScope, InstallationVersion } from "@opencode-ai/core/installation/version"
+import { Runtime } from "@opencode-ai/core/runtime"
 
 type EmbeddedSkillFile = string | { encoding: "base64"; content: string }
 
@@ -42,6 +44,10 @@ async function walk(root: string, current: string, result: Record<string, string
   }
 }
 
+async function loadDefaultSkills() {
+  return typeof DEVECO_DEFAULT_SKILLS !== "undefined" ? DEVECO_DEFAULT_SKILLS : loadSkillsFromDisk()
+}
+
 function embeddedSkillsHash(): string | undefined {
   // `typeof` is the only safe read: the define is absent under `bun dev` and in tests.
   return typeof DEVECO_DEFAULT_SKILLS_HASH === "string" ? DEVECO_DEFAULT_SKILLS_HASH : undefined
@@ -56,8 +62,41 @@ export function versionMarker(version: string, hash: string | undefined = embedd
   return hash === undefined ? version : `${version}+${hash}`
 }
 
+// npm may launch a nested or hoisted platform binary instead of the main package's copy.
+export async function npmSkillDir(version = InstallationVersion, executable = process.execPath) {
+  if (Runtime.current.mode !== "default") return
+  const root = path.resolve(path.dirname(executable), "..")
+  const platform =
+    path.basename(root).startsWith("deveco-code-") && path.basename(path.dirname(root)) === `@${InstallationScope}`
+  const candidates = platform ? [path.resolve(root, "../../.."), path.resolve(root, "../deveco-code")] : [root]
+  for (const host of candidates) {
+    const dir = path.join(host, "dist", "skill")
+    if (!(await fs.stat(dir).catch(() => undefined))?.isDirectory()) continue
+    const pkg = await fs
+      .readFile(path.join(host, "package.json"), "utf8")
+      .then(JSON.parse)
+      .catch(() => undefined)
+    if (pkg?.name !== InstallationPackage || pkg.version !== version) continue
+    const required: string[] = []
+    const workflow = "scripts/workflow.mjs"
+    for (const [name, files] of Object.entries(await loadDefaultSkills())) {
+      required.push(path.join(dir, name, "SKILL.md"))
+      if (Object.hasOwn(files, workflow)) required.push(path.join(dir, name, workflow))
+    }
+    if (!required.length) return
+    const files = await Promise.all(required.map((file) => fs.stat(file).catch(() => undefined)))
+    if (files.every((file) => file?.isFile())) return dir
+  }
+}
+
 export namespace Defaults {
-  export const ensure = Effect.fn("Skill.Defaults.ensure")(function* (version: string, fsys: FSUtil.Interface) {
+  export const ensure = Effect.fn("Skill.Defaults.ensure")(function* (
+    version: string,
+    fsys: FSUtil.Interface,
+    executable = process.execPath,
+  ) {
+    const packaged = yield* Effect.promise(() => npmSkillDir(version, executable))
+    if (packaged) return packaged
     const dir = path.join(Global.Path.data, "skills")
     const versionFile = path.join(dir, ".version")
     const marker = versionMarker(version)
@@ -100,10 +139,7 @@ export namespace Defaults {
     )
 
     // Clean up built-in skill subdirectories only, preserving user skills
-    const data =
-      typeof DEVECO_DEFAULT_SKILLS !== "undefined"
-        ? DEVECO_DEFAULT_SKILLS
-        : yield* Effect.promise(() => loadSkillsFromDisk())
+    const data = yield* Effect.promise(loadDefaultSkills)
 
     yield* Effect.tryPromise(() => fs.readdir(dir, { withFileTypes: true })).pipe(
       Effect.flatMap((entries) =>

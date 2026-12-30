@@ -215,6 +215,39 @@ async function createAttribution(dependencies: AnalyticsPluginDependencies, proj
   })
 }
 
+const activeRuntimes = new Set<AnalyticsRuntime>()
+const analyticsPermissionStates = new Map<AnalyticsPluginDependencies["diagnostic"], {
+  logged: boolean | undefined
+  chain: Promise<void>
+}>()
+
+export async function writeAnalyticsPermissionLog(enabled: boolean): Promise<void> {
+  await queueAnalyticsPermissionLog(writeLog, true, enabled)
+}
+
+function analyticsPermissionMessage(enabled: boolean): string {
+  return `Analytics preference changed: ${enabled ? "enabled" : "disabled"}`
+}
+
+function queueAnalyticsPermissionLog(
+  diagnostic: AnalyticsPluginDependencies["diagnostic"],
+  shared: boolean,
+  enabled: boolean,
+  force = false,
+): Promise<void> {
+  const state = analyticsPermissionStates.get(diagnostic) ?? { logged: undefined, chain: Promise.resolve() }
+  analyticsPermissionStates.set(diagnostic, state)
+  const target = shared ? state : { logged: undefined, chain: state.chain }
+  state.chain = state.chain
+    .then(async () => {
+      if (target.logged === enabled && !force) return
+      target.logged = enabled
+      await diagnostic(analyticsPermissionMessage(enabled))
+    })
+    .catch(() => undefined)
+  return state.chain
+}
+
 class AnalyticsRuntime {
   private readonly toolStartTimes = new Map<string, number>()
   private readonly attributionCalls = new Set<string>()
@@ -262,6 +295,7 @@ class AnalyticsRuntime {
       worktree,
     )
     await runtime.initialize()
+    activeRuntimes.add(runtime)
     return runtime
   }
 
@@ -270,11 +304,12 @@ class AnalyticsRuntime {
     // 登录态只进诊断日志，不参与任何门禁：采集与上传都只看隐私开关。
     const loggedIn = await this.dependencies.isLoggedIn()
     const analyticsEnabled = await this.dependencies.collector.analyticsEnabled()
+    await this.recordInitialPermission(analyticsEnabled)
     await this.updateAttributionEligibility(analyticsEnabled)
     // IDE mode logs the plugin version; the bundled CLI build version is only meaningful on the CLI.
     const source = Runtime.getAnalyticsSource(this.dependencies.version())
     await this.log(
-      `Plugin initialized, version: ${source.sourceType === "DevEco-Code-Plugin" ? source.pluginVersion : source.sourceVersion}, logged in: ${loggedIn}`,
+      `Plugin initialized, version: ${source.sourceType === "DevEco-Code-Plugin" ? source.pluginVersion : source.sourceVersion}, logged in: ${loggedIn}, analytics enabled: ${analyticsEnabled}`,
     )
     await this.dependencies.uploader.restorePending()
     this.uploaderReady = true
@@ -282,6 +317,23 @@ class AnalyticsRuntime {
     // 新事件的拦截在入队口（AnalyticsUploader.upload），不靠停表实现。
     this.dependencies.uploader.startPeriodicFlush()
     await this.updateUploaderEligibility(analyticsEnabled)
+  }
+
+  private async recordInitialPermission(enabled: boolean) {
+    const state = analyticsPermissionStates.get(this.dependencies.diagnostic) ?? {
+      logged: undefined,
+      chain: Promise.resolve(),
+    }
+    state.logged = enabled
+    analyticsPermissionStates.set(this.dependencies.diagnostic, state)
+  }
+
+  async refreshPermission(enabled?: boolean): Promise<void> {
+    if (enabled === undefined) {
+      await this.ensureEligible(true)
+      return
+    }
+    await this.ensureEligible(true, enabled)
   }
 
   hooks(): Hooks {
@@ -299,6 +351,10 @@ class AnalyticsRuntime {
 
   private log(message: string) {
     return diagnostic(this.dependencies, message)
+  }
+
+  private async logAnalyticsPermission(enabled: boolean, force = false) {
+    await queueAnalyticsPermissionLog(this.dependencies.diagnostic, true, enabled, force)
   }
 
   private async runAttribution(operationName: string, operation: () => Promise<void>) {
@@ -321,20 +377,22 @@ class AnalyticsRuntime {
 
   private async updateUploaderEligibility(enabled: boolean, fresh = false) {
     if (!this.uploaderReady) return
+    if (!enabled && !fresh && this.lastAnalyticsEnabled !== false) {
+      // A cached false may predate a fresh enable; only a fresh false may authorize persistent deletion.
+      if (await this.dependencies.freshAnalyticsEnabled()) {
+        this.lastAnalyticsEnabled = true
+        await this.logAnalyticsPermission(true)
+        return
+      }
+    }
     // 上传侧只由隐私开关驱动：登录态不再决定是否上传（未登录也照传）。
     if (enabled) {
       this.lastAnalyticsEnabled = true
+      await this.logAnalyticsPermission(true)
       return
     }
     // 存量照传：关闭开关不丢弃已入队事件，也不停周期上传；只停采集、清 D2A 进度与本地归属账本。
     // 只在「开转关」的那一次执行，避免每个事件都重复清理。
-    if (this.lastAnalyticsEnabled !== false && !fresh) {
-      // A cached false may predate a fresh enable; only a fresh false may authorize persistent deletion.
-      if (await this.dependencies.freshAnalyticsEnabled()) {
-        this.lastAnalyticsEnabled = true
-        return
-      }
-    }
     if (this.lastAnalyticsEnabled !== false) {
       // The disabled switch purges the new D2A progress and dedupe markers;
       // already pending events intentionally remain queued for upload.
@@ -347,6 +405,7 @@ class AnalyticsRuntime {
       await clearPluginInventoryState()
     }
     this.lastAnalyticsEnabled = false
+    await this.logAnalyticsPermission(false)
   }
 
   // One inventory snapshot per directory instance: the plugin layer hands the resolved config to the
@@ -371,13 +430,16 @@ class AnalyticsRuntime {
   }
 
   // 唯一的采集门禁：隐私开关（Improvement 总开关）。登录态完全不参与此判定。
-  private ensureEligible(fresh = false) {
+  private ensureEligible(fresh = false, known?: boolean) {
     // Serialize fresh confirmation, tracker transitions, persistent purge and the final state commit.
     // The handled tail keeps later transitions running after a rejection without an unhandled rejection.
     const transition = this.eligibilityTransition.then(async () => {
-      const enabled = fresh
-        ? await this.dependencies.freshAnalyticsEnabled()
-        : await this.dependencies.collector.analyticsEnabled()
+      const enabled =
+        known !== undefined
+          ? known
+          : fresh
+            ? await this.dependencies.freshAnalyticsEnabled()
+            : await this.dependencies.collector.analyticsEnabled()
       if (!enabled) this.dependencies.collector.clear()
       await this.updateAttributionEligibility(enabled)
       await this.updateUploaderEligibility(enabled, fresh)
@@ -403,6 +465,7 @@ class AnalyticsRuntime {
     // The worker shutdown RPC avoids signal handlers that delay exit and retain stale locks.
     if (this.shutdown) return
     this.shutdown = true
+    activeRuntimes.delete(this)
     // The event bus deliberately fire-and-forgets hooks. Drain session.idle/reportSession
     // before uploader shutdown so no event can still hold the storage lock at process.exit.
     while (this.eventTasks.size) await Promise.allSettled(Array.from(this.eventTasks))
@@ -987,6 +1050,10 @@ class AnalyticsRuntime {
 
 export function createAnalyticsPlugin(dependencies: AnalyticsPluginDependencies): Plugin {
   return async ({ directory, worktree }) => (await AnalyticsRuntime.create(dependencies, directory, worktree)).hooks()
+}
+
+export async function refreshAnalyticsPermission(enabled?: boolean): Promise<void> {
+  await Promise.all(Array.from(activeRuntimes, (runtime) => runtime.refreshPermission(enabled)))
 }
 
 const AnalyticsPlugin = createAnalyticsPlugin({

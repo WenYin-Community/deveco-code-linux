@@ -252,6 +252,14 @@ internal class PromptDraft {
     )
 
     fun restore(prompt: Prompt) {
+        restore(prompt, includeUnsupportedAttachments = true)
+    }
+
+    fun restoreForEdit(prompt: Prompt) {
+        restore(prompt, includeUnsupportedAttachments = false)
+    }
+
+    private fun restore(prompt: Prompt, includeUnsupportedAttachments: Boolean) {
         // Collapse text parts into the body while retaining whether context led the prompt.
         val visiblePrompt = prompt.userVisible
         text = visiblePrompt.text
@@ -261,7 +269,14 @@ internal class PromptDraft {
                 val contextIndex = visiblePrompt.parts.indexOfFirst { it !is PromptPart.Text }
                 contextIndex >= 0 && (textIndex < 0 || contextIndex < textIndex)
             }
-        visiblePrompt.contextParts.forEach { mergeContextPart(it) }
+        visiblePrompt.contextParts
+            .filter { part ->
+                includeUnsupportedAttachments ||
+                    part !is PromptPart.Resource ||
+                    promptLineRange(part.uri) != null ||
+                    isTextLikeMimeType(part.mimeType.orEmpty())
+            }
+            .forEach { mergeContextPart(it) }
         attachmentThumbnails.clear()
     }
 

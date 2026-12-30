@@ -339,6 +339,10 @@ function hasOptionalTelemetryFields(value: Record<string, unknown>): boolean {
     (value.cacheTokens === undefined || typeof value.cacheTokens === "number") &&
     (value.buildCount === undefined ||
       (typeof value.buildCount === "number" && Number.isSafeInteger(value.buildCount) && value.buildCount >= 0)) &&
+    // 顶层 devecocli 命令总数是后加字段：旧事件缺键合法，出现时必须是数字；
+    // 与 buildCount 口径一致，限制为非负整数，避免损坏的计数被当成测量值。
+    (value.devecoCliCommands === undefined ||
+      (typeof value.devecoCliCommands === "number" && Number.isSafeInteger(value.devecoCliCommands) && value.devecoCliCommands >= 0)) &&
     // 登录态（旧字符串 loginState / 新布尔 isLoggedIn）与安装级 deviceId：缺键合法，有键校验。
     hasOptionalLoginState(value) &&
     isOptionalDeviceId(value.deviceId)
@@ -388,6 +392,8 @@ function aiSessionEventKeys(value: Record<string, unknown>): string[] {
     // cacheTokens landed after the current schema version was sealed; events queued before it must
     // keep uploading, so the key is optional (tolerate missing, validate when present).
     ...(Object.hasOwn(value, "cacheTokens") ? ["cacheTokens"] : []),
+    // devecoCliCommands 是后加顶层字段：旧事件缺键需容忍，出现时校验数字。
+    ...(Object.hasOwn(value, "devecoCliCommands") ? ["devecoCliCommands"] : []),
     // 登录态与安装级标识同理：旧事件缺键，新事件有值。loginState 是旧口径，迁移窗口内仍可能
     // 出现在队列里；isLoggedIn 是新口径，两个键都要容忍，否则旧事件会被判非法丢弃。
     ...(Object.hasOwn(value, "loginState") ? ["loginState"] : []),

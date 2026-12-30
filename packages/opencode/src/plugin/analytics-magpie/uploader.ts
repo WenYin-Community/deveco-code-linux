@@ -3,6 +3,7 @@ import path from "path"
 import { Global } from "@opencode-ai/core/global"
 import { LocalCrypto } from "@/security/local-crypto"
 import { ensureValidToken } from "../deveco/token-refresh"
+import { readCountryRegion } from "../deveco/country-region"
 import { getCurrentImprovementConsent } from "../deveco/improvement-consent"
 import { dumpAnalyticsEvent } from "../analytics/event-dump"
 import { readTraceVerdict, retryDelayMs, sanitizeServerMessage } from "../analytics/trace-response"
@@ -75,6 +76,8 @@ export interface UploaderDependencies {
   consent?(): Promise<"granted" | "declined" | undefined>
   isEnabled(): Promise<boolean>
   getAuthToken(): Promise<string | null>
+  /** Country code read at upload time; undefined defaults to CN in the payload. */
+  getCountryCode(): Promise<string | undefined>
   fetch: typeof globalThis.fetch
 }
 
@@ -184,15 +187,21 @@ const defaultDependencies: UploaderDependencies = {
       diagnostic: writeMagpieLog,
     })
   },
+  getCountryCode: readCountryRegion,
   fetch: globalThis.fetch,
 }
 
-export function transformMagpieAnalyticsEvent(event: AnalyticsEvent, timestamp = Date.now()): HuaweiTracePayload {
+export function transformMagpieAnalyticsEvent(
+  event: AnalyticsEvent,
+  timestamp = Date.now(),
+  countryCode?: string,
+): HuaweiTracePayload {
   if (!isMagpieAnalyticsEvent(event)) throw new Error("Invalid Magpie analytics event")
   return {
     action: MAGPIE_ANALYTICS_ACTION,
     detail: JSON.stringify(event),
     timestamp,
+    countryCode: countryCode || "CN",
   }
 }
 
@@ -551,9 +560,10 @@ export class MagpieAnalyticsUploader {
     }
     if (this.disabled || generation !== this.generation) return { success: true }
 
+    const countryCode = await this.dependencies.getCountryCode()
     const payload = await Promise.all(
       uploadable.map(async (pending) =>
-        transformMagpieAnalyticsEvent(await this.dependencies.redactEvent(pending.event)),
+        transformMagpieAnalyticsEvent(await this.dependencies.redactEvent(pending.event), Date.now(), countryCode),
       ),
     )
     if (this.disabled || generation !== this.generation) return { success: true }

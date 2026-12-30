@@ -7,6 +7,8 @@ import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Condition
 import org.deveco.code.acp.AcpClientService
+import org.deveco.code.session.ledger.FileChangeLedger
+import org.deveco.code.session.ledger.FileLedgerLimits
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -112,6 +114,16 @@ internal class SessionControllerRegistry(private val project: Project) : Disposa
         }
         attachCounts.merge(sessionId, 1, Int::plus)
         val created = controllers.computeIfAbsent(sessionId) { factory() }
+        if (created.sessionId == sessionId) {
+            val active = controllers.keys.toSet()
+            FileChangeLedger.cleanupExpired(project, active)
+            val retained = FileChangeLedger.retainedSessionIds() + active
+            ApplicationManager.getApplication().executeOnPooledThread {
+                runCatching {
+                    service().cleanupFileCaptureHistory(retained, FileLedgerLimits.configured().retentionMillis)
+                }.onFailure { log.debug("Failed to clean file capture history", it) }
+            }
+        }
         created.markAttached()
         return created
     }

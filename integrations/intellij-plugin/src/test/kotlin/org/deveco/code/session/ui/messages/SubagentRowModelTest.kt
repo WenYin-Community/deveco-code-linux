@@ -5,7 +5,10 @@ import com.agentclientprotocol.model.ToolCallId
 import com.agentclientprotocol.model.ToolCallStatus
 import com.agentclientprotocol.model.ToolKind
 import org.deveco.code.session.model.conversation.ConversationItem
+import org.deveco.code.session.model.conversation.ConversationRow
 import org.deveco.code.session.model.conversation.MessageGroup
+import org.deveco.code.session.model.conversation.conversationRows
+import org.deveco.code.session.model.conversation.groupMessages
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -141,5 +144,57 @@ internal class SubagentRowModelTest {
     fun `no groups or no completions yield no slots`() {
         val slots: Map<Int, List<ConversationItem>> = completionBannerSlots(emptyList(), emptyList())
         assertTrue(slots.isEmpty())
+    }
+
+    @Test
+    fun `three completion cards across groups share one between-card gap`() {
+        val groups = listOf(
+            MessageGroup(ConversationItem.agent("g1", "a", createdAt = 100)),
+            MessageGroup(ConversationItem.agent("g2", "b", createdAt = 200)),
+            MessageGroup(ConversationItem.agent("g3", "c", createdAt = 300)),
+        )
+        val first = think("t1", ToolCallStatus.COMPLETED, completedAt = 150)
+        val second = think("t2", ToolCallStatus.COMPLETED, completedAt = 250)
+        val third = think("t3", ToolCallStatus.COMPLETED, completedAt = 350)
+
+        val slots = completionBannerSlots(groups, listOf(first to 150L, second to 250L, third to 350L))
+        assertEquals(setOf(0, 1, 2), slots.keys)
+
+        val spacings = completionCardSpacings(
+            completionBanners = slots,
+            groupIndices = listOf(0, 1, 2),
+            firstTop = SubagentCompletionSpacing.AFTER_MODULE,
+        )
+        val ordered = listOf(0, 1, 2).map { groupIndex ->
+            spacings.getValue(groupIndex to 0)
+        }
+
+        assertEquals(listOf(12, 8, 8), ordered.map { it.top })
+        assertEquals(listOf(0, 0, 14), ordered.map { it.bottom })
+        assertEquals(listOf(8, 8), ordered.zipWithNext { before, after -> before.bottom + after.top })
+    }
+
+    @Test
+    fun `process final body uses text spacing before its first completion card`() {
+        val groups = groupMessages(
+            listOf(
+                ConversationItem.thought("t1", "thinking", createdAt = 100),
+                ConversationItem.agent("a1", "final answer", createdAt = 200),
+            ),
+        )
+        val row = conversationRows(groups).single() as ConversationRow.Process
+        val finalBody = row.finalBody ?: error("final body should stay outside the activity fold")
+        val completed = think("t2", ToolCallStatus.COMPLETED, completedAt = 200)
+        val slots = completionBannerSlots(groups, listOf(completed to 200L))
+
+        assertEquals(listOf(completed), slots[finalBody.index])
+        val spacing = completionCardSpacings(
+            completionBanners = slots,
+            groupIndices = listOf(finalBody.index),
+            firstTop = completionBannerFirstTop(finalBody.group.parent),
+        ).getValue(finalBody.index to 0)
+
+        assertEquals(SubagentCompletionSpacing.AFTER_TEXT, spacing.top)
+        assertEquals(SubagentCompletionSpacing.AFTER_LAST_CARD, spacing.bottom)
     }
 }

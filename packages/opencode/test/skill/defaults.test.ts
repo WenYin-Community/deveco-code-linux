@@ -2,10 +2,13 @@ import { describe, expect, beforeEach, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import path from "node:path"
 import fs from "fs/promises"
-import { Defaults, versionMarker } from "../../src/skill/defaults"
+import { Defaults, npmSkillDir, versionMarker } from "../../src/skill/defaults"
+import { stageNpmSkills, digestSkills, loadResourceSkills } from "../../script/skill-sources"
+import { InstallationPackage } from "@opencode-ai/core/installation/version"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Global } from "@opencode-ai/core/global"
 import { testEffect } from "../lib/effect"
+import { tmpdir } from "../fixture/fixture"
 
 const it = testEffect(Layer.mergeAll(FSUtil.defaultLayer))
 
@@ -33,6 +36,52 @@ const writeVersionEffect = (v: string) => Effect.promise(() => writeVersion(v))
 const readVersionEffect = Effect.promise(readVersion)
 
 describe("ensure version check", () => {
+  it.live("uses packaged npm Skills without refreshing old extracted files", () =>
+    Effect.gen(function* () {
+      yield* cleanEffect
+      yield* writeVersionEffect("old")
+      const fsys = yield* FSUtil.Service
+      const host = path.join(yield* fsys.makeTempDirectoryScoped(), "node_modules", InstallationPackage)
+      const dir = path.join(host, "dist", "skill")
+      yield* Effect.promise(() => stageNpmSkills(host))
+      yield* fsys.writeJson(path.join(host, "package.json"), { name: InstallationPackage, version: "1.0.0" })
+      const source = path.resolve(import.meta.dir, "../../resources/skills")
+      const original = yield* Effect.promise(() => loadResourceSkills(source))
+      const packaged = yield* Effect.promise(() => loadResourceSkills(dir))
+      expect(digestSkills(packaged)).toBe(digestSkills(original))
+      const nested = path.join(host, "node_modules", `${InstallationPackage}-darwin-arm64`)
+      for (const root of [host, nested, `${host}-windows-x64`]) {
+        expect(yield* Defaults.ensure("1.0.0", fsys, path.join(root, "bin", "deveco"))).toBe(dir)
+      }
+      expect(yield* readVersionEffect).toBe("old")
+      expect(yield* fsys.readDirectory(skillsDir)).toEqual([".version"])
+    }),
+  )
+
+  test("ignores incomplete, unrelated or mismatched packages beside the executable", async () => {
+    await using tmp = await tmpdir()
+    const executable = path.join(tmp.path, "bin", "deveco")
+    const manifest = path.join(tmp.path, "package.json")
+    await Bun.write(manifest, JSON.stringify({ name: InstallationPackage, version: "1.0.0" }))
+    const dir = path.join(tmp.path, "dist", "skill")
+    expect(await npmSkillDir("1.0.0", executable)).toBeUndefined()
+    await Bun.write(dir, "not a directory")
+    expect(await npmSkillDir("1.0.0", executable)).toBeUndefined()
+    await fs.unlink(dir)
+    const files = await stageNpmSkills(tmp.path)
+    for (const file of files) {
+      if (!file.endsWith("/SKILL.md") && !file.endsWith("/scripts/workflow.mjs")) continue
+      const target = path.join(tmp.path, file)
+      await fs.rename(target, target + ".bak")
+      expect(await npmSkillDir("1.0.0", executable)).toBeUndefined()
+      await fs.rename(target + ".bak", target)
+    }
+    expect(await npmSkillDir("1.0.0", executable)).toBe(dir)
+    expect(await npmSkillDir("2.0.0", executable)).toBeUndefined()
+    await Bun.write(manifest, JSON.stringify({ name: "other", version: "1.0.0" }))
+    expect(await npmSkillDir("1.0.0", executable)).toBeUndefined()
+  })
+
   it.live("returns dir when version file does not exist", () =>
     Effect.gen(function* () {
       yield* cleanEffect

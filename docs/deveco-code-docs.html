@@ -3103,6 +3103,11 @@ deveco run --attach http://localhost:4096 &quot;Explain async/await in JavaScrip
 <td><code>-f</code></td>
 <td>跳过确认提示</td>
 </tr>
+<tr>
+<td><nobr><code>--purge-notifications</code></nobr></td>
+<td></td>
+<td>同时删除 TUI 自身的 Windows 通知身份（AUMID 注册表项和通知图标）。IDE 插件的通知身份与用户的通知偏好（静音、横幅等）始终保留</td>
+</tr>
 </tbody>
 </table>
 <hr />
@@ -3659,17 +3664,17 @@ $env:EDITOR = &quot;code --wait&quot;
 <li><code>scroll_speed</code> - 控制使用滚动命令时 TUI 的滚动速度（最小值：<code>0.001</code>，支持小数）。默认为 <code>3</code>。<strong>注意：如果 <code>scroll_acceleration.enabled</code> 设置为 <code>true</code>，则此设置会被忽略。</strong></li>
 <li><code>diff_style</code> - 控制 diff 的显示方式。<code>"auto"</code> 会根据终端宽度自适应，<code>"stacked"</code> 始终显示单列布局。</li>
 <li><code>mouse</code> - 在 TUI 中启用或禁用鼠标捕获（默认：<code>true</code>）。禁用后，终端原生的鼠标选择和滚动行为会保留下来。</li>
-<li><code>attention</code> - 配置 TUI 桌面通知和声音。默认禁用。</li>
+<li><code>attention</code> - 配置 TUI 桌面通知和声音。声音默认开启，桌面通知默认关闭。</li>
 </ul>
 <p>使用 <code>DEVECO_TUI_CONFIG</code> 可以加载自定义的 TUI 配置文件路径。</p>
 <h3 id="tui-attention">Attention</h3>
-<p>当 DevEco Code 需要你处理问题、批准权限请求、查看会话错误，或想告知会话已完成时，TUI 可以通过声音和桌面通知提醒你。设置 <code>attention.enabled</code> 后会启用这些提醒；内置事件触发时会播放声音。桌面通知只会在终端窗口未聚焦时发送，并且不会用于 subagent 事件。</p>
+<p>当 DevEco Code 需要你处理问题、批准权限请求、查看会话错误，或想告知会话已完成时，TUI 可以通过声音和桌面通知提醒你。设置 <code>attention.enabled</code> 后会启用这些提醒；内置事件触发时会播放声音。默认在正在查看被通知的那个会话时不提醒，查看其他会话或切到后台仍会提醒；将 <code>suppress_when_focused</code> 设为 <code>false</code> 后，终端聚焦时也会发送。提醒消息文案跟随 TUI 界面语言（中/英）。</p>
 <ul>
-<li><code>enabled</code> - 开启 Attention 的所有通知和声音。默认为 <code>false</code>。</li>
-<li><code>notifications</code> - 启用 Attention 后，允许 TUI 通过终端发送桌面通知。默认为 <code>true</code>。</li>
+<li><code>enabled</code> - 开启 Attention 的所有通知和声音。默认为 <code>true</code>。</li>
+<li><code>notifications</code> - 启用 Attention 后，允许 TUI 发送桌面通知（Windows 使用进程内 WinRT shim，macOS 使用 osascript）。默认为 <code>false</code>。</li>
+<li><code>suppress_when_focused</code> - 终端聚焦且正在查看被通知的会话时是否抑制提醒。默认为 <code>true</code>；设为 <code>false</code> 后终端聚焦时也会提醒。只抑制正在查看的那个会话，查看其他会话或切到后台仍会提醒。</li>
 <li><code>sound</code> - 启用 Attention 后，允许播放提示音。默认为 <code>true</code>。</li>
 <li><code>volume</code> - 默认提示音音量，范围从 <code>0</code> 到 <code>1</code>。默认为 <code>0.4</code>。</li>
-<li><code>sound_pack</code> - 要使用的 sound pack ID。默认为 <code>deveco.default</code>。</li>
 <li><code>sounds</code> - 为 <code>default</code>、<code>question</code>、<code>permission</code>、<code>error</code>、<code>done</code> 或 <code>subagent_done</code> 指定自定义声音文件。路径可以是绝对路径、<code>file://</code> URL，或相对于 <code>tui.json</code> 的路径。</li>
 </ul>
 <hr />

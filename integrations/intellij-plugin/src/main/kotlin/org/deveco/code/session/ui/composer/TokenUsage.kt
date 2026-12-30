@@ -45,7 +45,6 @@ private val RING_STROKE = 2.5.dp
 @Composable
 internal fun TokenUsageRing(
     controller: SessionController,
-    muted: Color,
     textColor: Color,
     caretColor: Color,
     borderColor: Color,
@@ -109,7 +108,7 @@ internal fun TokenUsageRing(
                 used = used,
                 threshold = threshold,
                 percentStr = percentStr,
-                muted = muted,
+                textColor = textColor,
                 popupInteractionSource = popupInteractionSource,
                 onDismiss = { showPopup = false },
             )
@@ -122,7 +121,7 @@ private fun TokenUsageTooltip(
     used: Long,
     threshold: Long,
     percentStr: String,
-    muted: Color,
+    textColor: Color,
     popupInteractionSource: MutableInteractionSource,
     onDismiss: () -> Unit,
 ) {
@@ -145,7 +144,7 @@ private fun TokenUsageTooltip(
         ) {
             Text(
                 MyMessageBundle.message("token.usage.title"),
-                color = muted, fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Medium,
             )
             Spacer(Modifier.height(4.dp))
             Row(
@@ -153,12 +152,12 @@ private fun TokenUsageTooltip(
             ) {
                 Text(
                     "$percentStr%",
-                    color = muted, fontSize = 11.sp,
+                    color = textColor, fontSize = 13.sp,
                 )
                 Spacer(Modifier.width(12.dp))
                 Text(
                     "${formatK(used)} / ${formatK(threshold, preferInteger = true)}",
-                    color = muted, fontSize = 11.sp,
+                    color = textColor, fontSize = 13.sp,
                 )
             }
         }

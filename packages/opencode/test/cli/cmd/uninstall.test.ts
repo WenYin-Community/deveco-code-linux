@@ -20,7 +20,9 @@ void mock.module("@clack/prompts", () => ({
 }))
 
 // Dynamic import AFTER mock.module — this ensures the mock is in place
-const { showBinaryRemovalInstructions } = await import("../../../src/cli/cmd/uninstall")
+const { showBinaryRemovalInstructions, windowsRemovalTargetsFor } = await import(
+  "../../../src/cli/cmd/uninstall"
+)
 
 describe("showBinaryRemovalInstructions", () => {
   test("shows Remove-Item commands on Windows for irm method", () => {
@@ -36,6 +38,7 @@ describe("showBinaryRemovalInstructions", () => {
         directories: [],
         shellConfig: null,
         binary: "C:\\Users\\testuser\\.deveco\\bin\\deveco.exe",
+        windows: null,
       }
       showBinaryRemovalInstructions("irm", targets)
       expect(logCalls.some((c) => c.includes("Remove-Item"))).toBe(true)
@@ -64,6 +67,7 @@ describe("showBinaryRemovalInstructions", () => {
         directories: [],
         shellConfig: null,
         binary: "/home/testuser/.deveco/bin/deveco",
+        windows: null,
       }
       showBinaryRemovalInstructions("irm", targets)
       expect(logCalls.some((c) => c.includes("rm "))).toBe(true)
@@ -83,8 +87,33 @@ describe("showBinaryRemovalInstructions", () => {
       directories: [],
       shellConfig: null,
       binary: null,
+      windows: null,
     }
     showBinaryRemovalInstructions("npm", targets)
     expect(logCalls.length).toBe(0)
+  })
+})
+
+describe("windowsRemovalTargetsFor", () => {
+  test("keeps the notification identity unless explicitly purged on Windows", () => {
+    expect(windowsRemovalTargetsFor({ platform: "win32", purge: false })).toBeNull()
+    expect(windowsRemovalTargetsFor({ platform: "linux", purge: true })).toBeNull()
+  })
+
+  test("only targets the TUI identity and stable icon, never shared directories or preferences", () => {
+    expect(
+      windowsRemovalTargetsFor({
+        platform: "win32",
+        purge: true,
+        env: { LOCALAPPDATA: "C:\\Users\\me\\AppData\\Local" },
+      }),
+    ).toEqual({
+      registryKeys: ["HKCU\\Software\\Classes\\AppUserModelId\\DevEcoCode.Tui"],
+      files: ["C:\\Users\\me\\AppData\\Local\\deveco\\tui-code.ico"],
+    })
+  })
+
+  test("does not guess a fallback icon path without LOCALAPPDATA", () => {
+    expect(windowsRemovalTargetsFor({ platform: "win32", purge: true, env: {} })?.files).toEqual([])
   })
 })

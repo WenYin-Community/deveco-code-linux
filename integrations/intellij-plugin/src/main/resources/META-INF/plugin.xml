@@ -49,6 +49,14 @@
     <notificationGroup id="DevEco Code Sessions" displayType="BALLOON" />
     <notificationGroup id="DevEco Code Images" displayType="BALLOON" />
     <applicationService serviceImplementation="org.deveco.code.skill.GlobalSkillStateService" />
+    <!-- One-shot legacy project-skill migration into <project-root>/.deveco/skills: the
+         per-project connect() trigger, gated at the first prompt. The markers are
+         machine-local (application level, roaming disabled) and never enter a
+         project's .idea — the migration fact tracks this IDE's projectConfig. -->
+    <applicationService
+      serviceImplementation="org.deveco.code.skill.market.ProjectSkillMigrationRegistry" />
+    <applicationService serviceImplementation="org.deveco.code.skill.market.SkillMarketStateService" />
+    <applicationService serviceImplementation="org.deveco.code.skill.market.SkillMarketSettings" />
     <applicationService serviceImplementation="org.deveco.code.acp.ConversationExitGuard" />
     <projectService serviceImplementation="org.deveco.code.acp.AcpClientService" />
     <projectService serviceImplementation="org.deveco.code.attention.SessionAttentionService" />

@@ -14,6 +14,7 @@ import {
   shutdownAnalyticsMagpieCollection,
 } from "@/plugin/analytics-magpie/analytics-plugin"
 import { invalidateImprovementConsentCache } from "@/plugin/deveco/improvement-consent"
+import { refreshAnalyticsPermission } from "@/plugin/analytics/analytics-plugin"
 
 Heap.start()
 
@@ -84,7 +85,14 @@ export const rpc = {
     // judgment reads the fresh record instead of waiting out the 30s TTL.
     invalidateImprovementConsentCache()
   },
+  async setAnalyticsEnabled(input: { enabled?: boolean } | undefined) {
+    await refreshAnalyticsPermission(input?.enabled)
+  },
   async shutdown() {
+    try {
+      const { HdcShimEnv } = await import("@/hdc/shim-env")
+      await HdcShimEnv.shutdownHdcGuard()
+    } catch {}
     await shutdownAnalyticsMagpieCollection().catch(() => {})
     await InstanceRuntime.disposeAllInstances()
     if (server) await server.stop(true)

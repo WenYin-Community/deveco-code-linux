@@ -62,7 +62,7 @@ import org.jetbrains.jewel.ui.component.Text
 
 private val log = Logger.getInstance("org.deveco.code.session.ui.AgentProcessItem")
 
-internal val AgentProcessBottomPadding = 4.dp
+internal val AgentProcessBottomPadding = 8.dp
 
 internal sealed interface AgentProcessSection {
     data class Group(val group: IndexedMessageGroup) : AgentProcessSection
@@ -260,7 +260,7 @@ internal fun RowScope.AgentProcessTextHeader(
     AgentFoldTextHeader(
         text = text,
         color = color,
-        style = TextStyle(fontSize = 11.sp, fontFamily = FontFamily.Monospace),
+        style = TextStyle(fontSize = 12.sp, fontFamily = FontFamily.Monospace),
     )
 }
 

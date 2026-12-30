@@ -5,6 +5,7 @@ gen
 app.log
 script/build-*.ts
 .build-cache/
+.bun-cache/
 temporary-*.md
 .artifacts
 src/server/shared/deveco-web-ui.gen.ts

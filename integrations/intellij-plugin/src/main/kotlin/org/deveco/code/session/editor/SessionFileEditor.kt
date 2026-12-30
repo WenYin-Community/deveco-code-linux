@@ -9,7 +9,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.awt.ComposePanel
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.editor.colors.EditorColorsListener
@@ -29,8 +28,10 @@ import org.deveco.code.MyMessageBundle
 import org.deveco.code.acp.AcpClientService
 import org.deveco.code.action.DevEcoSessionActions
 import org.deveco.code.action.PendingChatHandoff
+import org.deveco.code.action.ProfilerJump
 import org.deveco.code.attention.AttentionNavigation
 import org.deveco.code.platform.devEcoComposePanel
+import org.deveco.code.platform.disposeDevEcoComposePanel
 import org.deveco.code.platform.retainedDevEcoComposePanel
 import org.deveco.code.session.SessionController
 import org.deveco.code.session.SessionControllerRegistry
@@ -77,6 +78,7 @@ import org.deveco.code.session.ui.composer.detachComposerFileDrop
 import org.deveco.code.session.ui.composer.installComposerFileDrop
 import org.deveco.code.session.ui.composer.panelMentionItems
 import org.deveco.code.session.ui.messages.LocalPreviewedFilePath
+import org.deveco.code.toolwindow.ToolWindowPreloader
 import org.deveco.code.util.fileNameFromPath
 import java.awt.BorderLayout
 import java.awt.Dimension
@@ -543,7 +545,6 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         isOpaque = true
         background = editorBg()
         minimumSize = Dimension(0, 0)
-        add(composePanel)
     }
 
     // Panel host (§7.1): the splitter's second component. It reads the live
@@ -573,7 +574,11 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                         terminals = terminalRuntime,
                         state = state,
                         onState = ::updatePanel,
-                        onOpenFile = { location -> controller.openFileAtLine(location.path, location.line ?: 0) },
+                        onOpenFile = { location ->
+                            val line = location.line?.let { (it - 1).coerceAtLeast(0) } ?: (location.offset ?: 0)
+                            val column = location.column?.let { (it - 1).coerceAtLeast(0) } ?: 0
+                            controller.openFileAtLine(location.path, line, column = column)
+                        },
                         onOpenUrl = ::openSessionLink,
                         newId = ::newPanelId,
                         sideChatDragOver = sideChatDropActive.value,
@@ -589,7 +594,6 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         isOpaque = true
         background = editorBg()
         minimumSize = Dimension(0, 0)
-        add(panelHost, BorderLayout.CENTER)
     }
 
     private val splitter = OnePixelSplitter(false, 0.999f).apply {
@@ -632,6 +636,23 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         isOpaque = true
         background = editorBg()
         add(splitter, java.awt.BorderLayout.CENTER)
+    }
+
+    init {
+        // The first Compose composition triggers JetBrainsRuntimeFontFamilies'
+        // class initializer (a seconds-long JBR font parse). This editor can be
+        // the first Compose entry point — a session file reopened at startup,
+        // before any tool window — so mount its panels only once the background
+        // font cache warmup finished; the tool window gates likewise.
+        ToolWindowPreloader.scheduleFontCacheWarmup().whenComplete { _, _ ->
+            ApplicationManager.getApplication().invokeLater {
+                if (disposed) return@invokeLater
+                if (composePanel.parent == null) composeHost.add(composePanel)
+                if (panelHost.parent == null) panelContainer.add(panelHost, BorderLayout.CENTER)
+                composeHost.revalidate()
+                panelContainer.revalidate()
+            }
+        }
     }
 
     // Built eagerly so entering and leaving editor-window mode does not rebuild
@@ -1011,8 +1032,17 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                 val limit = target.endLine?.let { end ->
                     target.line?.let { start -> (end - start + 1).coerceAtLeast(1) }
                 }
-                openPanelFileTab(ToolFileLocation(path = target.path, line = target.line, limit = limit))
+                openPanelFileTab(
+                    ToolFileLocation(
+                        path = target.path,
+                        line = target.line,
+                        limit = limit,
+                        column = target.column,
+                    ),
+                )
             }
+
+            is SessionLinkTarget.IdeAction -> ProfilerJump.open(project, target.raw)
 
             null -> Unit
         }
@@ -1133,8 +1163,8 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         sideChatDropHandle = null
         colorsConnection.disconnect()
         disposed = true
-        disposeComposePanel(composePanel)
-        disposeComposePanel(panelHost)
+        disposeDevEcoComposePanel(composePanel)
+        disposeDevEcoComposePanel(panelHost)
         viewStateAlarm.cancelAllRequests()
         persistViewState()
         splitAnimation?.stop()
@@ -1154,11 +1184,6 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         // be unregistered when this editor is disposed — its own dispose() then owns the
         // controller, and an unguarded lookup would abort the editor's disposal here.
         project.getService(SessionControllerRegistry::class.java)?.release(controller)
-    }
-
-    private fun disposeComposePanel(panel: JComponent) {
-        @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-        if (panel is ComposePanel) panel.dispose()
     }
 
     private fun persistViewState() {

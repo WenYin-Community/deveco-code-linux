@@ -1,6 +1,5 @@
 package org.deveco.code.session.panel
 
-import org.deveco.code.acp.DevEcoHttpApi
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -61,25 +60,6 @@ internal class TurnChangeSnapshotTest {
 
         assertNull(change.beforeSide())
         assertNull(change.afterSide())
-    }
-
-    @Test
-    fun `undone snapshot keeps its persisted counts`() {
-        val change = change(
-            ChangeStatus.MODIFIED,
-            before = "a\n",
-            after = "a\nb\n",
-            additions = 0,
-        )
-        val snapshot = TurnChangeSnapshot(listOf(change), fromTools = true, undone = true)
-
-        val repaired = applyTurnDiffCounts(
-            snapshot,
-            listOf(DevEcoHttpApi.FileEditDiff("note.md", 2, 1, null, null)),
-            basePath = "",
-        )
-
-        assertEquals(snapshot, repaired)
     }
 
     @Test

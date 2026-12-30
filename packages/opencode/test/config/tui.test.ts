@@ -158,14 +158,21 @@ it.instance("resolves attention config defaults and overrides", () =>
 
       expect((yield* getTuiConfig(test.directory)).attention).toEqual({
         enabled: true,
+        notifications: false,
+        suppress_when_focused: true,
         sound: true,
         volume: 0.4,
         sounds: {},
+        hero: {},
+        scenario: {},
+        notification_system: undefined,
+        timeout: undefined,
       })
 
       yield* fs.writeJson(path.join(test.directory, "tui.json"), {
         attention: {
           enabled: false,
+          notifications: true,
           sound: false,
           volume: 0.7,
           sounds: {
@@ -174,11 +181,15 @@ it.instance("resolves attention config defaults and overrides", () =>
             error: "./error.mp3",
             subagent_done: "./subagent-done.mp3",
           },
+          hero: { permission: "./permission-hero.png" },
+          scenario: { permission: "urgent" },
         },
       })
 
       expect((yield* getTuiConfig(test.directory)).attention).toEqual({
         enabled: false,
+        notifications: true,
+        suppress_when_focused: true,
         sound: false,
         volume: 0.7,
         sounds: {
@@ -187,6 +198,10 @@ it.instance("resolves attention config defaults and overrides", () =>
           error: path.join(test.directory, "error.mp3"),
           subagent_done: path.join(test.directory, "subagent-done.mp3"),
         },
+        hero: { permission: path.join(test.directory, "permission-hero.png") },
+        scenario: { permission: "urgent" },
+        notification_system: undefined,
+        timeout: undefined,
       })
     }),
   ),

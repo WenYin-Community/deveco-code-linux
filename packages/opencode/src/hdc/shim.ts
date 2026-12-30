@@ -44,14 +44,24 @@ export async function runHdcShim(argv: string[]): Promise<number> {
 
   const socket = net.createConnection(env.endpoint)
   let cancelled = false
-  const onSignal = () => {
+  let outputBroken = false
+  const breakOutput = () => {
+    if (outputBroken) return
+    outputBroken = true
     cancelled = true
     // Destroying the socket makes the server abort the in-flight
     // request (socket close = cancel) and kill the spawned hdc.
     socket.destroy()
   }
+  const onSignal = () => {
+    cancelled = true
+    socket.destroy()
+  }
+  const onOutputError = () => breakOutput()
   process.once("SIGINT", onSignal)
   process.once("SIGTERM", onSignal)
+  process.stdout.on("error", onOutputError)
+  process.stderr.on("error", onOutputError)
 
   try {
     return await exchange(socket, {
@@ -59,49 +69,122 @@ export async function runHdcShim(argv: string[]): Promise<number> {
       sessionID: env.sessionID,
       callID: env.callID,
       argv,
-    }, () => cancelled)
+    }, {
+      isCancelled: () => cancelled,
+      isOutputBroken: () => outputBroken,
+      breakOutput,
+    })
   } catch (error) {
-    printDenial("guard_unavailable", `unable to reach hdc guard: ${errorMessage(error)}`)
+    if (!outputBroken) printDenial("guard_unavailable", `unable to reach hdc guard: ${errorMessage(error)}`)
     return 1
   } finally {
     process.removeListener("SIGINT", onSignal)
     process.removeListener("SIGTERM", onSignal)
+    process.stdout.removeListener("error", onOutputError)
+    process.stderr.removeListener("error", onOutputError)
     socket.destroy()
   }
 }
 
+interface OutputControl {
+  isCancelled: () => boolean
+  isOutputBroken: () => boolean
+  breakOutput: () => void
+}
+
+interface ExchangeState {
+  socket: net.Socket
+  reader: ResponseReader
+  output: OutputControl
+  paused: boolean
+  resolve: (code: number) => void
+  reject: (error: Error) => void
+}
+
 // Runs one request/response exchange over the guard socket and resolves
 // with the remote exit code.
-function exchange(socket: net.Socket, connection: ShimConnection, isCancelled: () => boolean): Promise<number> {
+function exchange(socket: net.Socket, connection: ShimConnection, output: OutputControl): Promise<number> {
   return new Promise<number>((resolve, reject) => {
-    const reader: ResponseReader = { buffer: Buffer.alloc(0) }
-
-    socket.on("error", (error) => reject(error))
-
-    socket.on("connect", () => {
-      socket.write(HdcProtocol.encodeFrame(buildRequest(connection)))
-      forwardStdin(socket)
-    })
-
-    socket.on("data", (chunk: Buffer) => {
-      const outcome = readFrames(reader, chunk)
-      if (outcome._tag === "continue") return
-      if (outcome._tag === "fail") {
-        reject(outcome.error)
-        return
-      }
-      resolve(outcome.code)
-    })
-
-    socket.on("close", () => {
-      if (isCancelled()) {
-        printDenial("cancelled", "client disconnected before completion")
-        resolve(1)
-        return
-      }
-      reject(new Error("connection closed by guard server"))
-    })
+    const state: ExchangeState = {
+      socket,
+      reader: { buffer: Buffer.alloc(0) },
+      output,
+      paused: false,
+      resolve,
+      reject,
+    }
+    socket.on("error", (error) => onSocketError(state, error))
+    socket.on("connect", () => onSocketConnect(state, connection))
+    socket.on("data", (chunk: Buffer) => onSocketData(state, chunk))
+    socket.on("close", () => onSocketClose(state))
   })
+}
+
+function onSocketConnect(state: ExchangeState, connection: ShimConnection): void {
+  state.socket.write(HdcProtocol.encodeFrame(buildRequest(connection)))
+  forwardStdin(state.socket)
+}
+
+function onSocketData(state: ExchangeState, chunk: Buffer): void {
+  const outcome = readFrames(state.reader, chunk, (kind, data) => writeOutput(state, kind, data))
+  if (outcome._tag === "continue") return
+  if (outcome._tag === "fail") {
+    state.reject(outcome.error)
+    return
+  }
+  state.resolve(outcome.code)
+}
+
+function onSocketError(state: ExchangeState, error: Error): void {
+  if (state.output.isOutputBroken()) {
+    state.resolve(1)
+    return
+  }
+  state.reject(error)
+}
+
+function onSocketClose(state: ExchangeState): void {
+  if (state.output.isOutputBroken()) {
+    state.resolve(1)
+    return
+  }
+  if (state.output.isCancelled()) {
+    printDenial("cancelled", "client disconnected before completion")
+    state.resolve(1)
+    return
+  }
+  state.reject(new Error("connection closed by guard server"))
+}
+
+function writeOutput(state: ExchangeState, kind: "stdout" | "stderr", chunk: Buffer): void {
+  if (state.output.isOutputBroken()) return
+  const stream = kind === "stdout" ? process.stdout : process.stderr
+  if (stream.destroyed || stream.writableEnded) {
+    state.output.breakOutput()
+    return
+  }
+  let flushed = false
+  try {
+    flushed = stream.write(chunk, (error) => onOutputWritten(state, error))
+  } catch {
+    state.output.breakOutput()
+    return
+  }
+  // Honor backpressure instead of buffering or spinning on a slow/broken pipe.
+  if (!flushed && !state.paused && !state.output.isOutputBroken() && !state.socket.destroyed) {
+    state.paused = true
+    state.socket.pause()
+  }
+}
+
+function onOutputWritten(state: ExchangeState, error?: Error | null): void {
+  if (error) {
+    state.output.breakOutput()
+    return
+  }
+  if (!state.paused) return
+  state.paused = false
+  if (!state.socket.destroyed) state.socket.resume()
 }
 
 function buildRequest(connection: ShimConnection): HdcProtocol.RequestFrame {
@@ -137,8 +220,9 @@ interface ResponseReader {
 }
 
 type FrameOutcome = { _tag: "continue" } | { _tag: "exit"; code: number } | { _tag: "fail"; error: Error }
+type OutputWriter = (kind: "stdout" | "stderr", chunk: Buffer) => void
 
-function readFrames(reader: ResponseReader, chunk: Buffer): FrameOutcome {
+function readFrames(reader: ResponseReader, chunk: Buffer, write: OutputWriter): FrameOutcome {
   reader.buffer = Buffer.concat([reader.buffer, chunk])
   while (reader.buffer.length >= HdcProtocol.LENGTH_PREFIX_BYTES) {
     const frameLength = reader.buffer.readUInt32BE(0)
@@ -149,13 +233,13 @@ function readFrames(reader: ResponseReader, chunk: Buffer): FrameOutcome {
     // events): stop looping on the same buffer and wait for the next
     // chunk, otherwise this spins synchronously forever.
     if (reader.buffer.length < HdcProtocol.LENGTH_PREFIX_BYTES + frameLength) return { _tag: "continue" }
-    const outcome = readOneFrame(reader)
+    const outcome = readOneFrame(reader, write)
     if (outcome._tag !== "continue") return outcome
   }
   return { _tag: "continue" }
 }
 
-function readOneFrame(reader: ResponseReader): FrameOutcome {
+function readOneFrame(reader: ResponseReader, write: OutputWriter): FrameOutcome {
   const total = HdcProtocol.LENGTH_PREFIX_BYTES + reader.buffer.readUInt32BE(0)
   const body = reader.buffer.subarray(HdcProtocol.LENGTH_PREFIX_BYTES, total)
   reader.buffer = reader.buffer.subarray(total)
@@ -167,7 +251,7 @@ function readOneFrame(reader: ResponseReader): FrameOutcome {
   if (Option.isNone(frame)) {
     return { _tag: "fail", error: new Error("response frame failed schema validation") }
   }
-  return handleFrame(frame.value)
+  return handleFrame(frame.value, write)
 }
 
 function decodeJson(body: Buffer): { ok: true; value: unknown } | { ok: false } {
@@ -178,13 +262,13 @@ function decodeJson(body: Buffer): { ok: true; value: unknown } | { ok: false } 
   }
 }
 
-function handleFrame(frame: HdcProtocol.ServerFrame): FrameOutcome {
+function handleFrame(frame: HdcProtocol.ServerFrame, write: OutputWriter): FrameOutcome {
   if (frame.type === "stdout") {
-    process.stdout.write(Buffer.from(frame.data, "base64"))
+    write("stdout", Buffer.from(frame.data, "base64"))
     return { _tag: "continue" }
   }
   if (frame.type === "stderr") {
-    process.stderr.write(Buffer.from(frame.data, "base64"))
+    write("stderr", Buffer.from(frame.data, "base64"))
     return { _tag: "continue" }
   }
   if (frame.type === "exit") return { _tag: "exit", code: frame.code }

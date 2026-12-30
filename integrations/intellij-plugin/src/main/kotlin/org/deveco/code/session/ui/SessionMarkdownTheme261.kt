@@ -26,7 +26,7 @@ internal fun SessionMarkdownTheme(project: Project, content: @Composable () -> U
     val accentColor = JBColor.namedColor("Link.activeForeground", 0x589DF6).toComposeColor()
     val codeTextColor = JBColor.namedColor("Editor.foreground", 0x000000).toComposeColor()
     val codeTextStyle = retrieveEditorTextStyle().copy(color = codeTextColor)
-    val baseTextStyle = TextStyle(color = textColor, fontSize = 14.sp)
+    val baseTextStyle = TextStyle(color = textColor, fontSize = 14.sp, lineHeight = 24.sp)
     val tableBorderColor = JBColor(0xD0D7DE, 0x3C3C3C).toComposeColor()
     val tableRowBg = JBColor(0xF6F8FA, 0x2D2D2D).toComposeColor()
     val tableAltRowBg = JBColor(0xFFFFFF, 0x252525).toComposeColor()

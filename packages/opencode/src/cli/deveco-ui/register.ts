@@ -80,6 +80,7 @@ function pluralize(count: number, singular: string, plural: string): string {
 export function registerDevEcoTuiExtensions(
   options: {
     onToolImprovementEnabledChange?: (enabled: boolean) => void | Promise<void>
+    onToolAnalyticsEnabledChange?: (enabled: boolean) => void | Promise<void>
   } = {},
 ): void {
   registerDevEcoExtensions({
@@ -95,7 +96,10 @@ export function registerDevEcoTuiExtensions(
     openComplainPage,
     pluralize,
     privacyDialog: () =>
-      DialogPrivacyConnected({ onToolImprovementEnabledChange: options.onToolImprovementEnabledChange }),
+      DialogPrivacyConnected({
+        onToolImprovementEnabledChange: options.onToolImprovementEnabledChange,
+        onToolAnalyticsEnabledChange: options.onToolAnalyticsEnabledChange,
+      }),
     agreementReviewDialog: AgreementReviewDialog,
     improvementConsentDialog: (props) =>
       ImprovementConsentDialog(mergeProps(props, { onImprovementChange: options.onToolImprovementEnabledChange })),

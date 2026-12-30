@@ -569,6 +569,36 @@ describe("getDevEcoModelCatalog", () => {
     globalThis.fetch = originalFetch
   })
 
+  test("concurrent loads share one request and discard a response after logout", async () => {
+    const mod = await loadFresh()
+    const response = Promise.withResolvers<Response>()
+    let requests = 0
+    globalThis.fetch = mockFetch(() => {
+      requests++
+      return response.promise
+    })
+    const first = mod.getDevEcoModelCatalog("token")
+    const second = mod.getDevEcoModelCatalog("token")
+    expect(requests).toBe(1)
+    mod.clearDevecoModelCache()
+    response.resolve(Response.json(makeValidApiResponse()))
+    expect(await Promise.all([first, second])).toEqual([null, null])
+    expect(mod.getTaskDefaultModelMap()).toBeUndefined()
+  })
+
+  test("a superseded token cannot replace the active catalog", async () => {
+    const mod = await loadFresh()
+    const stale = Promise.withResolvers<Response>()
+    globalThis.fetch = mockFetch(() => stale.promise)
+    const first = mod.getDevEcoModelCatalog("old")
+    globalThis.fetch = mockFetch(async () => Response.json(makeValidApiResponse()))
+    const current = await mod.getDevEcoModelCatalog("new")
+    expect(current).not.toBeNull()
+    stale.resolve(Response.json(makeValidApiResponse()))
+    expect(await first).toBeNull()
+    expect(await mod.getDevEcoModelCatalog("new")).toBe(current)
+  })
+
   test("caches catalog and returns same reference on repeat calls", async () => {
     const mod = await loadFresh()
     let callCount = 0

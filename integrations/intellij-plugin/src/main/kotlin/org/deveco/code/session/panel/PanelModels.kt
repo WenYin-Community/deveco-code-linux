@@ -70,6 +70,7 @@ internal data class PanelTabState(
     val previewPath: String? = null,
     val previewLine: Int? = null,
     val previewLimit: Int? = null,
+    val previewColumn: Int? = null,
     // Bumped whenever a file link opens the preview again:
     // the preview re-runs its read effect when this changes, so a repeat click
     // with unchanged line/limit still re-reads the file.
@@ -179,12 +180,22 @@ internal data class ChangeEntry(
     val afterExists: Boolean? = null,
     /** A rename is not representable as one text file; the card is disabled. */
     val isMove: Boolean = false,
+    /** Source path for a ledger-recorded move. */
+    val previousPath: String? = null,
     /** The range summary reported no line counts (binary file). */
     val binary: Boolean = false,
     /** The detail patch hit the backend size cap. */
     val truncated: Boolean = false,
     /** The detail patch has no text hunk (empty file or mode-only change). */
     val noTextDiff: Boolean = false,
+    /** Which independent evidence sources observed this change, strongest first. */
+    val evidence: List<ChangeEvidence> = emptyList(),
+    /** This row was projected from complete before/after versions in the file ledger. */
+    val ledgerManaged: Boolean = false,
+    /** The ledger can restore this row as part of its turn or message boundary. */
+    val ledgerReversible: Boolean = false,
+    /** A later mutation's before version did not equal the recorded after version. */
+    val historyDiscontinuous: Boolean = false,
 ) {
     val name: String get() = panelFileName(path)
     val directory: String get() = path.replace('\\', '/').substringBeforeLast('/', "")

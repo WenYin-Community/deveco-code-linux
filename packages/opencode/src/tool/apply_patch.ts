@@ -14,6 +14,7 @@ import DESCRIPTION from "./apply_patch.txt"
 import { FileSystem } from "@opencode-ai/core/filesystem"
 import { Format } from "../format"
 import * as Bom from "@/util/bom"
+import { prepareFileCapture } from "./file-capture"
 
 export const Parameters = Schema.Struct({
   patchText: Schema.String.annotate({ description: "The full patch text that describes all changes to be made" }),
@@ -61,6 +62,8 @@ export const ApplyPatchTool = Tool.define(
         newContent: string
         type: "add" | "update" | "delete" | "move"
         movePath?: string
+        sourcePathRaw: string
+        targetPathRaw?: string
         diff: string
         additions: number
         deletions: number
@@ -93,6 +96,7 @@ export const ApplyPatchTool = Tool.define(
               oldContent,
               newContent: next.text,
               type: "add",
+              sourcePathRaw: hunk.path,
               diff,
               additions,
               deletions,
@@ -148,6 +152,8 @@ export const ApplyPatchTool = Tool.define(
               newContent,
               type: hunk.move_path ? "move" : "update",
               movePath,
+              sourcePathRaw: hunk.path,
+              targetPathRaw: hunk.move_path,
               diff,
               additions,
               deletions,
@@ -178,6 +184,7 @@ export const ApplyPatchTool = Tool.define(
               oldContent: contentToDelete,
               newContent: "",
               type: "delete",
+              sourcePathRaw: hunk.path,
               diff: deleteDiff,
               additions: 0,
               deletions,
@@ -216,46 +223,66 @@ export const ApplyPatchTool = Tool.define(
 
       // Apply the changes
       const updates: Array<{ file: string; event: "add" | "change" | "unlink" }> = []
+      const capture = yield* Effect.promise(() =>
+        prepareFileCapture({
+          sessionID: ctx.sessionID,
+          messageID: ctx.messageID,
+          callID: ctx.callID,
+          adapter: "apply_patch",
+          targets: fileChanges.map((change) =>
+            change.type === "move" && change.movePath
+              ? {
+                  pathRaw: change.targetPathRaw ?? change.movePath,
+                  path: change.movePath,
+                  previousPathRaw: change.sourcePathRaw,
+                  previousPath: change.filePath,
+                  kind: "move" as const,
+                }
+              : {
+                  pathRaw: change.sourcePathRaw,
+                  path: change.filePath,
+                  kind: change.type,
+                },
+          ),
+        }),
+      )
+      yield* Effect.gen(function* () {
+        for (const change of fileChanges) {
+          const edited = change.type === "delete" ? undefined : (change.movePath ?? change.filePath)
+          switch (change.type) {
+            case "add":
+              yield* afs.writeWithDirs(change.filePath, Bom.join(change.newContent, change.bom))
+              updates.push({ file: change.filePath, event: "add" })
+              break
 
-      for (const change of fileChanges) {
-        const edited = change.type === "delete" ? undefined : (change.movePath ?? change.filePath)
-        switch (change.type) {
-          case "add":
-            // Create parent directories (recursive: true is safe on existing/root dirs)
+            case "update":
+              yield* afs.writeWithDirs(change.filePath, Bom.join(change.newContent, change.bom))
+              updates.push({ file: change.filePath, event: "change" })
+              break
 
-            yield* afs.writeWithDirs(change.filePath, Bom.join(change.newContent, change.bom))
-            updates.push({ file: change.filePath, event: "add" })
-            break
+            case "move":
+              if (change.movePath) {
+                yield* afs.writeWithDirs(change.movePath, Bom.join(change.newContent, change.bom))
+                yield* afs.remove(change.filePath)
+                updates.push({ file: change.filePath, event: "unlink" })
+                updates.push({ file: change.movePath, event: "add" })
+              }
+              break
 
-          case "update":
-            yield* afs.writeWithDirs(change.filePath, Bom.join(change.newContent, change.bom))
-            updates.push({ file: change.filePath, event: "change" })
-            break
-
-          case "move":
-            if (change.movePath) {
-              // Create parent directories (recursive: true is safe on existing/root dirs)
-
-              yield* afs.writeWithDirs(change.movePath!, Bom.join(change.newContent, change.bom))
+            case "delete":
               yield* afs.remove(change.filePath)
               updates.push({ file: change.filePath, event: "unlink" })
-              updates.push({ file: change.movePath, event: "add" })
-            }
-            break
-
-          case "delete":
-            yield* afs.remove(change.filePath)
-            updates.push({ file: change.filePath, event: "unlink" })
-            break
-        }
-
-        if (edited) {
-          if (yield* format.file(edited)) {
-            yield* Bom.syncFile(afs, edited, change.bom)
+              break
           }
-          yield* events.publish(FileSystem.Event.Edited, { file: edited })
+
+          if (edited) {
+            if (yield* format.file(edited)) {
+              yield* Bom.syncFile(afs, edited, change.bom)
+            }
+            yield* events.publish(FileSystem.Event.Edited, { file: edited })
+          }
         }
-      }
+      }).pipe(Effect.ensuring(Effect.promise(() => capture.complete())))
 
       // Publish file change events
       for (const update of updates) {

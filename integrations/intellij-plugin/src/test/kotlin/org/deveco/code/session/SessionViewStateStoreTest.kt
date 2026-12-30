@@ -194,6 +194,43 @@ class SessionViewStateStoreTest {
     }
 
     @Test
+    fun removedSessionRejectsLatePersistenceWithoutAffectingOtherSessions() {
+        val locationHash = location("view-state-remove-late-save")
+        val project = project(locationHash)
+        val store = SessionViewStateStore(project)
+        try {
+            store.save("s1", state("s1"))
+            store.save("s2", state("s2"))
+            awaitSessionFile(project, "s1")
+            val s2File = awaitSessionFile(project, "s2")
+            store.remove("s1")
+
+            // SessionFileEditor.dispose() may persist its outgoing view state
+            // after the session has already been explicitly deleted.
+            store.save("s1", state("late"))
+
+            assertNull(store.get("s1"))
+            assertFalse(Files.exists(SessionViewStateFiles.sessionFile(project, "s1")))
+            assertNotNull(store.get("s2"))
+            assertTrue(Files.exists(s2File))
+            val index = SessionViewStateFiles.readIndex(project).index
+            assertNotNull(index)
+            assertFalse(index!!.sessions.orEmpty().containsKey("s1"))
+            assertTrue(index.sessions.orEmpty().containsKey("s2"))
+
+            val reopened = SessionViewStateStore(project)
+            try {
+                assertNull(reopened.get("s1"))
+                assertNotNull(reopened.get("s2"))
+            } finally {
+                reopened.dispose()
+            }
+        } finally {
+            store.dispose()
+        }
+    }
+
+    @Test
     fun saveOfEmptyStateDoesNotCreateFileOrIndexEntry() {
         val locationHash = location("view-state-empty")
         val project = project(locationHash)

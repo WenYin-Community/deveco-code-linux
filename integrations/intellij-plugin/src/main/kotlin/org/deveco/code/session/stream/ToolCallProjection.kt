@@ -2,15 +2,19 @@ package org.deveco.code.session.stream
 
 import com.agentclientprotocol.model.SessionUpdate
 import com.intellij.openapi.diagnostic.Logger
+import org.deveco.code.session.ledger.ChangeCardLog
 import org.deveco.code.session.model.conversation.ConversationThread
 import org.deveco.code.session.model.conversation.ToolBusEvent
 import org.deveco.code.session.model.conversation.ToolChange
 import org.deveco.code.session.model.conversation.callId
+import org.deveco.code.session.model.conversation.isFileEdit
+import org.deveco.code.session.model.conversation.status
 
 internal interface ToolCallHost {
     fun currentSessionId(): String
     fun replay(): Boolean
     fun activityId(): String?
+    fun turnIdFor(itemId: String): String?
     fun publish(event: ToolBusEvent)
     fun dispatchUi(action: () -> Unit)
 }
@@ -28,10 +32,20 @@ internal class ToolCallProjection(
             return
         }
         onApplied(change)
+        val activityId = host.activityId()
+        val turnId = host.turnIdFor(change.current.id)
+        if (change.current.isFileEdit() && ChangeCardLog.enabled()) {
+            log.info(
+                "[change-card] tool-event session=${host.currentSessionId()} replay=${host.replay()} " +
+                    "call=${change.current.callId()} status=${change.current.status()} " +
+                    "activity=$activityId turn=$turnId",
+            )
+        }
         host.publish(
             ToolBusEvent.Updated(
                 sessionId = host.currentSessionId(),
-                activityId = host.activityId(),
+                activityId = activityId,
+                turnId = turnId,
                 toolCallId = change.current.callId(),
                 before = change.previous,
                 after = change.current,

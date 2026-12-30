@@ -3,6 +3,7 @@ import path from "path"
 import { Global } from "@opencode-ai/core/global"
 import { LocalCrypto } from "@/security/local-crypto"
 import { devecoAuth } from "../deveco"
+import { readCountryRegion } from "../deveco/country-region"
 // develop 把刷新统一收到 ensureValidToken（内部自带冷却与磁盘持久化）；登录态判据仍走 devecoAuth.isLoggedIn()。
 import { ensureValidToken } from "../deveco/token-refresh"
 import { getAnalyticsDeviceId } from "./device-id"
@@ -107,11 +108,13 @@ function nullToLocalizedString(value: unknown): unknown {
 export function toHuaweiTracePayload(
   submission: QueuedAnalyticsSubmission,
   timestamp = Date.now(),
+  countryCode?: string,
 ): HuaweiTracePayload {
   return {
     action: submission.action,
     detail: JSON.stringify(nullToLocalizedString(submission.event)),
     timestamp,
+    countryCode: countryCode || "CN",
   }
 }
 
@@ -131,6 +134,8 @@ export class AnalyticsUploader {
     config: Partial<AnalyticsConfig> = {},
     // 隐私开关在入队口读取：关闭后不允许再产生新事件，已经在队列里的存量仍然照传。
     private readonly isEnabled: () => Promise<boolean> = () => readAnalyticsEnabled({ fresh: true }),
+    // 上传时读取国家码：读不到返回 undefined，payload 的 countryCode 默认 CN。
+    private readonly readCountryCode: () => Promise<string | undefined> = readCountryRegion,
   ) {
     this.config = { ...DEFAULT_CONFIG, ...config }
   }
@@ -239,6 +244,9 @@ export class AnalyticsUploader {
 
       batch = await preparePendingBatch(this.config.batchSize)
       if (epoch !== this.queueEpoch || batch.length === 0) return { success: true }
+      const countryCode = await this.readCountryCode()
+      if (epoch !== this.queueEpoch) return { success: true }
+      const payload = batch.map((pending) => toHuaweiTracePayload(pending, Date.now(), countryCode))
       // 登录态只在同一行里补一句说明：没有 access token 就写明「without authorization」，
       // 有 token 时日志与改动前完全一致。
       await this.writeLog(
@@ -251,9 +259,9 @@ export class AnalyticsUploader {
         return { success: true }
       }
       sent = true
-      const response = await this.sendBatch(batch, authToken, controller)
+      const response = await this.sendBatch(payload, authToken, controller)
       if (epoch !== this.queueEpoch) return { success: true }
-      return await this.settleUpload(response, batch)
+      return await this.settleUpload(response, batch, payload)
     } catch {
       if (epoch !== this.queueEpoch || controller?.signal.aborted) return { success: true }
       this.recordFailure()
@@ -275,7 +283,7 @@ export class AnalyticsUploader {
    * controller 与超时各管各的，互不混淆。
    */
   private async sendBatch(
-    batch: readonly PendingAnalyticsEvent[],
+    payload: readonly HuaweiTracePayload[],
     authToken: string | null,
     controller: AbortController,
   ): Promise<Response> {
@@ -296,7 +304,7 @@ export class AnalyticsUploader {
           sender: "deveco-code",
           deviceid: await getAnalyticsDeviceId(),
         },
-        body: JSON.stringify(batch.map((pending) => toHuaweiTracePayload(pending))),
+        body: JSON.stringify(payload),
         // clearQueue 的中断走 controller；超时只中断 timeoutController，二者互不混淆。
         signal: AbortSignal.any([controller.signal, timeoutController.signal]),
       })
@@ -334,7 +342,11 @@ export class AnalyticsUploader {
    * （配额超限 code=500 等），或响应体读不出来。后者的意思是「服务端可能没接收」，
    * 当成成功就会把事件从队列里删掉。
    */
-  private async settleUpload(response: Response, batch: readonly PendingAnalyticsEvent[]): Promise<UploadResult> {
+  private async settleUpload(
+    response: Response,
+    batch: readonly PendingAnalyticsEvent[],
+    payload: readonly HuaweiTracePayload[],
+  ): Promise<UploadResult> {
     const verdict = await readTraceVerdict(response)
     const accepted = response.ok && verdict.kind === "accepted"
     // 连续失败的第一次才带完整 payload：重试是同一批事件，重复写会让一个失败日写满数十 MB。
@@ -348,7 +360,7 @@ export class AnalyticsUploader {
     await this.writeLog(
       `Upload ${accepted ? "succeeded" : "failed"}: ${describeTraceResponse(verdict, response.status)}, ${batch.length} event(s)${accepted ? "" : " retained"}`,
     )
-    this.dumpUploadResult(batch, accepted, firstFailure, verdict, response.status)
+    this.dumpUploadResult(batch, accepted, firstFailure, verdict, response.status, payload)
     if (accepted) return { success: true }
     if (!response.ok) return { success: false, error: `HTTP ${response.status}` }
     return {
@@ -369,6 +381,7 @@ export class AnalyticsUploader {
     includePayload: boolean,
     verdict: TraceVerdict,
     status: number,
+    payload: readonly HuaweiTracePayload[],
   ): void {
     void dumpAnalyticsEvent({
       at: Date.now(),
@@ -382,7 +395,7 @@ export class AnalyticsUploader {
         verdict.kind === "unreadable"
           ? { unreadable: true }
           : { code: verdict.code, message: verdict.message ? sanitizeServerMessage(verdict.message) : undefined },
-      ...(includePayload ? { payload: batch.map((pending) => toHuaweiTracePayload(pending)) } : {}),
+      ...(includePayload ? { payload } : {}),
     })
   }
 

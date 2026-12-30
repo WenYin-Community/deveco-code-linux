@@ -33,18 +33,42 @@ internal class UnownedTerminalErrorHandlerTest {
     }
 
     @Test
-    fun `an id no activity claims falls back to the error name`() {
+    fun `a real id no activity claims projects a local failed placeholder instead of a notice`() {
         val fixture = Fixture(activityIdForMessage = { null })
 
-        fixture.handle(TerminalTurnError("agent-9", ActivityError(name = "APIError")))
+        fixture.handle(TerminalTurnError("agent-9", ActivityError(name = "APIError", message = "boom")))
+
+        // The snapshot refresh is best-effort; the placeholder keeps the failure
+        // visible even when no projection ever lands, and the server id lets a
+        // later durable snapshot deduplicate it away.
+        assertEquals(listOf("unowned-terminal-error"), fixture.refreshes)
+        assertTrue(fixture.applied.isEmpty())
+        assertEquals(listOf("agent-9" to "boom"), fixture.orphanPlaceholders)
+        assertTrue(fixture.systemMessages.isEmpty())
+    }
+
+    @Test
+    fun `a blank id falls back to one session-level notice`() {
+        val fixture = Fixture(activityIdForMessage = { error("must not look up a blank id") })
+
+        fixture.handle(TerminalTurnError("", ActivityError(name = "APIError")))
 
         assertEquals(listOf("APIError"), fixture.systemMessages)
     }
 
     @Test
-    fun `a repeated event is shown once and a cleared session accepts it again`() {
+    fun `an orphan placeholder falls back to the error name when the message is blank`() {
         val fixture = Fixture(activityIdForMessage = { null })
-        val terminal = TerminalTurnError("agent-1", ActivityError(name = "APIError", message = "boom"))
+
+        fixture.handle(TerminalTurnError("agent-9", ActivityError(name = "APIError")))
+
+        assertEquals(listOf("agent-9" to "APIError"), fixture.orphanPlaceholders)
+    }
+
+    @Test
+    fun `a repeated synthetic notice is shown once and a cleared session accepts it again`() {
+        val fixture = Fixture(activityIdForMessage = { error("must not look up a synthetic id") })
+        val terminal = TerminalTurnError("error-1", ActivityError(name = "APIError", message = "boom"))
 
         fixture.handle(terminal)
         fixture.handle(terminal)
@@ -87,6 +111,7 @@ internal class UnownedTerminalErrorHandlerTest {
         val refreshes = mutableListOf<String>()
         val applied = mutableListOf<Triple<String, String, String>>()
         val systemMessages = mutableListOf<String>()
+        val orphanPlaceholders = mutableListOf<Pair<String, String>>()
 
         val handler = UnownedTerminalErrorHandler(
             sessionId = { "session-1" },
@@ -97,6 +122,9 @@ internal class UnownedTerminalErrorHandlerTest {
             },
             refreshSnapshot = { refreshes.add(it) },
             addSystemMessage = { systemMessages.add(it) },
+            appendOrphanFailedAssistant = { messageId, errorText ->
+                orphanPlaceholders.add(messageId to errorText)
+            },
             log = Logger.getInstance(UnownedTerminalErrorHandlerTest::class.java),
         )
 

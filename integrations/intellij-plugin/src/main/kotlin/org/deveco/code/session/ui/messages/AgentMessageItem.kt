@@ -60,9 +60,9 @@ import org.deveco.code.session.panel.ChangeEntry
 import org.deveco.code.session.panel.DiffCounts
 import org.deveco.code.session.panel.PanelDivider
 import org.deveco.code.session.panel.PanelTextButton
+import org.deveco.code.session.panel.isTurnCardEntry
 import org.deveco.code.session.panel.panelBackground
 import org.deveco.code.session.panel.panelPath
-import org.deveco.code.session.panel.turnChangeRevertBlockedKey
 import org.deveco.code.session.ui.LocalSessionFindItemId
 import org.deveco.code.session.ui.LocalSessionFindState
 import org.deveco.code.session.ui.OrbitingLoadingIndicator
@@ -128,7 +128,6 @@ internal fun TurnFooter(
     onOpenChanges: ((String?) -> Unit)? = null,
     basePath: String? = null,
     onOpenUrl: (String) -> Unit = {},
-    changeCardModifier: Modifier = Modifier,
     turnChangesExpanded: Boolean? = null,
     onToggleTurnChangesExpanded: (() -> Unit)? = null,
     selectionAnchorId: String? = null,
@@ -159,7 +158,6 @@ internal fun TurnFooter(
             errorText = turnChangeError,
             onOpen = onOpenChanges,
             basePath = basePath,
-            modifier = changeCardModifier,
             expandedOverride = turnChangesExpanded,
             onToggleExpanded = onToggleTurnChangesExpanded,
             selectionAnchorId = selectionAnchorId,
@@ -360,8 +358,9 @@ private fun TurnChangeCard(
     onToggleExpanded: (() -> Unit)? = null,
     selectionAnchorId: String? = null,
 ) {
-    if (changes.isEmpty()) return
-    var internalExpanded by remember(changes) { mutableStateOf(false) }
+    val cardChanges = changes.filter(ChangeEntry::isTurnCardEntry)
+    if (cardChanges.isEmpty()) return
+    var internalExpanded by remember(cardChanges) { mutableStateOf(false) }
     val expanded = expandedOverride ?: internalExpanded
     val toggleExpanded = {
         if (onToggleExpanded != null) {
@@ -372,15 +371,12 @@ private fun TurnChangeCard(
     }
     // An unknown count is not a zero count: summing it as 0 would report a
     // changed file as unchanged. Such a card shows no numbers at all.
-    val countsKnown = changes.all { it.additions >= 0 && it.deletions >= 0 }
-    val additions = changes.sumOf { it.additions.coerceAtLeast(0) }
-    val deletions = changes.sumOf { it.deletions.coerceAtLeast(0) }
-    // Revert writes every file of the turn as one group, so one file without a
-    // reversible state disables the whole action and names the reason.
-    val blockedReason = turnChangeRevertBlockedKey(changes)?.let(MyMessageBundle::message)
+    val countsKnown = cardChanges.all { it.additions >= 0 && it.deletions >= 0 }
+    val additions = cardChanges.sumOf { it.additions.coerceAtLeast(0) }
+    val deletions = cardChanges.sumOf { it.deletions.coerceAtLeast(0) }
     val dragActive = LocalSelectionDragActive.current
     val shape = RoundedCornerShape(12.dp)
-    val visibleChanges = visibleTurnChanges(changes, expanded)
+    val visibleChanges = visibleTurnChanges(cardChanges, expanded)
 
     Column(
         modifier.fillMaxWidth()
@@ -406,7 +402,7 @@ private fun TurnChangeCard(
             }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                val titleText = turnChangesTitle(changes.size)
+                val titleText = turnChangesTitle(cardChanges.size)
                 val titleLayout = rememberFindHitLayout()
                 Text(
                     titleText,
@@ -439,7 +435,7 @@ private fun TurnChangeCard(
                                 MyMessageBundle.message("session.turn.changes.redo")
                             },
                             DevEcoTheme.foreground.copy(alpha = 0.82f),
-                            enabled = !redoing && blockedReason == null,
+                            enabled = !redoing,
                             busy = redoing,
                             icon = if (redoing) null else AllIconsKeys.Actions.Rollback,
                             onClick = onRedo,
@@ -454,7 +450,7 @@ private fun TurnChangeCard(
                         },
                         DevEcoTheme.foreground.copy(alpha = 0.82f),
                         danger = true,
-                        enabled = !undoing && blockedReason == null,
+                        enabled = !undoing,
                         busy = undoing,
                         icon = if (undoing) null else AllIconsKeys.Actions.Rollback,
                         onClick = onUndo,
@@ -463,7 +459,7 @@ private fun TurnChangeCard(
                 if (onOpen != null) {
                     Spacer(Modifier.width(8.dp))
                     PanelTextButton(MyMessageBundle.message("session.turn.changes.view")) {
-                        onOpen(changes.firstOrNull()?.path)
+                        onOpen(cardChanges.firstOrNull()?.path)
                     }
                 }
             }
@@ -481,14 +477,6 @@ private fun TurnChangeCard(
                     .padding(horizontal = 12.dp, vertical = 4.dp)
                     .selectionIdentityBlock(selectionAnchorId?.let(::turnChangesErrorKey), errorLayout, errorText)
                     .findHitReveal(SESSION_FIND_TURN_CHANGE_ERROR_RUN, errorLayout),
-            )
-        } else if (blockedReason != null && !undone) {
-            Text(
-                blockedReason,
-                color = DevEcoTheme.muted,
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             )
         }
         PanelDivider()
@@ -525,7 +513,7 @@ private fun TurnChangeCard(
                 }
             }
         }
-        if (changes.size > 3) {
+        if (cardChanges.size > 3) {
             PanelDivider()
             Row(
                 Modifier.fillMaxWidth()
@@ -539,7 +527,7 @@ private fun TurnChangeCard(
                     if (expanded) {
                         MyMessageBundle.message("session.turn.changes.collapse")
                     } else {
-                        MyMessageBundle.message("session.turn.changes.showMore", changes.size - 3)
+                        MyMessageBundle.message("session.turn.changes.showMore", cardChanges.size - 3)
                     },
                     color = DevEcoTheme.foreground.copy(alpha = 0.82f),
                     fontSize = 12.sp,
@@ -558,7 +546,9 @@ private fun TurnChangeCard(
 
 /** The rows a collapsed change card shows; the find scanner reuses this limit. */
 internal fun visibleTurnChanges(changes: List<ChangeEntry>, expanded: Boolean): List<ChangeEntry> =
-    if (expanded) changes else changes.take(3)
+    changes.filter(ChangeEntry::isTurnCardEntry).let { cardChanges ->
+        if (expanded) cardChanges else cardChanges.take(3)
+    }
 
 @Composable
 private fun MiddleEllipsisPath(

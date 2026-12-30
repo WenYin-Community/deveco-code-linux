@@ -54,6 +54,7 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
         val beforeExists: Boolean? = null,
         val afterExists: Boolean? = null,
         val isMove: Boolean = false,
+        val originalPath: String? = null,
     ) {
         val hasFullText: Boolean
             get() {
@@ -75,7 +76,7 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
 
     fun parseEdits(tool: ConversationItem.Assistant.ToolItem.FileMutation): List<FileEdit> {
         val edits = LinkedHashMap<String, IntArray>()
-        val moves = LinkedHashSet<String>()
+        val moves = LinkedHashMap<String, String>()
         val content = tool.content()
         val rawInput = tool.rawInput()
         val rawOutput = tool.rawOutput()
@@ -127,7 +128,15 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
                 edits.putIfAbsent(p, intArrayOf(-1, -1))
             }
         }
-        return edits.map { (p, c) -> FileEdit(p, c[0], c[1], isMove = p in moves) }
+        return edits.map { (p, c) ->
+            FileEdit(
+                p,
+                c[0],
+                c[1],
+                isMove = p in moves,
+                originalPath = moves[p],
+            )
+        }
     }
 
     fun capture(tool: ConversationItem.Assistant.ToolItem.FileMutation, edits: List<FileEdit>) {
@@ -192,6 +201,7 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
                     beforeExists = snap.exists,
                     afterExists = current?.exists,
                     isMove = edit?.isMove == true,
+                    originalPath = edit?.originalPath,
                 ),
             )
         }
@@ -318,7 +328,7 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
     private fun parseMetadataFileEdits(
         rawOutput: JsonElement?,
         edits: LinkedHashMap<String, IntArray>,
-        moves: MutableSet<String>,
+        moves: MutableMap<String, String>,
     ) {
         val metadata = rawOutput.field("metadata")
         val files = metadata.array("files")
@@ -328,7 +338,7 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
                 val movePath = file.str("movePath")
                 val filePath = firstNonBlank(file.str("filePath"), file.str("file"))
                 val p = firstNonBlank(movePath, filePath) ?: continue
-                if (movePath != null && filePath != null && movePath != filePath) moves += p
+                if (movePath != null && filePath != null && movePath != filePath) moves[p] = filePath
                 val additions = file.int("additions") ?: continue
                 val deletions = file.int("deletions") ?: continue
                 mergeEdit(edits, p, intArrayOf(additions, deletions))
@@ -346,7 +356,7 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
     private fun parsePatchEdits(
         patchText: String?,
         edits: LinkedHashMap<String, IntArray>,
-        moves: MutableSet<String>,
+        moves: MutableMap<String, String>,
     ) {
         if (patchText.isNullOrBlank()) return
         var currentPath: String? = null
@@ -364,9 +374,10 @@ internal class ToolEditTracker(private val sessionId: String, private val workin
 
                 currentPath != null && line.startsWith("*** Move to: ") -> {
                     val moved = line.substring(line.indexOf(':') + 1).trim()
+                    val original = currentPath
                     val counts = edits.remove(currentPath)
                     if (counts != null) mergeEdit(edits, moved, counts)
-                    if (currentPath != moved) moves += moved
+                    if (original != moved) moves[moved] = original
                     currentPath = moved
                 }
 

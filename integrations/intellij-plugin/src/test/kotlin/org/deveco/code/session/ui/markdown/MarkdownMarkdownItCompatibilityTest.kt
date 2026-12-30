@@ -152,12 +152,10 @@ class MarkdownMarkdownItCompatibilityTest {
 
             [xss link](vbscript:alert(1))
 
-            [xss link](file:///123)
-
             [xss link](data:text/html;base64,PHNjcmlwdD4=)
         """.trimIndent()
         val blocks = MarkdownDocumentParser.parse(source).filterIsInstance<MarkdownBlockNode.Paragraph>()
-        assertEquals(5, blocks.size)
+        assertEquals(4, blocks.size)
         blocks.forEach { assertTrue(links(it.inlines).isEmpty()) }
 
         val image = MarkdownDocumentParser.parse("![ok](data:image/png;base64,AAAA)\n")
@@ -166,6 +164,28 @@ class MarkdownMarkdownItCompatibilityTest {
 
         val normal = parseParagraph("[normal](/javascript:link)")
         assertEquals(listOf("/javascript:link"), links(normal).map { it.destination })
+    }
+
+    @Test
+    fun `renders local file links and profiler links`() {
+        val fileLink = parseParagraph("[main](file:///C:/project/Main.ets#L10)")
+        assertEquals(listOf("file:///C:/project/Main.ets#L10"), links(fileLink).map { it.destination })
+
+        val profilerLink = parseParagraph("[jump](deveco-studio://profiler?{\"type\":\"UNIT_RANGE_JUMP\"})")
+        assertEquals(
+            listOf("deveco-studio://profiler?%7B%22type%22:%22UNIT_RANGE_JUMP%22%7D"),
+            links(profilerLink).map { it.destination },
+        )
+        val encodedProfilerLink = parseParagraph(
+            "[jump](deveco-studio://profiler?%7B%22type%22%3A%22UNIT_RANGE_JUMP%22%7D)",
+        )
+        assertEquals(
+            listOf("deveco-studio://profiler?%7B%22type%22%3A%22UNIT_RANGE_JUMP%22%7D"),
+            links(encodedProfilerLink).map { it.destination },
+        )
+
+        val fileImage = parseParagraph("![pic](file:///C:/project/pic.png)")
+        assertTrue(flatten(fileImage).none { it is MarkdownInlineNode.Image })
     }
 
     private fun assertNoLink(source: String) {

@@ -113,6 +113,44 @@ export const SuggestionsPayload = Schema.Struct({
 export const SuggestionsResponse = Schema.Struct({
   suggestions: Schema.Array(Schema.String),
 })
+export const FileCaptureFile = Schema.Struct({
+  pathRaw: Schema.String,
+  resolvedPath: Schema.optional(Schema.String),
+  previousPathRaw: Schema.optional(Schema.String),
+  resolvedPreviousPath: Schema.optional(Schema.String),
+  beforeVersionId: Schema.optional(Schema.String),
+  afterVersionId: Schema.optional(Schema.String),
+  previousBeforeVersionId: Schema.optional(Schema.String),
+  targetBeforeVersionId: Schema.optional(Schema.String),
+  intendedOperation: Schema.optional(Schema.String),
+  operation: Schema.optional(Schema.String),
+})
+export const FileCaptureNotice = Schema.Struct({
+  pathRaw: Schema.String,
+  reason: Schema.String,
+})
+export const FileCaptureReceipt = Schema.Struct({
+  captureId: Schema.String,
+  messageId: Schema.optional(Schema.String),
+  callId: Schema.optional(Schema.String),
+  timestamp: Schema.optional(Schema.Finite),
+  adapter: Schema.String,
+  committed: Schema.Boolean,
+  files: Schema.Array(FileCaptureFile),
+  notices: Schema.Array(FileCaptureNotice),
+})
+export const FileCaptureVersion = Schema.Struct({
+  versionId: Schema.String,
+  data: Schema.String,
+})
+export const FileCaptureCleanupPayload = Schema.Struct({
+  activeSessionIDs: Schema.Array(Schema.String),
+  retentionMillis: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+})
+export const FileCaptureCapabilities = Schema.Struct({
+  version: Schema.Number,
+  enabled: Schema.Boolean,
+})
 
 export const SessionPaths = {
   list: root,
@@ -146,6 +184,10 @@ export const SessionPaths = {
   deleteMessage: `${root}/:sessionID/message/:messageID`,
   deletePart: `${root}/:sessionID/message/:messageID/part/:partID`,
   updatePart: `${root}/:sessionID/message/:messageID/part/:partID`,
+  fileCaptures: `${root}/:sessionID/file-capture`,
+  fileCaptureVersion: `${root}/:sessionID/file-capture/version/:versionID`,
+  cleanupFileCaptures: "/file-capture/cleanup",
+  fileCaptureCapabilities: "/file-capture/capabilities",
 } as const
 
 export const SessionApi = HttpApi.make("session")
@@ -554,6 +596,27 @@ export const SessionApi = HttpApi.make("session")
               "Predict up to three next prompts from the specified user message and its assistant replies. Does NOT write to session history or change session status.",
           }),
         ),
+        HttpApiEndpoint.get("fileCaptures", SessionPaths.fileCaptures, {
+          params: { sessionID: SessionID },
+          query: WorkspaceRoutingQuery,
+          success: Schema.Array(FileCaptureReceipt),
+          error: [HttpApiError.BadRequest, ApiNotFoundError],
+        }),
+        HttpApiEndpoint.get("fileCaptureVersion", SessionPaths.fileCaptureVersion, {
+          params: { sessionID: SessionID, versionID: Schema.String },
+          query: WorkspaceRoutingQuery,
+          success: Schema.NullOr(FileCaptureVersion),
+          error: [HttpApiError.BadRequest, ApiNotFoundError],
+        }),
+        HttpApiEndpoint.post("cleanupFileCaptures", SessionPaths.cleanupFileCaptures, {
+          query: WorkspaceRoutingQuery,
+          payload: FileCaptureCleanupPayload,
+          success: Schema.Boolean,
+        }),
+        HttpApiEndpoint.get("fileCaptureCapabilities", SessionPaths.fileCaptureCapabilities, {
+          query: WorkspaceRoutingQuery,
+          success: FileCaptureCapabilities,
+        }),
       )
       .annotateMerge(
         OpenApi.annotations({

@@ -47,77 +47,25 @@ private val toolChangeLog = Logger.getInstance("org.deveco.code.session.panel.To
 /**
  * The newest completed turn with file changes, as a change list.
  *
- * Undone turns keep their card snapshot so the conversation still shows what
- * was rolled back, but 「上一轮」must describe the live workspace. For those
- * turns the original before side is compared with the current file contents
- * instead of rebuilding the pre-undo diff from the transcript.
+ * The change card is the source of truth for this view. A turn without a
+ * snapshot or with an empty snapshot has no card and is skipped. The selected
+ * card's entries are returned unchanged so 「上一轮」shows the same files,
+ * counts and undone state as the conversation card.
  */
 internal fun lastChangedTurnChangeEntries(
     cards: List<ConversationItem>,
     turnActive: Boolean,
     turnChanges: Map<Int, TurnChangeSnapshot>,
-    basePath: String?,
-    readCurrentFile: (String) -> ChangeFileSide? = { path -> readCurrentTurnChangeFile(basePath, path) },
 ): List<ChangeEntry> {
     val completedTurns = cards.count { (it as? ConversationItem.User)?.internalOnly == false } -
         if (turnActive) 1 else 0
-    // The footer card and 「上一轮」must describe the same turn. Prefer the
-    // already validated card snapshot; when it is missing or still needs repair,
-    // use the same transcript reconstruction that heals the card. Aggregating
-    // tool rows directly here would create a second source of truth and can
-    // report the last local edit instead of the complete first-to-last diff.
-    val reconstructed by lazy(LazyThreadSafetyMode.NONE) {
-        reconstructTurnChangeSnapshots(cards, basePath)
-    }
-    turnWindowsNewestFirst(cards, turnActive).forEachIndexed { index, window ->
+    turnWindowsNewestFirst(cards, turnActive).forEachIndexed { index, _ ->
         val ordinal = completedTurns - 1 - index
-        val snapshot = turnChanges[ordinal]
-        if (snapshot?.undone == true) {
-            return liveChangesForUndoneTurn(snapshot.changes, readCurrentFile)
-        }
-        val stored = snapshot
-            ?.normalizedTurnCounts()
-            ?.takeIf {
-                it.changes.isNotEmpty() &&
-                    !it.needsTurnCountRecovery() &&
-                    it.changes.none { change -> change.hasIdenticalSides() }
-            }
-        val entries = stored?.changes
-            ?: reconstructed[ordinal].orEmpty().takeIf { it.isNotEmpty() }
-            ?: (if (hasEditRecords(window)) toolChangeEntries(window) else emptyList())
-        if (entries.isEmpty()) return@forEachIndexed
-        return entries.map { it.copy(path = panelPath(basePath, it.path)) }
+        val changes = turnChanges[ordinal]?.changes.orEmpty().filter(ChangeEntry::isTurnCardEntry)
+        if (changes.isNotEmpty()) return changes
     }
     return emptyList()
 }
-
-/**
- * Changes that remain after an undo, expressed against the turn's original
- * before side. A fully reverted file disappears from the list; a file changed
- * again after the undo shows the new current text, never the stale pre-undo
- * snapshot. Unreadable files are omitted rather than guessed.
- */
-internal fun liveChangesForUndoneTurn(
-    changes: List<ChangeEntry>,
-    readCurrentFile: (String) -> ChangeFileSide?,
-): List<ChangeEntry> = changes.mapNotNull { change ->
-    val before = change.beforeSide() ?: return@mapNotNull null
-    val current = readCurrentFile(change.path) ?: return@mapNotNull null
-    if (before == current) return@mapNotNull null
-    if (!before.exists && !current.exists) return@mapNotNull null
-    val counts = if (before.exists && current.exists) {
-        ToolEditTracker.diffLineCounts(before.text.orEmpty(), current.text.orEmpty())
-    } else {
-        ToolEditTracker.diffLineCounts(before.text, current.text)
-    }
-    change.copy(
-        additions = counts[0],
-        deletions = counts[1],
-        afterText = current.text,
-        afterExists = current.exists,
-        hasFullSnapshot = true,
-    )
-}.sortedBy { it.path }
 
 /**
  * Whole-session changes for a project without git.
@@ -237,15 +185,6 @@ internal fun turnWindowsNewestFirst(cards: List<ConversationItem>, turnActive: B
 internal fun turnWindows(cards: List<ConversationItem>): List<List<ConversationItem>> =
     turnWindowsNewestFirst(cards, turnActive = false).asReversed()
 
-/** Cheap pre-check: parsing patches for a turn with no edit tool call is waste. */
-private fun hasEditRecords(window: List<ConversationItem>): Boolean = window.any {
-    it is ToolItem &&
-        it.isFileEdit() &&
-        (it.status() == null ||
-            it.status() == ToolCallStatus.COMPLETED ||
-            it.status() == ToolCallStatus.FAILED)
-}
-
 internal fun toolChangeEntries(
     cards: List<ConversationItem>,
     recoverApproximateCounts: Boolean = false,
@@ -255,6 +194,7 @@ internal fun toolChangeEntries(
         .filterIsInstance<ToolItem>()
         .sortedBy { it.createdAt }
         .forEach { card ->
+            val evidence = toolResultEvidence(card)
             analyzeToolItem(card, recoverApproximateCounts).forEach { analysis ->
                 merged.getOrPut(analysis.path) { FileAccumulator(analysis.path) }.add(
                     status = analysis.status,
@@ -268,6 +208,7 @@ internal fun toolChangeEntries(
                     afterExists = analysis.afterExists,
                     isMove = analysis.isMove,
                     textCountsStale = analysis.textCountsStale,
+                    evidence = evidence,
                 )
             }
         }
@@ -293,8 +234,20 @@ internal fun toolChangeEntriesForItem(
         beforeExists = analysis.beforeExists,
         afterExists = analysis.afterExists,
         isMove = analysis.isMove,
+        evidence = listOf(toolResultEvidence(card)),
     )
 }
+
+private fun toolResultEvidence(card: ToolItem): ChangeEvidence = ChangeEvidence(
+    source = ChangeEvidenceSource.TOOL,
+    confidence = if (card.status() == ToolCallStatus.FAILED) {
+        ChangeEvidenceConfidence.TURN_SCOPED
+    } else {
+        ChangeEvidenceConfidence.AUTHORITATIVE
+    },
+    basis = ChangeEvidenceBasis.TOOL_RESULT,
+    callId = card.callId().takeIf { it.isNotBlank() },
+)
 
 private data class ToolItemChange(
     val path: String,
@@ -351,6 +304,7 @@ private fun analyzeToolItem(
             DevEcoHttpApi.patchTexts(patch?.str("patch"))
         }
         val edit = counts[path]
+        if (failed && edit == null) return@mapNotNull null
         val status = statusOf(
             card = card,
             patchType = types[path],
@@ -666,16 +620,18 @@ internal fun preferredTurnChange(existing: ChangeEntry, rebuilt: ChangeEntry?): 
     val normalized = existing.normalizedTurnCounts()
     if (rebuilt == null) return normalized
     val candidate = rebuilt.normalizedTurnCounts()
+    val mergedEvidence = normalizedChangeEvidence(normalized.evidence + candidate.evidence)
+    val normalizedWithEvidence = normalized.copy(evidence = mergedEvidence)
     val existingTextIsStale = normalized.hasIdenticalSides()
     val existingBefore = normalized.beforeSide()
     val existingAfter = normalized.afterSide()
     // Both stored sides complete and distinct: the stored card is the authority.
-    if (existingBefore != null && existingAfter != null && !existingTextIsStale) return normalized
+    if (existingBefore != null && existingAfter != null && !existingTextIsStale) return normalizedWithEvidence
     val candidateBefore = candidate.beforeSide()
     val candidateAfter = candidate.afterSide()
     if (candidateBefore == null || candidateAfter == null || candidate.hasIdenticalSides()) {
-        if (!candidate.hasTurnChangeCounts()) return normalized
-        return normalized.copy(
+        if (!candidate.hasTurnChangeCounts()) return normalizedWithEvidence
+        return normalizedWithEvidence.copy(
             status = candidate.status,
             additions = candidate.additions,
             deletions = candidate.deletions,
@@ -683,7 +639,7 @@ internal fun preferredTurnChange(existing: ChangeEntry, rebuilt: ChangeEntry?): 
     }
     val keepBefore = existingBefore != null && !existingTextIsStale
     val keepAfter = existingAfter != null && !existingTextIsStale
-    return normalized.copy(
+    return normalizedWithEvidence.copy(
         status = candidate.status,
         additions = candidate.additions,
         deletions = candidate.deletions,
@@ -694,32 +650,6 @@ internal fun preferredTurnChange(existing: ChangeEntry, rebuilt: ChangeEntry?): 
         hasFullSnapshot = true,
         isMove = normalized.isMove || candidate.isMove,
     ).normalizedTurnCounts()
-}
-
-/**
- * Repair counts from the backend's per-turn diff. The patch is authoritative for
- * line counts; it is not used as full before/after text because a unified hunk
- * cannot be written back as a complete file.
- */
-internal fun applyTurnDiffCounts(
-    snapshot: TurnChangeSnapshot,
-    diffs: List<DevEcoHttpApi.FileEditDiff>,
-    basePath: String?,
-): TurnChangeSnapshot {
-    if (snapshot.undone || diffs.isEmpty() || !snapshot.needsTurnCountRecovery()) return snapshot
-    val byPath = diffs.associateBy { panelPath(basePath, it.path) }
-    var changed = false
-    val repaired = snapshot.changes.map { change ->
-        if (!change.needsTurnCountRecovery()) return@map change
-        val diff = byPath[panelPath(basePath, change.path)] ?: return@map change
-        val counts = effectiveDiffCounts(diff)
-        if (counts[0] < 0 || counts[1] < 0 || (counts[0] == 0 && counts[1] == 0)) {
-            return@map change
-        }
-        changed = true
-        change.copy(additions = counts[0], deletions = counts[1])
-    }
-    return if (changed) snapshot.copy(changes = repaired) else snapshot
 }
 
 /**
@@ -951,6 +881,7 @@ private class FileAccumulator(val path: String) {
     private var lastAdditions: Int? = null
     private var lastDeletions: Int? = null
     private var firstTextCountsStale = false
+    private val evidence = ArrayList<ChangeEvidence>()
 
     fun add(
         status: ChangeStatus,
@@ -964,6 +895,7 @@ private class FileAccumulator(val path: String) {
         afterExists: Boolean,
         isMove: Boolean,
         textCountsStale: Boolean,
+        evidence: ChangeEvidence,
     ) {
         if (touchCount == 0) {
             this.status = status
@@ -984,6 +916,7 @@ private class FileAccumulator(val path: String) {
         this.isMove = this.isMove || isMove
         lastAdditions = additions.takeIf { it >= 0 }
         lastDeletions = deletions.takeIf { it >= 0 }
+        this.evidence += evidence
     }
 
     fun toEntry(): ChangeEntry {
@@ -1031,6 +964,7 @@ private class FileAccumulator(val path: String) {
             beforeExists = beforeExists,
             afterExists = afterExists,
             isMove = isMove,
+            evidence = normalizedChangeEvidence(this.evidence),
         )
     }
 }

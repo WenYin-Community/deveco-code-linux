@@ -6,6 +6,10 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.session.ledger.FileCaptureProtocol
+import org.deveco.code.session.ledger.FileChangeLedger
+import org.deveco.code.session.ledger.FileLedgerLimits
+import org.deveco.code.session.ledger.HttpFileCaptureSource
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,6 +24,8 @@ import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -625,6 +631,99 @@ class DevEcoHttpApiTest {
 
         assertEquals(DevEcoHttpApi.SubagentProbeOutcome.ProbeFailed, api.sessionFinalAssistant("s1", "/dir"))
         assertEquals(DevEcoHttpApi.SubagentProbeOutcome.ProbeFailed, api.sessionFinalAssistant("s2", "/dir"))
+    }
+
+    @Test
+    fun fileCaptureVersionKeepsEmptyContentVersion() {
+        val versionId = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        server.stub(
+            "/session/s1/file-capture/version/$versionId",
+            body = """{"versionId":"$versionId","data":""}""",
+        )
+
+        val bytes = api.fileCaptureVersion("s1", versionId, "/dir")
+
+        assertTrue(bytes != null)
+        assertEquals(0, bytes!!.size)
+        assertEquals("directory=%2Fdir", server.recordedRequests.single().query)
+    }
+
+    @Test
+    fun fileCaptureVersionDecodesNonEmptyContentVersion() {
+        val versionId = "f075c7793e2a3429d0fc0136ecb9d5dc51b9202f24b568f7d3be447f7b2a239b"
+        val content = "第一行\n第二行\n".toByteArray(StandardCharsets.UTF_8)
+        val encoded = Base64.getEncoder().encodeToString(content)
+        server.stub(
+            "/session/s1/file-capture/version/$versionId",
+            body = """{"versionId":"$versionId","data":"$encoded"}""",
+        )
+
+        val bytes = api.fileCaptureVersion("s1", versionId, "/dir")
+
+        assertTrue(content.contentEquals(bytes))
+    }
+
+    @Test
+    fun fileCaptureVersionReturnsNullWhenVersionIsAbsentOrNullPayload() {
+        server.stub("/session/s1/file-capture/version/absent", body = "null")
+        server.stub(
+            "/session/s1/file-capture/version/null-data",
+            body = """{"versionId":"null-data","data":null}""",
+        )
+
+        assertNull(api.fileCaptureVersion("s1", "absent", "/dir"))
+        assertNull(api.fileCaptureVersion("s1", "null-data", "/dir"))
+    }
+
+    @Test
+    fun writeIntoEmptyFileImportsCardFromHttpCaptureVersions() {
+        val root = tmp.root.toPath()
+        val emptyVersion = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        val content = "第一行\n第二行\n".toByteArray(StandardCharsets.UTF_8)
+        val afterVersion = MessageDigest.getInstance("SHA-256").digest(content)
+            .joinToString("") { "%02x".format(it) }
+        server.stub(
+            "/session/s1/file-capture/version/$emptyVersion",
+            body = """{"versionId":"$emptyVersion","data":""}""",
+        )
+        server.stub(
+            "/session/s1/file-capture/version/$afterVersion",
+            body = """{"versionId":"$afterVersion","data":"${Base64.getEncoder().encodeToString(content)}"}""",
+        )
+        server.stub(
+            "/session/s1/file-capture",
+            body = """
+                [{"captureId":"c1","messageId":"m1","callId":"call-1","adapter":"write","committed":true,
+                  "files":[{"pathRaw":"u.md","operation":"UPDATE",
+                            "beforeVersionId":"$emptyVersion","afterVersionId":"$afterVersion"}]}]
+            """.trimIndent(),
+        )
+        val source = HttpFileCaptureSource(
+            protocol = { FileCaptureProtocol(1, captureEnabled = true, known = true, reachable = true) },
+            receipts = { sessionId -> api.fileCaptures(sessionId, root.toString()) },
+            version = { sessionId, versionId -> api.fileCaptureVersion(sessionId, versionId, root.toString()) },
+        )
+        val ledger = FileChangeLedger.forDirectory(
+            root.resolve("ledger"),
+            "s1",
+            root,
+            source,
+            FileLedgerLimits.configured(),
+        )
+        ledger.markMessage("main", "m1")
+        Files.write(root.resolve("u.md"), content)
+
+        val notices = ledger.completeToolCall("call-1", "m1", "main")
+
+        assertTrue(notices.isEmpty())
+        val change = ledger.projectTurn("main", "m1").single()
+        assertEquals("u.md", change.path)
+        assertEquals(2, change.additions)
+        assertEquals(0, change.deletions)
+        assertEquals(true, change.beforeExists)
+        assertEquals("", change.beforeText)
+        assertEquals("第一行\n第二行\n", change.afterText)
+        assertTrue(Files.exists(root.resolve("ledger/versions").resolve(emptyVersion)))
     }
 
     private class Recorded(

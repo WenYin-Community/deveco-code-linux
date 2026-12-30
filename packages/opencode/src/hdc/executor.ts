@@ -4,6 +4,7 @@ import path from "node:path"
 import { Global } from "@opencode-ai/core/global"
 import { findDevEcoHome, hdcPath } from "@/tool/lib/env"
 import { HdcDenial } from "./reason"
+import { spawnHdcSupervisor, TERMINATE_GRACE_MS } from "./supervisor"
 
 // ─── HDC executor (SR1) ─────────────────────────────────────
 // Spawns the REAL hdc binary by absolute path with a scrubbed
@@ -133,33 +134,108 @@ async function pump(stream: ReadableStream<Uint8Array> | undefined, emit: (chunk
   }
 }
 
+interface ActiveHdc {
+  proc: Bun.Subprocess<"ignore" | "pipe", "pipe", "pipe">
+}
+
+const activeProcesses = new Set<ActiveHdc>()
+const SUPERVISOR_STOP_TIMEOUT_MS = TERMINATE_GRACE_MS * 2 + 1_000
+
+function signalActiveHdc(active: ActiveHdc): void {
+  // Closing the supervisor's IPC channel tells it the host is going away.
+  // Only the supervisor owns the hdc child handle and its PID; the host must
+  // not signal that PID directly after hdc may have exited and been reused.
+  try {
+    active.proc.disconnect()
+  } catch {
+    // The supervisor may already have exited.
+  }
+}
+
+export function killActiveHdcProcesses(): void {
+  const active = [...activeProcesses]
+  activeProcesses.clear()
+  for (const entry of active) signalActiveHdc(entry)
+}
+
+// Async shutdown path: wait for the supervisors to finish killing their
+// children so shutdownHdcGuard does not return while hdc is still alive.
+export async function stopActiveHdcProcesses(): Promise<void> {
+  const active = [...activeProcesses]
+  activeProcesses.clear()
+  for (const entry of active) signalActiveHdc(entry)
+  if (active.length === 0) return
+  const timedOut = await waitForSupervisorExit(active)
+  if (timedOut) forceKillSupervisors(active)
+}
+
+async function waitForSupervisorExit(active: ActiveHdc[]): Promise<boolean> {
+  const exited = Promise.all(active.map(supervisorExit))
+  return Promise.race([
+    exited.then(() => false),
+    Bun.sleep(SUPERVISOR_STOP_TIMEOUT_MS).then(() => true),
+  ])
+}
+
+function supervisorExit(entry: ActiveHdc): Promise<unknown> {
+  return entry.proc.exited.catch(() => undefined)
+}
+
+function forceKillSupervisors(active: ActiveHdc[]): void {
+  for (const entry of active) {
+    // A supervisor still alive after its own SIGTERM -> SIGKILL grace is
+    // stuck; force only the supervisor. Never signal the hdc PID directly:
+    // hdc may already have exited and its PID been reused.
+    try {
+      entry.proc.kill("SIGKILL")
+    } catch {
+      // The supervisor may already have exited.
+    }
+  }
+}
+
 export async function execHdc(options: ExecOptions): Promise<number> {
   const bin = await resolveHdcBinary()
-
-  const proc = Bun.spawn([bin, ...options.argv], {
+  const supervised = spawnHdcSupervisor({
+    bin,
+    argv: options.argv,
     cwd: options.cwd,
     env: cleanSpawnEnv(),
     stdin: options.stdinBridge ? "pipe" : "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
   })
-
+  const proc = supervised.proc
+  await waitForSupervisorPid(proc, supervised.pid)
+  const active: ActiveHdc = { proc }
+  activeProcesses.add(active)
   if (options.stdinBridge && proc.stdin) {
     options.stdinBridge.attach(proc.stdin)
   }
-
-  const abort = () => proc.kill()
+  const abort = () => signalActiveHdc(active)
   options.signal?.addEventListener("abort", abort, { once: true })
-  if (options.signal?.aborted) proc.kill()
+  if (options.signal?.aborted) abort()
 
   try {
     await Promise.all([pump(proc.stdout, options.onStdout), pump(proc.stderr, options.onStderr)])
+    return await completeHdcRun(proc, options.signal)
   } finally {
+    activeProcesses.delete(active)
     options.signal?.removeEventListener("abort", abort)
+    if (proc.exitCode === null) signalActiveHdc(active)
   }
+}
 
+async function waitForSupervisorPid(proc: ActiveHdc["proc"], pid: Promise<number>): Promise<void> {
+  try {
+    await pid
+  } catch (error) {
+    proc.kill()
+    throw error
+  }
+}
+
+async function completeHdcRun(proc: ActiveHdc["proc"], signal?: AbortSignal): Promise<number> {
   const code = await proc.exited
-  if (options.signal?.aborted) throw new HdcDenial("cancelled", "hdc execution was cancelled")
+  if (signal?.aborted) throw new HdcDenial("cancelled", "hdc execution was cancelled")
   return code
 }
 

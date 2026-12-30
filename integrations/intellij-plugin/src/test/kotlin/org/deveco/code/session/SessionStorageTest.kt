@@ -8,8 +8,13 @@ import org.deveco.code.session.model.FileReference
 import org.deveco.code.session.model.prompt.PromptPart
 import org.deveco.code.session.model.prompt.pathToPromptUri
 import org.deveco.code.session.panel.ChangeEntry
+import org.deveco.code.session.panel.ChangeEvidence
+import org.deveco.code.session.panel.ChangeEvidenceBasis
+import org.deveco.code.session.panel.ChangeEvidenceConfidence
+import org.deveco.code.session.panel.ChangeEvidenceSource
 import org.deveco.code.session.panel.ChangeStatus
 import org.deveco.code.session.panel.TurnChangeSnapshot
+import org.deveco.code.session.panel.allowsEvidenceBasedRevert
 import org.deveco.code.session.replay.ConversationReplay
 import org.deveco.code.util.PluginStateFiles
 import java.nio.file.Files
@@ -461,6 +466,61 @@ class SessionStorageTest : LightPlatformTestCase() {
         assertEquals(-1, change.additions)
         assertEquals(-1, change.deletions)
     }
+
+    fun testTurnChangeEvidenceRoundTripsWithoutChangingLegacyDefaults() {
+        val evidence = listOf(
+            ChangeEvidence(
+                source = ChangeEvidenceSource.PATH_PROBE,
+                confidence = ChangeEvidenceConfidence.TURN_SCOPED,
+                basis = ChangeEvidenceBasis.COMMAND_PATH,
+                callId = "call-1",
+                turnId = "turn-1",
+            ),
+        )
+        val change = ChangeEntry(
+            path = "note.md",
+            status = ChangeStatus.MODIFIED,
+            additions = 1,
+            deletions = 0,
+            beforeText = "before\n",
+            afterText = "after\n",
+            hasFullSnapshot = true,
+            isMove = true,
+            previousPath = "before.md",
+            evidence = evidence,
+        )
+
+        SessionStorage.saveTurnChanges(
+            project(),
+            "s-evidence",
+            mapOf(0 to TurnChangeSnapshot(listOf(change), fromTools = true)),
+        )
+
+        val restored = SessionStorage.loadTurnChanges(project(), "s-evidence").getValue(0).changes.single()
+        assertEquals(evidence, restored.evidence)
+        assertEquals("before.md", restored.previousPath)
+    }
+
+    fun testUnknownStoredEvidenceFailsClosedForWriteback() {
+        val file = PluginStateFiles.path(project(), "turn-changes-s-evidence.json")
+        Files.createDirectories(file.parent)
+        Files.writeString(
+            file,
+            """
+            [{"ordinal":0,"changes":[{
+              "path":"note.md","status":"MODIFIED","additions":1,"deletions":0,
+              "beforeText":"before\n","afterText":"after\n","hasFullSnapshot":true,
+              "evidence":[{"source":"FUTURE_SOURCE","confidence":"AUTHORITATIVE","basis":"TOOL_RESULT"}]
+            }]}]
+            """.trimIndent(),
+        )
+
+        val change = SessionStorage.loadTurnChanges(project(), "s-evidence").getValue(0).changes.single()
+
+        assertEquals(ChangeEvidenceBasis.UNPARSED_STORED, change.evidence.single().basis)
+        assertEquals(ChangeEvidenceConfidence.INFERRED, change.evidence.single().confidence)
+        assertFalse(change.allowsEvidenceBasedRevert)
+    }
     // --- Teardown ---
 
     fun testDeleteLocalSessionClearsAllPersistedState() {
@@ -478,6 +538,7 @@ class SessionStorageTest : LightPlatformTestCase() {
         SessionStorage.saveOriginalTexts(project(), "s1", mapOf(0 to "text"))
         SessionStorage.saveInterruptedIndices(project(), "s1", setOf(2))
         SessionStorage.setBackendUserMsgCount(project(), "s1", 4)
+        SessionStorage.setLastActiveSessionId(project(), "s1")
         viewStateStore.save(
             "s1",
             org.deveco.code.session.model.SessionViewState.initial().copy(anchorMessageId = "s1"),
@@ -502,6 +563,7 @@ class SessionStorageTest : LightPlatformTestCase() {
         assertTrue(SessionStorage.loadOriginalTexts(project(), "s1").isEmpty())
         assertTrue(SessionStorage.loadInterruptedIndices(project(), "s1").isEmpty())
         assertEquals(0, SessionStorage.getBackendUserMsgCount(project(), "s1"))
+        assertNull(SessionStorage.lastActiveSessionId(project()))
         assertNull(viewStateStore.get("s1"))
         assertFalse(Files.exists(s1File))
         assertTrue(Files.exists(s2File))

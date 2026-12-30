@@ -444,8 +444,13 @@ internal class SessionFindTest {
                 status = ChangeStatus.MODIFIED,
                 additions = 1,
                 deletions = 0,
-                beforeText = null,
-                afterText = null,
+                beforeText = "",
+                afterText = "",
+                hasFullSnapshot = true,
+                beforeExists = true,
+                afterExists = true,
+                ledgerManaged = true,
+                ledgerReversible = true,
             )
         }
         val rows = conversationRows(groups)

@@ -139,10 +139,21 @@ async function observe(accessToken?: string) {
   }
 }
 
+const renewals = new Set<() => void>()
+
+export function watchTokenRenewal(listener: () => void) {
+  renewals.add(listener)
+  return () => { renewals.delete(listener) }
+}
+
 // Owns the in-flight refresh so concurrent callers share it. Failure marks the
 // cooldown only while this access token is still the one being refreshed.
 function startRefresh(access: string): Promise<string | null> {
   return doRefreshToken(access)
+    .then((token) => {
+      if (token) for (const notify of renewals) queueMicrotask(notify)
+      return token
+    })
     .catch((error) => {
       if (refreshAccess === access) lastRefreshFailedAt = Date.now()
       logWarn("Token refresh or persistence failed", { service: "deveco", error: error instanceof Error ? error.message : String(error) })
@@ -256,6 +267,8 @@ export async function ensureValidToken(options?: { expectedAccess: string }): Pr
 
 /** Join a refresh already started by login reporting without initiating one. */
 export async function pendingAccessToken(access: string) {
+  // ensureValidToken registers the refresh only after observing the login.
+  if (observing) await observing
   if (refreshAccess !== access) return null
   return refreshPromise
 }

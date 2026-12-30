@@ -30,6 +30,9 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import org.deveco.code.session.ledger.ChangeCardLog
+import org.deveco.code.session.ledger.FileCaptureRoot
+import org.deveco.code.session.ledger.FileLedgerLimits
 import java.io.BufferedWriter
 import java.io.File
 import java.io.OutputStreamWriter
@@ -172,6 +175,22 @@ internal class AcpClientConnection(
         env["DEVECO_RUNTIME_MODE"] = "deveco-studio"
         env["DEVECO_HOME"] = PathManager.getHomePath()
         env["DEVECO_STORAGE_ROOT"] = devecoStorageRoot.toString()
+        env["DEVECO_FILE_CAPTURE_ROOT"] = FileCaptureRoot.resolve().toString()
+        env["DEVECO_FILE_CAPTURE_PROTOCOL"] = "1"
+        val shellCaptureEnabled = System.getProperty("deveco.shellFileCapture")
+            ?.lowercase()
+            ?.let { it != "false" && it != "0" }
+            ?: true
+        if (shellCaptureEnabled) {
+            env["DEVECO_FILE_CAPTURE_SHELL"] = "1"
+        } else {
+            env.remove("DEVECO_FILE_CAPTURE_SHELL")
+        }
+        if (ChangeCardLog.enabled()) env["DEVECO_CHANGE_CARD_DEBUG"] = "1"
+        FileLedgerLimits.configured().let { limits ->
+            env["DEVECO_FILE_CAPTURE_MAX_BYTES"] = limits.maxFileBytes.toString()
+            env["DEVECO_FILE_CAPTURE_QUOTA_BYTES"] = limits.sessionQuotaBytes.toString()
+        }
         env["DEVECO_SOURCE_TYPE"] = "DevEco-Code-Plugin"
         env["DEVECO_SOURCE_VERSION"] = ApplicationInfo.getInstance().fullVersion
         env["DEVECO_PLUGIN_VERSION"] = PluginManagerCore.getPlugin(

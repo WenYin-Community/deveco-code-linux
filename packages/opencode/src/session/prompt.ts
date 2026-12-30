@@ -1627,6 +1627,7 @@ export const layer = Layer.effect(
                 ...modelMsgs,
                 ...(isLastStep ? [{ role: "assistant" as const, content: MAX_STEPS_PROMPT }] : []),
                 ...TurnRecovery.messages(recovery),
+                ...SessionGoal.reminderMessages(goal, agent.name),
               ],
               tools,
               model,

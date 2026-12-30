@@ -108,6 +108,7 @@ internal fun ConversationGroupBody(
                 expandedTools,
                 onOpenFile,
                 preserveScroll,
+                onOpenUrl = onOpenUrl,
                 controller = controller,
                 onOpenSubagentDetails = onOpenSubagentDetails,
             )
@@ -127,6 +128,7 @@ internal fun ConversationGroupBody(
                     expandedTools,
                     onOpenFile,
                     preserveScroll,
+                    onOpenUrl = onOpenUrl,
                     controller = controller,
                     textOverride = group.displayText,
                     onOverlayLift = onOverlayLift,

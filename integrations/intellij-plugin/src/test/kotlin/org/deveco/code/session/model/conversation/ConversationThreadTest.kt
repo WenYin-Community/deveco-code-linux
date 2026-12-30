@@ -26,6 +26,8 @@ import org.deveco.code.session.model.PROVISIONAL_ERROR_ID_PREFIX
 import org.deveco.code.session.model.interaction.InteractionState
 import org.deveco.code.session.model.interaction.PermissionInteraction
 import org.deveco.code.session.model.interaction.QuestionInteraction
+import org.deveco.code.session.turn.UnownedTerminalErrorHandler
+import org.deveco.code.session.update.TerminalTurnError
 import org.deveco.code.session.ui.messages.tool.ToolItemTestFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -42,6 +44,79 @@ import kotlinx.coroutines.withTimeout
 
 @OptIn(ExperimentalComposeApi::class)
 internal class ConversationThreadTest {
+    @Test
+    fun `orphan terminal error placeholders are failed and idempotent by message id`() {
+        val thread = ConversationThread("session-orphan")
+
+        val placeholder = thread.appendOrphanTerminalError("msg_1", "The model response ended unexpectedly")
+
+        assertTrue(placeholder != null)
+        val item = thread.message("msg_1") as ConversationItem.Assistant.Text
+        assertTrue(item.state is AssistantContentState.Failed)
+        assertEquals("The model response ended unexpectedly", item.errorText)
+        assertNull(thread.appendOrphanTerminalError("msg_1", "duplicate"))
+        assertEquals(1, thread.items().count { it.id == "msg_1" })
+    }
+
+    @Test
+    fun `a durable snapshot that projects the orphan failure deduplicates the placeholder`() {
+        val thread = ConversationThread("session-orphan")
+        thread.appendOrphanTerminalError("msg_1", "The model response ended unexpectedly")
+
+        val plan = planSessionSnapshot(
+            snapshot = listOf(
+                serverUser("server-u1", created = 1),
+                serverAssistant(
+                    "msg_1",
+                    parent = "server-u1",
+                    created = 2,
+                    completed = 3,
+                    errorMessage = "The model response ended unexpectedly",
+                ),
+            ),
+            previousItems = thread.items(),
+        )
+
+        val projected = plan.merged.filterIsInstance<ConversationItem.Assistant.Text>().filter { it.id == "msg_1" }
+        assertEquals(1, projected.size)
+        assertTrue(projected.single().state is AssistantContentState.Failed)
+    }
+
+    @Test
+    fun `an orphan placeholder written during the failed turn stays out of the next turn`() {
+        val thread = ConversationThread("session-order")
+        thread.appendUser(ConversationInput.text("u1", "generate a game", createdAt = 1))
+        thread.append(agent("AGENT-1", "", AssistantContentState.Streaming))
+        val handler = UnownedTerminalErrorHandler(
+            sessionId = { "session-order" },
+            activityIdForMessage = { null },
+            applyCanonicalTurnResult = { _, _, _ -> true },
+            refreshSnapshot = {},
+            addSystemMessage = {},
+            appendOrphanFailedAssistant = { messageId, errorText ->
+                thread.appendOrphanTerminalError(messageId, errorText)
+            },
+        )
+
+        // The terminal error drains with the failed turn, before later replay
+        // notifications continue the conversation.
+        handler.handle(TerminalTurnError("msg_1", ActivityError(name = "APIError", message = "boom")))
+        thread.appendUser(ConversationInput.text("u2", "continue", createdAt = 2))
+        thread.append(agent("AGENT-2", "answer"))
+
+        val placeholder = thread.message("msg_1") as ConversationItem.Assistant.Text
+        assertTrue(placeholder.state is AssistantContentState.Failed)
+        val ids = thread.items().map { it.id }
+        assertTrue("placeholder must precede the next turn", ids.indexOf("msg_1") < ids.indexOf("u2"))
+        val nextAgent = thread.message("AGENT-2") as ConversationItem.Assistant.Text
+        assertTrue(nextAgent.state is AssistantContentState.Completed)
+        val nextActivity = thread.activities.last { activity -> activity.items.any { it.id == "AGENT-2" } }
+        assertTrue(
+            "the next turn must not inherit the failed state",
+            (nextActivity.state as? ActivityState.Finished)?.result !is ActivityResult.Failed,
+        )
+    }
+
     @Test
     fun `keeps authored slash invocation when the echo carries only arguments`() {
         val thread = ConversationThread("session-slash")

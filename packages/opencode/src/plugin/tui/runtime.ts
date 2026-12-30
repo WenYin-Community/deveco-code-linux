@@ -166,6 +166,9 @@ function createScopedAttention(
     notify(input) {
       return attention.notify(input)
     },
+    closeNotification(requestId) {
+      attention.closeNotification?.(requestId)
+    },
     soundboard: {
       available() {
         return attention.soundboard.available()

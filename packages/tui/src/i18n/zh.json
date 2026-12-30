@@ -1,4 +1,18 @@
 {
+  "notify": {
+    "task_done": "任务已完成",
+    "task_error": "任务出错，请检查网络连接或服务商配置后重试",
+    "permission_required": "权限待确认：",
+    "permission_review": "权限待确认，请在会话中查看详情。",
+    "question_required": "请回答问题:",
+    "toast_title": "通知不可用",
+
+    "notifications_disabled": "Windows 通知已被关闭。请在“设置 > 系统 > 通知”中为 DevEco Code 启用通知。",
+    "toast_failed": "Windows Toast 投递失败，详情见 deveco.log。",
+    "toast_action_failed": "无法从通知完成该操作，请打开会话重试。",
+    "toast_stale_title": "请求已处理",
+    "toast_stale": "该通知已被处理，或会话已不存在。"
+  },
   "session": {
     "fresh_start": "✧ 全新开始！",
     "help_prompt": "有什么可以帮你的？",
@@ -131,6 +145,10 @@
     "enable_session_directory_filter": "启用会话目录过滤",
     "enable_auto_approve": "启用权限自动批准",
     "disable_auto_approve": "禁用权限自动批准",
+    "enable_notifications": "开启桌面通知",
+    "disable_notifications": "关闭桌面通知",
+    "suppress_when_focused": "查看会话时不提醒",
+    "notify_when_focused": "查看会话时也提醒",
     "enable_notification_sounds": "开启提示音",
     "disable_notification_sounds": "关闭提示音",
     "enable_attention_all": "开启所有提醒",
@@ -827,11 +845,14 @@
     "delegating": "正在分派…"
   },
   "category": {
+    "general": "通用",
     "session": "会话",
     "workspace": "工作区",
     "agent": "智能体",
     "provider": "提供商",
     "system": "系统",
+    "notifications": "桌面通知",
+    "sound": "声音",
     "dialog": "对话框",
     "settings": "设置",
     "question": "问答",

@@ -320,6 +320,14 @@ describe("mcp config validation", () => {
     expect(error.issues.join("\n")).toMatch(/ide/)
   })
 
+  it("rejects case variants of the reserved name ide", async () => {
+    const error = (await Effect.runPromise(
+      McpConfigWriter.validate("IDE", { type: "local", command: ["x"] }),
+    ).catch((e) => e)) as McpConfigWriter.ValidationError
+    expect(error).toBeInstanceOf(McpConfigWriter.ValidationError)
+    expect(error.issues.join("\n")).toMatch(/ide/)
+  })
+
   it("rejects an empty command array", async () => {
     const error = (await Effect.runPromise(McpConfigWriter.validate("srv", { type: "local", command: [] })).catch(
       (e) => e,

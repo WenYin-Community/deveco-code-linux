@@ -206,15 +206,8 @@ private val settingsCatalog = listOf(
         order = 40,
         pageTitleKey = "settings.skill.displayName",
     ),
-    SearchSettingDescriptor(
-        id = "ai.coding.skill",
-        icon = GlobalSearchSettingIcon.SKILL,
-        titleKey = "skill.section.project",
-        descriptionKey = "skill.description.project",
-        keywordsKey = "search.global.settings.skillProject.keywords",
-        order = 41,
-        pageTitleKey = "settings.skill.displayName",
-    ),
+    // The project-scope search entry is gone with the migration: PROJECT management
+    // is retired and the settings page no longer renders that section.
     SearchSettingDescriptor(
         id = "ai.coding.skill",
         icon = GlobalSearchSettingIcon.SKILL,

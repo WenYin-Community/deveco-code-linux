@@ -83,6 +83,7 @@ internal fun ToolWindow.addDevEcoComposeTab(project: Project) {
 
     CompletableFuture.allOf(
         ToolWindowPreloader.schedule(),
+        ToolWindowPreloader.scheduleFontCacheWarmup(),
         servicePreload,
         skikoColorFilterPreload,
     ).whenComplete { _, failure ->
