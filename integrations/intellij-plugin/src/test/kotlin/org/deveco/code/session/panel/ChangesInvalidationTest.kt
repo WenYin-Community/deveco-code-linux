@@ -7,13 +7,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 internal class ChangesInvalidationTest {
-    private val vcsRanges = ChangesFilter.entries.filter { it.isVcs }.toSet()
+    private val worktreeRanges = setOf(
+        ChangesFilter.UNCOMMITTED,
+        ChangesFilter.UNSTAGED,
+        ChangesFilter.STAGED,
+    )
 
     @Test
-    fun `head and refs refresh every git range and the repository identity`() {
+    fun `head and refs only move worktree ranges and ask for a re-probe`() {
         for (path in listOf("/p/.git/HEAD", "/p/.git/refs/heads/main", "/p/.git/packed-refs")) {
             val invalidation = changesInvalidation(path)
-            assertEquals(path, vcsRanges, invalidation?.filters)
+            assertEquals(path, worktreeRanges, invalidation?.filters)
             assertTrue(path, invalidation?.refreshVcsInfo == true)
             assertFalse(path, invalidation?.keepStale == true)
         }
@@ -36,6 +40,16 @@ internal class ChangesInvalidationTest {
         )
         assertFalse(invalidation?.refreshVcsInfo == true)
         assertTrue(invalidation?.keepStale == true)
+        assertTrue(filtersMayChangeArtifacts(invalidation!!.filters))
+    }
+
+    @Test
+    fun `artifact refresh follows worktree writes but ignores index and ref changes`() {
+        assertFalse(filtersMayChangeArtifacts(setOf(ChangesFilter.STAGED)))
+        assertFalse(filtersMayChangeArtifacts(emptySet()))
+        assertFalse(filtersMayChangeArtifacts(fileStatusFilters))
+        assertFalse(filtersMayChangeArtifacts(worktreeChangeFilters))
+        assertTrue(filtersMayChangeArtifacts(toolWriteFilters))
     }
 
     @Test
@@ -51,7 +65,7 @@ internal class ChangesInvalidationTest {
     fun `nested worktree and module git dirs refresh like repository metadata`() {
         for (path in listOf("/p/.git/worktrees/wt/HEAD", "/p/.git/modules/sub/packed-refs")) {
             val invalidation = changesInvalidation(path)
-            assertEquals(path, vcsRanges, invalidation?.filters)
+            assertEquals(path, worktreeRanges, invalidation?.filters)
             assertTrue(path, invalidation?.refreshVcsInfo == true)
         }
         val index = changesInvalidation("/p/.git/modules/sub/index")
@@ -68,16 +82,60 @@ internal class ChangesInvalidationTest {
     }
 
     @Test
-    fun `change-list completion includes committed and branch ranges`() {
-        assertEquals(
-            setOf(
-                ChangesFilter.UNCOMMITTED,
-                ChangesFilter.UNSTAGED,
-                ChangesFilter.STAGED,
-                ChangesFilter.COMMITTED,
-                ChangesFilter.BRANCH,
+    fun `change-list bookkeeping never invalidates immutable commit or branch reads`() {
+        assertEquals(worktreeRanges, changeListUpdateFilters)
+    }
+
+    @Test
+    fun `deleted files still invalidate artifacts after leaving the project index`() {
+        assertTrue(
+            acceptsVfsInvalidation(
+                path = "/p/added.txt",
+                projectRoot = "/p",
+                inContent = false,
+                excluded = false,
+                deleted = true,
             ),
-            changeListUpdateFilters,
+        )
+    }
+
+    @Test
+    fun `live files and git metadata retain content-root filtering`() {
+        assertTrue(
+            acceptsVfsInvalidation(
+                path = "/p/src/Main.kt",
+                projectRoot = "/p",
+                inContent = true,
+                excluded = false,
+                deleted = false,
+            ),
+        )
+        assertFalse(
+            acceptsVfsInvalidation(
+                path = "/p/build/out.txt",
+                projectRoot = "/p",
+                inContent = true,
+                excluded = true,
+                deleted = false,
+            ),
+        )
+        assertFalse(
+            acceptsVfsInvalidation(
+                path = "/other/file.txt",
+                projectRoot = "/p",
+                inContent = true,
+                excluded = false,
+                deleted = true,
+            ),
+        )
+        assertTrue(
+            acceptsVfsInvalidation(
+                path = "/p/.git/HEAD",
+                projectRoot = "/p",
+                inContent = false,
+                excluded = false,
+                deleted = false,
+            ),
         )
     }
 }

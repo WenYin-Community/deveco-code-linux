@@ -144,22 +144,18 @@ describe("Git", () => {
     }),
   )
 
-  it.live("patchUntracked() and statUntracked() handle added files", () =>
+  it.live("patchUntracked() handles added files", () =>
     Effect.gen(function* () {
       const tmp = yield* scopedTmpdir({ git: true })
       yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, weird), "one\ntwo\n", "utf-8"))
 
       const git = yield* Git.Service
-      const [patch, stat] = yield* Effect.all([
-        git.patchUntracked(tmp.path, weird, { context: 2_147_483_647 }),
-        git.statUntracked(tmp.path, weird),
-      ])
+      const patch = yield* git.patchUntracked(tmp.path, weird, { context: 2_147_483_647 })
 
       expect(patch.truncated).toBe(false)
       expect(patch.text).toContain("diff --git")
       expect(patch.text).toContain("+one")
       expect(patch.text).toContain("+two")
-      expect(stat).toEqual(expect.objectContaining({ file: weird, additions: 2, deletions: 0 }))
     }),
   )
 

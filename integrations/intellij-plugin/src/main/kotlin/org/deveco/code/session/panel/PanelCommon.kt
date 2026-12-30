@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.openapi.ui.popup.MaskProvider
 import com.intellij.ui.awt.RelativePoint
 import com.intellij.openapi.editor.colors.EditorColorsManager
 import org.deveco.code.DevEcoTheme
@@ -42,6 +43,7 @@ import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import java.awt.BorderLayout
 import java.awt.Dimension
+import java.awt.Point
 import java.awt.Rectangle
 import javax.swing.JComponent
 import javax.swing.JPanel
@@ -62,6 +64,7 @@ internal val LocalPanelSwingHost = staticCompositionLocalOf<JComponent?> { null 
 internal fun showPanelPopup(
     host: JComponent,
     bounds: Rectangle,
+    maskProvider: MaskProvider? = null,
     content: @Composable (dismiss: () -> Unit) -> Unit,
 ): JBPopup {
     lateinit var popup: JBPopup
@@ -77,15 +80,17 @@ internal fun showPanelPopup(
         maximumSize = bounds.size
         add(panel, BorderLayout.CENTER)
     }
-    popup = JBPopupFactory.getInstance()
-        .createComponentPopupBuilder(container, panel)
-        .setRequestFocus(true)
-        .setResizable(false)
-        .setMovable(false)
-        .setShowBorder(false)
-        .setCancelOnClickOutside(true)
-        .setCancelOnOtherWindowOpen(true)
-        .createPopup()
+    val builder =
+        JBPopupFactory.getInstance()
+            .createComponentPopupBuilder(container, panel)
+            .setRequestFocus(true)
+            .setResizable(false)
+            .setMovable(false)
+            .setShowBorder(false)
+            .setCancelOnClickOutside(true)
+            .setCancelOnOtherWindowOpen(true)
+    if (maskProvider != null) builder.setMaskProvider(maskProvider)
+    popup = builder.createPopup()
     popup.setSize(bounds.size)
     popup.show(RelativePoint(host, bounds.location))
     return popup
@@ -108,9 +113,21 @@ internal fun resizePanelPopup(popup: JBPopup, width: Int, height: Int) {
     content.repaint()
 }
 
+/**
+ * Moves and resizes a shown popup together. Expanding a single popup to a
+ * second pane changes both its size and where it must sit relative to the host
+ * or the screen edge, so [resizePanelPopup] alone would clip or misplace it.
+ */
+internal fun updatePanelPopupBounds(popup: JBPopup, host: JComponent, bounds: Rectangle) {
+    if (!host.isShowing || popup.isDisposed) return
+    val origin = runCatching { host.locationOnScreen }.getOrNull() ?: return
+    popup.setLocation(Point(origin.x + bounds.x, origin.y + bounds.y))
+    resizePanelPopup(popup, bounds.width, bounds.height)
+}
+
 /** Shared empty state (§9.4 / §10.2 / §11.3 / §13.4): icon, headline, hint. */
 @Composable
-internal fun PanelEmptyState(type: PanelTabType, headlineKey: String, hintKey: String) {
+internal fun PanelEmptyState(type: PanelTabType, headlineKey: String, hintKey: String? = null) {
     Column(
         Modifier.fillMaxSize().padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -124,8 +141,10 @@ internal fun PanelEmptyState(type: PanelTabType, headlineKey: String, hintKey: S
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
         )
-        Spacer(Modifier.height(6.dp))
-        Text(MyMessageBundle.message(hintKey), color = DevEcoTheme.muted, fontSize = 12.sp)
+        if (hintKey != null) {
+            Spacer(Modifier.height(6.dp))
+            Text(MyMessageBundle.message(hintKey), color = DevEcoTheme.muted, fontSize = 12.sp)
+        }
     }
 }
 

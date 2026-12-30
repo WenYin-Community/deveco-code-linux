@@ -4,28 +4,36 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.diagnostic.Logger
-import com.intellij.openapi.project.Project
-import org.deveco.code.acp.AcpClientService
-import org.deveco.code.session.model.conversation.ConversationItem
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import javax.swing.Timer
+
+private const val ARTIFACTS_POLL_MS = 1_000
+
+private fun startArtifactsPolling(task: () -> Unit): AutoCloseable {
+    val timer = Timer(ARTIFACTS_POLL_MS) { task() }.apply {
+        isRepeats = true
+        start()
+    }
+    return AutoCloseable { timer.stop() }
+}
 
 /**
- * Whole-conversation added files, independent of the changes tab's selected
- * VCS range. Git reads the backend's session-scope diff; projects without a
- * snapshot use the conversation's local turn and edit records. An empty
- * result is not final while history is loading, and superseded reads are ignored.
+ * Whole-conversation added files projected from the session ledger,
+ * unified across Git and non-Git projects without backend HTTP diff calls.
  */
 internal class SessionArtifactsState(
-    private val project: Project,
-    private val service: AcpClientService,
-    private val sessionId: String,
-    private val log: Logger,
-    private val cards: () -> List<ConversationItem>,
-    private val turnSnapshots: () -> Map<Int, TurnChangeSnapshot>,
+    private val isProjectDisposed: () -> Boolean,
+    private val loadArtifacts: () -> List<ChangeEntry>,
     private val historyLoading: () -> Boolean,
-    private val vcsAvailable: () -> Boolean?,
+    private val onFailure: (Throwable) -> Unit,
+    private val executeOnPooledThread: (() -> Unit) -> Unit = { task ->
+        ApplicationManager.getApplication().executeOnPooledThread(task)
+    },
+    private val scheduleEdt: (() -> Unit) -> Unit = { action ->
+        ApplicationManager.getApplication().invokeLater(action)
+    },
+    private val startPolling: (() -> Unit) -> AutoCloseable = ::startArtifactsPolling,
 ) {
     var entries by mutableStateOf<List<ChangeEntry>>(emptyList())
         private set
@@ -41,13 +49,20 @@ internal class SessionArtifactsState(
     private val inFlight = AtomicBoolean(false)
     private val pending = AtomicBoolean(false)
     private val generation = AtomicLong(0)
+    private var pollHandle: AutoCloseable? = null
 
     fun setVisible(visible: Boolean) {
         if (disposed) return
         active = visible
         if (visible) {
+            if (pollHandle == null) {
+                pollHandle = startPolling {
+                    if (active && !disposed && loaded && !loading && !failed) refresh()
+                }
+            }
             refresh()
         } else {
+            stopPolling()
             generation.incrementAndGet()
             pending.set(false)
         }
@@ -74,51 +89,30 @@ internal class SessionArtifactsState(
         }
         loading = true
         failed = false
-        val cardSnapshot = cards()
-        val snapshots = turnSnapshots()
-        val basePath = project.basePath
-        val canReadRepository = vcsAvailable() != false
-        ApplicationManager.getApplication().executeOnPooledThread {
-            val diffs = if (canReadRepository) {
-                runCatching { service.sessionScopeDiff(sessionId) }
-                    .onFailure { log.debug("panel: session artifacts read failed", it) }
-                    .getOrNull()
-            } else {
-                emptyList()
-            }
-            val fallback = if (diffs == null || diffs.isEmpty()) {
-                runCatching { liveSessionChangeEntries(cardSnapshot, snapshots, basePath) }
-                    .onFailure { log.debug("panel: session artifacts fallback failed", it) }
-            } else {
-                Result.success(emptyList())
-            }
-            val fallbackEntries = fallback.getOrNull()
-            val next = when {
-                fallbackEntries == null -> null
-                diffs != null -> artifactEntries(diffs, fallbackEntries)
-                fallbackEntries.isNotEmpty() -> artifactEntries(emptyList(), fallbackEntries)
-                else -> null
-            }
-            val failedNext = (canReadRepository && diffs == null) || fallback.isFailure
-            ApplicationManager.getApplication().invokeLater {
-                if (disposed || project.isDisposed) return@invokeLater
-                if (request != generation.get()) {
-                    val queued = pending.getAndSet(false)
-                    inFlight.set(false)
-                    if (queued && active) refresh()
-                    return@invokeLater
+        executeOnPooledThread {
+            val next = runCatching { loadArtifacts() }
+                .onFailure(onFailure)
+                .getOrNull()
+            scheduleEdt {
+                if (!disposed && !isProjectDisposed()) {
+                    if (request != generation.get()) {
+                        val queued = pending.getAndSet(false)
+                        inFlight.set(false)
+                        if (queued && active) refresh()
+                    } else {
+                        loading = false
+                        if (next == null) {
+                            failed = true
+                        } else {
+                            entries = next
+                            loaded = true
+                            failed = false
+                        }
+                        val queued = pending.getAndSet(false)
+                        inFlight.set(false)
+                        if (queued && active) refresh()
+                    }
                 }
-                loading = false
-                if (next == null) {
-                    failed = true
-                } else {
-                    entries = next
-                    loaded = true
-                    failed = failedNext
-                }
-                val queued = pending.getAndSet(false)
-                inFlight.set(false)
-                if (queued && active) refresh()
             }
         }
     }
@@ -126,7 +120,13 @@ internal class SessionArtifactsState(
     fun dispose() {
         disposed = true
         active = false
+        stopPolling()
         generation.incrementAndGet()
         pending.set(false)
+    }
+
+    private fun stopPolling() {
+        runCatching { pollHandle?.close() }
+        pollHandle = null
     }
 }

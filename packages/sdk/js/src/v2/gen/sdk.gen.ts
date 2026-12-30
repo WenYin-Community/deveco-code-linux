@@ -423,8 +423,10 @@ import type {
   V2SkillListResponses,
   VcsApplyErrors,
   VcsApplyResponses,
-  VcsBasesErrors,
-  VcsBasesResponses,
+  VcsBranchesErrors,
+  VcsBranchesResponses,
+  VcsCommitsErrors,
+  VcsCommitsResponses,
   VcsDiffErrors,
   VcsDiffRawErrors,
   VcsDiffRawResponses,
@@ -2321,7 +2323,9 @@ export class Diff extends HeyApiClient {
       directory?: string
       workspace?: string
       mode: "git" | "branch" | "unstaged" | "staged" | "committed"
-      base?: string
+      commitOid?: string
+      sourceOid?: string
+      targetOid?: string
       counts?: "deferred" | "only"
     },
     options?: Options<never, ThrowOnError>,
@@ -2334,7 +2338,9 @@ export class Diff extends HeyApiClient {
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
             { in: "query", key: "mode" },
-            { in: "query", key: "base" },
+            { in: "query", key: "commitOid" },
+            { in: "query", key: "sourceOid" },
+            { in: "query", key: "targetOid" },
             { in: "query", key: "counts" },
           ],
         },
@@ -2440,11 +2446,45 @@ export class Vcs extends HeyApiClient {
   }
 
   /**
-   * List branch comparison bases
+   * List recent commits
    *
-   * List local and remote-tracking refs available for branch comparison.
+   * List commits reachable from the current HEAD without patches or file statistics.
    */
-  public bases<ThrowOnError extends boolean = false>(
+  public commits<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      limit?: number
+      cursor?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "limit" },
+            { in: "query", key: "cursor" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<VcsCommitsResponses, VcsCommitsErrors, ThrowOnError>({
+      url: "/vcs/commits",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * List branches
+   *
+   * List local and remote-tracking branches with their current commit ids.
+   */
+  public branches<ThrowOnError extends boolean = false>(
     parameters?: {
       directory?: string
       workspace?: string
@@ -2462,8 +2502,8 @@ export class Vcs extends HeyApiClient {
         },
       ],
     )
-    return (options?.client ?? this.client).get<VcsBasesResponses, VcsBasesErrors, ThrowOnError>({
-      url: "/vcs/bases",
+    return (options?.client ?? this.client).get<VcsBranchesResponses, VcsBranchesErrors, ThrowOnError>({
+      url: "/vcs/branches",
       ...options,
       ...params,
     })
@@ -2472,7 +2512,7 @@ export class Vcs extends HeyApiClient {
   /**
    * Get VCS diff
    *
-   * Retrieve the current git diff for the working tree or against the default branch.
+   * Retrieve a git diff for a working-tree mode or an explicit commit selection.
    */
   public diff<ThrowOnError extends boolean = false>(
     parameters: {
@@ -2481,7 +2521,9 @@ export class Vcs extends HeyApiClient {
       mode: "git" | "branch" | "unstaged" | "staged" | "committed"
       context?: number
       file?: string
-      base?: string
+      commitOid?: string
+      sourceOid?: string
+      targetOid?: string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -2495,7 +2537,9 @@ export class Vcs extends HeyApiClient {
             { in: "query", key: "mode" },
             { in: "query", key: "context" },
             { in: "query", key: "file" },
-            { in: "query", key: "base" },
+            { in: "query", key: "commitOid" },
+            { in: "query", key: "sourceOid" },
+            { in: "query", key: "targetOid" },
           ],
         },
       ],

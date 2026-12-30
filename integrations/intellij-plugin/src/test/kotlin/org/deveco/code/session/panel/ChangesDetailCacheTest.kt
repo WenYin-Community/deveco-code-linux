@@ -7,52 +7,61 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 internal class ChangesDetailCacheTest {
-    private fun diff(path: String) = DevEcoHttpApi.FileEditDiff(path, 1, 0, "old", "new")
+    private val worktree = ChangesReadKey(ChangesFilter.UNSTAGED)
+    private val commitA = ChangesReadKey(ChangesFilter.COMMITTED, commitOid = "a".repeat(40))
+    private val commitB = ChangesReadKey(ChangesFilter.COMMITTED, commitOid = "b".repeat(40))
+    private val branch = ChangesReadKey(
+        ChangesFilter.BRANCH,
+        sourceOid = "s".repeat(40),
+        targetOid = "t".repeat(40),
+    )
 
     @Test
-    fun `detail reuse is isolated by path base and data version`() {
+    fun `detail reuse is isolated by immutable read key path and data version`() {
         val cache = ChangesDetailCache()
-        cache.put(ChangesFilter.BRANCH, "a", "file.txt", 3, diff("file.txt"))
+        cache.put(commitA, "file.txt", 3, DevEcoHttpApi.FileEditDiff("file.txt", 1, 0, "old", "new"))
 
-        assertEquals("new", cache.get(ChangesFilter.BRANCH, "a", "file.txt", 3)?.afterText)
-        assertNull(cache.get(ChangesFilter.BRANCH, "b", "file.txt", 3))
-        assertNull(cache.get(ChangesFilter.BRANCH, "a", "other.txt", 3))
-        assertNull(cache.get(ChangesFilter.BRANCH, "a", "file.txt", 4))
+        assertEquals("new", cache.get(commitA, "file.txt", 3)?.afterText)
+        assertNull(cache.get(commitB, "file.txt", 3))
+        cache.put(commitB, "file.txt", 0, DevEcoHttpApi.FileEditDiff("file.txt", 1, 1, "other-old", "other-new"))
+
+        assertEquals("new", cache.get(commitA, "file.txt", 3)?.afterText)
+        assertEquals("other-new", cache.get(commitB, "file.txt", 0)?.afterText)
+        assertNull(cache.get(commitA, "other.txt", 3))
+        assertNull(cache.get(commitA, "file.txt", 4))
     }
 
     @Test
-    fun `snapshot restores only details from the selected range and version`() {
+    fun `snapshot restores only details from the selected read and version`() {
         val cache = ChangesDetailCache()
-        cache.put(ChangesFilter.UNSTAGED, null, "a.txt", 2, diff("a.txt"))
-        cache.put(ChangesFilter.UNSTAGED, null, "b.txt", 2, diff("b.txt"))
-        cache.put(ChangesFilter.STAGED, null, "c.txt", 2, diff("c.txt"))
+        cache.put(worktree, "a.txt", 2, DevEcoHttpApi.FileEditDiff("a.txt", 1, 0, "old", "new"))
+        cache.put(worktree, "b.txt", 2, DevEcoHttpApi.FileEditDiff("b.txt", 1, 0, "old", "new"))
+        cache.put(branch, "c.txt", 2, DevEcoHttpApi.FileEditDiff("c.txt", 1, 0, "old", "new"))
 
-        val restored = cache.snapshot(ChangesFilter.UNSTAGED, null, 2)
+        val restored = cache.snapshot(worktree, 2)
 
         assertEquals(setOf("a.txt", "b.txt"), restored.keys)
         assertEquals("new", restored["a.txt"]?.afterText)
-        assertTrue(cache.snapshot(ChangesFilter.UNSTAGED, null, 3).isEmpty())
+        assertTrue(cache.snapshot(worktree, 3).isEmpty())
     }
 
     @Test
     fun `truncated and binary details do not occupy the cache`() {
         val cache = ChangesDetailCache()
         cache.put(
-            ChangesFilter.UNSTAGED,
-            null,
+            worktree,
             "a.bin",
             0,
             DevEcoHttpApi.FileEditDiff("a.bin", 0, 0, null, null, binary = true),
         )
         cache.put(
-            ChangesFilter.UNSTAGED,
-            null,
+            worktree,
             "big.txt",
             0,
             DevEcoHttpApi.FileEditDiff("big.txt", 1, 0, "old", null, truncated = true),
         )
 
-        assertNull(cache.get(ChangesFilter.UNSTAGED, null, "a.bin", 0))
-        assertNull(cache.get(ChangesFilter.UNSTAGED, null, "big.txt", 0))
+        assertNull(cache.get(worktree, "a.bin", 0))
+        assertNull(cache.get(worktree, "big.txt", 0))
     }
 }

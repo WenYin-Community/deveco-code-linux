@@ -33,12 +33,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -61,17 +58,14 @@ import com.intellij.openapi.editor.colors.EditorColors
 import com.intellij.openapi.editor.ex.EditorPopupHandler
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.ui.popup.JBPopup
-import com.intellij.openapi.ui.popup.JBPopupListener
-import com.intellij.openapi.ui.popup.LightweightWindowEvent
 import com.intellij.ui.JBColor
+import kotlinx.coroutines.delay
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
 import org.deveco.code.session.ui.messages.FileIcon
 import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
-import org.jetbrains.jewel.ui.icon.PathIconKey
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
 import java.awt.BorderLayout
 import java.awt.Cursor
@@ -79,6 +73,10 @@ import java.awt.Dimension
 import java.awt.Graphics2D
 import javax.swing.JComponent
 import javax.swing.JPanel
+
+private const val DETAIL_SELECT_DEBOUNCE_MS = 80L
+private const val LARGE_CHANGE_LIST_THRESHOLD = 500
+private const val FILTER_DEBOUNCE_MS = 140L
 
 /**
  * Changes view (§9): file list on the left, two-column diff on the right. The
@@ -95,239 +93,18 @@ internal fun ChangesView(
     tabState: PanelTabState,
     onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
 ) {
-    // The range lives in the persisted tab state; the store only mirrors it.
-    LaunchedEffect(tabState.changesFilter, tabState.branchBaseRef) {
-        store.selectBranchBase(tabState.branchBaseRef)
-        store.selectFilter(tabState.changesFilter)
+    // The range lives in the persisted tab state; the store owns the runtime
+    // commit/source choice per tab and applies the persisted filter/target.
+    LaunchedEffect(tabId, tabState.changesFilter, tabState.branchBaseRef) {
+        store.activateChangesTab(tabId, tabState.changesFilter, tabState.branchBaseRef)
     }
     Column(Modifier.fillMaxSize()) {
-        ChangesRangeBar(store, tabState, onTabState)
+        ChangesRangeBar(store, tabId, tabState, onTabState)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             ChangesContent(project, store, tabId, tabState, onTabState)
         }
     }
 }
-
-private const val RANGE_MENU_WIDTH = 176
-private const val RANGE_MENU_ROW_HEIGHT = 28
-private const val RANGE_MENU_VERTICAL_PADDING = 8
-private const val RANGE_MENU_SEPARATORS = 2
-
-internal fun changesRangeMenuHeight(): Int =
-    ChangesFilter.entries.size * RANGE_MENU_ROW_HEIGHT +
-        RANGE_MENU_SEPARATORS + RANGE_MENU_VERTICAL_PADDING
-
-/**
- * Range selector, mirroring the reference implementation: the current range on
- * the left, the range's total additions/deletions on the right. Only the selected
- * range is fetched, so the menu never multiplies the diff reads.
- */
-@Composable
-private fun ChangesRangeBar(
-    store: PanelDataStore,
-    tabState: PanelTabState,
-    onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
-) {
-    val host = LocalPanelSwingHost.current
-    val density = LocalDensity.current
-    var anchor by remember { mutableStateOf<Rect?>(null) }
-    var popup by remember { mutableStateOf<JBPopup?>(null) }
-    var hovered by remember { mutableStateOf(false) }
-    val changes = store.changes
-    val additions = remember(changes) { changes.sumOf { it.additions.coerceAtLeast(0) } }
-    val deletions = remember(changes) { changes.sumOf { it.deletions.coerceAtLeast(0) } }
-    val countsComplete = remember(changes) { changeCountsComplete(changes) }
-
-    fun closeMenu() {
-        val current = popup
-        popup = null
-        current?.cancel()
-    }
-
-    fun openMenu() {
-        val hostComponent = host ?: return
-        val anchorBounds = anchor ?: return
-        closeMenu()
-        val bounds = changesRangePopupBounds(
-            anchor = anchorBounds,
-            density = density.density,
-            hostWidth = hostComponent.width,
-            hostHeight = hostComponent.height,
-            width = RANGE_MENU_WIDTH,
-            height = changesRangeMenuHeight(),
-        )
-        lateinit var created: JBPopup
-        created = showPanelPopup(hostComponent, bounds) { dismiss ->
-            ChangesRangeMenuContent(
-                tabState = tabState,
-                onTabState = onTabState,
-                onDismiss = {
-                    if (popup === created) {
-                        popup = null
-                    }
-                    dismiss()
-                },
-            )
-        }
-        created.addListener(object : JBPopupListener {
-            override fun onClosed(event: LightweightWindowEvent) {
-                if (popup === created) {
-                    popup = null
-                }
-            }
-        })
-        popup = created
-    }
-
-    DisposableEffect(Unit) {
-        onDispose { popup?.cancel() }
-    }
-
-    Column(Modifier.fillMaxWidth()) {
-        Box(Modifier.onGloballyPositioned { anchor = it.boundsInWindow() }) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(if (hovered) DevEcoTheme.hover else panelBackground)
-                    .hoverable { hovered = it }
-                    .padding(end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    Modifier
-                        .weight(1f)
-                        // Never disabled: an unavailable range must stay switchable,
-                        // otherwise the user would be trapped in it.
-                        .clickable { openMenu() }
-                        .padding(start = 10.dp, top = 6.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(tabState.changesFilter.title, color = DevEcoTheme.foreground, fontSize = 12.sp)
-                    Spacer(Modifier.width(4.dp))
-                    Icon(
-                        key = AllIconsKeys.General.ArrowDown,
-                        contentDescription = null,
-                        modifier = Modifier.size(10.dp),
-                        tint = DevEcoTheme.muted,
-                    )
-                    Spacer(Modifier.weight(1f))
-                    if (store.changesLoading && changes.isEmpty()) {
-                        Text(
-                            MyMessageBundle.message("panel.changes.loading"),
-                            color = DevEcoTheme.muted,
-                            fontSize = 11.sp,
-                        )
-                    } else if (changes.isNotEmpty() && store.changeCountsLoading) {
-                        Text(
-                            MyMessageBundle.message("panel.changes.counting"),
-                            color = DevEcoTheme.muted,
-                            fontSize = 11.sp,
-                        )
-                    } else if (changes.isNotEmpty()) {
-                        DiffCounts(additions, deletions)
-                        if (!countsComplete) {
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                MyMessageBundle.message("panel.changes.partialCounts"),
-                                color = DevEcoTheme.muted,
-                                fontSize = 11.sp,
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.width(4.dp))
-                PanelAction(
-                    icon = AllIconsKeys.Actions.Refresh,
-                    tooltip = MyMessageBundle.message("panel.changes.refresh"),
-                ) { store.refreshChanges(force = true) }
-            }
-        }
-        VcsRangeContext(store, tabState, onTabState)
-    }
-}
-
-@Composable
-private fun ChangesRangeMenuContent(
-    tabState: PanelTabState,
-    onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    Row(Modifier.fillMaxSize()) {
-        Column(
-            Modifier
-                .width(RANGE_MENU_WIDTH.dp)
-                .height(changesRangeMenuHeight().dp)
-                .background(DevEcoTheme.popupBackground, RoundedCornerShape(6.dp))
-                .border(1.dp, DevEcoTheme.popupBorder, RoundedCornerShape(6.dp))
-                .padding(vertical = 4.dp),
-        ) {
-            ChangesFilter.entries.forEach { option ->
-                ChangesRangeItem(
-                    option = option,
-                    selected = option == tabState.changesFilter,
-                ) {
-                    onDismiss()
-                    onTabState { it.copy(changesFilter = option) }
-                }
-                // Same grouping as the reference menu: the turn range
-                // alone, the worktree states, then the history states.
-                if (option == ChangesFilter.LAST_TURN || option == ChangesFilter.STAGED) {
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(DevEcoTheme.popupBorder))
-                }
-            }
-        }
-    }
-}
-
-/**
- * One range row. Every range stays clickable in every project: a range with
- * nothing to show lists nothing (the reference menu marks the selection with a
- * check instead of disabling the others).
- */
-@Composable
-private fun ChangesRangeItem(
-    option: ChangesFilter,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    var hovered by remember { mutableStateOf(false) }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .background(
-                when {
-                    selected -> DevEcoTheme.previewedFileBg
-                    hovered -> DevEcoTheme.hover
-                    else -> Color.Transparent
-                },
-            )
-            .hoverable { hovered = it }
-            .clickable(onClick = onClick)
-            .height(RANGE_MENU_ROW_HEIGHT.dp)
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            option.title,
-            color = if (selected) DevEcoTheme.previewedFileFg else DevEcoTheme.foreground,
-            fontSize = 12.sp,
-            maxLines = 1,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        if (selected) {
-            Spacer(Modifier.width(12.dp))
-            Icon(
-                key = RangeCheckIconKey,
-                contentDescription = null,
-                modifier = Modifier.size(12.dp),
-                tint = DevEcoTheme.previewedFileFg,
-            )
-        }
-    }
-}
-
-/** Same check the message actions use, so a menu selection reads identically. */
-private val RangeCheckIconKey = PathIconKey("/icons/checkmark.svg", DevEcoTheme::class.java)
 
 /** The tab body: the list, the diff, and the states that replace them. */
 @Composable
@@ -339,7 +116,7 @@ private fun ChangesContent(
     onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
 ) {
     val changes = store.changes
-    if (store.filter != tabState.changesFilter) {
+    if (!store.scopeMatches(tabId, tabState.changesFilter, tabState.branchBaseRef)) {
         // The tab state changes before the LaunchedEffect above hands the range
         // to the store. Keep the hand-off frame in the loading state so neither
         // stale rows nor a stale failure from the previous range is painted.
@@ -352,6 +129,35 @@ private fun ChangesContent(
             hintKey = "panel.changes.git.failed.hint",
             onRetry = { store.retryVcsProbe() },
         )
+        return
+    }
+    val pickerState = store.changeState
+    if (pickerState != null && pickerState !is ChangesReadiness.Ready) {
+        when (pickerState) {
+            ChangesReadiness.BranchTargetUnselected -> PanelEmptyState(
+                PanelTabType.CHANGES,
+                "panel.changes.branch.choose",
+            )
+            ChangesReadiness.BranchesLoading -> ChangesLoading()
+            ChangesReadiness.BranchesFailed -> ChangesUnavailable(
+                titleKey = "panel.changes.branch.failed",
+                hintKey = null,
+            ) { store.retryPickerRead() }
+            ChangesReadiness.SameCommit -> PanelEmptyState(
+                PanelTabType.CHANGES,
+                "panel.changes.branch.sameCommit",
+            )
+            ChangesReadiness.NoHead -> PanelEmptyState(
+                PanelTabType.CHANGES,
+                "panel.changes.base.noHead",
+                "panel.changes.base.noHead.hint",
+            )
+            is ChangesReadiness.EndpointMissing -> ChangesUnavailable(
+                titleKey = "panel.changes.branch.missing",
+                hintKey = null,
+            ) { store.retryPickerRead() }
+            is ChangesReadiness.Ready -> {}
+        }
         return
     }
     val baseState = store.changesBase?.state
@@ -380,18 +186,28 @@ private fun ChangesContent(
             ChangesLoading()
             return
         }
-        val nonGit = tabState.changesFilter.isVcs && store.vcsInfo?.isGit == false
+        val nonGit = !changeReadsRepository(tabState.changesFilter, store.vcsAvailable)
         PanelEmptyState(
             PanelTabType.CHANGES,
             if (nonGit) CHANGES_NON_GIT_TITLE_KEY else tabState.changesFilter.emptyTitleKey,
-            if (nonGit) CHANGES_NON_GIT_HINT_KEY else tabState.changesFilter.emptyHintKey,
+            if (nonGit) null else tabState.changesFilter.emptyHintKey,
         )
         return
     }
     val density = LocalDensity.current
     // The filter is the jump-to-file entry (v8): typing narrows the list and
     // the diff follows the first surviving hit, so the file never opens in the IDE.
-    val visibleChanges = remember(changes, tabState.listFilter) { filterChanges(changes, tabState.listFilter) }
+    val filter = tabState.listFilter
+    var debouncedFilter by remember(tabId) { mutableStateOf(filter) }
+    LaunchedEffect(tabId, filter, changes.size) {
+        if (changes.size > LARGE_CHANGE_LIST_THRESHOLD && debouncedFilter != filter) {
+            delay(FILTER_DEBOUNCE_MS)
+        }
+        debouncedFilter = filter
+    }
+    val effectiveFilter =
+        if (changes.size > LARGE_CHANGE_LIST_THRESHOLD) debouncedFilter else filter
+    val visibleChanges = remember(changes, effectiveFilter) { filterChanges(changes, effectiveFilter) }
     val selected = visibleChanges.firstOrNull { it.path == tabState.selectedPath } ?: visibleChanges.firstOrNull()
     LaunchedEffect(selected?.path, tabState.selectedPath) {
         val path = selected?.path ?: return@LaunchedEffect
@@ -400,56 +216,35 @@ private fun ChangesContent(
     // The epoch bumps when a summary replaces the snapshot a read was started
     // against. Keying on it retries a dropped read even when the new list is
     // structurally equal, without retrying a failed read in a loop.
-    LaunchedEffect(selected?.path, store.filter, store.changeDetailEpoch) {
-        selected?.let { store.requestChangeDetail(it.path) }
+    LaunchedEffect(selected?.path, store.filter, store.activeReadKey, store.changeDetailEpoch) {
+        val entry = selected ?: return@LaunchedEffect
+        if (entry.needsDetailRead()) delay(DETAIL_SELECT_DEBOUNCE_MS)
+        store.requestChangeDetail(entry.path)
     }
     val minListPx = with(density) { PanelMetrics.CHANGES_LIST_MIN_WIDTH_DP.dp.toPx() }
     val diffMinPx = with(density) { PanelMetrics.DIFF_MIN_WIDTH_DP.dp.toPx() }
-    if (selected == null) {
-        // The filter is persisted with the tab, so a non-matching value can
-        // survive a restart. Keep the field visible here or the empty state
-        // would trap the user with no way to clear it.
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            ChangesFilteredEmptyPane(tabState, onTabState, constraints.maxWidth.toFloat(), minListPx, diffMinPx)
-        }
-        return
-    }
     Column(Modifier.fillMaxSize()) {
         StaleNote(
             stale = store.changesFailed || store.changesStale,
             refreshing = store.changesLoading || (store.changesStale && !store.changesFailed),
         )
-        BoxWithConstraints(Modifier.fillMaxSize()) {
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val totalPx = constraints.maxWidth.toFloat()
-            ChangesSplitPane(project, store, visibleChanges, selected, tabState, onTabState, totalPx, minListPx, diffMinPx)
+            val scopeKey = Triple(tabId, store.filter, store.activeReadKey)
+            ChangesSplitPane(
+                project,
+                store,
+                visibleChanges,
+                selected,
+                effectiveFilter.isNotBlank(),
+                scopeKey,
+                tabState,
+                onTabState,
+                totalPx,
+                minListPx,
+                diffMinPx,
+            )
         }
-    }
-}
-
-/**
- * The list pane with its filter and empty hint; shown when the filter matches
- * nothing so the field that caused it stays reachable.
- */
-@Composable
-private fun ChangesFilteredEmptyPane(
-    tabState: PanelTabState,
-    onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
-    totalPx: Float,
-    minListPx: Float,
-    diffMinPx: Float,
-) {
-    val density = LocalDensity.current
-    val dividerPx = with(density) { 5.dp.toPx() }
-    val available = (totalPx - dividerPx).coerceAtLeast(1f)
-    val minList = minOf(minListPx, available * 0.5f)
-    val maxList = (available - minOf(diffMinPx, available * 0.5f)).coerceAtLeast(minList)
-    val listPx = (available * tabState.listFraction).coerceIn(minList, maxList)
-    Row(Modifier.fillMaxSize()) {
-        Column(Modifier.width(with(density) { listPx.toDp() }).fillMaxHeight()) {
-            ChangesFilterField(tabState.listFilter) { value -> onTabState { it.copy(listFilter = value) } }
-            Box(Modifier.weight(1f).fillMaxWidth()) { ChangesFilteredEmpty() }
-        }
-        Box(Modifier.weight(1f).fillMaxHeight())
     }
 }
 
@@ -458,7 +253,9 @@ private fun ChangesSplitPane(
     project: Project,
     store: PanelDataStore,
     visibleChanges: List<ChangeEntry>,
-    selected: ChangeEntry,
+    selected: ChangeEntry?,
+    filtering: Boolean,
+    scopeKey: Any,
     tabState: PanelTabState,
     onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
     totalPx: Float,
@@ -480,7 +277,9 @@ private fun ChangesSplitPane(
     Row(Modifier.fillMaxSize()) {
         ChangesListPane(
             visibleChanges,
-            selected.path,
+            selected?.path,
+            filtering,
+            scopeKey,
             tabState,
             onTabState,
             Modifier.width(with(density) { listPx.toDp() }).fillMaxHeight(),
@@ -509,57 +308,67 @@ private fun ChangesSplitPane(
                     .background(DevEcoTheme.lightOverlay.copy(alpha = if (dividerHovered) 1f else 0.6f)),
             )
         }
-        DiffPane(project, store, selected, Modifier.weight(1f).fillMaxHeight())
+        if (selected != null) {
+            DiffPane(project, store, selected, Modifier.weight(1f).fillMaxHeight())
+        } else {
+            Box(Modifier.weight(1f).fillMaxHeight())
+        }
     }
 }
-
-/** Name / relative-path fragment match, case-insensitive; "" matches everything. */
-internal fun filterChanges(changes: List<ChangeEntry>, fragment: String): List<ChangeEntry> {
-    val needle = fragment.trim().lowercase()
-    if (needle.isEmpty()) return changes
-    return changes.filter { entry ->
-        entry.name.lowercase().contains(needle) || entry.path.replace('\\', '/').lowercase().contains(needle)
-    }
-}
-
-internal data class ChangeGroup(val directory: String, val entries: List<ChangeEntry>)
-
-/** Root-level files land in "."; everything else is grouped by its relative directory. */
-internal fun groupChangesByDirectory(changes: List<ChangeEntry>): List<ChangeGroup> =
-    changes
-        .groupBy { it.directory.ifEmpty { "." } }
-        .map { (directory, entries) -> ChangeGroup(directory, entries.sortedBy { it.name }) }
-        .sortedWith(compareBy({ it.directory != "." }, { it.directory.lowercase() }))
 
 /** Filter field plus directory-grouped file rows used by the changes page. */
 @Composable
 private fun ChangesListPane(
     changes: List<ChangeEntry>,
     selectedPath: String?,
+    filtering: Boolean,
+    scopeKey: Any,
     tabState: PanelTabState,
     onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val groups = remember(changes) { groupChangesByDirectory(changes) }
-    // Directories are expanded unless the user collapsed them (v8).
-    var collapsed by remember { mutableStateOf(setOf<String>()) }
+    var userToggledDirs by remember(scopeKey, filtering) { mutableStateOf(false) }
+    var collapsed by remember(scopeKey, filtering) {
+        mutableStateOf(defaultCollapsedDirectories(groups, selectedPath, filtering))
+    }
+    LaunchedEffect(groups, selectedPath, filtering, userToggledDirs) {
+        if (!userToggledDirs) {
+            collapsed = defaultCollapsedDirectories(groups, selectedPath, filtering)
+        }
+    }
+    LaunchedEffect(selectedPath) {
+        val selectedDirectory =
+            groups.firstOrNull { group -> group.entries.any { it.path == selectedPath } }?.directory
+                ?: return@LaunchedEffect
+        collapsed = collapsed - selectedDirectory
+    }
     Column(modifier) {
         ChangesFilterField(tabState.listFilter) { value -> onTabState { it.copy(listFilter = value) } }
-        LazyColumn(
-            Modifier.fillMaxSize().background(panelBackground).padding(horizontal = 5.dp, vertical = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            groups.forEach { group ->
-                item(key = "dir:${group.directory}") {
-                    val open = group.directory !in collapsed
-                    DirectoryHeader(group.directory, group.entries.size, open) {
-                        collapsed = if (open) collapsed + group.directory else collapsed - group.directory
+        if (changes.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth()) { ChangesFilteredEmpty() }
+        } else {
+            LazyColumn(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(panelBackground)
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                groups.forEach { group ->
+                    item(key = "dir:${group.directory}") {
+                        val open = group.directory !in collapsed
+                        DirectoryHeader(group.directory, group.entries.size, open) {
+                            userToggledDirs = true
+                            collapsed = if (open) collapsed + group.directory else collapsed - group.directory
+                        }
                     }
-                }
-                if (group.directory !in collapsed) {
-                    items(group.entries, key = { it.path }) { entry ->
-                        ChangeRow(entry, entry.path == selectedPath) {
-                            onTabState { it.copy(selectedPath = entry.path) }
+                    if (group.directory !in collapsed) {
+                        items(group.entries, key = { it.path }) { entry ->
+                            ChangeRow(entry, entry.path == selectedPath) {
+                                onTabState { it.copy(selectedPath = entry.path) }
+                            }
                         }
                     }
                 }
@@ -652,7 +461,7 @@ private fun ChangesFilterField(value: String, onValue: (String) -> Unit) {
 @Composable
 private fun ChangesUnavailable(
     titleKey: String = "panel.changes.failed",
-    hintKey: String = "panel.changes.failed.hint",
+    hintKey: String? = "panel.changes.failed.hint",
     onRetry: () -> Unit,
 ) {
     Column(
@@ -663,8 +472,10 @@ private fun ChangesUnavailable(
         TabTypeIcon(PanelTabType.CHANGES, Modifier.size(28.dp), DevEcoTheme.muted.copy(alpha = 0.6f))
         Spacer(Modifier.height(12.dp))
         Text(MyMessageBundle.message(titleKey), color = DevEcoTheme.foreground, fontSize = 13.sp)
-        Spacer(Modifier.height(6.dp))
-        Text(MyMessageBundle.message(hintKey), color = DevEcoTheme.muted, fontSize = 12.sp)
+        if (hintKey != null) {
+            Spacer(Modifier.height(6.dp))
+            Text(MyMessageBundle.message(hintKey), color = DevEcoTheme.muted, fontSize = 12.sp)
+        }
         Spacer(Modifier.height(12.dp))
         PanelTextButton(MyMessageBundle.message("panel.changes.retry"), onClick = onRetry)
     }
@@ -716,10 +527,8 @@ private fun ChangeRow(entry: ChangeEntry, selected: Boolean, onClick: () -> Unit
     ) {
         FileIcon(filePath = entry.path, modifier = Modifier.padding(top = 1.dp).size(16.dp))
         Spacer(Modifier.width(6.dp))
-        if (!entry.ledgerManaged) {
-            StatusBadge(entry.status)
-            Spacer(Modifier.width(6.dp))
-        }
+        StatusBadge(entry.status)
+        Spacer(Modifier.width(6.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 entry.name,
@@ -755,19 +564,18 @@ private fun ChangeRow(entry: ChangeEntry, selected: Boolean, onClick: () -> Unit
 
 private val String.titleKey: String
     get() = when (this) {
-        "unknownBase" -> "panel.changes.base.unknown"
         "baseMissing" -> "panel.changes.base.missing"
         "noMergeBase" -> "panel.changes.base.noMergeBase"
-        "noHead" -> "panel.changes.base.noHead"
+        "invalidCommit" -> "panel.changes.commit.invalid"
+        "missingParent" -> "panel.changes.commit.missingParent"
         else -> "panel.changes.failed"
     }
 
-private val String.hintKey: String
+private val String.hintKey: String?
     get() = when (this) {
-        "unknownBase" -> "panel.changes.base.unknown.hint"
         "baseMissing" -> "panel.changes.base.missing.hint"
         "noMergeBase" -> "panel.changes.base.noMergeBase.hint"
-        "noHead" -> "panel.changes.base.noHead.hint"
+        "invalidCommit", "missingParent" -> null
         else -> "panel.changes.failed.hint"
     }
 

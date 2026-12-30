@@ -1,102 +1,255 @@
 package org.deveco.code.session.panel
 
-import androidx.compose.ui.geometry.Rect
+import com.intellij.openapi.ui.popup.JBPopup
+import org.deveco.code.acp.DevEcoHttpApi
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.awt.Dimension
+import java.awt.Rectangle
+import java.lang.reflect.Proxy
+import java.util.Properties
+import javax.swing.JPanel
 
 internal class ChangesRangeContextTest {
+    private val screen = Rectangle(0, 0, 1920, 1080)
+
+    private fun branch(name: String, kind: String = "local", current: Boolean = false) = DevEcoHttpApi.VcsBranchInfo(
+        name,
+        "refs/${if (kind == "remote") "remotes" else "heads"}/$name",
+        "0".repeat(40),
+        kind,
+        current,
+    )
+
+    private fun properties(name: String): Map<String, String> =
+        checkNotNull(javaClass.classLoader.getResourceAsStream(name)) { "Missing resource $name" }.use { stream ->
+            val values = Properties()
+            values.load(stream.reader(Charsets.UTF_8))
+            values.stringPropertyNames().associateWith(values::getProperty)
+        }
+
     @Test
-    fun `branch menu height follows items and stays bounded`() {
-        assertEquals(40, branchBaseMenuHeight(1))
-        assertEquals(112, branchBaseMenuHeight(4))
-        assertEquals(240, branchBaseMenuHeight(20))
+    fun `range menu keeps its height above the commit pane`() {
+        assertEquals(178, changesRangeMenuHeight())
     }
 
     @Test
-    fun `range menu opens below its anchor and keeps room for the commit submenu`() {
-        assertEquals(178, changesRangeMenuHeight())
-
-        val bounds = changesRangePopupBounds(
-            anchor = Rect(left = 80f, top = 20f, right = 160f, bottom = 48f),
-            density = 1f,
-            hostWidth = 700,
-            hostHeight = 600,
-            width = 500,
-            height = 320,
+    fun `commit submenu opens to the right with room and shares the popup height`() {
+        val bounds = pickerPopupBounds(
+            anchor = Rectangle(100, 40, 176, 32),
+            container = screen,
+            menuWidth = 176,
+            menuHeight = 178,
+            submenuWidth = 281,
+            submenuHeight = 336,
         )
 
-        assertEquals(80, bounds.x)
-        assertEquals(52, bounds.y)
-        assertEquals(500, bounds.width)
-        assertEquals(320, bounds.height)
+        assertEquals(100, bounds.x)
+        assertEquals(74, bounds.y)
+        assertEquals(457, bounds.width)
+        assertEquals(336, bounds.height)
+        assertFalse(bounds.submenuOnLeft)
     }
 
     @Test
-    fun `range submenu keeps its width when wider than the host`() {
-        val bounds = changesRangePopupBounds(
-            anchor = Rect(left = 100f, top = 20f, right = 180f, bottom = 48f),
-            density = 1f,
-            hostWidth = 450,
-            hostHeight = 600,
-            width = 500,
-            height = 178,
+    fun `commit submenu flips left when the screen right edge is close`() {
+        val bounds = pickerPopupBounds(
+            anchor = Rectangle(1700, 40, 176, 32),
+            container = screen,
+            menuWidth = 176,
+            menuHeight = 178,
+            submenuWidth = 281,
+            submenuHeight = 336,
+        )
+
+        assertEquals(1700 - 281, bounds.x)
+        assertTrue(bounds.submenuOnLeft)
+        assertEquals(457, bounds.width)
+    }
+
+    @Test
+    fun `narrow docked panel expands across the editor instead of clipping`() {
+        // Host docked at the right of a 1920 screen: host-width 360, so the
+        // screen in host coordinates runs from -1560 to 360.
+        val bounds = pickerPopupBounds(
+            anchor = Rectangle(120, 40, 176, 32),
+            container = Rectangle(-1560, -40, 1920, 1080),
+            menuWidth = 176,
+            menuHeight = 178,
+            submenuWidth = 281,
+            submenuHeight = 336,
+        )
+
+        assertEquals(-161, bounds.x)
+        assertTrue(bounds.submenuOnLeft)
+        assertEquals(457, bounds.width)
+        assertEquals(336, bounds.height)
+    }
+
+    @Test
+    fun `popup flips above the anchor when the bottom is full`() {
+        val bounds = pickerPopupBounds(
+            anchor = Rectangle(100, 900, 176, 32),
+            container = screen,
+            menuWidth = 176,
+            menuHeight = 178,
+            submenuWidth = 281,
+            submenuHeight = 336,
+        )
+
+        assertEquals(900 - 336 - 2, bounds.y)
+    }
+
+    @Test
+    fun `popup shrinks to the screen width when the screen is narrower than both panes`() {
+        val bounds = pickerPopupBounds(
+            anchor = Rectangle(40, 20, 100, 30),
+            container = Rectangle(0, 0, 360, 800),
+            menuWidth = 176,
+            menuHeight = 178,
+            submenuWidth = 281,
+            submenuHeight = 336,
         )
 
         assertEquals(0, bounds.x)
-        assertEquals(500, bounds.width)
+        assertEquals(360, bounds.width)
+        assertFalse(bounds.submenuOnLeft)
     }
 
     @Test
-    fun `branch popup opens below and right aligns to its anchor`() {
-        val bounds = branchBasePopupBounds(
-            anchor = Rect(left = 900f, top = 20f, right = 940f, bottom = 40f),
-            density = 2f,
-            hostWidth = 800,
-            hostHeight = 600,
-            width = 210,
-            height = 112,
+    fun `branch dropdown aligns its right edge to the chip and stays on screen`() {
+        val aligned = pickerPopupBounds(
+            anchor = Rectangle(1500, 40, 180, 24),
+            container = screen,
+            menuWidth = 280,
+            menuHeight = 320,
+            alignEnd = true,
         )
+        assertEquals(1400, aligned.x)
+        assertEquals(66, aligned.y)
+        assertEquals(280, aligned.width)
+        assertEquals(320, aligned.height)
 
-        assertEquals(260, bounds.x)
-        assertEquals(22, bounds.y)
-        assertEquals(210, bounds.width)
-        assertEquals(112, bounds.height)
+        val clamped = pickerPopupBounds(
+            anchor = Rectangle(1900, 40, 18, 24),
+            container = screen,
+            menuWidth = 280,
+            menuHeight = 320,
+            alignEnd = true,
+        )
+        assertEquals(1638, clamped.x)
+        assertEquals(1640, 1920 - clamped.width)
     }
 
     @Test
-    fun `branch popup flips above when bottom space is insufficient`() {
-        val bounds = branchBasePopupBounds(
-            anchor = Rect(left = 900f, top = 1120f, right = 940f, bottom = 1160f),
-            density = 2f,
-            hostWidth = 800,
-            hostHeight = 600,
-            width = 210,
-            height = 112,
+    fun `comparison branch dropdown aligns its left edge to the chip`() {
+        val aligned = pickerPopupBounds(
+            anchor = Rectangle(1500, 40, 180, 24),
+            container = screen,
+            menuWidth = 320,
+            menuHeight = 320,
+            alignEnd = false,
         )
 
-        assertEquals(446, bounds.y)
+        assertEquals(1500, aligned.x)
+        assertEquals(320, aligned.width)
     }
 
     @Test
-    fun `branch popup stays inside the host horizontally`() {
-        val left = branchBasePopupBounds(
-            anchor = Rect(left = 60f, top = 20f, right = 100f, bottom = 40f),
-            density = 2f,
-            hostWidth = 600,
-            hostHeight = 600,
-            width = 210,
-            height = 112,
-        )
-        val right = branchBasePopupBounds(
-            anchor = Rect(left = 1160f, top = 20f, right = 1200f, bottom = 40f),
-            density = 2f,
-            hostWidth = 500,
-            hostHeight = 600,
-            width = 210,
-            height = 112,
+    fun `expanded range popup mask drops the empty area under the menu`() {
+        val mask =
+            RangePopupMask(
+                menuWidth = 176,
+                menuHeight = 178,
+                submenuWidth = 280,
+                submenuOnLeft = false,
+                gap = 4,
+            ).apply {
+                expanded = true
+                submenuHeight = 336
+            }
+
+        val shape = mask.getMask(Dimension(460, 336))
+
+        assertTrue(shape.contains(10.0, 100.0))
+        assertFalse(shape.contains(10.0, 250.0))
+        assertTrue(shape.contains(190.0, 250.0))
+        assertFalse(shape.contains(178.0, 100.0))
+    }
+
+    @Test
+    fun `ref labels strip only the full ref namespace`() {
+        assertEquals("feature/x", shortRefName("refs/heads/feature/x"))
+        assertEquals("origin/develop", shortRefName("refs/remotes/origin/develop"))
+        assertEquals("refs/tags/v1", shortRefName("refs/tags/v1"))
+    }
+
+    @Test
+    fun `branch search matches names and refs case-insensitively`() {
+        val branches = listOf(
+            branch("develop"),
+            branch("feature/Harmony", "remote"),
+            branch("release"),
         )
 
-        assertEquals(0, left.x)
-        assertEquals(290, right.x)
+        assertEquals(listOf("feature/Harmony"), filterBranches(branches, "harmony").map { it.name })
+        assertEquals(listOf("feature/Harmony"), filterBranches(branches, "remotes").map { it.name })
+        assertEquals(branches, filterBranches(branches, "   "))
+        assertTrue(filterBranches(branches, "missing").isEmpty())
+    }
+
+    @Test
+    fun `commit and branch picker resources exist in both bundles`() {
+        val english = properties("messages/MyMessageBundle.properties")
+        val chinese = properties("messages/MyMessageBundle_zh_CN.properties")
+        val required =
+            listOf(
+                "panel.changes.branch.choose",
+                "panel.changes.branch.current",
+                "panel.changes.branch.empty",
+                "panel.changes.branch.failed",
+                "panel.changes.branch.missing",
+                "panel.changes.branch.search",
+                "panel.changes.branch.truncated",
+                "panel.changes.branch.sameCommit",
+                "panel.changes.commits.empty",
+                "panel.changes.commits.failed",
+                "panel.changes.commits.followHead",
+                "panel.changes.commits.noSubject",
+                "panel.changes.commits.title",
+                "panel.changes.vcs.commit",
+            )
+
+        for (key in required) {
+            assertTrue("Missing English resource $key", key in english)
+            assertTrue("Missing Chinese resource $key", key in chinese)
+            assertFalse(english.getValue(key).startsWith("!$key!"))
+            assertFalse(chinese.getValue(key).startsWith("!$key!"))
+        }
+        val englishKeys = english.keys.filter {
+            it.startsWith("panel.changes.branch.") ||
+                it.startsWith("panel.changes.commits.")
+        }
+        val chineseKeys = chinese.keys.filter {
+            it.startsWith("panel.changes.branch.") ||
+                it.startsWith("panel.changes.commits.")
+        }
+        assertEquals(englishKeys.sorted(), chineseKeys.sorted())
+    }
+
+    @Test
+    fun `popup bounds do not touch popup APIs while the host is not showing`() {
+        val popup =
+            Proxy.newProxyInstance(
+                JBPopup::class.java.classLoader,
+                arrayOf(JBPopup::class.java),
+            ) { _, method, _ -> throw AssertionError("Unexpected popup call: ${method.name}") } as JBPopup
+        val host = JPanel()
+
+        updatePanelPopupBounds(popup, host, Rectangle(0, 0, 200, 100))
+
+        assertFalse(host.isShowing)
     }
 }

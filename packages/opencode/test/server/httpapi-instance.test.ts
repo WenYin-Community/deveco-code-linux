@@ -264,6 +264,36 @@ describe("instance HttpApi", () => {
     }),
   )
 
+  it.live("reports detached HEAD consistently after a cached branch read", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped({ git: true })
+      const read = () =>
+        HttpClientRequest.get(InstancePaths.vcs).pipe(
+          directoryHeader(dir),
+          HttpClient.execute,
+          Effect.flatMap((response) => response.json),
+        ) as Effect.Effect<{ isGit: boolean; detached: boolean; branch?: string | null; headOid?: string }>
+      const before = yield* read()
+      const branch = before.branch!
+      expect(before).toMatchObject({ isGit: true, detached: false, branch })
+
+      yield* Effect.promise(() => $`git checkout --detach`.cwd(dir).quiet())
+      const after = yield* read()
+      const headOid = after.headOid!
+      expect(after).toMatchObject({ isGit: true, detached: true, branch: null, headOid: expect.any(String) })
+      const branches = yield* HttpClientRequest.get(InstancePaths.vcsBranches).pipe(
+        directoryHeader(dir),
+        HttpClient.execute,
+        Effect.flatMap((response) => response.json),
+      )
+      expect(branches).toMatchObject({ headOid })
+      expect(branches).not.toHaveProperty("currentRef")
+
+      yield* Effect.promise(() => $`git checkout ${branch}`.cwd(dir).quiet())
+      expect(yield* read()).toMatchObject({ isGit: true, detached: false, branch })
+    }),
+  )
+
   it.live(
     "committed range includes the repository root commit",
     () =>
@@ -281,9 +311,11 @@ describe("instance HttpApi", () => {
         yield* fs.writeFileString(path.join(dir, "root.txt"), "root\n")
         yield* run(["add", "root.txt"])
         yield* run(["commit", "-m", "root"])
+        const head = (yield* run(["rev-parse", "HEAD"])).stdout.toString().trim()
 
         const response = yield* HttpClientRequest.get(InstancePaths.vcsDiff).pipe(
           HttpClientRequest.setUrlParam("mode", "committed"),
+          HttpClientRequest.setUrlParam("commitOid", head),
           directoryHeader(dir),
           HttpClient.execute,
         )
@@ -314,13 +346,18 @@ describe("instance HttpApi", () => {
         // Commit that one path only: a bare `git commit` would also take the
         // staged.txt entry, leaving nothing in the index to compare.
         yield* run(["commit", "-m", "add committed", "--", "committed.txt"])
+        const head = (yield* run(["rev-parse", "HEAD"])).stdout.toString().trim()
         yield* fs.writeFileString(path.join(dir, "committed.txt"), "second\n")
         yield* fs.writeFileString(path.join(dir, "unstaged.txt"), "dirty\n")
 
-        const read = (mode: string) =>
-          HttpClientRequest.get(InstancePaths.vcsDiff)
-            .pipe(HttpClientRequest.setUrlParam("mode", mode), directoryHeader(dir), HttpClient.execute)
+        const read = (mode: string) => {
+          const request = HttpClientRequest.get(InstancePaths.vcsDiff).pipe(HttpClientRequest.setUrlParam("mode", mode))
+          const selected =
+            mode === "committed" ? request.pipe(HttpClientRequest.setUrlParam("commitOid", head)) : request
+          return selected
+            .pipe(directoryHeader(dir), HttpClient.execute)
             .pipe(Effect.flatMap((response) => response.json))
+        }
 
         const [staged, unstaged, committed] = yield* Effect.all([read("staged"), read("unstaged"), read("committed")], {
           concurrency: "unbounded",
@@ -389,43 +426,134 @@ describe("instance HttpApi", () => {
           directoryHeader(dir),
           HttpClient.execute,
         )
-        const invalidBase = yield* HttpClientRequest.get(InstancePaths.vcsDiff).pipe(
+        const missingSelection = yield* HttpClientRequest.get(InstancePaths.vcsDiff).pipe(
           HttpClientRequest.setUrlParam("mode", "branch"),
-          HttpClientRequest.setUrlParam("base", "HEAD~1"),
           directoryHeader(dir),
           HttpClient.execute,
         )
-        const invalidSummaryBase = yield* HttpClientRequest.get(InstancePaths.vcsDiffSummary).pipe(
-          HttpClientRequest.setUrlParam("mode", "branch"),
-          HttpClientRequest.setUrlParam("base", "HEAD~1"),
-          directoryHeader(dir),
-          HttpClient.execute,
-        )
-        const base = yield* run(["rev-parse", "HEAD"])
-        yield* run(["branch", "-M", "main"])
-        yield* run(["branch", "feature"])
+        expect(escape.status).toBe(400)
+        expect(missingSelection.status).toBe(400)
+      }),
+    20_000,
+  )
+
+  it.live(
+    "serves commit and branch pickers and rejects incomplete explicit selections",
+    () =>
+      Effect.gen(function* () {
+        const dir = yield* tmpdirScoped({ git: true })
+        const fs = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const run = (command: string[]) => Effect.promise(() => $`git ${command}`.cwd(dir).quiet())
+        yield* fs.writeFileString(path.join(dir, "a.txt"), "one\n")
+        yield* run(["add", "a.txt"])
+        yield* run(["commit", "-m", "first"])
+        const first = (yield* run(["rev-parse", "HEAD"])).stdout.toString().trim()
+        yield* fs.writeFileString(path.join(dir, "b.txt"), "two\n")
+        yield* run(["add", "b.txt"])
+        yield* run(["commit", "-m", "second"])
+        const second = (yield* run(["rev-parse", "HEAD"])).stdout.toString().trim()
+        yield* run(["branch", "develop", first])
+        yield* run(["branch", "feature", second])
         yield* run(["switch", "feature"])
-        const options = yield* HttpClientRequest.get(InstancePaths.vcsBases)
+
+        const info = yield* HttpClientRequest.get(InstancePaths.vcs)
           .pipe(directoryHeader(dir), HttpClient.execute)
           .pipe(Effect.flatMap((response) => response.json))
-        const selected = yield* HttpClientRequest.get(InstancePaths.vcsDiffSummary)
+        expect(info).toMatchObject({ isGit: true, branch: "feature", headOid: second })
+        expect(info).not.toHaveProperty("vcsPicker")
+
+        const commits = yield* HttpClientRequest.get(InstancePaths.vcsCommits)
+          .pipe(HttpClientRequest.setUrlParam("limit", "1"), directoryHeader(dir), HttpClient.execute)
+          .pipe(Effect.flatMap((response) => response.json))
+        expect(commits).toMatchObject({
+          headOid: second,
+          commits: [expect.objectContaining({ oid: second, subject: "second", isHead: true })],
+        })
+        const nextCursor = (commits as { nextCursor?: string }).nextCursor
+        expect(nextCursor).toBeTruthy()
+        const older = yield* HttpClientRequest.get(InstancePaths.vcsCommits)
           .pipe(
-            HttpClientRequest.setUrlParam("mode", "branch"),
-            HttpClientRequest.setUrlParam("base", "refs/heads/main"),
+            HttpClientRequest.setUrlParam("limit", "1"),
+            HttpClientRequest.setUrlParam("cursor", nextCursor!),
             directoryHeader(dir),
             HttpClient.execute,
           )
           .pipe(Effect.flatMap((response) => response.json))
-
-        expect(escape.status).toBe(400)
-        expect(invalidBase.status).toBe(400)
-        expect(invalidSummaryBase.status).toBe(400)
-        expect(options).toEqual([{ name: "main", ref: "refs/heads/main", kind: "local", isDefault: true }])
-        expect(selected).toMatchObject({
-          base: { state: "ok", ref: "refs/heads/main", mergeBase: base.stdout.toString().trim() },
-          files: [],
+        expect(older).toMatchObject({
+          headOid: second,
+          commits: [expect.objectContaining({ oid: first, subject: "first" })],
         })
+
+        const branches = yield* HttpClientRequest.get(InstancePaths.vcsBranches)
+          .pipe(directoryHeader(dir), HttpClient.execute)
+          .pipe(Effect.flatMap((response) => response.json))
+        expect(branches).toMatchObject({
+          currentRef: "refs/heads/feature",
+          headOid: second,
+          truncated: false,
+        })
+        expect((branches as { branches: { ref: string }[] }).branches.map((item) => item.ref)).toContain(
+          "refs/heads/develop",
+        )
+
+        const committed = yield* HttpClientRequest.get(InstancePaths.vcsDiffSummary)
+          .pipe(
+            HttpClientRequest.setUrlParam("mode", "committed"),
+            HttpClientRequest.setUrlParam("commitOid", first),
+            directoryHeader(dir),
+            HttpClient.execute,
+          )
+          .pipe(Effect.flatMap((response) => response.json))
+        expect(committed).toMatchObject({
+          resolution: { kind: "committed", commitOid: first },
+          files: [expect.objectContaining({ file: "a.txt" })],
+        })
+
+        const branchRange = yield* HttpClientRequest.get(InstancePaths.vcsDiffSummary)
+          .pipe(
+            HttpClientRequest.setUrlParam("mode", "branch"),
+            HttpClientRequest.setUrlParam("sourceOid", second),
+            HttpClientRequest.setUrlParam("targetOid", first),
+            directoryHeader(dir),
+            HttpClient.execute,
+          )
+          .pipe(Effect.flatMap((response) => response.json))
+        expect(branchRange).toMatchObject({
+          resolution: { kind: "branch", sourceOid: second, targetOid: first },
+          files: [expect.objectContaining({ file: "b.txt" })],
+        })
+
+        const shortOid = yield* HttpClientRequest.get(InstancePaths.vcsDiffSummary).pipe(
+          HttpClientRequest.setUrlParam("mode", "committed"),
+          HttpClientRequest.setUrlParam("commitOid", "deadbeef"),
+          directoryHeader(dir),
+          HttpClient.execute,
+        )
+        const halfBranch = yield* HttpClientRequest.get(InstancePaths.vcsDiffSummary).pipe(
+          HttpClientRequest.setUrlParam("mode", "branch"),
+          HttpClientRequest.setUrlParam("sourceOid", second),
+          directoryHeader(dir),
+          HttpClient.execute,
+        )
+        const missingCommit = yield* HttpClientRequest.get(InstancePaths.vcsDiffSummary).pipe(
+          HttpClientRequest.setUrlParam("mode", "committed"),
+          directoryHeader(dir),
+          HttpClient.execute,
+        )
+        const mixedSelection = yield* HttpClientRequest.get(InstancePaths.vcsDiffSummary).pipe(
+          HttpClientRequest.setUrlParam("mode", "committed"),
+          HttpClientRequest.setUrlParam("commitOid", first),
+          HttpClientRequest.setUrlParam("sourceOid", first),
+          HttpClientRequest.setUrlParam("targetOid", second),
+          directoryHeader(dir),
+          HttpClient.execute,
+        )
+        expect(shortOid.status).toBe(400)
+        expect(halfBranch.status).toBe(400)
+        expect(missingCommit.status).toBe(400)
+        expect(mixedSelection.status).toBe(400)
       }),
-    20_000,
+    30_000,
   )
 })

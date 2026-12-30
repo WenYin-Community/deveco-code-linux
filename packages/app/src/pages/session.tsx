@@ -337,7 +337,13 @@ export default function Page() {
   })
   const vcsKey = createMemo(
     () =>
-      ["session-vcs", sdk().directory, sync().data.vcs?.branch ?? "", sync().data.vcs?.default_branch ?? ""] as const,
+      [
+        "session-vcs",
+        sdk().directory,
+        sync().data.vcs?.branch ?? "",
+        sync().data.vcs?.default_branch ?? "",
+        sync().data.vcs?.headOid ?? "",
+      ] as const,
   )
   const vcsQuery = createQuery(() => {
     const mode = vcsMode()
@@ -347,14 +353,54 @@ export default function Page() {
       queryKey: [...vcsKey(), mode] as const,
       enabled,
       queryFn: mode
-        ? () =>
-            sdk()
-              .client.vcs.diff({ mode })
-              .then((result) => list(result.data))
+        ? () => {
+            if (mode === "git") {
+              return sdk()
+                .client.vcs.diff({ mode })
+                .then((result) => list(result.data))
+                .catch((error) => {
+                  console.debug("[session-review] failed to load vcs diff", { mode, error })
+                  return []
+                })
+            }
+            const defaultBranch = sync().data.vcs?.default_branch
+            return sdk()
+              .client.vcs.branches()
+              .then((result) => {
+                const branchList = result.data
+                const sourceOid = branchList?.headOid ?? sync().data.vcs?.headOid
+                // Prefer the remote-tracking default branch, matching the removed backend branch-base resolution.
+                const target =
+                  defaultBranch === undefined
+                    ? undefined
+                    : (branchList?.branches.find((item) => item.ref === `refs/remotes/origin/${defaultBranch}`) ??
+                      branchList?.branches.find((item) => item.ref === `refs/remotes/upstream/${defaultBranch}`) ??
+                      branchList?.branches.find(
+                        (item) => item.kind === "remote" && item.name.endsWith(`/${defaultBranch}`),
+                      ) ??
+                      branchList?.branches.find((item) => item.ref === `refs/heads/${defaultBranch}`))
+                if (!sourceOid || !target) {
+                  console.debug("[session-review] failed to resolve vcs branch diff", {
+                    mode,
+                    defaultBranch,
+                    sourceOid,
+                    target: target?.ref,
+                  })
+                  return []
+                }
+                return sdk()
+                  .client.vcs.diff({
+                    mode,
+                    sourceOid,
+                    targetOid: target.oid,
+                  })
+                  .then((diff) => list(diff.data))
+              })
               .catch((error) => {
                 console.debug("[session-review] failed to load vcs diff", { mode, error })
                 return []
               })
+          }
         : skipToken,
     }
   })

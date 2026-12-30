@@ -32,17 +32,29 @@ export const VcsDiffQuery = Schema.Struct({
   context: Schema.optional(Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0))),
   /** Return one full-context patch for this repository-root-relative path. */
   file: Schema.optional(Schema.String),
-  /** Compare the branch range against this local or remote-tracking ref. */
-  base: Schema.optional(Schema.String),
+  /** Pin committed mode to one immutable commit. */
+  commitOid: Schema.optional(Schema.String),
+  /** Pin branch mode to immutable source and target commits. */
+  sourceOid: Schema.optional(Schema.String),
+  targetOid: Schema.optional(Schema.String),
 })
 
 export const VcsDiffSummaryQuery = Schema.Struct({
   ...WorkspaceRoutingQueryFields,
   mode: Vcs.Mode,
-  /** Compare the branch range against this local or remote-tracking ref. */
-  base: Schema.optional(Schema.String),
+  commitOid: Schema.optional(Schema.String),
+  sourceOid: Schema.optional(Schema.String),
+  targetOid: Schema.optional(Schema.String),
   /** Split file metadata from line counts; omitted keeps the complete response. */
   counts: Schema.optional(Vcs.SummaryCounts),
+})
+
+export const VcsCommitsQuery = Schema.Struct({
+  ...WorkspaceRoutingQueryFields,
+  limit: Schema.optional(
+    Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100)),
+  ),
+  cursor: Schema.optional(Schema.String),
 })
 
 export class ApiVcsDiffQueryError extends Schema.ErrorClass<ApiVcsDiffQueryError>("VcsDiffQueryError")(
@@ -72,7 +84,8 @@ export const InstancePaths = {
   path: "/path",
   vcs: "/vcs",
   vcsStatus: "/vcs/status",
-  vcsBases: "/vcs/bases",
+  vcsCommits: "/vcs/commits",
+  vcsBranches: "/vcs/branches",
   vcsDiff: "/vcs/diff",
   vcsDiffSummary: "/vcs/diff/summary",
   vcsDiffRaw: "/vcs/diff/raw",
@@ -142,14 +155,24 @@ export const InstanceApi = HttpApi.make("instance")
             description: "Retrieve changed files in the current working tree without patches.",
           }),
         ),
-        HttpApiEndpoint.get("vcsBases", InstancePaths.vcsBases, {
-          query: WorkspaceRoutingQuery,
-          success: described(Schema.Array(Vcs.BaseOption), "VCS branch comparison bases"),
+        HttpApiEndpoint.get("vcsCommits", InstancePaths.vcsCommits, {
+          query: VcsCommitsQuery,
+          success: described(Vcs.CommitPage, "Recent commits reachable from HEAD"),
         }).annotateMerge(
           OpenApi.annotations({
-            identifier: "vcs.bases",
-            summary: "List branch comparison bases",
-            description: "List local and remote-tracking refs available for branch comparison.",
+            identifier: "vcs.commits",
+            summary: "List recent commits",
+            description: "List commits reachable from the current HEAD without patches or file statistics.",
+          }),
+        ),
+        HttpApiEndpoint.get("vcsBranches", InstancePaths.vcsBranches, {
+          query: WorkspaceRoutingQuery,
+          success: described(Vcs.BranchList, "Local and remote-tracking branches"),
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "vcs.branches",
+            summary: "List branches",
+            description: "List local and remote-tracking branches with their current commit ids.",
           }),
         ),
         HttpApiEndpoint.get("vcsDiff", InstancePaths.vcsDiff, {
@@ -160,7 +183,7 @@ export const InstanceApi = HttpApi.make("instance")
           OpenApi.annotations({
             identifier: "vcs.diff",
             summary: "Get VCS diff",
-            description: "Retrieve the current git diff for the working tree or against the default branch.",
+            description: "Retrieve a git diff for a working-tree mode or an explicit commit selection.",
           }),
         ),
         HttpApiEndpoint.get("vcsDiffSummary", InstancePaths.vcsDiffSummary, {

@@ -180,18 +180,61 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val mergeBase: String?,
     )
 
+    /** Immutable commit/branch identity echoed by the backend for one read. */
+    data class VcsResolution(
+        val kind: String,
+        val commitOid: String? = null,
+        val parentOid: String? = null,
+        val parentCount: Int = 0,
+        val subject: String? = null,
+        val sourceOid: String? = null,
+        val targetOid: String? = null,
+        val mergeBaseOid: String? = null,
+    )
+
     data class VcsDiffSummary(
         val base: VcsBase?,
         val files: List<FileEditDiff>,
-        /** Null for the legacy complete response; set only by split summary reads. */
+        /** Null for a complete response; set only by split summary reads. */
         val counts: String? = null,
+        val resolution: VcsResolution? = null,
     )
 
-    data class VcsBaseOption(
+    data class VcsSelection(
+        val commitOid: String? = null,
+        val sourceOid: String? = null,
+        val targetOid: String? = null,
+    )
+
+    data class VcsCommitSummary(
+        val oid: String,
+        val shortOid: String,
+        val subject: String,
+        val author: String,
+        val authoredAt: Long,
+        val parentCount: Int,
+        val isHead: Boolean,
+    )
+
+    data class VcsCommitPage(
+        val headOid: String?,
+        val commits: List<VcsCommitSummary>,
+        val nextCursor: String?,
+    )
+
+    data class VcsBranchInfo(
         val name: String,
         val ref: String,
+        val oid: String,
         val kind: String,
-        val isDefault: Boolean,
+        val isCurrent: Boolean,
+    )
+
+    data class VcsBranchList(
+        val currentRef: String?,
+        val headOid: String?,
+        val branches: List<VcsBranchInfo>,
+        val truncated: Boolean,
     )
 
     data class VcsInfo(
@@ -199,6 +242,7 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val branch: String?,
         val defaultBranch: String?,
         val detached: Boolean,
+        val headOid: String? = null,
     )
 
     data class SessionMessageTime(
@@ -512,23 +556,14 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         return response.body()?.trim()?.toBooleanStrictOrNull() == true
     }
 
-    /**
-     * Turn diff by default (no query beyond directory, or an explicit messageID).
-     * [sessionScope] opts into the backend's whole-conversation range: without it
-     * the endpoint returns `[]`, so the extension panel must pass true.
-     */
+    /** Turn diff by default (no query beyond directory), or one explicit messageID. */
     fun sessionDiff(
         sessionId: String,
         directory: String,
         messageId: String? = null,
-        sessionScope: Boolean = false,
     ): List<FileEditDiff> {
-        val scopeQuery = when {
-            messageId != null -> "&messageID=${encQuery(messageId)}"
-            sessionScope -> "&scope=session"
-            else -> ""
-        }
-        val path = "session/${encode(sessionId)}/diff?directory=${encQuery(directory)}$scopeQuery"
+        val messageQuery = messageId?.let { "&messageID=${encQuery(it)}" }.orEmpty()
+        val path = "session/${encode(sessionId)}/diff?directory=${encQuery(directory)}$messageQuery"
         return parseFileDiffs(get(path)) ?: emptyList()
     }
 
@@ -539,22 +574,18 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
     fun vcsDiffSummary(
         directory: String,
         mode: String,
-        base: String? = null,
         counts: String? = null,
+        commitOid: String? = null,
+        sourceOid: String? = null,
+        targetOid: String? = null,
     ): VcsDiffSummary? {
-        val basePath = "vcs/diff/summary?directory=${encQuery(directory)}&mode=${encQuery(mode)}" + baseQuery(base)
-        val path = basePath + counts?.let { "&counts=${encQuery(it)}" }.orEmpty()
-        val response =
-            runCatching { get(path) }.getOrElse { failure ->
-                val unsupported = failure is HttpStatusException && failure.statusCode in setOf(400, 404)
-                if (counts == null || !unsupported) {
-                    log.debug("vcs diff summary read failed for mode $mode", failure)
-                    return null
-                }
-                runCatching { get(basePath) }
-                    .onFailure { log.debug("vcs legacy diff summary fallback failed for mode $mode", it) }
-                    .getOrNull() ?: return null
-            }
+        val path =
+            "vcs/diff/summary?directory=${encQuery(directory)}&mode=${encQuery(mode)}" +
+                selectionQuery(commitOid, sourceOid, targetOid) +
+                counts?.let { "&counts=${encQuery(it)}" }.orEmpty()
+        val response = runCatching { get(path, Duration.ofSeconds(30)) }
+            .onFailure { log.debug("vcs diff summary read failed for mode $mode", it) }
+            .getOrNull() ?: return null
         val parsed = runCatching { Json.parseToJsonElement(response) }.getOrNull() as? JsonObject ?: return null
         val files = parsed["files"] as? JsonArray ?: return null
         val base = parsed.obj("base")?.let { value ->
@@ -562,17 +593,25 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
             VcsBase(state, value.str("name"), value.str("ref"), value.str("mergeBase"))
         }
         return VcsDiffSummary(
-            base,
-            parseFileDiffs(files.toString()) ?: return null,
-            parsed.str("counts"),
+            base = base,
+            files = parseFileDiffs(files.toString()) ?: return null,
+            counts = parsed.str("counts"),
+            resolution = parseVcsResolution(parsed.obj("resolution")),
         )
     }
 
     /** One file's full-context patch for the selected range. */
-    fun vcsFileDiff(directory: String, mode: String, path: String, base: String? = null): List<FileEditDiff>? {
+    fun vcsFileDiff(
+        directory: String,
+        mode: String,
+        path: String,
+        commitOid: String? = null,
+        sourceOid: String? = null,
+        targetOid: String? = null,
+    ): List<FileEditDiff>? {
         val url =
             "vcs/diff?directory=${encQuery(directory)}&mode=${encQuery(mode)}&file=${encQuery(path)}" +
-            baseQuery(base)
+                selectionQuery(commitOid, sourceOid, targetOid)
         val response = runCatching { get(url) }
             .onFailure { log.debug("vcs file diff read failed for mode $mode", it) }
             .getOrNull() ?: return null
@@ -590,32 +629,88 @@ internal class DevEcoHttpApi(baseUrl: String, username: String?, password: Strin
         val parsed = runCatching { Json.parseToJsonElement(response) }.getOrNull() as? JsonObject ?: return null
         val branch = parsed.str("branch")
         val defaultBranch = parsed.str("default_branch")
-        // Older backends omitted isGit. Falling back to the branch fields keeps
-        // the panel usable while the user upgrades the bundled CLI.
-        val isGit = parsed["isGit"]?.jsonPrimitive?.booleanOrNull
-            ?: !branch.isNullOrBlank() || !defaultBranch.isNullOrBlank()
-        val detached = parsed["detached"]?.jsonPrimitive?.booleanOrNull
-            ?: (isGit && branch.isNullOrBlank())
-        return VcsInfo(isGit, branch, defaultBranch, detached)
+        val isGit = parsed["isGit"]?.jsonPrimitive?.booleanOrNull ?: return null
+        val detached = parsed["detached"]?.jsonPrimitive?.booleanOrNull ?: return null
+        return VcsInfo(
+            isGit,
+            branch,
+            defaultBranch,
+            detached,
+            parsed.str("headOid"),
+        )
     }
 
-    fun vcsBaseOptions(directory: String): List<VcsBaseOption>? {
-        val response = runCatching { get("vcs/bases?directory=${encQuery(directory)}") }
-            .onFailure { log.debug("vcs base options read failed", it) }
+    /** One page of commits reachable from HEAD; [cursor] keeps it anchored to one head. */
+    fun vcsCommits(directory: String, limit: Int, cursor: String? = null): VcsCommitPage? {
+        val url =
+            "vcs/commits?directory=${encQuery(directory)}&limit=$limit" +
+                cursor?.let { "&cursor=${encQuery(it)}" }.orEmpty()
+        val response = runCatching { get(url) }
+            .onFailure { log.debug("vcs commits read failed", it) }
             .getOrNull() ?: return null
-        val parsed = runCatching { Json.parseToJsonElement(response) }.getOrNull() as? JsonArray ?: return null
-        return parsed.mapNotNull { item ->
+        val parsed = runCatching { Json.parseToJsonElement(response) }.getOrNull() as? JsonObject ?: return null
+        val items = parsed["commits"] as? JsonArray ?: return null
+        val commits = items.mapNotNull { item ->
             val value = item as? JsonObject ?: return@mapNotNull null
-            VcsBaseOption(
-                value.str("name") ?: return@mapNotNull null,
-                value.str("ref") ?: return@mapNotNull null,
-                value.str("kind") ?: return@mapNotNull null,
-                value["isDefault"]?.jsonPrimitive?.booleanOrNull ?: false,
+            val oid = value.str("oid") ?: return@mapNotNull null
+            VcsCommitSummary(
+                oid = oid,
+                shortOid = value.str("shortOid") ?: oid.take(7),
+                subject = value.str("subject").orEmpty(),
+                author = value.str("author").orEmpty(),
+                authoredAt = value["authoredAt"]?.jsonPrimitive?.longOrNull ?: 0L,
+                parentCount = value["parentCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                isHead = value["isHead"]?.jsonPrimitive?.booleanOrNull ?: false,
             )
         }
+        return VcsCommitPage(parsed.str("headOid"), commits, parsed.str("nextCursor"))
     }
 
-    private fun baseQuery(base: String?): String = base?.let { "&base=${encQuery(it)}" }.orEmpty()
+    fun vcsBranches(directory: String): VcsBranchList? {
+        val response = runCatching { get("vcs/branches?directory=${encQuery(directory)}") }
+            .onFailure { log.debug("vcs branches read failed", it) }
+            .getOrNull() ?: return null
+        val parsed = runCatching { Json.parseToJsonElement(response) }.getOrNull() as? JsonObject ?: return null
+        val items = parsed["branches"] as? JsonArray ?: return null
+        val branches = items.mapNotNull { item ->
+            val value = item as? JsonObject ?: return@mapNotNull null
+            VcsBranchInfo(
+                name = value.str("name") ?: return@mapNotNull null,
+                ref = value.str("ref") ?: return@mapNotNull null,
+                oid = value.str("oid") ?: return@mapNotNull null,
+                kind = value.str("kind") ?: return@mapNotNull null,
+                isCurrent = value["isCurrent"]?.jsonPrimitive?.booleanOrNull ?: false,
+            )
+        }
+        return VcsBranchList(
+            parsed.str("currentRef"),
+            parsed.str("headOid"),
+            branches,
+            parsed["truncated"]?.jsonPrimitive?.booleanOrNull ?: false,
+        )
+    }
+
+    private fun selectionQuery(commitOid: String?, sourceOid: String?, targetOid: String?): String =
+        buildString {
+            commitOid?.let { append("&commitOid=").append(encQuery(it)) }
+            sourceOid?.let { append("&sourceOid=").append(encQuery(it)) }
+            targetOid?.let { append("&targetOid=").append(encQuery(it)) }
+        }
+
+    private fun parseVcsResolution(value: JsonObject?): VcsResolution? {
+        if (value == null) return null
+        val kind = value.str("kind") ?: return null
+        return VcsResolution(
+            kind = kind,
+            commitOid = value.str("commitOid"),
+            parentOid = value.str("parentOid"),
+            parentCount = value["parentCount"]?.jsonPrimitive?.intOrNull ?: 0,
+            subject = value.str("subject"),
+            sourceOid = value.str("sourceOid"),
+            targetOid = value.str("targetOid"),
+            mergeBaseOid = value.str("mergeBaseOid"),
+        )
+    }
 
     private fun parseFileDiffs(response: String): List<FileEditDiff>? {
         val parsed = runCatching { Json.parseToJsonElement(response) }.getOrNull()

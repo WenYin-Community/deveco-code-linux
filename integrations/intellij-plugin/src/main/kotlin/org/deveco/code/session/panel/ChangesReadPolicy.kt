@@ -14,48 +14,59 @@ internal fun changeUsesSessionFallback(filter: ChangesFilter, vcsAvailable: Bool
 internal fun ChangeEntry.needsDetailRead(): Boolean =
     !binary && !truncated && !noTextDiff && beforeText == null && afterText == null
 
-/** A detail response may only land for the request, range and filter that opened it. */
-internal fun changeDetailResponseIsCurrent(
-    request: Long,
-    current: Long,
-    selected: ChangesFilter,
-    active: ChangesFilter,
-    selectedBase: String? = null,
-    activeBase: String? = null,
-): Boolean = request == current && selected == active && selectedBase == activeBase
-
 /**
- * Branch-base options depend on repository presence, the current branch and
- * the default base. An unrelated background probe must keep the loaded list.
+ * Whether a cached summary may be painted into the visible list. A fresh entry
+ * always may. A stale worktree snapshot may only stay on screen when it is
+ * already the visible content of the active range: repainting it after a range
+ * switch, or after the rows were cleared for a read, would flash files from a
+ * different branch or worktree state until the refresh lands. Stale OID-keyed
+ * ranges keep their rows because the commits themselves cannot move.
  */
+internal fun cachedSummaryPublishable(
+    stale: Boolean,
+    keyChanged: Boolean,
+    worktree: Boolean,
+    visible: Boolean,
+): Boolean = !stale || !worktree || (!keyChanged && visible)
+
+/** Repository identity drives invalidation of branch metadata and moving ranges. */
 internal fun vcsIdentityChanged(previous: DevEcoHttpApi.VcsInfo?, next: DevEcoHttpApi.VcsInfo): Boolean =
     previous == null ||
         previous.isGit != next.isGit ||
         previous.branch != next.branch ||
-        previous.defaultBranch != next.defaultBranch
+        previous.defaultBranch != next.defaultBranch ||
+        previous.headOid != next.headOid
+
+internal fun changesRefreshNeedsResolution(filter: ChangesFilter, selection: ChangesSelection): Boolean =
+    filter == ChangesFilter.BRANCH ||
+        (filter == ChangesFilter.COMMITTED && selection.commit == CommitChoice.FollowHead)
 
 /** Maps the patch-free summary without reading text or running an LCS pass. */
 internal fun summaryChangeEntries(
     summary: DevEcoHttpApi.VcsDiffSummary,
     details: Map<String, DevEcoHttpApi.FileEditDiff> = emptyMap(),
-): List<ChangeEntry> = summary.files.map { diff ->
-    val entry = ChangeEntry(
-        path = diff.path,
-        status = when (diff.status) {
-            "added" -> ChangeStatus.ADDED
-            "deleted" -> ChangeStatus.DELETED
-            else -> ChangeStatus.MODIFIED
-        },
-        additions = diff.additions,
-        deletions = diff.deletions,
-        beforeText = null,
-        afterText = null,
-        binary = diff.binary,
-        truncated = diff.truncated,
-        noTextDiff = diff.noTextDiff,
-    )
-    details[diff.path]?.let(entry::withDetail) ?: entry
-}.sortedBy { it.path }
+    alreadySorted: Boolean = false,
+): List<ChangeEntry> {
+    val entries = summary.files.map { diff ->
+        val entry = ChangeEntry(
+            path = diff.path,
+            status = when (diff.status) {
+                "added" -> ChangeStatus.ADDED
+                "deleted" -> ChangeStatus.DELETED
+                else -> ChangeStatus.MODIFIED
+            },
+            additions = diff.additions,
+            deletions = diff.deletions,
+            beforeText = null,
+            afterText = null,
+            binary = diff.binary,
+            truncated = diff.truncated,
+            noTextDiff = diff.noTextDiff,
+        )
+        details[diff.path]?.let(entry::withDetail) ?: entry
+    }
+    return if (alreadySorted) entries else entries.sortedBy { it.path }
+}
 
 internal fun ChangeEntry.withDetail(diff: DevEcoHttpApi.FileEditDiff): ChangeEntry = copy(
     beforeText = diff.beforeText,
@@ -82,19 +93,19 @@ internal fun ChangeEntry.withDetail(diff: DevEcoHttpApi.FileEditDiff): ChangeEnt
 internal data class SummaryApplication(val entries: List<ChangeEntry>, val materialChange: Boolean)
 
 /**
- * Applies a patch-free summary to the rows already on screen. A cache hit or a
- * background refresh whose summary is unchanged keeps loaded diff text and
- * reports no material change, so the view neither reloads nor unmounts its
- * diff pane. Only rows whose summary fields or base actually changed lose
- * their loaded text.
+ * Applies a patch-free summary to the rows already on screen. Besides the
+ * range base, the resolved commit identity must match: two commits can share
+ * the same `VcsBase` and file structure while their diff text differs.
  */
 internal fun applySummaryToEntries(
     current: List<ChangeEntry>,
     currentBase: DevEcoHttpApi.VcsBase?,
+    currentResolution: DevEcoHttpApi.VcsResolution?,
     summary: DevEcoHttpApi.VcsDiffSummary,
+    preparedEntries: List<ChangeEntry> = summaryChangeEntries(summary),
 ): SummaryApplication {
-    val baseChanged = currentBase != summary.base
-    val next = if (baseChanged) summaryChangeEntries(summary) else mergeSummaryChangeEntries(current, summary)
+    val baseChanged = currentBase != summary.base || currentResolution != summary.resolution
+    val next = if (baseChanged) preparedEntries else mergeSummaryChangeEntries(current, preparedEntries)
     val currentByPath = current.associateBy { it.path }
     val material =
         baseChanged ||
@@ -103,12 +114,9 @@ internal fun applySummaryToEntries(
     return SummaryApplication(next, materialChange = material)
 }
 
-private fun mergeSummaryChangeEntries(
-    current: List<ChangeEntry>,
-    summary: DevEcoHttpApi.VcsDiffSummary,
-): List<ChangeEntry> {
+private fun mergeSummaryChangeEntries(current: List<ChangeEntry>, entries: List<ChangeEntry>): List<ChangeEntry> {
     val previous = current.associateBy { it.path }
-    return summaryChangeEntries(summary).map { next ->
+    return entries.map { next ->
         val old = previous[next.path] ?: return@map next
         if (!old.sameStructureAs(next)) return@map next
         old.copy(
@@ -143,32 +151,3 @@ internal fun applyCountChanges(
 internal fun changeCountsComplete(changes: List<ChangeEntry>): Boolean = changes.all { entry ->
     entry.binary || entry.noTextDiff || (entry.additions >= 0 && entry.deletions >= 0)
 }
-
-/** Session-scope backend diffs, with tool records as the non-snapshot fallback. */
-internal fun sessionChangeEntries(
-    diffs: List<DevEcoHttpApi.FileEditDiff>,
-    fallback: List<ChangeEntry>,
-): List<ChangeEntry> {
-    if (fallback.isNotEmpty()) return fallback.sortedBy { it.path }
-    return diffs.map { diff ->
-        val counts = effectiveDiffCounts(diff)
-        ChangeEntry(
-            path = diff.path,
-            status = when (diff.status) {
-                "added" -> ChangeStatus.ADDED
-                "deleted" -> ChangeStatus.DELETED
-                else -> ChangeStatus.MODIFIED
-            },
-            additions = counts[0],
-            deletions = counts[1],
-            beforeText = diff.beforeText,
-            afterText = diff.afterText,
-        )
-    }.sortedBy { it.path }
-}
-
-/** Artifacts are the added files from the whole conversation, in path order. */
-internal fun artifactEntries(diffs: List<DevEcoHttpApi.FileEditDiff>, fallback: List<ChangeEntry>): List<ChangeEntry> =
-    sessionChangeEntries(diffs, fallback)
-        .filter { it.status == ChangeStatus.ADDED }
-        .sortedBy { it.path }

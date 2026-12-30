@@ -16,6 +16,37 @@ import { SkillNotFoundError } from "../errors"
 import { Runtime } from "@opencode-ai/core/runtime"
 import path from "path"
 
+type VcsQuerySelection = {
+  readonly commitOid?: string
+  readonly sourceOid?: string
+  readonly targetOid?: string
+}
+
+function validateVcsSelection(mode: Vcs.Mode, query: VcsQuerySelection) {
+  const hasCommit = query.commitOid !== undefined
+  const hasSource = query.sourceOid !== undefined
+  const hasTarget = query.targetOid !== undefined
+  if (hasSource !== hasTarget) return "sourceOid and targetOid must be provided together"
+  if (hasCommit && mode !== "committed") return "commitOid is only valid for committed mode"
+  if ((hasSource || hasTarget) && mode !== "branch") {
+    return "sourceOid and targetOid are only valid for branch mode"
+  }
+  if (mode === "committed" && !hasCommit) return "commitOid is required for committed mode"
+  if (mode === "branch" && !hasSource && !hasTarget) return "sourceOid and targetOid are required for branch mode"
+  if (hasCommit && !Vcs.isCommitOid(query.commitOid!)) return "commitOid must be a full hexadecimal commit id"
+  if (hasSource && (!Vcs.isCommitOid(query.sourceOid!) || !Vcs.isCommitOid(query.targetOid!))) {
+    return "sourceOid and targetOid must be full hexadecimal commit ids"
+  }
+  return
+}
+
+function vcsSelection(query: VcsQuerySelection): VcsQuerySelection | undefined {
+  if (query.commitOid) return { commitOid: query.commitOid }
+  if (query.sourceOid && query.targetOid) {
+    return { sourceOid: query.sourceOid, targetOid: query.targetOid }
+  }
+}
+
 export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance", (handlers) =>
   Effect.gen(function* () {
     const agent = yield* Agent.Service
@@ -55,22 +86,34 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
     const getVcs = Effect.fn("InstanceHttpApi.vcs")(function* () {
       const ctx = yield* InstanceState.context
       const isGit = ctx.project.vcs === "git"
-      const [branch, default_branch] = yield* Effect.all([vcs.branch(), vcs.defaultBranch()], {
+      const [branch, default_branch, headOid] = yield* Effect.all([vcs.branch(), vcs.defaultBranch(), vcs.headOid()], {
         concurrency: "unbounded",
       })
-      return { isGit, detached: isGit && !branch, branch, default_branch }
+      return {
+        isGit,
+        detached: isGit && !branch,
+        branch,
+        default_branch,
+        ...(headOid ? { headOid } : {}),
+      }
     })
 
     const getVcsStatus = Effect.fn("InstanceHttpApi.vcsStatus")(function* () {
       return yield* vcs.status()
     })
 
-    const getVcsBases = Effect.fn("InstanceHttpApi.vcsBases")(function* () {
-      return yield* vcs.baseOptions()
+    const getVcsCommits = Effect.fn("InstanceHttpApi.vcsCommits")(function* (ctx: {
+      query: { limit?: number; cursor?: string }
+    }) {
+      return yield* vcs.commits(ctx.query.limit ?? 40, ctx.query.cursor)
+    })
+
+    const getVcsBranches = Effect.fn("InstanceHttpApi.vcsBranches")(function* () {
+      return yield* vcs.branches()
     })
 
     const getVcsDiff = Effect.fn("InstanceHttpApi.vcsDiff")(function* (ctx: {
-      query: { mode: Vcs.Mode; context?: number; file?: string; base?: string }
+      query: VcsQuerySelection & { mode: Vcs.Mode; context?: number; file?: string }
     }) {
       if (ctx.query.file === "" || (ctx.query.file && !Vcs.isSafeDiffPath(ctx.query.file))) {
         return yield* Effect.fail(
@@ -80,30 +123,36 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
           }),
         )
       }
-      if (ctx.query.base && !Vcs.isSafeBaseRef(ctx.query.base)) {
+      const invalid = validateVcsSelection(ctx.query.mode, ctx.query)
+      if (invalid) {
         return yield* Effect.fail(
           new ApiVcsDiffQueryError({
             name: "VcsDiffQueryError",
-            data: { message: "base must be a local or remote-tracking branch ref" },
+            data: { message: invalid },
           }),
         )
       }
-      if (ctx.query.file) return yield* vcs.diffFile(ctx.query.mode, ctx.query.file, ctx.query.base)
-      return yield* vcs.diff(ctx.query.mode, { context: ctx.query.context, base: ctx.query.base })
+      const selection = vcsSelection(ctx.query)
+      if (ctx.query.file) return yield* vcs.diffFile(ctx.query.mode, ctx.query.file, selection)
+      return yield* vcs.diff(ctx.query.mode, {
+        context: ctx.query.context,
+        ...selection,
+      })
     })
 
     const getVcsDiffSummary = Effect.fn("InstanceHttpApi.vcsDiffSummary")(function* (ctx: {
-      query: { mode: Vcs.Mode; base?: string; counts?: Vcs.SummaryCounts }
+      query: VcsQuerySelection & { mode: Vcs.Mode; counts?: Vcs.SummaryCounts }
     }) {
-      if (ctx.query.base && !Vcs.isSafeBaseRef(ctx.query.base)) {
+      const invalid = validateVcsSelection(ctx.query.mode, ctx.query)
+      if (invalid) {
         return yield* Effect.fail(
           new ApiVcsDiffQueryError({
             name: "VcsDiffQueryError",
-            data: { message: "base must be a local or remote-tracking branch ref" },
+            data: { message: invalid },
           }),
         )
       }
-      return yield* vcs.diffSummary(ctx.query.mode, ctx.query.base, ctx.query.counts)
+      return yield* vcs.diffSummary(ctx.query.mode, ctx.query.counts, vcsSelection(ctx.query))
     })
 
     const getVcsDiffRaw = Effect.fn("InstanceHttpApi.vcsDiffRaw")(function* () {
@@ -168,7 +217,8 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
       .handle("path", getPath)
       .handle("vcs", getVcs)
       .handle("vcsStatus", getVcsStatus)
-      .handle("vcsBases", getVcsBases)
+      .handle("vcsCommits", getVcsCommits)
+      .handle("vcsBranches", getVcsBranches)
       .handle("vcsDiff", getVcsDiff)
       .handle("vcsDiffSummary", getVcsDiffSummary)
       .handle("vcsDiffRaw", getVcsDiffRaw)

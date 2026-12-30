@@ -1527,6 +1527,90 @@
         ]
       }
     },
+    "/config/sandbox/runtime": {
+      "post": {
+        "tags": ["config"],
+        "operationId": "config.sandboxRuntime",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Runtime sandbox override applied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "boolean",
+                  "description": "Runtime sandbox override applied"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "DirectoryMissingError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryMissingError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "DirectoryUnreadableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryUnreadableError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Persist a session-scoped sandbox profile override in the server process so the current session switches without a restart.",
+        "summary": "Set runtime sandbox override",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfigSandboxRuntimePayload"
+              }
+            }
+          }
+        },
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.config.sandboxRuntime({\n  ...\n})"
+          }
+        ]
+      }
+    },
     "/experimental/capabilities": {
       "get": {
         "tags": ["experimental"],
@@ -3690,10 +3774,10 @@
         ]
       }
     },
-    "/vcs/bases": {
+    "/vcs/commits": {
       "get": {
         "tags": ["instance"],
-        "operationId": "vcs.bases",
+        "operationId": "vcs.commits",
         "parameters": [
           {
             "name": "directory",
@@ -3710,19 +3794,33 @@
               "type": "string"
             },
             "required": false
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "required": false
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
           }
         ],
         "responses": {
           "200": {
-            "description": "VCS branch comparison bases",
+            "description": "Recent commits reachable from HEAD",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/VcsBaseOption"
-                  },
-                  "description": "VCS branch comparison bases"
+                  "$ref": "#/components/schemas/VcsCommitPage"
                 }
               }
             }
@@ -3758,12 +3856,86 @@
             }
           }
         },
-        "description": "List local and remote-tracking refs available for branch comparison.",
-        "summary": "List branch comparison bases",
+        "description": "List commits reachable from the current HEAD without patches or file statistics.",
+        "summary": "List recent commits",
         "x-codeSamples": [
           {
             "lang": "js",
-            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.vcs.bases({\n  ...\n})"
+            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.vcs.commits({\n  ...\n})"
+          }
+        ]
+      }
+    },
+    "/vcs/branches": {
+      "get": {
+        "tags": ["instance"],
+        "operationId": "vcs.branches",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Local and remote-tracking branches",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VcsBranchList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "DirectoryMissingError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryMissingError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "DirectoryUnreadableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryUnreadableError"
+                }
+              }
+            }
+          }
+        },
+        "description": "List local and remote-tracking branches with their current commit ids.",
+        "summary": "List branches",
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.vcs.branches({\n  ...\n})"
           }
         ]
       }
@@ -3816,7 +3988,23 @@
             "required": false
           },
           {
-            "name": "base",
+            "name": "commitOid",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "sourceOid",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "targetOid",
             "in": "query",
             "schema": {
               "type": "string"
@@ -3877,7 +4065,7 @@
             }
           }
         },
-        "description": "Retrieve the current git diff for the working tree or against the default branch.",
+        "description": "Retrieve a git diff for a working-tree mode or an explicit commit selection.",
         "summary": "Get VCS diff",
         "x-codeSamples": [
           {
@@ -3918,10 +4106,35 @@
             "required": true
           },
           {
-            "name": "base",
+            "name": "commitOid",
             "in": "query",
             "schema": {
               "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "sourceOid",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "targetOid",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "counts",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["deferred", "only"]
             },
             "required": false
           }
@@ -12675,6 +12888,638 @@
         ]
       }
     },
+    "/session/{sessionID}/suggestions": {
+      "post": {
+        "tags": ["session"],
+        "operationId": "session.suggestions",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^ses"
+            },
+            "required": true
+          },
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Predicted next-turn suggestions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "suggestions": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": ["suggestions"],
+                  "additionalProperties": false,
+                  "description": "Predicted next-turn suggestions"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "BadRequest | InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/effect_HttpApiError_BadRequest"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "DirectoryMissingError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryMissingError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "DirectoryUnreadableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryUnreadableError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Predict up to three next prompts from the specified user message and its assistant replies. Does NOT write to session history or change session status.",
+        "summary": "Predict next user prompts",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "type": "string"
+                  },
+                  "userMessageID": {
+                    "type": "string",
+                    "pattern": "^msg"
+                  },
+                  "assistantMessageIDs": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "pattern": "^msg"
+                    },
+                    "maxItems": 512
+                  }
+                },
+                "required": ["userMessageID", "assistantMessageIDs"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.session.suggestions({\n  ...\n})"
+          }
+        ]
+      }
+    },
+    "/session/{sessionID}/file-capture": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "session.fileCaptures",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^ses"
+            },
+            "required": true
+          },
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "captureId": {
+                        "type": "string"
+                      },
+                      "messageId": {
+                        "type": "string"
+                      },
+                      "callId": {
+                        "type": "string"
+                      },
+                      "timestamp": {
+                        "type": "number"
+                      },
+                      "adapter": {
+                        "type": "string"
+                      },
+                      "committed": {
+                        "type": "boolean"
+                      },
+                      "files": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "pathRaw": {
+                              "type": "string"
+                            },
+                            "resolvedPath": {
+                              "type": "string"
+                            },
+                            "previousPathRaw": {
+                              "type": "string"
+                            },
+                            "resolvedPreviousPath": {
+                              "type": "string"
+                            },
+                            "beforeVersionId": {
+                              "type": "string"
+                            },
+                            "afterVersionId": {
+                              "type": "string"
+                            },
+                            "previousBeforeVersionId": {
+                              "type": "string"
+                            },
+                            "targetBeforeVersionId": {
+                              "type": "string"
+                            },
+                            "intendedOperation": {
+                              "type": "string"
+                            },
+                            "operation": {
+                              "type": "string"
+                            }
+                          },
+                          "required": ["pathRaw"],
+                          "additionalProperties": false
+                        }
+                      },
+                      "notices": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "pathRaw": {
+                              "type": "string"
+                            },
+                            "reason": {
+                              "type": "string"
+                            }
+                          },
+                          "required": ["pathRaw", "reason"],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": ["captureId", "adapter", "committed", "files", "notices"],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "BadRequest | InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/effect_HttpApiError_BadRequest"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "DirectoryMissingError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryMissingError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "DirectoryUnreadableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryUnreadableError"
+                }
+              }
+            }
+          }
+        },
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.session.fileCaptures({\n  ...\n})"
+          }
+        ]
+      }
+    },
+    "/session/{sessionID}/file-capture/version/{versionID}": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "session.fileCaptureVersion",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^ses"
+            },
+            "required": true
+          },
+          {
+            "name": "versionID",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "versionId": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["versionId", "data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "BadRequest | InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/effect_HttpApiError_BadRequest"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "DirectoryMissingError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryMissingError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "DirectoryUnreadableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryUnreadableError"
+                }
+              }
+            }
+          }
+        },
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.session.fileCaptureVersion({\n  ...\n})"
+          }
+        ]
+      }
+    },
+    "/file-capture/cleanup": {
+      "post": {
+        "tags": ["session"],
+        "operationId": "session.cleanupFileCaptures",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "DirectoryMissingError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryMissingError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "DirectoryUnreadableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryUnreadableError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "activeSessionIDs": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "retentionMillis": {
+                    "type": "number",
+                    "minimum": 0
+                  }
+                },
+                "required": ["activeSessionIDs", "retentionMillis"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.session.cleanupFileCaptures({\n  ...\n})"
+          }
+        ]
+      }
+    },
+    "/file-capture/capabilities": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "session.fileCaptureCapabilities",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "version": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "string",
+                          "enum": ["NaN"]
+                        },
+                        {
+                          "type": "string",
+                          "enum": ["Infinity"]
+                        },
+                        {
+                          "type": "string",
+                          "enum": ["-Infinity"]
+                        },
+                        {
+                          "type": "string",
+                          "enum": ["Infinity", "-Infinity", "NaN"]
+                        }
+                      ]
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": ["version", "enabled"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "DirectoryMissingError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryMissingError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "DirectoryUnreadableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryUnreadableError"
+                }
+              }
+            }
+          }
+        },
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createOpencodeClient } from \"@opencode-ai/sdk\n\nconst client = createOpencodeClient()\nawait client.session.fileCaptureCapabilities({\n  ...\n})"
+          }
+        ]
+      }
+    },
     "/stats/usage": {
       "get": {
         "tags": ["stats"],
@@ -20508,6 +21353,9 @@
             "$ref": "#/components/schemas/EventModels-devRefreshed"
           },
           {
+            "$ref": "#/components/schemas/EventSkillUpdated"
+          },
+          {
             "$ref": "#/components/schemas/EventReferenceUpdated"
           },
           {
@@ -24949,6 +25797,63 @@
                   },
                   "type": {
                     "type": "string",
+                    "enum": ["skill.updated"]
+                  },
+                  "properties": {
+                    "type": "object",
+                    "properties": {
+                      "total": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["NaN"]
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["Infinity"]
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["-Infinity"]
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["Infinity", "-Infinity", "NaN"]
+                          }
+                        ]
+                      },
+                      "added": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "removed": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "required": ["total", "added", "removed"],
+                    "additionalProperties": false
+                  }
+                },
+                "required": ["id", "type", "properties"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^evt_"
+                  },
+                  "type": {
+                    "type": "string",
                     "enum": ["reference.updated"]
                   },
                   "properties": {
@@ -28061,6 +28966,16 @@
         "required": ["id", "name", "source", "env", "options", "models"],
         "additionalProperties": false
       },
+      "ConfigSandboxRuntimePayload": {
+        "type": "object",
+        "properties": {
+          "profile": {
+            "type": "string"
+          }
+        },
+        "required": ["profile"],
+        "additionalProperties": false
+      },
       "ExperimentalCapabilities": {
         "type": "object",
         "properties": {
@@ -28621,6 +29536,9 @@
           },
           "default_branch": {
             "type": "string"
+          },
+          "headOid": {
+            "type": "string"
           }
         },
         "additionalProperties": false
@@ -28645,7 +29563,54 @@
         "required": ["file", "additions", "deletions", "status"],
         "additionalProperties": false
       },
-      "VcsBaseOption": {
+      "VcsCommitSummary": {
+        "type": "object",
+        "properties": {
+          "oid": {
+            "type": "string"
+          },
+          "shortOid": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "author": {
+            "type": "string"
+          },
+          "authoredAt": {
+            "type": "number"
+          },
+          "parentCount": {
+            "type": "number"
+          },
+          "isHead": {
+            "type": "boolean"
+          }
+        },
+        "required": ["oid", "shortOid", "subject", "author", "authoredAt", "parentCount", "isHead"],
+        "additionalProperties": false
+      },
+      "VcsCommitPage": {
+        "type": "object",
+        "properties": {
+          "headOid": {
+            "type": "string"
+          },
+          "commits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VcsCommitSummary"
+            }
+          },
+          "nextCursor": {
+            "type": "string"
+          }
+        },
+        "required": ["commits"],
+        "additionalProperties": false
+      },
+      "VcsBranchInfo": {
         "type": "object",
         "properties": {
           "name": {
@@ -28654,15 +29619,40 @@
           "ref": {
             "type": "string"
           },
+          "oid": {
+            "type": "string"
+          },
           "kind": {
             "type": "string",
             "enum": ["remote", "local"]
           },
-          "isDefault": {
+          "isCurrent": {
             "type": "boolean"
           }
         },
-        "required": ["name", "ref", "kind", "isDefault"],
+        "required": ["name", "ref", "oid", "kind", "isCurrent"],
+        "additionalProperties": false
+      },
+      "VcsBranchList": {
+        "type": "object",
+        "properties": {
+          "currentRef": {
+            "type": "string"
+          },
+          "headOid": {
+            "type": "string"
+          },
+          "branches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VcsBranchInfo"
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": ["branches", "truncated"],
         "additionalProperties": false
       },
       "VcsFileDiff": {
@@ -28723,7 +29713,7 @@
         "properties": {
           "state": {
             "type": "string",
-            "enum": ["ok", "unknownBase", "baseMissing", "noMergeBase", "noHead"]
+            "enum": ["ok", "baseMissing", "noMergeBase", "invalidCommit", "missingParent"]
           },
           "name": {
             "type": "string"
@@ -28738,6 +29728,53 @@
         "required": ["state"],
         "additionalProperties": false
       },
+      "VcsDiffResolution": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["committed"]
+              },
+              "commitOid": {
+                "type": "string"
+              },
+              "parentOid": {
+                "type": "string"
+              },
+              "parentCount": {
+                "type": "number"
+              },
+              "subject": {
+                "type": "string"
+              }
+            },
+            "required": ["kind", "commitOid", "parentCount", "subject"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["branch"]
+              },
+              "sourceOid": {
+                "type": "string"
+              },
+              "targetOid": {
+                "type": "string"
+              },
+              "mergeBaseOid": {
+                "type": "string"
+              }
+            },
+            "required": ["kind", "sourceOid", "targetOid"],
+            "additionalProperties": false
+          }
+        ]
+      },
       "VcsDiffSummary": {
         "type": "object",
         "properties": {
@@ -28749,6 +29786,13 @@
             "items": {
               "$ref": "#/components/schemas/VcsFileDiff"
             }
+          },
+          "resolution": {
+            "$ref": "#/components/schemas/VcsDiffResolution"
+          },
+          "counts": {
+            "type": "string",
+            "enum": ["deferred", "complete"]
           }
         },
         "required": ["base", "files"],
@@ -37703,6 +38747,59 @@
           "properties": {
             "type": "object",
             "properties": {}
+          }
+        },
+        "required": ["id", "type", "properties"],
+        "additionalProperties": false
+      },
+      "EventSkillUpdated": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^evt_"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["skill.updated"]
+          },
+          "properties": {
+            "type": "object",
+            "properties": {
+              "total": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string",
+                    "enum": ["NaN"]
+                  },
+                  {
+                    "type": "string",
+                    "enum": ["Infinity"]
+                  },
+                  {
+                    "type": "string",
+                    "enum": ["-Infinity"]
+                  }
+                ]
+              },
+              "added": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "removed": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": ["total", "added", "removed"],
+            "additionalProperties": false
           }
         },
         "required": ["id", "type", "properties"],

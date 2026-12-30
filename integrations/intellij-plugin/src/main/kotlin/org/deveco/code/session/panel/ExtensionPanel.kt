@@ -67,7 +67,7 @@ internal fun ExtensionPanel(
     LaunchedEffect(state.fullscreen) {
         if (state.fullscreen) focus.requestFocus()
     }
-    LaunchedEffect(controller.sessionLoading, store.turnChangesByPromptOrdinal) {
+    LaunchedEffect(controller.sessionLoading) {
         store.artifacts.refreshIfActive()
     }
     Column(

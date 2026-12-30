@@ -80,7 +80,9 @@ internal fun ArtifactsView(state: SessionArtifactsState, onOpenFile: (String) ->
                         Text(entry.name, color = DevEcoTheme.foreground, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(entry.directory, color = DevEcoTheme.muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    DiffCounts(entry.additions, entry.deletions)
+                    if (!entry.binary) {
+                        DiffCounts(entry.additions, entry.deletions)
+                    }
                 }
             }
         }
