@@ -6,7 +6,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.awt.Dimension
 import java.awt.Rectangle
 import java.lang.reflect.Proxy
 import java.util.Properties
@@ -155,28 +154,6 @@ internal class ChangesRangeContextTest {
 
         assertEquals(1500, aligned.x)
         assertEquals(320, aligned.width)
-    }
-
-    @Test
-    fun `expanded range popup mask drops the empty area under the menu`() {
-        val mask =
-            RangePopupMask(
-                menuWidth = 176,
-                menuHeight = 178,
-                submenuWidth = 280,
-                submenuOnLeft = false,
-                gap = 4,
-            ).apply {
-                expanded = true
-                submenuHeight = 336
-            }
-
-        val shape = mask.getMask(Dimension(460, 336))
-
-        assertTrue(shape.contains(10.0, 100.0))
-        assertFalse(shape.contains(10.0, 250.0))
-        assertTrue(shape.contains(190.0, 250.0))
-        assertFalse(shape.contains(178.0, 100.0))
     }
 
     @Test

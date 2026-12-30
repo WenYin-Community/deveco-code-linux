@@ -28,53 +28,32 @@ internal data class PickerPopupBounds(
     fun toRectangle(): Rectangle = Rectangle(x, y, width, height)
 }
 
-/**
- * Clips the connected range popup to the cards it actually shows. The popup
- * window grows to the commit pane's height when expanded, while the menu card
- * keeps its own height; the area under the menu stays transparent instead of
- * painting an empty strip.
- */
 internal class RangePopupMask(
     private val menuWidth: Int,
     private val menuHeight: Int,
     private val submenuWidth: Int,
     private val submenuOnLeft: Boolean,
     private val gap: Int = 4,
-    private val cornerRadius: Float = 6f,
 ) : MaskProvider {
     var expanded: Boolean = false
     var submenuHeight: Int = 0
 
     override fun getMask(size: Dimension): Shape {
         val shape = Area()
-        if (!expanded) {
-            shape.add(card(0, 0, menuWidth, menuHeight))
-            return shape
+        if (expanded) {
+            val menuX = if (submenuOnLeft) submenuWidth + gap else 0
+            val submenuX = if (submenuOnLeft) 0 else menuWidth + gap
+            shape.add(card(menuX, menuWidth, menuHeight))
+            shape.add(card(submenuX, submenuWidth, submenuHeight))
+        } else {
+            shape.add(card(0, menuWidth, menuHeight))
         }
-        val menuX = if (submenuOnLeft) submenuWidth + gap else 0
-        val submenuX = if (submenuOnLeft) 0 else menuWidth + gap
-        shape.add(card(menuX, 0, menuWidth, menuHeight))
-        shape.add(card(submenuX, 0, submenuWidth, submenuHeight))
         return shape
     }
 
-    private fun card(x: Int, y: Int, width: Int, height: Int): Area {
-        val area = Area()
-        if (width <= 0 || height <= 0) return area
-        val arc = cornerRadius * 2f
-        area.add(
-            Area(
-                RoundRectangle2D.Float(
-                    x.toFloat(),
-                    y.toFloat(),
-                    width.toFloat(),
-                    height.toFloat(),
-                    arc,
-                    arc,
-                ),
-            ),
-        )
-        return area
+    private fun card(x: Int, width: Int, height: Int): Area {
+        if (width <= 0 || height <= 0) return Area()
+        return Area(RoundRectangle2D.Float(x.toFloat(), 0f, width.toFloat(), height.toFloat(), 12f, 12f))
     }
 }
 

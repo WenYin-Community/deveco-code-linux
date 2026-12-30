@@ -45,18 +45,19 @@ internal class ChangesSummaryCache {
         epoch: Long,
         summary: DevEcoHttpApi.VcsDiffSummary,
         filesSorted: Boolean = false,
-    ): Boolean = synchronized(lock) {
-        if ((epochs[key.filter] ?: 0L) != epoch) return@synchronized false
-        summaries[key] =
-            Entry(
-                summary,
-                stale = false,
-                countsPending = summary.counts == "deferred",
-                filesSorted = filesSorted,
-            )
-        trimFiles(key)
-        true
-    }
+    ): Boolean =
+        synchronized(lock) {
+            if ((epochs[key.filter] ?: 0L) != epoch) return@synchronized false
+            summaries[key] =
+                Entry(
+                    summary,
+                    stale = false,
+                    countsPending = summary.counts == "deferred",
+                    filesSorted = filesSorted,
+                )
+            trimFiles(key)
+            true
+        }
 
     fun invalidate(vararg filters: ChangesFilter) = synchronized(lock) {
         filters.forEach { filter ->

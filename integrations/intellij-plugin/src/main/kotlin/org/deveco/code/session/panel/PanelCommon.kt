@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.openapi.ui.popup.MaskProvider
+import com.intellij.openapi.ui.popup.PopupCornerType
 import com.intellij.ui.awt.RelativePoint
 import com.intellij.openapi.editor.colors.EditorColorsManager
 import org.deveco.code.DevEcoTheme
@@ -72,6 +73,8 @@ internal fun showPanelPopup(
         content { popup.cancel() }
     }.apply {
         isOpaque = false
+        background = java.awt.Color(0, 0, 0, 0)
+        if (componentCount > 0) getComponent(0).background = java.awt.Color(0, 0, 0, 0)
     }
     val container = JPanel(BorderLayout()).apply {
         isOpaque = false
@@ -87,10 +90,15 @@ internal fun showPanelPopup(
             .setResizable(false)
             .setMovable(false)
             .setShowBorder(false)
+            .setShowShadow(maskProvider == null)
             .setCancelOnClickOutside(true)
             .setCancelOnOtherWindowOpen(true)
     if (maskProvider != null) builder.setMaskProvider(maskProvider)
     popup = builder.createPopup()
+    if (maskProvider != null) {
+        popup.setUserData(listOf(PopupCornerType.None))
+        popup.content.background = java.awt.Color(0, 0, 0, 0)
+    }
     popup.setSize(bounds.size)
     popup.show(RelativePoint(host, bounds.location))
     return popup
@@ -108,6 +116,9 @@ internal fun resizePanelPopup(popup: JBPopup, width: Int, height: Int) {
     content.maximumSize = size
     content.setSize(size)
     popup.setSize(size)
+    if (content.background.alpha == 0) {
+        javax.swing.SwingUtilities.getWindowAncestor(content)?.background = java.awt.Color(0, 0, 0, 0)
+    }
     content.doLayout()
     content.revalidate()
     content.repaint()

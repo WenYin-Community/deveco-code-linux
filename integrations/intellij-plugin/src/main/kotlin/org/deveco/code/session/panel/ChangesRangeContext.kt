@@ -366,6 +366,7 @@ private fun BranchPickerContent(
     val focusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
     var highlighted by remember { mutableStateOf(0) }
+    var hoveredIndex by remember { mutableStateOf<Int?>(null) }
     val itemCount = filtered.size
     val popupHeight = branchPopupHeight(list, loading, failed, query)
     var reportedHeight by remember { mutableStateOf(-1) }
@@ -379,16 +380,21 @@ private fun BranchPickerContent(
             onHeightChange(popupHeight)
         }
     }
-    LaunchedEffect(query) { highlighted = 0 }
+    LaunchedEffect(query) {
+        highlighted = 0
+        hoveredIndex = null
+    }
     LaunchedEffect(itemCount) {
         highlighted = highlighted.coerceIn(0, maxOf(0, itemCount - 1))
+        hoveredIndex = hoveredIndex?.coerceIn(0, maxOf(0, itemCount - 1))
     }
     LaunchedEffect(highlighted, itemCount) {
         if (itemCount > 0) listState.animateScrollToItem(highlighted.coerceIn(0, itemCount - 1))
     }
 
     fun pickHighlighted() {
-        filtered.getOrNull(highlighted.coerceIn(0, maxOf(0, itemCount - 1)))?.let { onPick(it.ref) }
+        val selectedIndex = hoveredIndex ?: highlighted
+        filtered.getOrNull(selectedIndex.coerceIn(0, maxOf(0, itemCount - 1)))?.let { onPick(it.ref) }
     }
 
     val shape = RoundedCornerShape(10.dp)
@@ -402,10 +408,12 @@ private fun BranchPickerContent(
         BranchSearchField(query, focusRequester, onQuery = { query = it.take(120) }) { key ->
             when (key) {
                 Key.DirectionDown -> {
+                    hoveredIndex = null
                     if (itemCount > 0) highlighted = (highlighted + 1).coerceAtMost(itemCount - 1)
                     true
                 }
                 Key.DirectionUp -> {
+                    hoveredIndex = null
                     highlighted = (highlighted - 1).coerceAtLeast(0)
                     true
                 }
@@ -437,9 +445,15 @@ private fun BranchPickerContent(
                     BranchRow(
                         name = branch.name,
                         selected = selection.branchTargetRef == branch.ref,
-                        highlighted = highlighted == index,
+                        highlighted = (hoveredIndex ?: highlighted) == index,
                         oid = branch.oid.take(7),
-                        onHover = { highlighted = index },
+                        onHover = { hovered ->
+                            if (hovered) {
+                                hoveredIndex = index
+                            } else if (hoveredIndex == index) {
+                                hoveredIndex = null
+                            }
+                        },
                     ) {
                         onPick(branch.ref)
                     }
@@ -538,7 +552,7 @@ private fun BranchRow(
     selected: Boolean,
     highlighted: Boolean,
     oid: String? = null,
-    onHover: () -> Unit = {},
+    onHover: (Boolean) -> Unit = {},
     onClick: () -> Unit,
 ) {
     var hovered by remember { mutableStateOf(false) }
@@ -556,7 +570,7 @@ private fun BranchRow(
             )
             .hoverable {
                 hovered = it
-                if (it) onHover()
+                onHover(it)
             }
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp),

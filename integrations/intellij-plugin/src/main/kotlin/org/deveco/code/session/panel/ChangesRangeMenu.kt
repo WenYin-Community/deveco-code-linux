@@ -154,8 +154,6 @@ internal fun ChangesRangeBar(
                 menuHeight = menuHeight,
                 submenuWidth = COMMIT_PANE_WIDTH,
                 submenuOnLeft = expanded.submenuOnLeft,
-                gap = RANGE_MENU_GAP,
-                cornerRadius = 6f,
             )
         closeMenu()
         lateinit var created: JBPopup

@@ -37,7 +37,7 @@ function validateVcsSelection(mode: Vcs.Mode, query: VcsQuerySelection) {
   if (hasSource && (!Vcs.isCommitOid(query.sourceOid!) || !Vcs.isCommitOid(query.targetOid!))) {
     return "sourceOid and targetOid must be full hexadecimal commit ids"
   }
-  return undefined
+  return
 }
 
 function vcsSelection(query: VcsQuerySelection): VcsQuerySelection | undefined {
@@ -45,7 +45,6 @@ function vcsSelection(query: VcsQuerySelection): VcsQuerySelection | undefined {
   if (query.sourceOid && query.targetOid) {
     return { sourceOid: query.sourceOid, targetOid: query.targetOid }
   }
-  return undefined
 }
 
 export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance", (handlers) =>
