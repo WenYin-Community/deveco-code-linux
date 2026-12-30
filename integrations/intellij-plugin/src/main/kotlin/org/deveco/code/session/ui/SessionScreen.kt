@@ -82,6 +82,7 @@ import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.TurnFooterAnchors
 import org.deveco.code.session.model.conversation.conversationRows
 import org.deveco.code.session.model.conversation.groupMessages
+import org.deveco.code.session.model.conversation.isAssistantReplyAfterUser
 import org.deveco.code.session.model.conversation.isTodoTool
 import org.deveco.code.session.model.conversation.promptAnchorsByGroupId
 import org.deveco.code.session.model.conversation.rawInput
@@ -100,6 +101,8 @@ import org.deveco.code.session.ui.messages.ElicitationDialog
 import org.deveco.code.session.ui.messages.MessageTimeFormatter
 import org.deveco.code.session.ui.messages.SubagentCompletionCard
 import org.deveco.code.session.ui.messages.SubagentSummaryRow
+import org.deveco.code.session.ui.messages.completionBannerFirstTop
+import org.deveco.code.session.ui.messages.completionCardSpacings
 import org.deveco.code.session.ui.messages.SubagentState
 import org.deveco.code.session.ui.messages.SuggestedPrompts
 import org.deveco.code.session.ui.messages.TurnFooter
@@ -1323,10 +1326,12 @@ private fun MessageList(
         contentPadding = PaddingValues(bottom = 30.dp),
     ) {
         itemsIndexed(rows, key = { _, row -> row.id }) { rowIndex, row ->
+            val followsUser = rows.isAssistantReplyAfterUser(rowIndex)
             if (row is ConversationRow.Activity) {
                 AgentActivityMessageRow(
                     row = row,
                     isFirstRow = rowIndex == 0,
+                    followsUser = followsUser,
                     ownerThread = ownerThread,
                     card = card,
                     muted = muted,
@@ -1349,6 +1354,7 @@ private fun MessageList(
                 AgentProcessMessageRow(
                     row = row,
                     isFirstRow = rowIndex == 0,
+                    followsUser = followsUser,
                     projectBasePath = projectBasePath,
                     anchors = anchors,
                     anchorItemsById = anchorItemsById,
@@ -1428,6 +1434,7 @@ private fun MessageList(
                         end = DevEcoTheme.messageHorizontalPadding.dp,
                         top = when {
                             isFirstGroup -> DevEcoTheme.firstMessageTop.dp
+                            followsUser -> DevEcoTheme.replyTopSpacing.dp
                             !isNode -> DevEcoTheme.messageSpacingTop.dp
                             groupRendersNothing -> 0.dp
                             else -> DevEcoTheme.turnNodeTop.dp
@@ -1500,25 +1507,20 @@ private fun MessageList(
                                 },
                             )
                         }
+                        val cardSpacings = completionCardSpacings(
+                            completionBanners = completionBanners,
+                            groupIndices = listOf(groupIndex),
+                            firstTop = completionBannerFirstTop(group.parent),
+                        )
                         completionBanners[groupIndex]?.forEachIndexed { bannerIndex, bannerItem ->
-                            val banners = completionBanners[groupIndex].orEmpty()
-                            // First card keeps the 24dp breath after text (12dp
-                            // after a module); stacked cards sit 12dp apart and
-                            // the last one leaves 24dp to the next module.
-                            val top = when {
-                                bannerIndex > 0 -> 0
-                                group.parent is ConversationItem.Assistant.Text ||
-                                    group.parent is ConversationItem.User -> 24
-                                else -> 12
-                            }
-                            val bottom = if (bannerIndex == banners.lastIndex) 14 else 12
+                            val spacing = cardSpacings[groupIndex to bannerIndex] ?: return@forEachIndexed
                             SubagentCompletionCard(
                                 item = bannerItem,
                                 ordinal = ownerThread.subagentOrdinal(bannerItem),
                                 onClick = {
                                     onOpenPanelView(PanelTabType.SUBAGENTS, ownerThread.subagentChildId(bannerItem))
                                 },
-                                modifier = Modifier.padding(top = top.dp, bottom = bottom.dp),
+                                modifier = Modifier.padding(top = spacing.top.dp, bottom = spacing.bottom.dp),
                             )
                         }
                         turnSummarySlots[groupIndex]?.let { members ->
@@ -1537,26 +1539,9 @@ private fun MessageList(
                                 controller = controller,
                                 status = terminalStatus,
                                 muted = muted,
-                                // Tight 4dp: the footer hugs the turn's last
-                                // content; right-aligned action rows (copy last
-                                // code block) otherwise leave a blank full-width
-                                // band above the footer actions. A coordination
-                                // summary above keeps its own 20dp breathing room.
-                                // The change card opts into +8dp so its border
-                                // starts on the 12dp node rhythm (4+8); actions-only
-                                // footers keep 4dp and the summary case keeps 20dp.
-                                modifier = Modifier.padding(
-                                    top = if (turnSummarySlots.containsKey(groupIndex)) {
-                                        20.dp
-                                    } else {
-                                        4.dp
-                                    },
-                                ),
-                                changeCardModifier = if (turnSummarySlots.containsKey(groupIndex)) {
-                                    Modifier
-                                } else {
-                                    Modifier.padding(top = 8.dp)
-                                },
+                                // The action bar sits 20dp below the reply body; a
+                                // coordination summary above keeps its own spacing.
+                                modifier = Modifier.padding(top = DevEcoTheme.actionRowGap.dp),
                                 turnChanges = changeSnapshot?.changes.orEmpty(),
                                 basePath = projectBasePath,
                                 onFork = if (allowMessageFork) {

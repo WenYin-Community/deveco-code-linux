@@ -174,3 +174,9 @@ internal fun conversationRows(
     flushTurn()
     return rows
 }
+
+internal fun List<ConversationRow>.isAssistantReplyAfterUser(index: Int): Boolean {
+    val previous = getOrNull(index - 1)?.groups?.lastOrNull()?.group?.parent
+    val current = getOrNull(index)?.groups?.firstOrNull()?.group?.parent
+    return previous is ConversationItem.User && current is ConversationItem.Assistant
+}

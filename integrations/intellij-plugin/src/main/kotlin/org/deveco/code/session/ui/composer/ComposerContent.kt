@@ -1084,7 +1084,6 @@ internal fun ComposerContent(
                         if (showTokenUsage && controller.conversationThread.tokenUsage.effectiveTotalTokens > 0L) {
                             TokenUsageRing(
                                 controller = controller,
-                                muted = muted,
                                 textColor = textColor,
                                 caretColor = caretColor,
                                 borderColor = borderColor,
@@ -1370,7 +1369,7 @@ private fun ComposerFooter(onOpenUrl: (String) -> Unit) {
             Text(
                 MyMessageBundle.message("composer.disclaimer"),
                 color = DevEcoTheme.disclaimerFg,
-                fontSize = 11.sp,
+                fontSize = 10.sp,
                 softWrap = false,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1390,7 +1389,7 @@ private fun ComposerFooter(onOpenUrl: (String) -> Unit) {
             Text(
                 MyMessageBundle.message("composer.termsOfUse"),
                 color = if (termsHovered) linkColor.copy(alpha = DevEcoTheme.mutedActionAlpha) else linkColor,
-                fontSize = 11.sp,
+                fontSize = 10.sp,
                 softWrap = false,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1411,7 +1410,7 @@ private fun ComposerFooter(onOpenUrl: (String) -> Unit) {
             Text(
                 MyMessageBundle.message("composer.privacyPolicy"),
                 color = if (privacyHovered) linkColor.copy(alpha = DevEcoTheme.mutedActionAlpha) else linkColor,
-                fontSize = 11.sp,
+                fontSize = 10.sp,
                 softWrap = false,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1441,7 +1440,7 @@ private fun ComposerFooter(onOpenUrl: (String) -> Unit) {
                 Text(
                     MyMessageBundle.message("composer.complain"),
                     color = if (complainHovered) linkColor.copy(alpha = DevEcoTheme.mutedActionAlpha) else linkColor,
-                    fontSize = 11.sp,
+                    fontSize = 10.sp,
                     softWrap = false,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

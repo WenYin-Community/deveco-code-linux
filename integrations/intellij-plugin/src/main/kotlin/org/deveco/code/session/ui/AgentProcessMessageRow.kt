@@ -35,6 +35,9 @@ import org.deveco.code.session.panel.TurnChangeSnapshot
 import org.deveco.code.session.ui.messages.MessageTimeFormatter
 import org.deveco.code.session.ui.messages.SubagentCompletionCard
 import org.deveco.code.session.ui.messages.SubagentSummaryRow
+import org.deveco.code.session.ui.messages.SubagentCompletionSpacing
+import org.deveco.code.session.ui.messages.completionBannerFirstTop
+import org.deveco.code.session.ui.messages.completionCardSpacings
 import org.deveco.code.session.ui.messages.TurnFooter
 import org.deveco.code.session.ui.selection.processFooterAnchor
 
@@ -44,6 +47,7 @@ internal fun processStartsExpanded(status: TurnTerminalStatus?): Boolean = statu
 internal fun AgentActivityMessageRow(
     row: ConversationRow.Activity,
     isFirstRow: Boolean,
+    followsUser: Boolean,
     ownerThread: ConversationThread,
     card: Color,
     muted: Color,
@@ -74,7 +78,11 @@ internal fun AgentActivityMessageRow(
             .padding(
                 start = DevEcoTheme.messageHorizontalPadding.dp,
                 end = DevEcoTheme.messageHorizontalPadding.dp,
-                top = if (isFirstRow) DevEcoTheme.firstMessageTop.dp else DevEcoTheme.turnNodeTop.dp,
+                top = when {
+                    isFirstRow -> DevEcoTheme.firstMessageTop.dp
+                    followsUser -> DevEcoTheme.replyTopSpacing.dp
+                    else -> DevEcoTheme.turnNodeTop.dp
+                },
                 bottom = DevEcoTheme.nodePadding.dp,
             ),
     ) {
@@ -126,6 +134,7 @@ internal fun AgentActivityMessageRow(
                             }
                             AgentGroupSlots(
                                 groups = listOf(indexed),
+                                firstTop = completionBannerFirstTop(indexed.group.parent),
                                 ownerThread = ownerThread,
                                 completionBanners = completionBanners,
                                 turnSummarySlots = turnSummarySlots,
@@ -150,6 +159,7 @@ internal fun AgentActivityMessageRow(
 internal fun AgentProcessMessageRow(
     row: ConversationRow.Process,
     isFirstRow: Boolean,
+    followsUser: Boolean,
     projectBasePath: String?,
     anchors: TurnFooterAnchors,
     anchorItemsById: Map<String, ConversationItem>,
@@ -224,7 +234,11 @@ internal fun AgentProcessMessageRow(
             .padding(
                 start = DevEcoTheme.messageHorizontalPadding.dp,
                 end = DevEcoTheme.messageHorizontalPadding.dp,
-                top = if (isFirstRow) DevEcoTheme.firstMessageTop.dp else DevEcoTheme.turnNodeTop.dp,
+                top = when {
+                    isFirstRow -> DevEcoTheme.firstMessageTop.dp
+                    followsUser -> DevEcoTheme.replyTopSpacing.dp
+                    else -> DevEcoTheme.turnNodeTop.dp
+                },
                 bottom = if (hasCompletionBanners) 0.dp else DevEcoTheme.nodePadding.dp,
             ),
     ) {
@@ -285,6 +299,7 @@ internal fun AgentProcessMessageRow(
                                     groupContent(section.group)
                                     AgentGroupSlots(
                                         groups = listOf(section.group),
+                                        firstTop = completionBannerFirstTop(section.group.group.parent),
                                         ownerThread = ownerThread,
                                         completionBanners = completionBanners,
                                         turnSummarySlots = turnSummarySlots,
@@ -329,6 +344,7 @@ internal fun AgentProcessMessageRow(
                                                     groupContent(indexed)
                                                     AgentGroupSlots(
                                                         groups = listOf(indexed),
+                                                        firstTop = completionBannerFirstTop(indexed.group.parent),
                                                         ownerThread = ownerThread,
                                                         completionBanners = completionBanners,
                                                         turnSummarySlots = turnSummarySlots,
@@ -395,6 +411,7 @@ internal fun AgentProcessMessageRow(
                 }
                 AgentGroupSlots(
                     groups = listOf(indexed),
+                    firstTop = completionBannerFirstTop(indexed.group.parent),
                     ownerThread = ownerThread,
                     completionBanners = completionBanners,
                     turnSummarySlots = turnSummarySlots,
@@ -415,7 +432,7 @@ internal fun AgentProcessMessageRow(
                         controller = controller,
                         status = anchors.terminalStatusByAnchorId[group.parent.id],
                         muted = muted,
-                        modifier = Modifier.padding(top = 4.dp),
+                        modifier = Modifier.padding(top = DevEcoTheme.actionRowGap.dp),
                         turnChanges = changeSnapshot?.changes.orEmpty(),
                         basePath = projectBasePath,
                         onFork = if (allowMessageFork) {
@@ -479,14 +496,21 @@ internal fun GroupBringIntoView(
 @Composable
 private fun AgentGroupSlots(
     groups: List<IndexedMessageGroup>,
+    firstTop: Int = SubagentCompletionSpacing.AFTER_MODULE,
     ownerThread: ConversationThread,
     completionBanners: Map<Int, List<ConversationItem>>,
     turnSummarySlots: Map<Int, List<ConversationItem>>,
     onOpenPanelView: (PanelTabType, String?) -> Unit,
 ) {
+    val cardSpacings = completionCardSpacings(
+        completionBanners = completionBanners,
+        groupIndices = groups.map { it.index },
+        firstTop = firstTop,
+    )
     groups.forEach { indexed ->
         completionBanners[indexed.index]?.let { banners ->
             banners.forEachIndexed { bannerIndex, bannerItem ->
+                val spacing = cardSpacings[indexed.index to bannerIndex] ?: return@forEachIndexed
                 SubagentCompletionCard(
                     item = bannerItem,
                     ordinal = ownerThread.subagentOrdinal(bannerItem),
@@ -497,8 +521,8 @@ private fun AgentGroupSlots(
                         )
                     },
                     modifier = Modifier.padding(
-                        top = if (bannerIndex == 0) 12.dp else 0.dp,
-                        bottom = if (bannerIndex == banners.lastIndex) 14.dp else 12.dp,
+                        top = spacing.top.dp,
+                        bottom = spacing.bottom.dp,
                     ),
                 )
             }

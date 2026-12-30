@@ -107,7 +107,8 @@ internal fun MarkdownInlineContent(
         .findHitTap(runKey, layoutState)
         .findHitReveal(runKey, layoutState)
     val chipStyle = if (hasChips) {
-        val lineHeight = if (fontSize.value.isFinite() && fontSize.value > 0f) fontSize * 1.5f else 21.sp
+        val lineHeight = style.lineHeight.takeIf { it.value.isFinite() && it.value > 0f }
+            ?: if (fontSize.value.isFinite() && fontSize.value > 0f) fontSize * 1.5f else 21.sp
         style.copy(lineHeight = lineHeight)
     } else {
         style

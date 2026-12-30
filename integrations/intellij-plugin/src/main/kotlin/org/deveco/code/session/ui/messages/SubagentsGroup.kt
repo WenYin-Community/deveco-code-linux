@@ -491,3 +491,43 @@ internal fun completionBannerSlots(
         .groupBy { (_, completedAt) -> starts.indexOfLast { it <= completedAt }.coerceAtLeast(0) }
         .mapValues { (_, stamped) -> stamped.map { it.first } }
 }
+
+internal object SubagentCompletionSpacing {
+    const val AFTER_TEXT = 24
+    const val AFTER_MODULE = 12
+    const val BETWEEN_CARDS = 8
+    const val AFTER_LAST_CARD = 14
+}
+
+internal fun completionBannerFirstTop(parent: ConversationItem): Int =
+    if (parent is ConversationItem.Assistant.Text || parent is ConversationItem.User) {
+        SubagentCompletionSpacing.AFTER_TEXT
+    } else {
+        SubagentCompletionSpacing.AFTER_MODULE
+    }
+
+internal data class CompletionCardSpacing(val top: Int, val bottom: Int)
+
+/**
+ * Completion cards within one rendering slot sequence are adjacent, even when
+ * they come from different groups (for example after a folded activity batch).
+ * Use one between-card gap for the whole sequence instead of restarting the
+ * first/last padding at every group boundary.
+ */
+internal fun completionCardSpacings(
+    completionBanners: Map<Int, List<ConversationItem>>,
+    groupIndices: List<Int>,
+    firstTop: Int,
+): Map<Pair<Int, Int>, CompletionCardSpacing> {
+    val cards = groupIndices.flatMap { groupIndex ->
+        completionBanners[groupIndex].orEmpty().mapIndexed { bannerIndex, _ ->
+            groupIndex to bannerIndex
+        }
+    }
+    return cards.mapIndexed { position, key ->
+        key to CompletionCardSpacing(
+            top = if (position == 0) firstTop else SubagentCompletionSpacing.BETWEEN_CARDS,
+            bottom = if (position == cards.lastIndex) SubagentCompletionSpacing.AFTER_LAST_CARD else 0,
+        )
+    }.toMap()
+}

@@ -113,10 +113,10 @@ object DevEcoTheme {
 
     val thoughtTextColor: Color get() = Color(0xFF6F737A)
     val treeLine: Color get() = muted.copy(alpha = 0.35f)
-    val thoughtLabelSize: Float get() = 13f
+    val thoughtLabelSize: Float get() = 12f
     val thoughtIndent: Int get() = 20
 
-    val toolLabelSize: Float get() = 13f
+    val toolLabelSize: Float get() = 12f
     val toolIndent: Int get() = 20
 
     val systemCardRadius: Int get() = 8
@@ -136,6 +136,8 @@ object DevEcoTheme {
     val messageSpacingTop: Int get() = 20
     val messageSpacingBottom: Int get() = 10
     val firstMessageTop: Int get() = 16
+    // Gap between a user bubble and the assistant reply that follows it.
+    val replyTopSpacing: Int get() = 42
     val messageHorizontalPadding: Int get() = 24
 
     // In-turn nodes (AGENT text, THOUGHT, TOOL) share one 12px rhythm at the top
@@ -147,10 +149,10 @@ object DevEcoTheme {
     val nodeGap: Int get() = 4
 
     // Gap between an assistant message body and its action row.
-    val actionRowGap: Int get() = 8
+    val actionRowGap: Int get() = 20
 
     val actionButtonSize: Int get() = 24
-    val actionIconSize: Int get() = 14
+    val actionIconSize: Int get() = 16
     val actionButtonRadius: Int get() = 4
     val actionSpacing: Int get() = 4
 
