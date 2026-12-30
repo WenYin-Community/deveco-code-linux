@@ -114,10 +114,7 @@ internal fun applySummaryToEntries(
     return SummaryApplication(next, materialChange = material)
 }
 
-private fun mergeSummaryChangeEntries(
-    current: List<ChangeEntry>,
-    entries: List<ChangeEntry>,
-): List<ChangeEntry> {
+private fun mergeSummaryChangeEntries(current: List<ChangeEntry>, entries: List<ChangeEntry>): List<ChangeEntry> {
     val previous = current.associateBy { it.path }
     return entries.map { next ->
         val old = previous[next.path] ?: return@map next
