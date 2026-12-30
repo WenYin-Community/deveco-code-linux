@@ -211,13 +211,15 @@ export async function DevEcoAuthPlugin(input: PluginInput): Promise<Hooks> {
           type: "oauth",
           label: "Sign in with HUAWEI ID",
           async authorize() {
+            const started = await devecoAuth.startLogin()
             return {
-              url: "",
-              instructions: "Opening browser for login...",
+              url: started.url,
+              instructions:
+                "Sign in with your HUAWEI ID in a browser. On a headless server, forward the callback port over SSH and open the URL on your local machine.",
               method: "auto" as const,
               cancel: () => devecoAuth.cancel(),
               async callback() {
-                const result = await devecoAuth.login()
+                const result = await started.result
 
                 if (!result.success) {
                   if (result.unsupportedRegion) {

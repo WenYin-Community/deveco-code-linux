@@ -11,6 +11,7 @@ import { saveAuthToDisk } from "./storage"
 import { saveCountryRegion } from "./country-region"
 import type {
   AccountRegionStatus,
+  CallbackData,
   HttpRequestConfig,
   HttpResponse,
   JwtPayload,
@@ -26,6 +27,13 @@ const execAsync = promisify(exec)
 // 登录/登出最多等待打点上传的时间；超过后继续流程，上传留在后台跑。
 const ANALYTICS_FLUSH_WAIT_MS = 1000
 
+export interface StartedLogin {
+  /** Huawei sign-in page the user must open in a browser. */
+  url: string
+  /** Settles after the browser callback and token exchange complete. */
+  result: Promise<LoginResult>
+}
+
 export class LoginService {
   private config: LoginConfig
   private server: LocalAuthServer | null = null
@@ -36,29 +44,72 @@ export class LoginService {
     this.config = { ...DEFAULT_CONFIG, ...config }
   }
 
-  public async login(): Promise<LoginResult> {
+  /**
+   * Begin a login and return the Huawei sign-in URL immediately, together with
+   * a promise that settles when the browser callback arrives.
+   *
+   * Returning the URL separately is what makes headless servers usable: there
+   * is no browser to open locally, so the caller can print/copy the URL for the
+   * user to open on their own machine, with the callback port forwarded over
+   * SSH. `login()` keeps the all-in-one behavior for existing callers.
+   */
+  public async startLogin(): Promise<StartedLogin> {
     const attempt = ++this.loginAttempt
+    const loginState = this.generateLoginState()
+    const server = new LocalAuthServer(
+      this.config.defaultPort,
+      loginState,
+      this.config.baseUrl,
+      this.config.successRedirectUrl,
+      this.config.failedRedirectUrl,
+    )
+    await server.start()
+    this.server = server
+
+    // Set up the callback promise BEFORE the browser page can be reached so
+    // resolveCallback/rejectCallback are ready the instant the server starts
+    // receiving requests. If the browser redirects back quickly (e.g. cached
+    // OAuth session, auto-approve), the callback must not arrive before the
+    // promise handlers are installed — otherwise ?. silently drops it.
+    const callbackPromise = server.waitForCallback(this.config.timeout)
     try {
-      const loginState = this.generateLoginState()
+      const url = this.buildLoginUrl(server.getPort(), loginState)
+      this.validateLoginUrl(url)
 
-      this.server = new LocalAuthServer(
-        this.config.defaultPort,
-        loginState,
-        this.config.baseUrl,
-        this.config.successRedirectUrl,
-        this.config.failedRedirectUrl,
-      )
-      await this.server.start()
+      // Opening a browser is best-effort: a headless server has none, and the
+      // returned URL is the intended sign-in path there. A failure must not
+      // abort the callback wait.
+      await this.openLoginPage(url).catch((err) => {
+        logWarn("could not open login page in a browser; open the URL manually", {
+          service: "deveco",
+          url: url.replace(/code=[^&]*/g, "code=***"),
+          error: err instanceof Error ? err.message : String(err),
+        })
+      })
 
-      // Set up the callback promise BEFORE opening the browser page so that
-      // resolveCallback/rejectCallback are ready the instant the server starts
-      // receiving requests.  If the browser redirects back quickly (e.g. cached
-      // OAuth session, auto-approve), the callback must not arrive before the
-      // promise handlers are installed — otherwise ?. silently drops it.
-      const callbackPromise = this.server.waitForCallback(this.config.timeout)
+      return { url, result: this.finishLogin(server, callbackPromise, attempt) }
+    } catch (err) {
+      await server.stop().catch(() => {})
+      if (this.server === server) this.server = null
+      throw err
+    }
+  }
 
-      await this.openLoginPage(this.server.getPort(), loginState)
+  public async login(): Promise<LoginResult> {
+    try {
+      const { result } = await this.startLogin()
+      return await result
+    } catch (err) {
+      return this.toLoginResult(err)
+    }
+  }
 
+  private async finishLogin(
+    server: LocalAuthServer,
+    callbackPromise: Promise<CallbackData>,
+    attempt: number,
+  ): Promise<LoginResult> {
+    try {
       const callbackData = await callbackPromise
 
       const jwtToken = await this.getJwtToken(callbackData.tempToken)
@@ -91,33 +142,35 @@ export class LoginService {
         userInfo,
       }
     } catch (err) {
-      if (err instanceof LoginCancelledError) {
-        logInfo("login cancelled by user", { service: "deveco" })
-        return {
-          success: false,
-          cancelled: true,
-          error: err.message,
-        }
-      }
-      if (err instanceof UnsupportedRegionError) {
-        logError("login failed: unsupported region", { service: "deveco", error: err.message })
-        return {
-          success: false,
-          unsupportedRegion: true,
-          error: CHINA_ACCOUNT_ONLY_MESSAGE,
-        }
-      }
-      const raw = err instanceof Error ? err.message : String(err)
-      logError("login failed", { service: "deveco", error: raw })
+      return this.toLoginResult(err)
+    } finally {
+      await server.stop().catch(() => {})
+      if (this.server === server) this.server = null
+    }
+  }
+
+  private toLoginResult(err: unknown): LoginResult {
+    if (err instanceof LoginCancelledError) {
+      logInfo("login cancelled by user", { service: "deveco" })
       return {
         success: false,
-        error: raw || "Unknown error",
+        cancelled: true,
+        error: err.message,
       }
-    } finally {
-      if (this.server) {
-        await this.server.stop()
-        this.server = null
+    }
+    if (err instanceof UnsupportedRegionError) {
+      logError("login failed: unsupported region", { service: "deveco", error: err.message })
+      return {
+        success: false,
+        unsupportedRegion: true,
+        error: CHINA_ACCOUNT_ONLY_MESSAGE,
       }
+    }
+    const raw = err instanceof Error ? err.message : String(err)
+    logError("login failed", { service: "deveco", error: raw })
+    return {
+      success: false,
+      error: raw || "Unknown error",
     }
   }
 
@@ -223,15 +276,19 @@ export class LoginService {
     return crypto.randomUUID().replace(/-/g, "")
   }
 
-  private async openLoginPage(port: number, loginState: string): Promise<void> {
+  private buildLoginUrl(port: number, loginState: string): string {
     // `code` is the OAuth state parameter echoed back on /callback redirect.
     // Value is a CSRF nonce, not an OAuth client_secret — renamed from `clientSecret`.
-    const loginUrl = `${this.config.baseUrl}/${this.config.authUrl}?port=${port}&appid=${this.config.appId}&code=${loginState}`
-    const safeUrl = loginUrl.replace(/code=[^&]*/g, "code=***")
+    return `${this.config.baseUrl}/${this.config.authUrl}?port=${port}&appid=${this.config.appId}&code=${loginState}`
+  }
 
-    // Allowlist the canonicalized href so the URL is safe to embed in a shell
-    // command below: it rejects `"`, `|`, `$`, backtick, and other characters
-    // that would break out of the surrounding double quotes.
+  /**
+   * Reject a login URL before it reaches the OS launcher. `new URL` leaves `$`
+   * and backticks in place, which stay active in the Windows shell — so both
+   * the scheme and the character set are explicitly allowlisted.
+   */
+  private validateLoginUrl(loginUrl: string): void {
+    const safeUrl = loginUrl.replace(/code=[^&]*/g, "code=***")
     let parsed: URL
     try {
       parsed = new URL(loginUrl)
@@ -247,27 +304,21 @@ export class LoginService {
       logError("login URL contains disallowed characters", { service: "deveco", url: safeUrl })
       throw new Error("Login URL contains disallowed characters")
     }
+  }
 
-    // The allowlist above neutralizes shell metacharacters, so wrapping the URL
-    // in double quotes is sufficient. Use `cmd start` / `open` / `xdg-open` rather
-    // than the `open` npm package, which spawns PowerShell and is blocked by EDR /
-    // AppLocker on hardened machines (regression from #531).
+  private async openLoginPage(loginUrl: string): Promise<void> {
+    // The allowlist in validateLoginUrl neutralizes shell metacharacters, so
+    // wrapping the URL in double quotes is sufficient. Use `cmd start` / `open` /
+    // `xdg-open` rather than the `open` npm package, which spawns PowerShell and
+    // is blocked by EDR / AppLocker on hardened machines (regression from #531).
     const command =
       process.platform === "win32"
-        ? `start "" "${parsed.href}"`
+        ? `start "" "${loginUrl}"`
         : process.platform === "darwin"
-          ? `open "${parsed.href}"`
-          : `xdg-open "${parsed.href}"`
+          ? `open "${loginUrl}"`
+          : `xdg-open "${loginUrl}"`
 
-    try {
-      await execAsync(command)
-    } catch (err) {
-      logError("failed to open login page in browser", {
-        service: "deveco",
-        error: err instanceof Error ? err.message : String(err),
-      })
-      throw new Error("Failed to open login page", { cause: err })
-    }
+    await execAsync(command)
   }
 
   /**

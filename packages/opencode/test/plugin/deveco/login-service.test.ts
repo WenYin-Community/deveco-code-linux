@@ -31,7 +31,7 @@ const realSaveCountryRegion = countryRegion.saveCountryRegion
 const saveCountryRegionSpy = spyOn(countryRegion, "saveCountryRegion")
 const appRuntimeRunPromiseSpy = spyOn(AppRuntime, "runPromise")
 const { LoginService } = await import("@/plugin/deveco/login-service")
-type OpenLoginPage = (port: number, loginState: string) => Promise<void>
+type OpenLoginPage = (url: string) => Promise<void>
 const openLoginPageSpy = spyOn(
   LoginService.prototype as unknown as Record<"openLoginPage", OpenLoginPage>,
   "openLoginPage",
@@ -361,6 +361,37 @@ describe("LoginService.cancel", () => {
   })
 })
 
+describe("LoginService.startLogin", () => {
+  test("returns the sign-in URL immediately and settles the result later", async () => {
+    let resolveCallback!: (data: CallbackData) => void
+    mockServerInstance = makeServer({
+      getPort: mock(() => 34567),
+      waitForCallback: mock(
+        () =>
+          new Promise<CallbackData>((resolve) => {
+            resolveCallback = resolve
+          }),
+      ),
+    })
+    mockHttpClientForLogin()
+    tokenStorage.saveToken = mock(() => Promise.resolve())
+
+    const service = new LoginService()
+    const started = await service.startLogin()
+
+    expect(started.url).toContain("port=34567")
+    expect(started.url).toContain("appid=1008")
+    expect(started.url).toContain("code=")
+    expect(openLoginPageSpy.mock.calls[0]?.[0]).toBe(started.url)
+
+    resolveCallback({ tempToken: "test-temp-token", siteId: "1" })
+    const result = await started.result
+
+    expect(result.success).toBe(true)
+    expect(result.userInfo?.userId).toBe("user-123")
+  })
+})
+
 describe("LoginService.login", () => {
   test("should return success result with userInfo on successful login flow", async () => {
     const stopSpy = mock(() => Promise.resolve())
@@ -613,7 +644,7 @@ describe("LoginService.login", () => {
     expect(result.error).toBe("Invalid jwtToken: missing userInfo")
   })
 
-  test("should return error result and stop server when openLoginPage fails", async () => {
+  test("should keep waiting for the callback when the browser cannot be opened", async () => {
     mockOpenLoginPageShouldFail = true
     const stopSpy = mock(() => Promise.resolve())
     mockServerInstance = makeServer({ stop: stopSpy })
@@ -623,8 +654,7 @@ describe("LoginService.login", () => {
     const service = new LoginService()
     const result = await service.login()
 
-    expect(result.success).toBe(false)
-    expect(result.error).toBe("Failed to open login page")
+    expect(result.success).toBe(true)
     expect(stopSpy.mock.calls.length).toBe(1)
   })
 

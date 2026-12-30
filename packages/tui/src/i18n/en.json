@@ -1161,6 +1161,8 @@
     "entry_thirdparty": "2. Use a third-party API key",
     "browser_wait": "Waiting for browser…",
     "open_login": "Press Enter to open the login page",
+    "login_url_hint": "Browser did not open? On a headless server, set up an SSH port forward first, then open this URL in your local browser:",
+    "login_url_copy": "Press c to copy the sign-in URL",
     "esc_back": "Press Esc to go back",
     "session_expired": "Your session has expired. Please sign in again.",
     "login_failed": "Login failed",

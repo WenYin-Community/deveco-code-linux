@@ -49,6 +49,7 @@ let originalGlobalFetch: typeof globalThis.fetch
 let globalBusEmitCalls: Array<{ event: string; payload: unknown }> = []
 
 const devecAuthLoginSpy = spyOn(devecoAuth, "login")
+const devecAuthStartLoginSpy = spyOn(devecoAuth, "startLogin")
 const devecAuthRefreshTokenSpy = spyOn(devecoAuth, "refreshToken")
 const globalBusEmitSpy = spyOn(GlobalBus, "emit")
 const appRuntimeRunPromiseSpy = spyOn(AppRuntime, "runPromise")
@@ -84,6 +85,10 @@ beforeEach(() => {
   globalBusEmitCalls = []
   improvementEnabled = true
   devecAuthLoginSpy.mockResolvedValue({ success: true, userInfo: sampleUserInfo })
+  devecAuthStartLoginSpy.mockReset().mockImplementation(async () => ({
+    url: "https://cn.devecostudio.huawei.com/console/DevEcoIDE/apply?port=10101&appid=1008&code=test-state",
+    result: devecAuthLoginSpy(),
+  }))
   devecAuthRefreshTokenSpy.mockResolvedValue(null)
   globalBusEmitSpy.mockReset().mockImplementation(((_eventName: "event", event: any) => {
     globalBusEmitCalls.push({ event: "event", payload: event })
@@ -108,6 +113,7 @@ afterAll(() => {
   globalBusEmitSpy.mockRestore()
   appRuntimeRunPromiseSpy.mockRestore()
   devecAuthLoginSpy.mockRestore()
+  devecAuthStartLoginSpy.mockRestore()
   devecAuthRefreshTokenSpy.mockRestore()
   ensureValidTokenSpy.mockRestore()
   regionCheckSpy.mockRestore()
@@ -544,6 +550,14 @@ describe("fetch URL rewriting", () => {
 })
 
 describe("authorize callback", () => {
+  test("should return the sign-in URL to the caller", async () => {
+    const hooks: Hooks = await DevEcoAuthPlugin(minimalPluginInput)
+    const method = hooks.auth!.methods[0]
+    const authorization = await (method.authorize as () => Promise<AuthOAuthResult>)()
+    expect(authorization.url).toContain("console/DevEcoIDE/apply")
+    expect(authorization.url).toContain("port=10101")
+  })
+
   test("should return success when login succeeds with userInfo", async () => {
     devecAuthLoginSpy.mockResolvedValue({ success: true, userInfo: sampleUserInfo })
     const callback = await getAuthorizeCallback()

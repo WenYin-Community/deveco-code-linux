@@ -1162,6 +1162,8 @@
     "entry_thirdparty": "2. 使用第三方 API 密钥",
     "browser_wait": "正在等待浏览器…",
     "open_login": "按 Enter 打开登录页面",
+    "login_url_hint": "浏览器未打开？无头服务器请先在本地建立 SSH 端口转发，再在本地浏览器打开以下链接：",
+    "login_url_copy": "按 c 复制登录链接",
     "esc_back": "按 Esc 返回",
     "session_expired": "登录已过期，请重新登录。",
     "login_failed": "登录失败",

@@ -1,6 +1,6 @@
 import { logInfo, logWarn } from "./log"
 import { countryRegionFileIsUsable, saveCountryRegion } from "./country-region"
-import { loginService } from "./login-service"
+import { loginService, type StartedLogin } from "./login-service"
 import { tokenStorage } from "./token-storage"
 import { loadAccessTokenFromDisk, loadIsRealNameFromDisk, saveAuthToDisk } from "./storage"
 import type { AccountRegionStatus, DevEcoSession, LoginResult } from "./types"
@@ -67,6 +67,16 @@ export class DevEcoAuth {
       }
     }
     return loginService.login()
+  }
+
+  /**
+   * Start a login and return the sign-in URL immediately, so headless callers
+   * can show/copy it while the callback server keeps waiting.
+   */
+  async startLogin(): Promise<StartedLogin> {
+    const region = await regionPolicy.checkAccess()
+    if (!region.allowed) throw new Error(MAINLAND_CHINA_ONLY_MESSAGE)
+    return loginService.startLogin()
   }
 
   /**

@@ -15,6 +15,7 @@ import { DialogSelect } from '@opencode-ai/tui/ui/dialog-select';
 import { DialogPrompt } from '@opencode-ai/tui/ui/dialog-prompt';
 import { Link } from '@opencode-ai/tui/ui/link';
 import { useToast } from '@opencode-ai/tui/ui/toast';
+import { useClipboard } from '@opencode-ai/tui/context/clipboard';
 import { useBindings } from '@opencode-ai/tui/keymap';
 import { Spinner } from '@opencode-ai/tui/component/spinner';
 import open from 'open';
@@ -288,6 +289,7 @@ export function DevEcoOnboarding(props: {
   const sdk = useSDK();
   const local = useLocal();
   const toast = useToast();
+  const clipboard = useClipboard();
 
   // Initial step determined by caller: 'entry' if not logged in, 'privacy' if logged in but agreement pending
   const [step, setStep] = createSignal<OnboardingStep>(props.initialStep ?? 'entry')
@@ -295,6 +297,7 @@ export function DevEcoOnboarding(props: {
   const [realnameIndex, setRealnameIndex] = createSignal(0);
   const [realnameRecheckError, setRealnameRecheckError] = createSignal<string | null>(null);
   const [authMessage, setAuthMessage] = createSignal<string | null>(props.initialAuthError ?? null);
+  const [authUrl, setAuthUrl] = createSignal<string | null>(null);
   const [authBusy, setAuthBusy] = createSignal(false);
   const [providerIndex, setProviderIndex] = createSignal(0);
   let authAborted = false;
@@ -510,11 +513,12 @@ export function DevEcoOnboarding(props: {
   const runBrowserLogin = async () => {
     setAuthBusy(true);
     setAuthMessage(null);
+    setAuthUrl(null);
     authAborted = false;
     await browserLogin({
       aborted: () => authAborted,
       returnStep: () => authReturnStep,
-      setStep, setAuthBusy, setAuthMessage, setRealnameRecheckError,
+      setStep, setAuthBusy, setAuthMessage, setAuthUrl, setRealnameRecheckError,
       t, toast, sync,
       detectHome: runDevEcoHomeDetection,
       checkAgreement: checkAgreementStatus,
@@ -728,6 +732,13 @@ if (st === 'entry') {
         void exit();
         return;
       }
+      if (evt.name === 'c' && authUrl()) {
+        evt.preventDefault();
+        clipboard.write?.(authUrl()!)
+          .then(() => toast.show({ message: t("toast.copied_to_clipboard"), variant: "info" }))
+          .catch(toast.error);
+        return;
+      }
       if (evt.name === 'escape') {
         evt.preventDefault();
         if (authBusy()) {
@@ -939,6 +950,17 @@ if (st === 'entry') {
             <text fg={theme.textMuted} selectable={false} marginTop={1}>
               {authBusy() ? t("account.browser_wait") : t("account.open_login")}
             </text>
+            <Show when={authUrl() !== null}>
+              <text fg={theme.textMuted} selectable={false} marginTop={1}>
+                {t("account.login_url_hint")}
+              </text>
+              <text fg={theme.text} selectable={true} marginTop={1}>
+                {authUrl()}
+              </text>
+              <text fg={theme.textMuted} selectable={false} marginTop={1}>
+                {t("account.login_url_copy")}
+              </text>
+            </Show>
             <Show when={authMessage() !== null}>
               <text fg={theme.error} selectable={false}>
                 {authMessage()}
@@ -1172,6 +1194,7 @@ type BrowserLoginContext = {
   setStep: (step: OnboardingStep) => unknown
   setAuthBusy: (busy: boolean) => unknown
   setAuthMessage: (message: string | null) => unknown
+  setAuthUrl: (url: string | null) => unknown
   setRealnameRecheckError: (message: string) => unknown
   t: ReturnType<typeof useI18n>["t"]
   toast: ReturnType<typeof useToast>
@@ -1186,7 +1209,9 @@ function agreementAllowsEntry(product: Awaited<ReturnType<AuthSdk["client"]["glo
 }
 
 async function browserLogin(context: BrowserLoginContext) {
-  const result = await devecoAuth.login()
+  const started = await devecoAuth.startLogin()
+  context.setAuthUrl(started.url)
+  const result = await started.result
   if (context.aborted()) return
   if (!result.success) return browserLoginFailure(result, context)
   await prepareBrowserLogin(result, context.sync)
