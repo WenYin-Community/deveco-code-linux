@@ -92,30 +92,35 @@ function captureUploads(directory: string) {
     const home = process.env.DEVECO_TEST_HOME
     const bodies: string[] = []
     const intercept = async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
+      const url = typeof input === "string" || input instanceof URL ? input.toString() : input.url
       if (url.endsWith("/trace/upload") && typeof init?.body === "string") bodies.push(init.body)
       return Response.json({ code: 200 })
     }
     const network = spyOn(globalThis, "fetch").mockImplementation(Object.assign(intercept, { preconnect: () => {} }))
     const token = spyOn(tokenStorage, "loadToken").mockResolvedValue(null)
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        network.mockRestore()
-        token.mockRestore()
-        Global.Path.data = data
-        Global.Path.state = state
-        if (home === undefined) delete process.env.DEVECO_TEST_HOME
-        else process.env.DEVECO_TEST_HOME = home
-        if (disabled === undefined) delete process.env.DEVECO_DISABLE_ANALYTICS
-        else process.env.DEVECO_DISABLE_ANALYTICS = disabled
-      }),
-    )
+    const restore = Effect.sync(() => {
+      network.mockRestore()
+      token.mockRestore()
+      Global.Path.data = data
+      Global.Path.state = state
+      restoreEnv("DEVECO_TEST_HOME", home)
+      restoreEnv("DEVECO_DISABLE_ANALYTICS", disabled)
+    })
+    yield* Effect.addFinalizer(() => restore)
     Global.Path.data = path.join(directory, "data")
     Global.Path.state = path.join(directory, "state")
     process.env.DEVECO_TEST_HOME = directory
     delete process.env.DEVECO_DISABLE_ANALYTICS
     return { bodies, token }
   })
+}
+
+function restoreEnv(key: string, value: string | undefined) {
+  if (value === undefined) {
+    delete process.env[key]
+    return
+  }
+  process.env[key] = value
 }
 
 async function grantImprovement() {
