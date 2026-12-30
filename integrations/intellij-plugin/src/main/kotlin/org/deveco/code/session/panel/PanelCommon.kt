@@ -101,6 +101,9 @@ internal fun showPanelPopup(
     }
     popup.setSize(bounds.size)
     popup.show(RelativePoint(host, bounds.location))
+    if (maskProvider != null) {
+        javax.swing.SwingUtilities.getWindowAncestor(popup.content)?.background = java.awt.Color(0, 0, 0, 0)
+    }
     return popup
 }
 
@@ -116,9 +119,6 @@ internal fun resizePanelPopup(popup: JBPopup, width: Int, height: Int) {
     content.maximumSize = size
     content.setSize(size)
     popup.setSize(size)
-    if (content.background.alpha == 0) {
-        javax.swing.SwingUtilities.getWindowAncestor(content)?.background = java.awt.Color(0, 0, 0, 0)
-    }
     content.doLayout()
     content.revalidate()
     content.repaint()
