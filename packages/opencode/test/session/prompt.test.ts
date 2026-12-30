@@ -585,7 +585,10 @@ it.instance(
       const result = yield* prompt.loop({ sessionID: session.id })
       expect(yield* llm.calls).toBe(4)
       expect((yield* goals.get(session.id))?.status).toBe("complete")
-      expect(JSON.stringify((yield* llm.inputs)[1])).toContain("previous response reached the output token limit")
+      const retry = (yield* llm.inputs)[1].messages
+      if (!Array.isArray(retry)) throw new Error("expected LLM messages")
+      expect(retry.at(-2).content).toContain("previous response reached the output token limit")
+      expect(retry.at(-1).content).toContain("The current Goal is ACTIVE.")
       expect(result.parts.some((part) => part.type === "text" && part.text === "goal finished")).toBe(true)
 
       const messages = yield* MessageV2.filterCompactedEffect(session.id)
@@ -733,13 +736,29 @@ it.instance(
       expect((yield* goals.get(session.id))?.status).toBe("complete")
       expect(result.parts.some((part) => part.type === "text" && part.text === "goal finished")).toBe(true)
 
-      const inputs = (yield* llm.inputs).map((input) => JSON.stringify(input))
-      expect(inputs[0]).toContain("This session has a paused DevEco goal.")
-      expect(inputs[0]).not.toContain("DevEco goal mode is active")
-      expect(inputs[1]).toContain("DevEco goal mode is active")
-      expect(inputs[1]).not.toContain("This session has a paused DevEco goal.")
+      const inputs = (yield* llm.inputs).map((input) => {
+        if (!Array.isArray(input.messages)) throw new Error("expected LLM messages")
+        return input.messages
+      })
+      expect(JSON.stringify(inputs[0])).toContain("This session has a paused DevEco goal.")
+      expect(JSON.stringify(inputs[0])).not.toContain("DevEco goal mode is active")
+      expect(inputs[0].at(-2).content).toStartWith("继续")
+      expect(inputs[0].at(-1)).toEqual({
+        role: "user",
+        content: expect.stringMatching(/^<system-reminder>\nThe current Goal is PAUSED\./),
+      })
+      expect(inputs[0].at(-1).content).toContain('call update_goal with status "active"')
+      expect(JSON.stringify(inputs[1])).toContain("DevEco goal mode is active")
+      expect(JSON.stringify(inputs[1])).not.toContain("This session has a paused DevEco goal.")
+      for (const request of inputs.slice(1, 3)) {
+        expect(request.at(-1).content).toContain("The current Goal is ACTIVE.")
+        expect(request.at(-1).content).toContain('call update_goal with status "complete"')
+        expect(JSON.stringify(request).match(/The current Goal is /g)).toHaveLength(1)
+      }
+      expect(JSON.stringify(inputs[3])).not.toContain("The current Goal is ")
 
       const messages = yield* MessageV2.filterCompactedEffect(session.id)
+      expect(JSON.stringify(messages)).not.toContain("The current Goal is ")
       expect(goalToolOutputs(messages)[0]).toContain("finish the interrupted task")
       expect(
         messages.some((message) =>
@@ -822,8 +841,10 @@ it.instance(
       })
       yield* llm.text("hello")
       yield* prompt.loop({ sessionID: session.id })
-      expect(JSON.stringify((yield* llm.inputs)[0])).toContain("This session has a paused DevEco goal.")
-      expect(JSON.stringify((yield* llm.inputs)[2])).not.toContain("paused DevEco goal")
+      const inputs = yield* llm.inputs
+      expect(JSON.stringify(inputs[0])).toContain("This session has a paused DevEco goal.")
+      expect(JSON.stringify(inputs[2])).not.toContain("paused DevEco goal")
+      expect(JSON.stringify(inputs.slice(1))).not.toContain("The current Goal is ")
     }),
   30_000,
 )
@@ -877,7 +898,9 @@ it.instance(
 
       yield* prompt.loop({ sessionID: session.id })
       expect(yield* llm.calls).toBe(1)
-      expect(JSON.stringify((yield* llm.inputs)[0])).not.toContain("paused DevEco goal")
+      const input = JSON.stringify((yield* llm.inputs)[0])
+      expect(input).not.toContain("paused DevEco goal")
+      expect(input).not.toContain("The current Goal is ")
       expect((yield* goals.get(session.id))?.status).toBe("paused")
     }),
   30_000,
@@ -1062,7 +1085,9 @@ it.instance(
       yield* Fiber.await(fiber)
 
       const [child] = yield* sessions.children(parent.id)
-      expect((yield* goals.get(child.id))?.status).toBe("paused")
+      const paused = yield* goals.get(child.id)
+      expect(paused?.status).toBe("paused")
+      expect(SessionGoal.reminderMessages(paused, "looper")).toEqual([])
       const interrupted = yield* goals.interrupted(parent.id)
       expect(interrupted).toEqual([{ sessionID: child.id, agent: "looper", objective: "build the widget" }])
 

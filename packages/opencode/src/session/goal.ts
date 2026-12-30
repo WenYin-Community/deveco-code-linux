@@ -55,6 +55,18 @@ export function pausedPrompt() {
   return `This session has a paused DevEco goal. When the user explicitly asks to continue or resume it, call update_goal with status "active" before doing any work; the result returns the objective. When the user says they no longer want it, call update_goal with status "cleared". Do not resume or clear it on your own initiative or for unrelated requests.`
 }
 
+// Keep the current state at the end of this request only. A later tool call can change it.
+export function reminderMessages(goal: Info | null, agent: string) {
+  if (!goal || goal.agent !== agent || goal.status === "complete") return []
+  if (goal.status === "paused" && goal.owner) return []
+
+  const reminder =
+    goal.status === "paused"
+      ? 'The current Goal is PAUSED. If the user explicitly asks to continue it (e.g. "继续" or "continue"), your first action must be to call update_goal with status "active". Wait for the result before doing any goal work. Do not resume for unrelated requests.'
+      : 'The current Goal is ACTIVE. Follow the goal workflow. Once the objective is achieved and all required verification and reporting are complete, call update_goal with status "complete".'
+  return [{ role: "user" as const, content: `<system-reminder>\n${reminder}\n</system-reminder>` }]
+}
+
 export type Subtask = { sessionID: SessionID; agent: string; objective: string }
 
 export function continuationPrompt(goal: Info, interrupted: Subtask[] = []) {
