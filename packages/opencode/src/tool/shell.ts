@@ -980,6 +980,112 @@ export function resolveSandboxWorkspaceRoots(cwd: string, roots: readonly string
     )
   })
 }
+
+// S23: filename order aligned with opencode Config service
+const configFilenames = ["deveco.jsonc", "deveco.json", "config.json"]
+
+function extractSandbox(jsonText: string): ConfigSandbox.SandboxConfig | ConfigSandbox.SandboxConfigError | undefined {
+  const errors: ParseError[] = []
+  const parsed = parseJsonc(jsonText, errors, { allowTrailingComma: true })
+  // S11: parse errors are also fail-closed (FR-FAIL-001) — a malformed
+  // config must not silently drop the layer and fail open.
+  if (errors.length) {
+    console.warn(`[sandbox] JSONC parse errors in config: ${JSON.stringify(errors)}`)
+    return new ConfigSandbox.SandboxConfigError({
+      rule: "S-MERGE-5",
+      message: "config file contains JSONC syntax errors",
+    })
+  }
+  const sandbox = (parsed as Record<string, unknown>)?.sandbox
+  if (sandbox === undefined) return undefined
+  // S-MERGE-5: strict shape validation — unknown keys are hard errors
+  return ConfigSandbox.validateSandboxShape(sandbox)
+}
+
+// S-MERGE-6 / FR-CFG-001: config files are not hot-reloaded. Each file is read
+// once per process; edits take effect only after restart. The cache must live
+// at module scope: Tool.init re-runs whenever a tool registry is rebuilt (per
+// Instance), so an init-scoped cache would degrade this to a per-session rule.
+// The runtime layer (getRuntimeSandbox / DEVECO_CONFIG_CONTENT) is resolved per
+// command so /sandbox switches keep applying immediately (FR-UI-006).
+const sandboxConfigCache = new Map<string, ReturnType<typeof readSandboxConfigFile>>()
+
+function readSandboxConfig(filepath: string) {
+  const cached = sandboxConfigCache.get(filepath)
+  if (cached) return cached
+  const pending = readSandboxConfigFile(filepath)
+  sandboxConfigCache.set(filepath, pending)
+  return pending
+}
+
+async function readSandboxConfigFile(
+  filepath: string,
+): Promise<ConfigSandbox.SandboxConfig | ConfigSandbox.SandboxConfigError | undefined> {
+  let text: string | undefined
+  try {
+    text = await readFile(filepath, "utf-8")
+  } catch (err) {
+    if (err instanceof Error && "code" in err && err.code === "ENOENT") return undefined
+    console.warn(
+      `[sandbox] Failed to read config file ${filepath}:`,
+      err instanceof Error ? err.message : String(err),
+    )
+    return new ConfigSandbox.SandboxConfigError({
+      rule: "S-MERGE-5",
+      // No file path or OS error detail in the message — surfaced surfaces
+      // must stay free of user-specific paths.
+      message: "config file could not be read",
+    })
+  }
+  if (!text) return undefined
+  return extractSandbox(text)
+}
+
+// Discovery is part of the load phase too (§6.3): it is snapshotted per
+// process (global) and per start directory (project, including "not found"),
+// so a config file created after startup is not picked up before restart.
+// §3.3.1: every project-level file found from cwd upward is collected (the
+// worktree-root boundary is not enforced yet); the list is ordered far → near
+// so nearer layers override farther ones when merged.
+const projectConfigFiles = new Map<string, string[]>()
+
+function findProjectConfig(startDir: string) {
+  const cached = projectConfigFiles.get(startDir)
+  if (cached) return cached
+  const found = findProjectConfigUncached(startDir)
+  projectConfigFiles.set(startDir, found)
+  return found
+}
+
+function findProjectConfigUncached(startDir: string): string[] {
+  const found: string[] = []
+  let dir = startDir
+  while (dir !== path.dirname(dir)) {
+    const hit = findConfigInDir(dir) ?? findConfigInDir(path.join(dir, ".deveco"))
+    if (hit) found.push(hit)
+    dir = path.dirname(dir)
+  }
+  return found.reverse()
+}
+
+function findConfigInDir(dir: string): string | undefined {
+  for (const name of configFilenames) {
+    const candidate = path.join(dir, name)
+    if (existsSync(candidate)) return candidate
+  }
+  return undefined
+}
+
+const globalConfigFile = lazy(() => findGlobalConfig())
+
+function findGlobalConfig(): string | undefined {
+  for (const name of configFilenames) {
+    const candidate = path.join(Global.Path.config, name)
+    if (existsSync(candidate)) return candidate
+  }
+  return undefined
+}
+
 const parser = lazy(async () => {
   const { Parser, Language } = await import("web-tree-sitter")
   const { default: treeWasm } = await import("web-tree-sitter/tree-sitter.wasm" as string, {
@@ -1261,51 +1367,23 @@ export const ShellTool = Tool.define(
     // Reads deveco.json(c) from global and project layers, builds
     // LayeredSandboxConfig, then calls SandboxResolver.resolveSandbox()
     // to validate + resolve the effective profile.
-    // This bypasses core's Config.Service (@opencode/v2/Config) which
-    // isn't available in the opencode bundle context.
+    // This deliberately bypasses Config.Service's merged `sandbox` (even though
+    // it is available here): its Schema decoding strips unknown keys, which would
+    // defeat S-MERGE-5 strict validation, and its generic merge (concat arrays)
+    // differs from S-MERGE-1..4 (e.g. allowed_profiles override). Raw file text
+    // + SandboxResolver.mergeLayers is the only way to keep both contracts.
 
-    // S23: filename order aligned with opencode Config service
-    const configFilenames = ["deveco.jsonc", "deveco.json", "config.json"]
-
-    function extractSandbox(jsonText: string): ConfigSandbox.SandboxConfig | ConfigSandbox.SandboxConfigError | undefined {
-      const errors: ParseError[] = []
-      const parsed = parseJsonc(jsonText, errors, { allowTrailingComma: true })
-      // S11: parse errors are also fail-closed (FR-FAIL-001) — a malformed
-      // config must not silently drop the layer and fail open.
-      if (errors.length) {
-        console.warn(`[sandbox] JSONC parse errors in config: ${JSON.stringify(errors)}`)
-        return new ConfigSandbox.SandboxConfigError({
-          rule: "S-MERGE-5",
-          message: "config file contains JSONC syntax errors",
-        })
+    // FR-FAIL-002: errors and logs never show absolute user paths. Global files are
+    // shown relative to home (~/.config/deveco/deveco.jsonc), project files relative
+    // to cwd (./deveco.jsonc, ../deveco.jsonc); anything else shows the file name only.
+    function displayConfigPath(filepath: string, layer: "global" | "project", cwd: string) {
+      if (layer === "global") {
+        const home = os.homedir()
+        return home && filepath.startsWith(home + path.sep) ? redactHomePath(filepath) : path.basename(filepath)
       }
-      const sandbox = (parsed as Record<string, unknown>)?.sandbox
-      if (sandbox === undefined) return undefined
-      // S-MERGE-5: strict shape validation — unknown keys are hard errors
-      return ConfigSandbox.validateSandboxShape(sandbox)
-    }
-
-    async function readSandboxConfig(
-      filepath: string,
-    ): Promise<ConfigSandbox.SandboxConfig | ConfigSandbox.SandboxConfigError | undefined> {
-      let text: string | undefined
-      try {
-        text = await readFile(filepath, "utf-8")
-      } catch (err) {
-        if (err instanceof Error && "code" in err && err.code === "ENOENT") return undefined
-        console.warn(
-          `[sandbox] Failed to read config file ${filepath}:`,
-          err instanceof Error ? err.message : String(err),
-        )
-        return new ConfigSandbox.SandboxConfigError({
-          rule: "S-MERGE-5",
-          // No file path or OS error detail in the message — surfaced surfaces
-          // must stay free of user-specific paths.
-          message: "config file could not be read",
-        })
-      }
-      if (!text) return undefined
-      return extractSandbox(text)
+      const relative = path.relative(cwd, filepath)
+      if (!relative || path.isAbsolute(relative)) return path.basename(filepath)
+      return relative.startsWith("..") ? relative : `./${relative}`
     }
 
     // S-MERGE-5/FR-FAIL-001: any layer failing validation fails the whole
@@ -1333,48 +1411,23 @@ export const ShellTool = Tool.define(
       }
     }
 
-    function findProjectConfig(startDir: string): string | undefined {
-      let dir = startDir
-      while (dir !== path.dirname(dir)) {
-        const found = findConfigInDir(dir) ?? findConfigInDir(path.join(dir, ".deveco"))
-        if (found) return found
-        dir = path.dirname(dir)
-      }
-      return undefined
-    }
-
-    function findConfigInDir(dir: string): string | undefined {
-      for (const name of configFilenames) {
-        const candidate = path.join(dir, name)
-        if (existsSync(candidate)) return candidate
-      }
-      return undefined
-    }
-
-    function findGlobalConfig(): string | undefined {
-      for (const name of configFilenames) {
-        const candidate = path.join(Global.Path.config, name)
-        if (existsSync(candidate)) return candidate
-      }
-      return undefined
-    }
-
     // FR-CFG-009: resolve runtime layer from env vars when no session override exists.
     // Checks DEVECO_CONFIG_CONTENT (inline JSON) then DEVECO_CONFIG (file path).
+    // `label` names the source for "(runtime layer, <label>)" error attribution.
     const resolveRuntimeEnvLayer = Effect.fn("ShellTool.resolveRuntimeEnvLayer")(function* () {
       const envContent = process.env.DEVECO_CONFIG_CONTENT
       if (envContent) {
         const parsed = extractSandbox(envContent)
         if (parsed instanceof ConfigSandbox.SandboxConfigError)
           return yield* layerConfigError(parsed, "runtime", "DEVECO_CONFIG_CONTENT")
-        if (parsed) return parsed
+        if (parsed) return { config: parsed, label: "DEVECO_CONFIG_CONTENT" }
       }
       const envConfigPath = process.env.DEVECO_CONFIG
       if (envConfigPath) {
         const parsed = yield* Effect.promise(() => readSandboxConfig(envConfigPath))
         if (parsed instanceof ConfigSandbox.SandboxConfigError)
           return yield* layerConfigError(parsed, "runtime", path.basename(envConfigPath))
-        return parsed
+        if (parsed) return { config: parsed, label: path.basename(envConfigPath) }
       }
       return undefined
     })
@@ -1384,22 +1437,39 @@ export const ShellTool = Tool.define(
       agentSandbox?: ConfigSandbox.SandboxConfig,
     ) {
       const layers: SandboxResolver.LayeredSandboxConfig = {}
+      // FR-FAIL-002: file owning each layer's `profile` selection (keyed by
+      // SandboxError.source_layer), attached to V-* selection errors as
+      // "(<layer> layer, <file>)".
+      const profileSource: Partial<Record<string, string>> = {}
 
-      const globalPath = findGlobalConfig()
+      const globalPath = globalConfigFile()
       if (globalPath) {
+        const globalFile = displayConfigPath(globalPath, "global", cwd)
         const globalSandbox = yield* Effect.promise(() => readSandboxConfig(globalPath))
         if (globalSandbox instanceof ConfigSandbox.SandboxConfigError)
-          return yield* layerConfigError(globalSandbox, "global", path.basename(globalPath))
-        if (globalSandbox) layers.global = globalSandbox
+          return yield* layerConfigError(globalSandbox, "global", globalFile)
+        if (globalSandbox) {
+          layers.global = globalSandbox
+          if (globalSandbox.profile !== undefined) profileSource.global = globalFile
+        }
       }
 
-      const projectPath = findProjectConfig(cwd)
-      if (projectPath && path.dirname(projectPath) !== Global.Path.config) {
-        const projectSandbox = yield* Effect.promise(() => readSandboxConfig(projectPath))
-        if (projectSandbox instanceof ConfigSandbox.SandboxConfigError)
-          return yield* layerConfigError(projectSandbox, "project", path.basename(projectPath))
-        if (projectSandbox) layers.project = projectSandbox
+      // Project files are merged far → near with the resolver's own cross-layer
+      // rules (S-MERGE-1..4), so a nearer file overrides profile/network but
+      // workspace_roots are concatenated and de-duplicated, exactly like global
+      // vs project. The merged result is handed over as a single project layer.
+      const projectFiles = findProjectConfig(cwd).filter((file) => path.dirname(file) !== Global.Path.config)
+      let projectSandbox: ConfigSandbox.SandboxConfig | undefined
+      for (const file of projectFiles) {
+        const parsed = yield* Effect.promise(() => readSandboxConfig(file))
+        if (parsed instanceof ConfigSandbox.SandboxConfigError)
+          return yield* layerConfigError(parsed, "project", displayConfigPath(file, "project", cwd))
+        if (parsed) {
+          projectSandbox = projectSandbox ? SandboxResolver.mergeLayers({ project: projectSandbox, runtime: parsed }) : parsed
+          if (parsed.profile !== undefined) profileSource.project = displayConfigPath(file, "project", cwd)
+        }
       }
+      if (projectSandbox) layers.project = projectSandbox
 
       // FR-CFG-008 (S-AGENT-1): per-agent sandbox override is NOT the runtime layer.
       // It "视同声明它的配置层的选择" — merged into the project layer so it
@@ -1407,6 +1477,7 @@ export const ShellTool = Tool.define(
       // the runtime layer (session switch, S-SESS-1) and higher-priority overrides.
       if (agentSandbox) {
         layers.project = layers.project ? mergeSandboxConfig(layers.project, agentSandbox) : agentSandbox
+        if (agentSandbox.profile !== undefined) profileSource.project = "agent override"
       }
 
       // FR-CFG-009 (S-SESS-1): runtime injection layer — highest priority.
@@ -1414,11 +1485,28 @@ export const ShellTool = Tool.define(
       const sessionOverride = yield* Effect.promise(() => getRuntimeSandbox())
       if (sessionOverride) {
         layers.runtime = sessionOverride
+        if (sessionOverride.profile !== undefined) profileSource.runtime = "session override"
       } else {
-        layers.runtime = yield* resolveRuntimeEnvLayer()
+        const envLayer = yield* resolveRuntimeEnvLayer()
+        if (envLayer) {
+          layers.runtime = envLayer.config
+          if (envLayer.config.profile !== undefined) profileSource.runtime = envLayer.label
+        }
       }
 
-      return yield* resolveSandboxDetailedAndMapError(layers)
+      return yield* resolveSandboxDetailedAndMapError(layers).pipe(
+        Effect.mapError((err) => {
+          const layer = err.code === "InvalidConfiguration" ? err.source_layer : undefined
+          const file = layer && profileSource[layer]
+          if (!layer || !file) return err
+          return new SandboxError({
+            code: err.code,
+            phase: err.phase,
+            message: `${err.message} (${layer} layer, ${file})`,
+            source_layer: layer,
+          })
+        }),
+      )
     })
 
     // FR-EXEC-003: handle.kill() terminates the sandbox-exec process.

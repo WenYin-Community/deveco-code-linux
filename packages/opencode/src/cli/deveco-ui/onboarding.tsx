@@ -5,7 +5,7 @@ import { useKeyboard, useTerminalDimensions } from '@opentui/solid';
 import { ScrollBoxRenderable, TextareaRenderable } from '@opentui/core';
 import { useTheme } from '@opencode-ai/tui/context/theme';
 import { useSync } from '@opencode-ai/tui/context/sync';
-import { markReservedProviderNoticeShown, reservedProviderNoticePending, reservedProviderConfigFileName } from './reserved-provider-notice';
+import { markReservedProviderNoticeShown, reservedProviderNoticePending, reservedProviderConfigFileName, userDeclaresReservedProvider } from './reserved-provider-notice';
 import { useProject } from '@opencode-ai/tui/context/project';
 import { useExit } from '@opencode-ai/tui/context/exit';
 import { useDialog } from '@opencode-ai/tui/ui/dialog';
@@ -278,6 +278,7 @@ export function DevEcoOnboarding(props: {
   const [reservedProviderFile, setReservedProviderFile] = createSignal<string | null>(null)
   createEffect(() => {
     if (!reservedProviderNoticePending(sync.data.config)) return
+    if (!userDeclaresReservedProvider()) return
     markReservedProviderNoticeShown()
     setReservedProviderFile(reservedProviderConfigFileName())
     setReservedProviderHint(true)

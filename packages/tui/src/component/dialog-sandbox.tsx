@@ -112,31 +112,52 @@ function findGlobalConfigFile(): string {
   return path.join(configDir, "deveco.jsonc")
 }
 
-// Check if the project-level config file defines a sandbox.profile.
-// Matches shell.ts findProjectConfig: checks both <dir>/<name> and <dir>/.deveco/<name>,
-// and walks up ancestor directories to the filesystem root.
-// Returns profile id and file path if found.
-async function readProjectSandboxProfile(projectDir: string | undefined): Promise<{ profile: string; filepath: string } | undefined> {
-  if (!projectDir) return undefined
+// Project-level config files from the project directory up to the filesystem
+// root, nearest first. Matches shell.ts findProjectConfig: per directory, the
+// first of <dir>/<name> or <dir>/.deveco/<name>.
+function findProjectConfigFiles(projectDir: string | undefined): string[] {
+  if (!projectDir) return []
   const names = ["config.json", "deveco.json", "deveco.jsonc"]
+  const files: string[] = []
   let dir = projectDir
   while (dir !== path.dirname(dir)) {
-    const found = await findSandboxInDir(dir, names)
-    if (found) return found
+    for (const sub of ["", ".deveco"]) {
+      const name = names.find((candidate) => existsSync(path.join(dir, sub, candidate)))
+      if (name) {
+        files.push(path.join(dir, sub, name))
+        break
+      }
+    }
     dir = path.dirname(dir)
   }
-  return undefined
+  return files
 }
 
-async function findSandboxInDir(
-  dir: string,
-  names: string[],
-): Promise<{ profile: string; filepath: string } | undefined> {
-  for (const prefix of ["", ".deveco"]) {
-    for (const name of names) {
-      const found = await tryReadSandboxProfile(path.join(dir, prefix, name))
-      if (found) return found
+// S-MERGE-5 raw check of one file: surfaces strict-validation errors (JSONC
+// syntax, unknown keys, type mismatches) that the schema-decoded sync snapshot
+// strips. Undefined when the file is clean, absent, or unreadable.
+async function readRawSandboxError(filepath: string): Promise<SandboxConfigError | undefined> {
+  try {
+    const text = await readFile(filepath, "utf-8")
+    const errors: ParseError[] = []
+    const parsed = parse(text, errors, { allowTrailingComma: true }) as { sandbox?: unknown } | undefined
+    if (errors.length) {
+      return new SandboxConfigError({ rule: "S-MERGE-5", message: "config file contains JSONC syntax errors" })
     }
+    const sandbox = parsed?.sandbox
+    const result = sandbox === undefined ? undefined : validateSandboxConfigShape(sandbox)
+    return result instanceof SandboxConfigError ? result : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// Nearest project-level config file that defines a sandbox.profile (profile id
+// and file path), if any.
+async function readProjectSandboxProfile(projectDir: string | undefined): Promise<{ profile: string; filepath: string } | undefined> {
+  for (const filepath of findProjectConfigFiles(projectDir)) {
+    const found = await tryReadSandboxProfile(filepath)
+    if (found) return found
   }
   return undefined
 }
@@ -271,26 +292,33 @@ export function DialogSandbox() {
   void refreshConfigSource()
 
   // S-MERGE-5: the sync snapshot is schema-decoded and strips unknown sandbox
-  // keys, so re-read the raw global config to surface strict-validation errors
-  // (unknown keys, type mismatches) the snapshot cannot see.
-  const [rawSandboxError, setRawSandboxError] = createSignal<SandboxConfigError | undefined>(undefined)
+  // keys, so re-read the raw global and project config files to surface
+  // strict-validation errors (unknown keys, type mismatches) the snapshot cannot
+  // see, naming the file each error was read from.
+  const [rawSandboxError, setRawSandboxError] = createSignal<{ error: SandboxConfigError; file: string } | undefined>(undefined)
   const refreshRawSandboxError = async () => {
-    try {
-      const text = await readFile(findGlobalConfigFile(), "utf-8")
-      const errors: ParseError[] = []
-      const parsed = parse(text, errors, { allowTrailingComma: true }) as { sandbox?: unknown } | undefined
-      if (errors.length) {
-        setRawSandboxError(new SandboxConfigError({ rule: "S-MERGE-5", message: "config file contains JSONC syntax errors" }))
+    for (const file of [findGlobalConfigFile(), ...findProjectConfigFiles(project.instance.directory())]) {
+      const error = await readRawSandboxError(file)
+      if (error) {
+        setRawSandboxError({ error, file })
         return
       }
-      const sandbox = parsed?.sandbox
-      const result = sandbox === undefined ? undefined : validateSandboxConfigShape(sandbox)
-      setRawSandboxError(result instanceof SandboxConfigError ? result : undefined)
-    } catch {
-      setRawSandboxError(undefined)
     }
+    setRawSandboxError(undefined)
   }
   void refreshRawSandboxError()
+
+  // FR-FAIL-002: selection errors (sandbox.profile) come from exactly one layer;
+  // name that layer and its file (full paths are fine on this page, like
+  // writeStatus().path). Same source priority as effectiveProfile().
+  const selectionErrorSource = createMemo(() => {
+    if (runtimeOverride()?.profile) return "runtime layer, session override"
+    if (process.env.DEVECO_CONFIG_CONTENT) return "runtime layer, DEVECO_CONFIG_CONTENT"
+    if (process.env.DEVECO_CONFIG) return `runtime layer, ${process.env.DEVECO_CONFIG}`
+    const project = projectOverride()
+    if (project) return `project layer, ${project.filepath}`
+    return `global layer, ${findGlobalConfigFile()}`
+  })
 
   const effectiveProfile = createMemo(() => {
     const rt = runtimeOverride()
@@ -431,7 +459,7 @@ export function DialogSandbox() {
   })
 
   // ── Custom tab: config validation ──
-  const validationErrors = createMemo(() => {
+  const validationErrors = createMemo<{ error: SandboxConfigError; file?: string }[]>(() => {
     // S-MERGE-5: the sync snapshot is schema-decoded, which strips unknown
     // sandbox keys — the raw-file check is what surfaces them (FR-CFG-001).
     const raw = rawSandboxError()
@@ -441,11 +469,11 @@ export function DialogSandbox() {
     // S7: if shape validation fails, do not pass malformed config to validateAll
     // (which assumes a well-formed SandboxConfig). Return the shape error itself.
     const validated = validateSandboxConfigShape(cfg)
-    if (validated instanceof SandboxConfigError) return [validated]
+    if (validated instanceof SandboxConfigError) return [{ error: validated }]
     const errors = SandboxResolver.validateAll(validated)
-    if (errors.length > 0 || process.platform !== "win32") return errors
+    if (errors.length > 0 || process.platform !== "win32") return errors.map((error) => ({ error }))
     const error = windowsProfileValidationError(validated, effectiveProfile().id, runtimeOverride())
-    return error ? [error] : []
+    return error ? [{ error }] : []
   })
 
   // FR-UI-007: custom profile details must also show warnings (W-1/W-2/W-3),
@@ -655,11 +683,17 @@ export function DialogSandbox() {
             <Show when={validationErrors().length > 0}>
               <box flexDirection="column" gap={0}>
                 <For each={validationErrors()}>
-                  {(err) => (
-                    <text fg={theme.error}>
-                      {`[${err.rule}] ${err.message}${err.path ? ` (at ${err.path})` : ""}`}
-                    </text>
-                  )}
+                  {(item) => {
+                    // FR-FAIL-002: selection errors name the layer + file that set
+                    // sandbox.profile; raw-file errors name the file read.
+                    const err = item.error
+                    const source = err.path === "sandbox.profile" ? selectionErrorSource() : item.file
+                    return (
+                      <text fg={theme.error}>
+                        {`[${err.rule}] ${err.message}${err.path ? ` (at ${err.path})` : ""}${source ? ` (${source})` : ""}`}
+                      </text>
+                    )
+                  }}
                 </For>
               </box>
             </Show>

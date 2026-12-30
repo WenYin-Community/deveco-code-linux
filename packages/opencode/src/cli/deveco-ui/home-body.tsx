@@ -43,6 +43,7 @@ import {
   markReservedProviderNoticeShown,
   reservedProviderConfigFileName,
   reservedProviderNoticePending,
+  userDeclaresReservedProvider,
   wrapNoticeMessage,
 } from "./reserved-provider-notice"
 import { useDialog } from "@opencode-ai/tui/ui/dialog"
@@ -252,6 +253,7 @@ function createReservedProviderWarning(sync: SyncObject, ready: () => boolean) {
   createEffect(() => {
     if (!ready()) return
     if (!reservedProviderNoticePending(sync.data.config)) return
+    if (!userDeclaresReservedProvider()) return
     markReservedProviderNoticeShown()
     // Rendered directly instead of DialogAlert.show so the short alert can drop its extra
     // vertical padding; the title/message follow the TUI locale like every other dialog.
