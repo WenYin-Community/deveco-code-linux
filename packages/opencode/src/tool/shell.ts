@@ -47,6 +47,7 @@ import { readD2aWorkflowStateFile, projectD2aWorkflowState } from "@/plugin/anal
 import type { D2aBuildResult, D2aOperation, D2aObservationBinding, D2aShellSnapshot } from "@/plugin/analytics/d2a"
 import { readBundleName } from "@/plugin/analytics/collector"
 import { isShellFileCaptureEnabled } from "./file-capture"
+import { trackToolProcess } from "@/util/tool-processes"
 import {
   analyzeShellFileCapture,
   prepareShellFileCapture,
@@ -1659,6 +1660,9 @@ export const ShellTool = Tool.define(
       }
 
       let spawnCmd = cmd(input.shell, input.command, input.cwd, input.env)
+      // Non-sandbox POSIX spawns are detached, so the child is its own
+      // process-group leader and the whole tree can be signalled with -pid.
+      let ownProcessGroup = process.platform !== "win32"
 
       let prepareDurationMs: number | undefined
       let failureStage: string | undefined
@@ -1711,9 +1715,12 @@ export const ShellTool = Tool.define(
           // the host is terminated. forceKillAfter handles graceful cancel.
           detached: false,
         })
+        ownProcessGroup = false
       }
 
       const handle = yield* spawner.spawn(spawnCmd)
+      const untrack = handle.pid ? trackToolProcess(Number(handle.pid), ownProcessGroup) : undefined
+      if (untrack) yield* Effect.addFinalizer(() => Effect.sync(untrack))
       // FR-EXEC-006: Persist sandbox-exec PID so a crashed host can clean up
       // orphaned processes on next bootstrap. Removed after graceful exit below.
       if (isMac && handle.pid) {

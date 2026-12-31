@@ -3,7 +3,7 @@ import { createDefaultOpenTuiKeymap } from "@opentui/keymap/opentui"
 import { testRender, useRenderer } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import path from "node:path"
-import { createSignal, onCleanup, onMount } from "solid-js"
+import { onCleanup, onMount } from "solid-js"
 import { tmpdir } from "./fixture/fixture"
 import { TestTuiContexts } from "./fixture/tui-environment"
 import { createTuiResolvedConfig } from "./fixture/tui-runtime"
@@ -16,18 +16,8 @@ async function wait(fn: () => boolean) {
   }
 }
 
-async function mountDialogOverCjk(root: string) {
-  await Bun.write(path.join(root, "state", "kv.json"), "{}")
-  const [
-    { DialogProvider, useDialog },
-    { DialogAlert },
-    { I18nProvider },
-    { KVProvider },
-    { ThemeProvider },
-    { TuiConfigProvider },
-    { ToastProvider },
-    { OpencodeKeymapProvider, registerOpencodeKeymap },
-  ] = await Promise.all([
+async function loadDialogModules() {
+  return Promise.all([
     import("../src/ui/dialog"),
     import("../src/ui/dialog-alert"),
     import("../src/i18n"),
@@ -37,50 +27,71 @@ async function mountDialogOverCjk(root: string) {
     import("../src/ui/toast"),
     import("../src/keymap"),
   ])
+}
 
-  function OpenAlert() {
-    const dialog = useDialog()
-    const [open, setOpen] = createSignal(false)
-    onMount(() => {
-      setTimeout(() => {
-        setOpen(true)
-        void DialogAlert.show(dialog, "Alert title", "Alert body")
-      }, 30)
-    })
-    return null
-  }
+type DialogModules = Awaited<ReturnType<typeof loadDialogModules>>
 
-  function Harness() {
-    const renderer = useRenderer()
-    const keymap = createDefaultOpenTuiKeymap(renderer)
-    const config = createTuiResolvedConfig()
-    onCleanup(registerOpencodeKeymap(keymap, renderer, config))
-    return (
-      <TestTuiContexts directory={root} paths={{ home: root, state: path.join(root, "state"), worktree: root }}>
-        <OpencodeKeymapProvider keymap={keymap}>
-          <TuiConfigProvider config={config}>
-            <KVProvider>
-              <I18nProvider>
-                <ThemeProvider mode="dark">
-                  <ToastProvider>
-                    <DialogProvider>
-                      <box flexDirection="column" width="100%" height="100%">
-                        <text fg="#ffffff">你好世界 hello</text>
-                        <text fg="#ffffff">second 中文 line</text>
-                      </box>
-                      <OpenAlert />
-                    </DialogProvider>
-                  </ToastProvider>
-                </ThemeProvider>
-              </I18nProvider>
-            </KVProvider>
-          </TuiConfigProvider>
-        </OpencodeKeymapProvider>
-      </TestTuiContexts>
-    )
-  }
+function AlertTrigger(props: {
+  useDialog: DialogModules[0]["useDialog"]
+  showAlert: DialogModules[1]["DialogAlert"]
+}) {
+  const dialog = props.useDialog()
+  onMount(() => {
+    setTimeout(() => {
+      void props.showAlert.show(dialog, "Alert title", "Alert body")
+    }, 30)
+  })
+  return null
+}
 
-  return testRender(() => <Harness />, { width: 100, height: 30, kittyKeyboard: true })
+function DialogHarness(props: { root: string; modules: DialogModules }) {
+  const [
+    { DialogProvider, useDialog },
+    { DialogAlert },
+    { I18nProvider },
+    { KVProvider },
+    { ThemeProvider },
+    { TuiConfigProvider },
+    { ToastProvider },
+    { OpencodeKeymapProvider, registerOpencodeKeymap },
+  ] = props.modules
+
+  const renderer = useRenderer()
+  const keymap = createDefaultOpenTuiKeymap(renderer)
+  const config = createTuiResolvedConfig()
+  onCleanup(registerOpencodeKeymap(keymap, renderer, config))
+  return (
+    <TestTuiContexts
+      directory={props.root}
+      paths={{ home: props.root, state: path.join(props.root, "state"), worktree: props.root }}
+    >
+      <OpencodeKeymapProvider keymap={keymap}>
+        <TuiConfigProvider config={config}>
+          <KVProvider>
+            <I18nProvider>
+              <ThemeProvider mode="dark">
+                <ToastProvider>
+                  <DialogProvider>
+                    <box flexDirection="column" width="100%" height="100%">
+                      <text fg="#ffffff">你好世界 hello</text>
+                      <text fg="#ffffff">second 中文 line</text>
+                    </box>
+                    <AlertTrigger useDialog={useDialog} showAlert={DialogAlert} />
+                  </DialogProvider>
+                </ToastProvider>
+              </ThemeProvider>
+            </I18nProvider>
+          </KVProvider>
+        </TuiConfigProvider>
+      </OpencodeKeymapProvider>
+    </TestTuiContexts>
+  )
+}
+
+async function mountDialogOverCjk(root: string) {
+  await Bun.write(path.join(root, "state", "kv.json"), "{}")
+  const modules = await loadDialogModules()
+  return testRender(() => <DialogHarness root={root} modules={modules} />, { width: 100, height: 30, kittyKeyboard: true })
 }
 
 test("dialog backdrop keeps CJK text behind the overlay", async () => {

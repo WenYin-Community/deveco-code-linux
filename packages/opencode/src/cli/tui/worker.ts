@@ -11,6 +11,7 @@ import { Effect } from "effect"
 import { disposeAllInstancesAndEmitGlobalDisposed } from "@/server/global-lifecycle"
 import { invalidateImprovementConsentCache } from "@/plugin/deveco/improvement-consent"
 import { refreshAnalyticsPermission } from "@/plugin/analytics/analytics-plugin"
+import { terminateTrackedToolProcesses } from "@/util/tool-processes"
 
 Heap.start()
 
@@ -80,6 +81,9 @@ export const rpc = {
     await refreshAnalyticsPermission(input?.enabled)
   },
   async shutdown() {
+    // Reap running tool children first: this thread is about to be terminated
+    // by the TUI host, and its Effect finalizers will not run after that.
+    await terminateTrackedToolProcesses()
     try {
       const { HdcShimEnv } = await import("@/hdc/shim-env")
       await HdcShimEnv.shutdownHdcGuard()
