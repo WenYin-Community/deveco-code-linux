@@ -125,7 +125,6 @@ function wrap<Parameters extends Schema.Decoder<unknown>, Result extends Metadat
             tool: id,
             sessionID: ctx.sessionID,
             messageID: ctx.messageID,
-            argsPreview: JSON.stringify(args).slice(0, 200),
           })
           const decoded = yield* decode(args).pipe(
             Effect.mapError(

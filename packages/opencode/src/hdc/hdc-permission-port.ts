@@ -81,10 +81,8 @@ export const HdcPermissionPortV1Layer = Layer.effect(
         if (matchedRule?.action === "deny") {
           yield* Effect.logInfo("hdc_permission_evaluated", {
             action: request.action,
-            pattern: request.resource,
             effect: "deny",
             policySource: "permission_config",
-            targetDevice: request.targetDevice,
           })
           return {
             effect: "deny" as const,
@@ -96,10 +94,8 @@ export const HdcPermissionPortV1Layer = Layer.effect(
         if (matchedRule?.action === "allow") {
           yield* Effect.logInfo("hdc_permission_evaluated", {
             action: request.action,
-            pattern: request.resource,
             effect: "allow",
             policySource: "permission_config",
-            targetDevice: request.targetDevice,
           })
           return {
             effect: "allow" as const,
@@ -112,10 +108,8 @@ export const HdcPermissionPortV1Layer = Layer.effect(
         if (!matchedRule && request.productDefault === "allow") {
           yield* Effect.logInfo("hdc_permission_evaluated", {
             action: request.action,
-            pattern: request.resource,
             effect: "allow",
             policySource: "product_default",
-            targetDevice: request.targetDevice,
           })
           return {
             effect: "allow" as const,
@@ -164,11 +158,9 @@ export const HdcPermissionPortV1Layer = Layer.effect(
           if (error instanceof AskTimedOutError) {
             yield* Effect.logInfo("hdc_permission_evaluated", {
               action: request.action,
-              pattern: request.resource,
               effect: "deny",
               policySource: "product_default",
               reason: "approval_timeout",
-              targetDevice: request.targetDevice,
             })
             return {
               effect: "deny" as const,
@@ -181,11 +173,9 @@ export const HdcPermissionPortV1Layer = Layer.effect(
           if (error instanceof PermissionV1.DeniedError) {
             yield* Effect.logInfo("hdc_permission_evaluated", {
               action: request.action,
-              pattern: request.resource,
               effect: "deny",
               policySource: "permission_config",
               reason: "denied",
-              targetDevice: request.targetDevice,
             })
             return {
               effect: "deny" as const,
@@ -201,11 +191,9 @@ export const HdcPermissionPortV1Layer = Layer.effect(
           if (error instanceof PermissionV1.RejectedError || error instanceof PermissionV1.CorrectedError) {
             yield* Effect.logInfo("hdc_permission_evaluated", {
               action: request.action,
-              pattern: request.resource,
               effect: "deny",
               policySource: "product_default",
               reason: "approval_denied",
-              targetDevice: request.targetDevice,
             })
             return {
               effect: "deny" as const,
@@ -216,11 +204,9 @@ export const HdcPermissionPortV1Layer = Layer.effect(
           }
           yield* Effect.logInfo("hdc_permission_evaluated", {
             action: request.action,
-            pattern: request.resource,
             effect: "deny",
             policySource: "product_default",
             reason: "unknown_error",
-            targetDevice: request.targetDevice,
           })
           return {
             effect: "deny" as const,
@@ -235,10 +221,8 @@ export const HdcPermissionPortV1Layer = Layer.effect(
         if (reply === "once") {
           yield* Effect.logInfo("hdc_permission_evaluated", {
             action: request.action,
-            pattern: request.resource,
             effect: "allow",
             policySource: "one_time_approval",
-            targetDevice: request.targetDevice,
           })
           return {
             effect: "allow" as const,
@@ -251,10 +235,8 @@ export const HdcPermissionPortV1Layer = Layer.effect(
         if (reply === "always") {
           yield* Effect.logInfo("hdc_permission_evaluated", {
             action: request.action,
-            pattern: request.resource,
             effect: "allow",
             policySource: "saved_permission",
-            targetDevice: request.targetDevice,
           })
           return {
             effect: "allow" as const,
@@ -270,10 +252,8 @@ export const HdcPermissionPortV1Layer = Layer.effect(
         // Treat as always_allow so guard recognizes it as approved.
         yield* Effect.logInfo("hdc_permission_evaluated", {
           action: request.action,
-          pattern: request.resource,
           effect: "allow",
           policySource: "saved_permission",
-          targetDevice: request.targetDevice,
         })
         return {
           effect: "allow" as const,
@@ -343,11 +323,9 @@ export const HdcPermissionPortV1Layer = Layer.effect(
           if (error instanceof AskTimedOutError) {
             yield* Effect.logInfo("hdc_permission_evaluated", {
               action: request.action,
-              pattern: request.resource,
               effect: "deny",
               policySource: "product_default",
               reason: "approval_timeout",
-              targetDevice: request.targetDevice,
             })
             return {
               effect: "deny" as const,
@@ -360,11 +338,9 @@ export const HdcPermissionPortV1Layer = Layer.effect(
           if (error instanceof PermissionV1.DeniedError) {
             yield* Effect.logInfo("hdc_permission_evaluated", {
               action: request.action,
-              pattern: request.resource,
               effect: "deny",
               policySource: "permission_config",
               reason: "denied",
-              targetDevice: request.targetDevice,
             })
             return {
               effect: "deny" as const,
@@ -380,11 +356,9 @@ export const HdcPermissionPortV1Layer = Layer.effect(
           if (error instanceof PermissionV1.RejectedError || error instanceof PermissionV1.CorrectedError) {
             yield* Effect.logInfo("hdc_permission_evaluated", {
               action: request.action,
-              pattern: request.resource,
               effect: "deny",
               policySource: "product_default",
               reason: "approval_denied",
-              targetDevice: request.targetDevice,
             })
             return {
               effect: "deny" as const,
@@ -395,11 +369,9 @@ export const HdcPermissionPortV1Layer = Layer.effect(
           }
           yield* Effect.logInfo("hdc_permission_evaluated", {
             action: request.action,
-            pattern: request.resource,
             effect: "deny",
             policySource: "product_default",
             reason: "unknown_error",
-            targetDevice: request.targetDevice,
           })
           return {
             effect: "deny" as const,
@@ -414,10 +386,8 @@ export const HdcPermissionPortV1Layer = Layer.effect(
         if (reply === "once") {
           yield* Effect.logInfo("hdc_permission_evaluated", {
             action: request.action,
-            pattern: request.resource,
             effect: "allow",
             policySource: "one_time_approval",
-            targetDevice: request.targetDevice,
           })
           return {
             effect: "allow" as const,
@@ -430,10 +400,8 @@ export const HdcPermissionPortV1Layer = Layer.effect(
         if (reply === "always") {
           yield* Effect.logInfo("hdc_permission_evaluated", {
             action: request.action,
-            pattern: request.resource,
             effect: "allow",
             policySource: "saved_permission",
-            targetDevice: request.targetDevice,
           })
           return {
             effect: "allow" as const,
@@ -450,10 +418,8 @@ export const HdcPermissionPortV1Layer = Layer.effect(
         // approved allow and does not re-compress it to ask.
         yield* Effect.logInfo("hdc_permission_evaluated", {
           action: request.action,
-          pattern: request.resource,
           effect: "allow",
           policySource: "saved_permission",
-          targetDevice: request.targetDevice,
         })
         return {
           effect: "allow" as const,
