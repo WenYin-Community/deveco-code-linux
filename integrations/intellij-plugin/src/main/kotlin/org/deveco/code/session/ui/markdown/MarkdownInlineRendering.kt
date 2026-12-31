@@ -458,10 +458,11 @@ private fun renderLink(
 ): AnnotatedString {
     val theme = LocalMarkdownTheme.current
     val target = localFileTarget(node.destination)
-    val children = if (target != null) {
+    val rendered = renderSequence(node.children, false, onUrlClick, inlineContent, mathOutcomes)
+    val children = if (target != null && rendered.text.isBlank()) {
         AnnotatedString(localFileDisplayName(target))
     } else {
-        renderSequence(node.children, false, onUrlClick, inlineContent, mathOutcomes)
+        rendered
     }
 
     return buildAnnotatedString {

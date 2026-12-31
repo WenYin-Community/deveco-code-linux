@@ -578,6 +578,20 @@ internal class SessionFindTest {
     }
 
     @Test
+    fun `inline math inside link labels matches find text and painter run key`() {
+        val markdown = "[公式 \$E=mc^2\$](file:///C:/docs/report.html)"
+        val rows = rowsOf(MessageGroup(ConversationItem.agent("a9", markdown)))
+        val blocks = MarkdownDocumentParser.parse(markdown)
+        val paragraph = blocks.single() as MarkdownBlockNode.Paragraph
+        val painter = MarkdownRunOrdinals(blocks)
+
+        val matches = find(rows, "E=mc^2")
+
+        assertEquals(1, matches.size)
+        assertEquals(painter.keyOf(paragraph.inlines), matches.single().runKey)
+    }
+
+    @Test
     fun `blank and missing queries produce no matches`() {
         val rows = rowsOf(MessageGroup(ConversationItem.user("u1", "world")))
 

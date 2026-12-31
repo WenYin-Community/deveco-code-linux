@@ -132,8 +132,13 @@ internal fun plainText(nodes: List<MarkdownInlineNode>, display: Boolean): Strin
             }
 
             is MarkdownInlineNode.Link -> {
-                val target = if (display) localFileTarget(node.destination) else null
-                if (target != null) append(localFileDisplayName(target)) else append(plainText(node.children, display))
+                val label = plainText(node.children, display)
+                if (display) {
+                    val target = localFileTarget(node.destination)
+                    if (target != null && label.isBlank()) append(localFileDisplayName(target)) else append(label)
+                } else {
+                    append(label)
+                }
             }
 
             is MarkdownInlineNode.Image -> {
