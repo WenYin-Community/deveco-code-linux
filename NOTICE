@@ -51,7 +51,7 @@ The following components are licensed under the MIT License:
   - chokidar (4.0.3) - Copyright (c) Paul Miller (https://paulmillr.com)
   - commander (13.1.0)
   - commander (14.0.3)
-  - cross-spawn (7.0.6) - Copyright (c) André Cruz <andre@moxy.studio>
+  - cross-spawn (7.1.1) - Copyright (c) André Cruz <andre@moxy.studio>
   - date-format (4.0.14)
   - debug (4.4.3)
   - decimal.js (10.5.0) - Copyright (c) Michael Mclaughlin
