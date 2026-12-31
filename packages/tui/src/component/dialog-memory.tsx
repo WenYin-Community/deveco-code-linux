@@ -16,6 +16,7 @@ import { useI18n } from "../i18n"
 import { DialogConfirm } from "../ui/dialog-confirm"
 import { Locale } from "../util/locale"
 import { Memory } from "../util/memory"
+import { markdownTableOptions } from "../util/markdown"
 
 const SETTING = "setting:"
 const ITEM = "memory:"
@@ -438,7 +439,7 @@ function MemoryDetail(props: { file: string }) {
               syntaxStyle={syntax()}
               internalBlockMode="top-level"
               content={item()?.body ?? ""}
-              tableOptions={{ style: "grid" }}
+              tableOptions={markdownTableOptions}
               fg={theme.markdownText}
               bg={theme.backgroundPanel}
             />

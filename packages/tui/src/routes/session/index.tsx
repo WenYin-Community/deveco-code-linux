@@ -43,6 +43,7 @@ import { SessionError } from "./session-error"
 import { useLocal } from "../../context/local"
 import { Locale } from "../../util/locale"
 import { stringWidth } from "../../util/string-width"
+import { markdownTableOptions } from "../../util/markdown"
 import { webSearchProviderLabel } from "../../util/tool-display"
 import { matchSkillExpansion } from "../../util/skill-match"
 import { useData } from "../../context/data"
@@ -2148,7 +2149,7 @@ function TextPart(props: { last: boolean; part: TextPart; message: AssistantMess
           streaming={true}
           internalBlockMode="top-level"
           content={props.part.text.trim()}
-          tableOptions={{ style: "grid" }}
+          tableOptions={markdownTableOptions}
           conceal={ctx.conceal()}
           fg={theme.markdownText}
           bg={theme.background}
