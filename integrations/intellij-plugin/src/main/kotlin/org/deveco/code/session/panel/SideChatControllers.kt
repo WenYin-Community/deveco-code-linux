@@ -1,6 +1,5 @@
 package org.deveco.code.session.panel
 
-import androidx.compose.runtime.mutableStateMapOf
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.Project
@@ -38,9 +37,6 @@ class SideChatControllers(private val project: Project) : Disposable {
     // side chat at once, so only the last token leaving releases the runtime.
     private val attachments = HashMap<String, MutableSet<Any>>()
 
-    // Backend delete in flight. The tab renders a non-interactive closing state
-    // while this is set, and a failed delete can reattach the same controller.
-    private val closing = mutableStateMapOf<String, Boolean>()
     private var disposed = false
 
     internal val isDisposed: Boolean get() = disposed || project.isDisposed
@@ -92,8 +88,7 @@ class SideChatControllers(private val project: Project) : Disposable {
         // Same rule as the main registry: a controller that never completed a
         // backend load must not be cached, so reopening rebuilds and retries
         // instead of serving a stuck, prompts-blocked instance.
-        // Keep it while a close is in flight: a failed delete reattaches it.
-        if (!controller.isLoaded && !isClosing(sessionId)) {
+        if (!controller.isLoaded) {
             evict(sessionId)
             return
         }
@@ -138,27 +133,6 @@ class SideChatControllers(private val project: Project) : Disposable {
     /** Changes store of a live side chat, or null when it is not cached. */
     internal fun store(sessionId: String?): PanelDataStore? = sessionId?.let { stores[it] }
 
-    /** True while the side chat's backend delete is in flight. */
-    internal fun isClosing(sessionId: String?): Boolean = sessionId != null && closing[sessionId] == true
-
-    /** True when any side chat of [ownerSessionId] still has a turn in flight. */
-    internal fun hasActiveTurnForOwner(ownerSessionId: String): Boolean = owned(ownerSessionId).any { sessionId ->
-        controllers[sessionId]?.isTurnActive == true ||
-            project.getService(AcpClientService::class.java).isSessionRunning(sessionId)
-    }
-
-    /** Single-flight guard for the tab close; true when this call started the close. */
-    internal fun beginClose(sessionId: String): Boolean {
-        if (closing[sessionId] == true) return false
-        closing[sessionId] = true
-        return true
-    }
-
-    /** The backend delete failed: the tab and controller stay usable. */
-    internal fun endClose(sessionId: String) {
-        closing.remove(sessionId)
-    }
-
     /** Persisted panel ownership remains available after the controller is evicted. */
     internal fun ownerOf(sessionId: String): String? = owners[sessionId]
         ?: project.getService(org.deveco.code.session.SessionViewStateStore::class.java).sideChatOwner(sessionId)
@@ -168,10 +142,9 @@ class SideChatControllers(private val project: Project) : Disposable {
      * `session/cancel` is offloaded like the main chat's stop button does:
      * the ACP cancel blocks, and the controller's listeners are gone by the
      * time it lands, so nothing needs to observe the cancel's echo.
-     * Pass `cancel = false` when the backend delete already closed the session.
+     * Pass `cancel = false` when the caller owns cancellation.
      */
     internal fun close(sessionId: String, cancel: Boolean = true) {
-        closing.remove(sessionId)
         detachedAt.remove(sessionId)
         val controller = controllers.remove(sessionId) ?: return
         owners.remove(sessionId)
@@ -193,7 +166,6 @@ class SideChatControllers(private val project: Project) : Disposable {
         detachedAt.remove(sessionId)
         owners.remove(sessionId)
         attachments.remove(sessionId)
-        closing.remove(sessionId)
         stores.remove(sessionId)?.let { Disposer.dispose(it) }
         controllers.remove(sessionId)?.dispose()
     }
@@ -243,7 +215,6 @@ class SideChatControllers(private val project: Project) : Disposable {
 
     /** Running turns always survive; only detached idle controllers are evictable. */
     private fun isEvictable(sessionId: String): Boolean {
-        if (isClosing(sessionId)) return false
         val controller = controllers[sessionId] ?: return false
         if (!controller.detached || controller.isTurnActive) return false
         return !project.getService(AcpClientService::class.java).isSessionRunning(sessionId)
@@ -258,7 +229,6 @@ class SideChatControllers(private val project: Project) : Disposable {
         retention.clear()
         detachedAt.clear()
         attachments.clear()
-        closing.clear()
     }
 
     companion object {

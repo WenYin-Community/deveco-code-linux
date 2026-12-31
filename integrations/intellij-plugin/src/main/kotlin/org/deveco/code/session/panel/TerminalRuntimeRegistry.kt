@@ -9,6 +9,7 @@ import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import org.deveco.code.MyMessageBundle
+import org.deveco.code.session.SessionViewStateStore
 import java.awt.BorderLayout
 import java.awt.Component
 import javax.swing.JPanel
@@ -18,7 +19,6 @@ enum class TerminalHostStatus {
     Idle,
     Starting,
     Ready,
-    Exited,
     Unavailable,
     StartFailed,
     CapacityExceeded,
@@ -44,6 +44,7 @@ class TerminalRuntimeRegistry(private val project: Project) : Disposable {
     private data class TerminalKey(val sessionId: String, val tabId: String)
 
     private val terminals = LinkedHashMap<TerminalKey, TerminalHost>()
+    private val tabCloseListeners = LinkedHashMap<Any, (String, String) -> Unit>()
 
     @Volatile
     private var disposed = false
@@ -70,6 +71,7 @@ class TerminalRuntimeRegistry(private val project: Project) : Disposable {
                 }
             },
             onRuntimeChanged = ::notifyRuntimeChanged,
+            onProcessExited = { host -> processExited(key, host) },
         ).also {
             terminals[key] = it
             Disposer.register(this, it)
@@ -96,38 +98,45 @@ class TerminalRuntimeRegistry(private val project: Project) : Disposable {
 
     internal fun release(sessionId: String, tabId: String) {
         val key = TerminalKey(sessionId, tabId)
-        disposeHosts(takeHosts { candidate, _ -> candidate == key })
+        disposeHosts(takeHosts { candidate, _ -> candidate == key }.map { it.host })
     }
 
     internal fun releaseSession(sessionId: String) {
         // Remove the old instances before dispatching disposal so a newer host with the same id stays live.
-        disposeHosts(takeHosts { key, _ -> key.sessionId == sessionId })
+        disposeHosts(takeHosts { key, _ -> key.sessionId == sessionId }.map { it.host })
     }
 
-    /**
-     * Capacity page "close": stop the shell and free its slot, but keep the host
-     * (and any mounted view) alive so it shows the Exited/restart page instead
-     * of a misleading "terminal unavailable" state.
-     */
-    internal fun stop(sessionId: String, tabId: String) {
-        val host = synchronized(terminals) {
-            if (disposed) null else terminals[TerminalKey(sessionId, tabId)]
-        } ?: return
-        runOnEdt { host.stopRuntime() }
-    }
-
-    internal fun stopOtherSessions(currentSessionId: String) {
-        val targets = synchronized(terminals) {
-            if (disposed) {
-                emptyList()
-            } else {
-                terminals.entries
-                    .filter { it.key.sessionId != currentSessionId && it.value.hasRuntime }
-                    .map { it.value }
-            }
+    internal fun addTabCloseListener(owner: Any, listener: (String, String) -> Unit) {
+        synchronized(tabCloseListeners) {
+            tabCloseListeners[owner] = listener
         }
-        if (targets.isEmpty()) return
-        runOnEdt { targets.forEach(TerminalHost::stopRuntime) }
+    }
+
+    internal fun removeTabCloseListener(owner: Any) {
+        synchronized(tabCloseListeners) {
+            tabCloseListeners.remove(owner)
+        }
+    }
+
+    /** Close one terminal tab and destroy its host, including background sessions. */
+    internal fun closeTerminal(sessionId: String, tabId: String) {
+        val key = TerminalKey(sessionId, tabId)
+        runOnEdt {
+            val removed = takeHosts { candidate, _ -> candidate == key }
+            disposeHosts(removed.map { it.host })
+            notifyTabClosed(sessionId, tabId)
+        }
+    }
+
+    /** Close every running terminal owned by a session other than the current one. */
+    internal fun closeOtherSessions(currentSessionId: String) {
+        runOnEdt {
+            val removed = takeHosts { key, host ->
+                key.sessionId != currentSessionId && host.hasRuntime
+            }
+            disposeHosts(removed.map { it.host })
+            removed.forEach { notifyTabClosed(it.key.sessionId, it.key.tabId) }
+        }
     }
 
     private fun runOnEdt(action: () -> Unit) {
@@ -157,23 +166,51 @@ class TerminalRuntimeRegistry(private val project: Project) : Disposable {
         }
     }
 
-    private fun takeHosts(predicate: (TerminalKey, TerminalHost) -> Boolean): List<TerminalHost> =
+    private data class RemovedTerminal(val key: TerminalKey, val host: TerminalHost)
+
+    private fun takeHosts(predicate: (TerminalKey, TerminalHost) -> Boolean): List<RemovedTerminal> =
         synchronized(terminals) {
             if (disposed) {
                 emptyList()
             } else {
-                val removed = ArrayList<TerminalHost>()
+                val removed = ArrayList<RemovedTerminal>()
                 val iterator = terminals.entries.iterator()
                 while (iterator.hasNext()) {
                     val entry = iterator.next()
                     if (predicate(entry.key, entry.value)) {
                         iterator.remove()
-                        removed += entry.value
+                        removed += RemovedTerminal(entry.key, entry.value)
                     }
                 }
                 removed
             }
         }
+
+    private fun processExited(key: TerminalKey, host: TerminalHost) {
+        runOnEdt {
+            val removed = takeHosts { candidate, current -> candidate == key && current === host }
+            if (removed.isEmpty()) return@runOnEdt
+            disposeHosts(removed.map { it.host })
+            notifyTabClosed(key.sessionId, key.tabId)
+        }
+    }
+
+    private fun notifyTabClosed(sessionId: String, tabId: String) {
+        val listeners = synchronized(tabCloseListeners) { tabCloseListeners.values.toList() }
+        listeners.forEach { listener ->
+            runCatching { listener(sessionId, tabId) }
+                .onFailure { log.warn("panel: terminal tab close listener failed", it) }
+        }
+        val store = project.getService(SessionViewStateStore::class.java) ?: return
+        val existing = store.get(sessionId) ?: return
+        val panel = existing.panel ?: return
+        if (panel.tabs.none { it.id == tabId }) return
+        store.update(sessionId) { current ->
+            val currentPanel = current?.panel ?: return@update current
+            val next = PanelStateMachine.closeTab(currentPanel, tabId)
+            if (next == currentPanel) current else current.copy(panel = next)
+        }
+    }
 
     private fun disposeHosts(hosts: List<TerminalHost>) {
         if (hosts.isEmpty()) return
@@ -199,6 +236,7 @@ class TerminalRuntimeRegistry(private val project: Project) : Disposable {
             terminals.values.toList().also { terminals.clear() }
         }
         hosts.forEach(Disposer::dispose)
+        tabCloseListeners.clear()
     }
 }
 
@@ -208,6 +246,7 @@ internal class TerminalHost(
     private val platform: () -> TerminalPlatform?,
     private val canStart: () -> Boolean,
     private val onRuntimeChanged: () -> Unit = {},
+    private val onProcessExited: (TerminalHost) -> Unit = {},
     private val dispatchTermination: ((() -> Unit) -> Unit) = { SwingUtilities.invokeLater(it) },
 ) : Disposable {
     val panel = JPanel(BorderLayout()).apply { isOpaque = true }
@@ -225,7 +264,6 @@ internal class TerminalHost(
     private var disposed = false
     private var runtimeGeneration = 0L
     private var terminatedGeneration = Long.MIN_VALUE
-    private var snapshotText = ""
 
     @Volatile
     private var lastKnownTitle = ""
@@ -268,8 +306,7 @@ internal class TerminalHost(
     fun retry(): Boolean {
         if (disposed) return false
         if (status == TerminalHostStatus.StartFailed ||
-            status == TerminalHostStatus.CapacityExceeded ||
-            status == TerminalHostStatus.Exited
+            status == TerminalHostStatus.CapacityExceeded
         ) {
             status = TerminalHostStatus.Idle
         }
@@ -324,7 +361,6 @@ internal class TerminalHost(
             } else if (session !== created || generation != runtimeGeneration) {
                 false
             } else {
-                snapshotText = ""
                 status = TerminalHostStatus.Ready
                 onRuntimeChanged()
                 true
@@ -349,20 +385,17 @@ internal class TerminalHost(
         }
     }
 
-    /** Stop the running shell but keep this host, snapshot and tab restartable. */
-    fun stopRuntime() {
-        if (disposed) return
-        val current = session ?: return
-        captureSnapshot(current)
-        clearRuntime()
-        status = TerminalHostStatus.Exited
-        onRuntimeChanged()
-    }
-
     fun snapshot(): String? {
         if (disposed) return null
-        session?.let(::captureSnapshot)
-        return snapshotText.takeIf { it.isNotEmpty() }
+        val current = session ?: return null
+        return runCatching {
+            current.captureOutput(
+                TerminalRuntimeRegistry.MAX_OUTPUT_CHARS,
+                TerminalRuntimeRegistry.MAX_OUTPUT_LINES,
+            ).text
+        }.onFailure {
+            log.warn("panel: terminal output snapshot failed for $tabId", it)
+        }.getOrNull()?.takeIf { it.isNotEmpty() }
     }
 
     override fun dispose() {
@@ -398,29 +431,8 @@ internal class TerminalHost(
 
     private fun finishProcessTermination(current: TerminalSession, generation: Long) {
         if (disposed || generation != runtimeGeneration || session !== current) return
-        captureSnapshot(current)
-        session = null
-        runtimeGeneration++
-        terminatedGeneration = Long.MIN_VALUE
-        panel.removeAll()
-        runCatching { current.dispose() }
-            .onFailure { error -> log.warn("panel: terminal disposal failed after exit", error) }
-        panel.revalidate()
-        panel.repaint()
-        status = TerminalHostStatus.Exited
-        onRuntimeChanged()
-    }
-
-    private fun captureSnapshot(current: TerminalSession) {
-        val captured = runCatching {
-            current.captureOutput(
-                TerminalRuntimeRegistry.MAX_OUTPUT_CHARS,
-                TerminalRuntimeRegistry.MAX_OUTPUT_LINES,
-            )
-        }.onFailure {
-            log.warn("panel: terminal output snapshot failed for $tabId", it)
-        }.getOrNull()
-        if (captured != null) snapshotText = captured.text
+        dispose()
+        onProcessExited(this)
     }
 }
 

@@ -399,45 +399,36 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
                 onArchive = { session ->
                     val id = session.sessionId.value
                     val sideChats = project.getService(SideChatControllers::class.java)
-                    val runningSideChat = sideChats?.hasActiveTurnForOwner(id) == true
-                    val confirmed = !runningSideChat || Messages.showYesNoDialog(
-                        project,
-                        MyMessageBundle.message("session.archive.sidechat.running.body"),
-                        MyMessageBundle.message("session.archive.sidechat.running.title"),
-                        Messages.getWarningIcon(),
-                    ) == Messages.YES
-                    if (confirmed) {
-                        SessionStorage.markRead(project, id)
-                        SessionStorage.markInteracted(project, id)
-                        SessionStorage.archive(project, session)
-                        if (id == actions.lastJumpSessionId) {
-                            actions.lastJumpSessionId = null
-                        }
-                        // Close the chat tab only if it is the one rendering this session.
-                        // The manager's closeFile resolves windows itself, including a
-                        // floating editor container hosting the tab.
-                        ops.closeChatTabsOf(id)
-                        // Archived sessions leave the visible list; drop any cached controller
-                        // so it is not re-attached with stale content later.
-                        SessionControllerRegistry.getInstance(project).evict(id)
-                        // Archive is not delete: cancel and release live side chats so they do
-                        // not keep running headless, but keep their backend sessions for restore.
-                        sideChats?.closeOwner(id)
-                        // Archived conversations keep their terminal tabs for restore, but must
-                        // not keep shells/PTYs alive or occupy the project terminal capacity.
-                        TerminalRuntimeRegistry.getInstance(project).releaseSession(id)
-                        state = state.copy(
-                            sessions = state.sessions.filter { it.info.sessionId.value != id },
-                            status = MyMessageBundle.message("toolwindow.deveco.status.connected", state.sessions.size - 1),
-                        )
-                        // Persist the archive on the server so it survives restarts and
-                        // other clients; the optimistic local hide above covers the UI.
-                        ApplicationManager.getApplication().executeOnPooledThread {
-                            try {
-                                service.archiveSession(id)
-                            } catch (e: Exception) {
-                                log.warn("Server-side archive failed for $id", e)
-                            }
+                    SessionStorage.markRead(project, id)
+                    SessionStorage.markInteracted(project, id)
+                    SessionStorage.archive(project, session)
+                    if (id == actions.lastJumpSessionId) {
+                        actions.lastJumpSessionId = null
+                    }
+                    // Close the chat tab only if it is the one rendering this session.
+                    // The manager's closeFile resolves windows itself, including a
+                    // floating editor container hosting the tab.
+                    ops.closeChatTabsOf(id)
+                    // Archived sessions leave the visible list; drop any cached controller
+                    // so it is not re-attached with stale content later.
+                    SessionControllerRegistry.getInstance(project).evict(id)
+                    // Archive is not delete: cancel and release live side chats so they do
+                    // not keep running headless, but keep their backend sessions for restore.
+                    sideChats?.closeOwner(id)
+                    // Archived conversations keep their terminal tabs for restore, but must
+                    // not keep shells/PTYs alive or occupy the project terminal capacity.
+                    TerminalRuntimeRegistry.getInstance(project).releaseSession(id)
+                    state = state.copy(
+                        sessions = state.sessions.filter { it.info.sessionId.value != id },
+                        status = MyMessageBundle.message("toolwindow.deveco.status.connected", state.sessions.size - 1),
+                    )
+                    // Persist the archive on the server so it survives restarts and
+                    // other clients; the optimistic local hide above covers the UI.
+                    ApplicationManager.getApplication().executeOnPooledThread {
+                        try {
+                            service.archiveSession(id)
+                        } catch (e: Exception) {
+                            log.warn("Server-side archive failed for $id", e)
                         }
                     }
                 },
@@ -510,26 +501,17 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
                         )
                     } else {
                         val sideChats = project.getService(SideChatControllers::class.java)
-                        val hasRunningSideChats = sideChats?.let { service ->
-                            archivable.any { service.hasActiveTurnForOwner(it.sessionId.value) }
-                        } == true
-                        val confirmText = if (hasRunningSideChats) {
-                            MyMessageBundle.message("session.batch.archive.confirm") + "\n\n" +
-                                MyMessageBundle.message("session.batch.archive.sidechat.running")
-                        } else {
-                            MyMessageBundle.message("session.batch.archive.confirm")
-                        }
                         // Design: cancel on the left, primary archive action on the right.
                         val confirmed = Messages.showDialog(
                             project,
-                            confirmText,
+                            MyMessageBundle.message("session.batch.archive.confirm"),
                             MyMessageBundle.message("session.batch.archive.title", archivable.size),
                             arrayOf(
                                 MyMessageBundle.message("session.batch.cancel"),
                                 MyMessageBundle.message("session.menu.archive"),
                             ),
                             1,
-                            if (hasRunningSideChats) Messages.getWarningIcon() else Messages.getInformationIcon(),
+                            Messages.getInformationIcon(),
                         ) == 1
                         if (confirmed) {
                             val ids = archivable.map { it.sessionId.value }.toSet()

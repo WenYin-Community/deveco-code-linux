@@ -258,9 +258,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         previous.tabs.filter { it.type == PanelTabType.SIDE_CHAT }
             .mapNotNull { previous.tabState(it.id).sideChatSessionId }
             .filterNot { it in surviving }
-            // A session whose backend delete just succeeded keeps its closing
-            // marker until this release pass, so do not cancel it a second time.
-            .forEach { sideChats.close(it, cancel = !sideChats.isClosing(it)) }
+            .forEach { sideChats.close(it) }
     }
 
     /**
@@ -735,6 +733,11 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
     init {
         scheduleWindowModeUpdate()
         attachController()
+        terminalRuntime.addTabCloseListener(this) { sessionId, tabId ->
+            if (!disposed && sessionId == boundSessionId) {
+                updatePanel { PanelStateMachine.closeTab(it, tabId) }
+            }
+        }
         // Splitting the editor area (or docking the chat) makes the platform open a second
         // editor for the same file. The chat is one tab: the editor that opens last takes
         // the conversation over and closes the older one, together with the group the older
@@ -777,7 +780,6 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         val tab = state.activeTab ?: return null
         if (tab.type != PanelTabType.SIDE_CHAT) return null
         val sessionId = state.tabState(tab.id).sideChatSessionId
-        if (sideChats.isClosing(sessionId)) return null
         return sideChats.controller(sessionId)
     }
 
@@ -1163,6 +1165,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         sideChatDropHandle?.let { detachComposerFileDrop(panelHost, it) }
         sideChatDropHandle = null
         colorsConnection.disconnect()
+        terminalRuntime.removeTabCloseListener(this)
         disposed = true
         disposeDevEcoComposePanel(composePanel)
         disposeDevEcoComposePanel(panelHost)

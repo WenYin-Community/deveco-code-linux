@@ -127,84 +127,55 @@ internal class TerminalRuntimeRegistryTest {
     }
 
     @Test
-    fun `process exit releases runtime keeps snapshot and permits restart`() {
+    fun `process exit disposes runtime and notifies the owner`() {
         var terminate: (() -> Unit)? = null
         var attempts = 0
-        var runtimeChanges = 0
+        var exited = 0
+        val session = FakeSession("last output")
         val host = host(
             platform = {
                 object : TerminalPlatform {
                     override fun start(tabId: String, onTerminated: () -> Unit): TerminalSession {
                         attempts++
                         terminate = onTerminated
-                        return FakeSession(if (attempts == 1) "last output" else "")
+                        return session
                     }
                 }
             },
-            onRuntimeChanged = { runtimeChanges++ },
+            onProcessExited = { exited++ },
         )
 
         assertTrue(host.attachIfViewportReady(showing = true, width = 400, height = 500))
-        assertEquals(1, runtimeChanges)
+        assertEquals("last output", host.snapshot())
         terminate!!()
 
-        assertEquals(TerminalHostStatus.Exited, host.status)
+        assertEquals(1, exited)
         assertFalse(host.hasRuntime)
-        assertEquals("last output", host.snapshot())
-        assertEquals(2, runtimeChanges)
+        assertTrue(session.disposed)
         assertFalse(host.retry())
-        assertEquals(TerminalHostStatus.Idle, host.status)
-        assertTrue(host.attachIfViewportReady(showing = true, width = 400, height = 500))
-        assertEquals(TerminalHostStatus.Ready, host.status)
-        assertEquals(2, attempts)
-        assertEquals(3, runtimeChanges)
-    }
-
-    @Test
-    fun `stopping runtime keeps the host restartable and ignores its stale exit callback`() {
-        val terminateCallbacks = mutableListOf<() -> Unit>()
-        var attempts = 0
-        val host = host(
-            platform = {
-                object : TerminalPlatform {
-                    override fun start(tabId: String, onTerminated: () -> Unit): TerminalSession {
-                        attempts++
-                        terminateCallbacks += onTerminated
-                        return FakeSession("output-$attempts")
-                    }
-                }
-            },
-        )
-
-        assertTrue(host.attachIfViewportReady(showing = true, width = 400, height = 500))
-        host.stopRuntime()
-
-        assertEquals(TerminalHostStatus.Exited, host.status)
-        assertFalse(host.hasRuntime)
-        assertEquals("output-1", host.snapshot())
-
-        assertFalse(host.retry())
-        assertTrue(host.attachIfViewportReady(showing = true, width = 400, height = 500))
-        assertEquals(TerminalHostStatus.Ready, host.status)
-        assertEquals(2, attempts)
-
-        terminateCallbacks.first()()
-        assertEquals("a stale exit callback must not end the restarted terminal", TerminalHostStatus.Ready, host.status)
-
-        terminateCallbacks.last()()
-        assertEquals(TerminalHostStatus.Exited, host.status)
+        assertFalse(host.attachIfViewportReady(showing = true, width = 400, height = 500))
+        assertEquals(1, attempts)
     }
 
     private fun host(
         platform: () -> TerminalPlatform?,
         canStart: () -> Boolean = { true },
         onRuntimeChanged: () -> Unit = {},
-    ): TerminalHost = TerminalHost("tab", platform, canStart, onRuntimeChanged) { it() }
+        onProcessExited: (TerminalHost) -> Unit = {},
+    ): TerminalHost = TerminalHost(
+        tabId = "tab",
+        platform = platform,
+        canStart = canStart,
+        onRuntimeChanged = onRuntimeChanged,
+        onProcessExited = onProcessExited,
+        dispatchTermination = { it() },
+    )
 }
 
 private class FakeSession(var text: String = "") : TerminalSession {
     private val content = JPanel()
     var viewportSyncs = 0
+    var disposed = false
 
     override val component: Component get() = content
 
@@ -217,5 +188,7 @@ private class FakeSession(var text: String = "") : TerminalSession {
     override fun captureOutput(maxChars: Int, maxLines: Int): CapturedTerminalOutput =
         CapturedTerminalOutput(text.takeLast(maxChars), text.length > maxChars)
 
-    override fun dispose() = Unit
+    override fun dispose() {
+        disposed = true
+    }
 }

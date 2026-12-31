@@ -60,19 +60,7 @@ internal fun SideChatView(
     // Whether an OS file drag is over the panel host; the composer shows the
     // same drop affordance as the main chat.
     dragOverHighlight: Boolean = false,
-    // Delete confirmed, waiting for the backend: non-interactive until it settles.
-    closing: Boolean = false,
 ) {
-    if (closing) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(
-                MyMessageBundle.message("panel.sidechat.closing"),
-                color = DevEcoTheme.muted,
-                fontSize = 12.sp,
-            )
-        }
-        return
-    }
     val sessionId = tabState.sideChatSessionId
     if (sessionId == null) {
         var attempt by remember(controllers) { mutableStateOf(0) }

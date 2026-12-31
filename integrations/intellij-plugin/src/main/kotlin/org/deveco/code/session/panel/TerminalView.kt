@@ -81,13 +81,6 @@ internal fun TerminalView(
                 onAction = { host.retry() },
             )
 
-            TerminalHostStatus.Exited -> UnsupportedPage(
-                "panel.terminal.exited.title",
-                "panel.terminal.exited.hint",
-                actionKey = "panel.terminal.restart",
-                onAction = { host.retry() },
-            )
-
             TerminalHostStatus.CapacityExceeded -> TerminalCapacityPage(
                 host = host,
                 registry = registry,
@@ -201,21 +194,32 @@ private fun TerminalMountedHost(host: TerminalHost, visible: Boolean) {
             }
             swingHost.addComponentListener(viewportListener)
             host.panel.addComponentListener(viewportListener)
-            // Compose's surrounding focus owner can take focus on the mouse
-            // press even when the click lands in the embedded terminal.
-            // Refocus after the release without consuming the event.
+            // Compose can take focus while forwarding a terminal press. Refocus
+            // only when that left-button gesture started and ended in this terminal.
+            var pressedInTerminal = false
             val clickFocusListener = AWTEventListener { event ->
                 val mouse = event as? MouseEvent ?: return@AWTEventListener
-                if (mouse.id != MouseEvent.MOUSE_RELEASED) return@AWTEventListener
                 val panel = host.panel
-                val origin = panel.locationOnScreen ?: return@AWTEventListener
-                val click = mouse.locationOnScreen ?: return@AWTEventListener
-                if (panel.isShowing &&
-                    click.x >= origin.x && click.x < origin.x + panel.width &&
-                    click.y >= origin.y && click.y < origin.y + panel.height
-                ) {
-                    host.focus()
+                if (mouse.id == MouseEvent.MOUSE_PRESSED) {
+                    if (SwingUtilities.isLeftMouseButton(mouse) &&
+                        panel.isShowing &&
+                        SwingUtilities.isDescendingFrom(mouse.component, panel)
+                    ) {
+                        pressedInTerminal = true
+                    }
+                    return@AWTEventListener
                 }
+                if (mouse.id != MouseEvent.MOUSE_RELEASED) return@AWTEventListener
+                val terminalPress = pressedInTerminal
+                pressedInTerminal = false
+                if (!terminalPress || !SwingUtilities.isLeftMouseButton(mouse) || !panel.isShowing) {
+                    return@AWTEventListener
+                }
+                val source = mouse.component ?: return@AWTEventListener
+                val panelWindow = SwingUtilities.getWindowAncestor(panel) ?: return@AWTEventListener
+                if (SwingUtilities.getWindowAncestor(source) !== panelWindow) return@AWTEventListener
+                val releasePoint = SwingUtilities.convertPoint(source, mouse.point, panel)
+                if (panel.contains(releasePoint)) host.focus()
             }
             Toolkit.getDefaultToolkit().addAWTEventListener(clickFocusListener, AWTEvent.MOUSE_EVENT_MASK)
             updateViewport()
@@ -288,7 +292,7 @@ private fun TerminalCapacityPage(
                     )
                     Spacer(Modifier.width(8.dp))
                     PanelTextButton(MyMessageBundle.message("panel.terminal.close")) {
-                        registry.stop(terminal.sessionId, terminal.tabId)
+                        registry.closeTerminal(terminal.sessionId, terminal.tabId)
                         host.retry()
                     }
                 }
@@ -299,7 +303,7 @@ private fun TerminalCapacityPage(
             MyMessageBundle.message("panel.terminal.close.other.sessions"),
             enabled = activeTerminals.any { it.sessionId != currentSessionId },
         ) {
-            registry.stopOtherSessions(currentSessionId)
+            registry.closeOtherSessions(currentSessionId)
             host.retry()
         }
         Spacer(Modifier.height(8.dp))

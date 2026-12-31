@@ -141,33 +141,6 @@ class SideChatControllersTest : LightPlatformTestCase() {
         assertTrue(controller.detached)
     }
 
-    fun testClosingSideChatIsSingleFlightAndSurvivesDetach() {
-        val token = Any()
-        val controller = sideChats.acquire("owner", "side-1", 2, token)
-
-        assertTrue(sideChats.beginClose("side-1"))
-        assertTrue(sideChats.isClosing("side-1"))
-        assertFalse("a second close must not start another delete", sideChats.beginClose("side-1"))
-
-        sideChats.detach("side-1", token)
-        UIUtil.dispatchAllInvocationEvents()
-
-        assertSame(
-            "an unloaded controller is kept while close is in flight",
-            controller,
-            sideChats.controller("side-1"),
-        )
-        assertTrue(controller.detached)
-
-        sideChats.endClose("side-1")
-        assertFalse(sideChats.isClosing("side-1"))
-        assertSame(
-            "a failed delete reattaches the same controller",
-            controller,
-            sideChats.acquire("owner", "side-1", 2, Any()),
-        )
-    }
-
     fun testDetachEvictsControllerThatNeverLoaded() {
         val token = Any()
         val first = sideChats.acquire("owner", "side-1", 2, token)
