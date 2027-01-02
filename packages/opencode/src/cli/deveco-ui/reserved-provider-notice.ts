@@ -44,6 +44,15 @@ export function reservedProviderConfigFileName(configDir: string = Global.Path.c
   return path.basename(existing ?? path.join(configDir, CONFIG_CANDIDATES[0]))
 }
 
+/**
+ * The runtime config cannot answer this: once the model catalog is cached the host synthesizes a
+ * `provider.deveco` entry into it, so only the user's global config files are consulted — the same
+ * files the notice names.
+ */
+export function userDeclaresReservedProvider(configDir: string = Global.Path.config): boolean {
+  return CONFIG_CANDIDATES.some((name) => declaresReservedProvider(path.join(configDir, name)))
+}
+
 function declaresReservedProvider(file: string): boolean {
   if (!fs.existsSync(file)) return false
   try {

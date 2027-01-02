@@ -47,7 +47,8 @@ internal data class PanelTabState(
     val listFilter: String = "",
     // Changes view: the card/tab opens on the turn the user just finished.
     val changesFilter: ChangesFilter = ChangesFilter.LAST_TURN,
-    // Changes view: null selects the backend's automatically resolved base.
+    // Changes view: explicit branch-sources target persisted as a full ref.
+    // Legacy null means "no target chosen" and never auto-selects a default.
     val branchBaseRef: String? = null,
     // Only rebuildable identifiers live here (§7.8): the live browser, shell and
     // side-chat controller are owned by the tab, never by persisted state.
@@ -321,4 +322,3 @@ internal val ChangesFilter.failedHintKey: String
     get() = if (isVcs) "panel.changes.range.failed.hint" else "panel.changes.failed.hint"
 
 internal const val CHANGES_NON_GIT_TITLE_KEY = "panel.changes.range.nonGit.empty"
-internal const val CHANGES_NON_GIT_HINT_KEY = "panel.changes.range.nonGit.empty.hint"

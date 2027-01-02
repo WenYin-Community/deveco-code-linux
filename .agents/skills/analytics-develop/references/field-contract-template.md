@@ -51,7 +51,7 @@ authorization: <token>          # 仅取得 token 时带，token 原文无 Beare
 deviceid: <32 位小写 hex>
 ```
 
-body 是数组，每个元素的结构如下。Magpie 使用自己的上传器和明细契约，不要复制本节的 classic 请求头与隐私规则：
+body 是数组，每个元素的结构如下：
 
 ```jsonc
 [
@@ -84,10 +84,9 @@ classic 的 `toHuaweiTracePayload()` 会把事件里的 JSON `null` 递归转换
 - [ ] 必选/可选，缺键语义
 - [ ] 键序
 - [ ] 隐私（classic）：无本机完整路径、提示词、模型回答、代码内容、硬件指纹或 token
-- [ ] 隐私（Magpie）：`query/answer` 遵循独立 Improvement 契约；核对 collector 初次路径脱敏、uploader 授权与入队前二次脱敏、失败上下文裁剪及实际上传 payload，不得套用 classic 的内容禁令删除必填字段
 
 ## 5. 兼容性声明（写进 PR 说明）
 
 - 旧版本客户端读到本事件的表现：____（通常：丢弃）
 - 是否需要 bump schema 版本：**否**（bump 会清空 pending 队列；确有需要必须写明数据丢失可接受）
-- 旧形状是否仍需可读：____（全新事件可写 N/A；既有事件必须给旧形状用例，Magpie 还需验证实际上传与 ack）
+- 旧形状是否仍需可读：____（无历史版本的事件可写 N/A；既有事件必须给旧形状用例并验证实际上传与 ack）

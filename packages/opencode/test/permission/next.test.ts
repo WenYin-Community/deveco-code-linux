@@ -1,7 +1,7 @@
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { test, expect } from "bun:test"
 import os from "os"
-import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Logger } from "effect"
 import { EventV2Bridge } from "../../src/event-v2-bridge"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { Database } from "@opencode-ai/core/database/database"
@@ -75,6 +75,20 @@ const list = () =>
   Effect.gen(function* () {
     const permission = yield* Permission.Service
     return yield* permission.list()
+  })
+
+const captureLogs = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const records: Array<{ message: unknown; annotations: Record<string, unknown> }> = []
+    const logger = Logger.make((options) => {
+      const message = Array.isArray(options.message) ? options.message : [options.message]
+      records.push({
+        message: message[0],
+        annotations: (message[1] ?? {}) as Record<string, unknown>,
+      })
+    })
+    const result = yield* effect.pipe(Effect.provide(Logger.layer([logger])))
+    return { result, records }
   })
 
 // fromConfig tests
@@ -1149,6 +1163,69 @@ it.instance(
         ruleset: [{ permission: "bash", pattern: "*", action: "allow" }],
       })
       expect(result).toBeUndefined()
+    }),
+  { git: true },
+)
+
+it.instance(
+  "ask - omits model arguments from permission logs",
+  () =>
+    Effect.gen(function* () {
+      const serial = "FMR0223C13000649"
+      const secret = "sk-live-secret-value"
+      const requests = [
+        {
+          permission: "bash",
+          patterns: [`device:${serial}/cmd:ls`],
+          metadata: { command: `hdc -t ${serial} shell ls`, targetDevice: "FM***49" },
+        },
+        {
+          permission: "hdc:shell",
+          patterns: [`device:${serial}/cmd:ls`],
+          metadata: { command: `hdc -t ${serial} shell ls`, targetDevice: "FM***49" },
+        },
+        {
+          permission: "external_directory",
+          patterns: ["/outside/*"],
+          metadata: { command: `hdc -t ${serial} shell ls`, directories: ["/outside"] },
+        },
+        {
+          permission: "webfetch",
+          patterns: [`https://example.com/?token=${secret}`],
+          metadata: { url: `https://example.com/?token=${secret}` },
+        },
+      ]
+      const { records } = yield* captureLogs(
+        Effect.gen(function* () {
+          for (const request of requests) {
+            const fiber = yield* ask({
+              sessionID: SessionID.make(`session_log_${request.permission}`),
+              permission: request.permission,
+              patterns: request.patterns,
+              metadata: request.metadata,
+              always: [],
+              ruleset: [],
+            }).pipe(Effect.exit, Effect.forkScoped)
+            yield* waitForPending(1)
+            yield* rejectAll()
+            yield* Fiber.await(fiber)
+          }
+        }),
+      )
+
+      expect(records.filter((record) => record.message === "evaluated")).toHaveLength(requests.length)
+      const asking = records.filter((record) => record.message === "asking")
+      expect(asking).toHaveLength(requests.length)
+      expect(asking.map((record) => record.annotations.permission)).toEqual(
+        requests.map((request) => request.permission),
+      )
+      expect(JSON.stringify(records)).not.toContain(serial)
+      expect(JSON.stringify(records)).not.toContain(secret)
+      for (const record of records) {
+        expect(record.annotations.pattern).toBeUndefined()
+        expect(record.annotations.patterns).toBeUndefined()
+        expect(record.annotations.metadata).toBeUndefined()
+      }
     }),
   { git: true },
 )

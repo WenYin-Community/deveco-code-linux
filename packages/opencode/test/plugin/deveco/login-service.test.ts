@@ -228,12 +228,7 @@ describe("LoginService.logout", () => {
 
     const access = await import("@/plugin/deveco/access")
     const models = await import("@/plugin/deveco-models")
-    const magpie = await import("@/plugin/analytics-magpie/uploader")
-    const checks = [
-      spyOn(access, "clearDevEcoAccess"),
-      spyOn(models, "clearDevecoModelCache"),
-      spyOn(magpie, "disableAnalyticsMagpie"),
-    ]
+    const checks = [spyOn(access, "clearDevEcoAccess"), spyOn(models, "clearDevecoModelCache")]
     try {
       const service = new LoginService()
       await expect(service.logout()).rejects.toThrow("disk write failed")

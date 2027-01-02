@@ -113,6 +113,7 @@ import {
 } from "./util/session-error"
 import { createDoubleClickDetector } from "./util/double-click"
 import { selectWordAt } from "./util/word-select"
+import { flushSessionTimer } from "./context/session-timer"
 
 const appGlobalBindingCommands = [
   "session.list",
@@ -357,6 +358,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
   )
   yield* Effect.sync(() => {
     win32FlushInputBuffer()
+    flushSessionTimer()
     if (result.reason !== undefined)
       process.stderr.write((cliErrorMessage(result.reason) ?? errorFormat(result.reason)) + "\n")
     if (result.epilogue) process.stdout.write(result.epilogue + "\n")

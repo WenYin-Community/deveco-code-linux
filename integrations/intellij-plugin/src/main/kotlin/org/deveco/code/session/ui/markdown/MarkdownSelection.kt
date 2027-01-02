@@ -289,9 +289,18 @@ private fun buildLinkPieces(
     chips: Boolean,
     mathRenderFailed: (String) -> Boolean,
 ): List<InlinePiece> {
-    val target = localFileTarget(node.destination) ?: return buildSequencePieces(node.children, false, mathRenderFailed)
-    val label = localFileDisplayName(target)
-    return if (!chips) plain(label) else skip(CHIP_ICON_SLOT_TEXT) + atom(label, InlineAtomKind.OBJECT_CHIP)
+    val target = localFileTarget(node.destination)
+    val labelPieces = buildSequencePieces(node.children, false, mathRenderFailed)
+    if (target == null) return labelPieces
+    val renderedLabel = buildString { labelPieces.forEach { append(it.rendered) } }
+    if (renderedLabel.isBlank()) {
+        val fallback = localFileDisplayName(target)
+        return if (!chips) plain(fallback) else skip(CHIP_ICON_SLOT_TEXT) + atom(fallback, InlineAtomKind.OBJECT_CHIP)
+    }
+    if (!chips) return labelPieces
+    val copyLabel = buildString { labelPieces.forEach { append(it.copy) } }
+    return skip(CHIP_ICON_SLOT_TEXT) +
+        InlinePiece(renderedLabel, copyLabel, InlineAtomKind.OBJECT_CHIP)
 }
 internal fun footnoteText(node: MarkdownInlineNode.FootnoteRef): String =
     if (node.subId > 0) "${node.number}:${node.subId}" else node.number.toString()

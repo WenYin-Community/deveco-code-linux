@@ -10,6 +10,7 @@ import { DialogReleaseNoteVersions } from "./dialog-release-note-versions"
 import { adjacentRelease, normalizeVersion, type ReleaseMeta } from "../release-notes/shared"
 import { openReleaseNote } from "../release-notes/navigate"
 import type { ReleaseNotesParentProps } from "../release-notes/types"
+import { markdownTableOptions } from "../util/markdown"
 
 export function DialogReleaseNoteContent(props: {
   tag: string
@@ -114,7 +115,7 @@ export function DialogReleaseNoteContent(props: {
               <markdown
                 content={props.body!}
                 syntaxStyle={syntax()}
-                tableOptions={{ style: "grid" }}
+                tableOptions={markdownTableOptions}
                 fg={theme.markdownText}
                 bg={theme.backgroundPanel}
               />

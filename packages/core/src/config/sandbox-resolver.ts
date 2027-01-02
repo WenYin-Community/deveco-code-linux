@@ -1,5 +1,6 @@
 export * as SandboxResolver from "./sandbox-resolver"
 
+import { existsSync } from "node:fs"
 import { Effect, Exit } from "effect"
 import {
   BUILTIN_PROFILES,
@@ -508,7 +509,7 @@ export function resolveProfileDetailed(
       ? toMutable(BUILTIN_PROFILES[selection.profile_id])
       : yield* flattenProfile(selection.profile_id, profiles)
 
-    const rootWarnings = yield* collectRootWarnings(flatDef, selection.profile_id)
+    const rootWarnings = collectRootWarnings(flatDef, selection.profile_id)
     yield* logWarnings(rootWarnings)
 
     const network_enabled = resolveNetworkSwitch(layers, flatDef as unknown as ProfileDefinition)
@@ -552,20 +553,18 @@ function filterUnknownSpecialPaths(filesystem: Record<string, AccessMode>): Reco
 function collectRootWarnings(
   flatDef: MutableProfileDefinition,
   profileId: string,
-): Effect.Effect<string[]> {
-  return Effect.gen(function* () {
-    const warnings: string[] = []
-    for (const root of flatDef.workspace_roots ?? []) {
-      if (!root.startsWith("/")) continue
-      const exists = yield* Effect.promise(() => Bun.file(root).exists())
-      if (!exists) {
-        warnings.push(
-          `W-root: workspace root "${sanitizePath(root)}" in profile "${profileId}" does not exist — check sandbox.profiles.${profileId}.workspace_roots`,
-        )
-      }
+): string[] {
+  const warnings: string[] = []
+  for (const root of flatDef.workspace_roots ?? []) {
+    if (!root.startsWith("/")) continue
+    // existsSync: Bun.file(root).exists() returns false for directories.
+    if (!existsSync(root)) {
+      warnings.push(
+        `W-root: workspace root "${sanitizePath(root)}" in profile "${profileId}" does not exist — check sandbox.profiles.${profileId}.workspace_roots`,
+      )
     }
-    return warnings
-  })
+  }
+  return warnings
 }
 
 /**

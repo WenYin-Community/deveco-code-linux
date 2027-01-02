@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Cause, Effect, Exit, Layer, Schema } from "effect"
+import { Cause, Effect, Exit, Layer, Logger, Schema } from "effect"
 import { Agent } from "../../src/agent/agent"
 import { MessageID, SessionID } from "../../src/session/schema"
 import { Tool } from "@/tool/tool"
@@ -103,6 +103,40 @@ describe("Tool.define", () => {
       yield* execute({ count: "7" }, ctx)
 
       expect(calls).toEqual([{ count: 5 }, { count: 7 }])
+    }),
+  )
+
+  it.effect("tool execution logs omit model arguments", () =>
+    Effect.gen(function* () {
+      const records: Array<{ message: unknown; annotations: Record<string, unknown> }> = []
+      const logger = Logger.make((options) => {
+        const message = Array.isArray(options.message) ? options.message : [options.message]
+        records.push({
+          message: message[0],
+          annotations: (message[1] ?? {}) as Record<string, unknown>,
+        })
+      })
+      const info = yield* Tool.define(
+        "log-test",
+        Effect.succeed({
+          description: "test tool",
+          parameters: params,
+          execute() {
+            return Effect.succeed({ title: "test", output: "ok", metadata: { truncated: false } })
+          },
+        }),
+      )
+      const tool = yield* info.init()
+      const execute = tool.execute as unknown as (args: unknown, ctx: Tool.Context) => ReturnType<typeof tool.execute>
+      const command = "hdc -t FMR0223C13000649 shell ls"
+
+      yield* execute({ input: command }, makeCtx()).pipe(Effect.provide(Logger.layer([logger])))
+
+      const starting = records.find((record) => record.message === "tool execution starting")
+      expect(starting).toBeDefined()
+      expect(starting?.annotations.argsPreview).toBeUndefined()
+      expect(JSON.stringify(records)).not.toContain(command)
+      expect(JSON.stringify(records)).not.toContain("FMR0223C13000649")
     }),
   )
 

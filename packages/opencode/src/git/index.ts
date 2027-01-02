@@ -112,7 +112,6 @@ export interface Interface {
   ) => Effect.Effect<Patch>
   readonly patchAll: (cwd: string, ref: string, options?: PatchOptions) => Effect.Effect<Patch>
   readonly patchUntracked: (cwd: string, file: string, options?: PatchOptions) => Effect.Effect<Patch>
-  readonly statUntracked: (cwd: string, file: string) => Effect.Effect<Stat | undefined>
   readonly applyPatch: (cwd: string, patch: string) => Effect.Effect<Result>
 }
 
@@ -364,29 +363,6 @@ export const layer = Layer.effect(
       return { text: result.truncated ? "" : result.text(), truncated: result.truncated } satisfies Patch
     })
 
-    const statUntracked = Effect.fn("Git.statUntracked")(function* (cwd: string, file: string) {
-      const result = yield* run(["diff", "--no-index", "--numstat", "--", "/dev/null", file], {
-        cwd,
-        maxOutputBytes: 4096,
-      })
-
-      if (result.truncated) return
-      const text = result.text()
-
-      const parts = text.split("\t")
-      if (parts.length < 2) return
-
-      const binary = parts[0] === "-" || parts[1] === "-"
-      const additions = binary ? 0 : Number.parseInt(parts[0] || "0", 10)
-      const deletions = binary ? 0 : Number.parseInt(parts[1] || "0", 10)
-      return {
-        file,
-        additions: Number.isFinite(additions) ? additions : 0,
-        deletions: Number.isFinite(deletions) ? deletions : 0,
-        ...(binary ? { binary: true } : {}),
-      } satisfies Stat
-    })
-
     const applyPatch = Effect.fn("Git.applyPatch")(function* (cwd: string, patch: string) {
       return yield* run(["apply", "-"], { cwd, stdin: stdin(patch) })
     })
@@ -405,7 +381,6 @@ export const layer = Layer.effect(
       patch,
       patchAll,
       patchUntracked,
-      statUntracked,
       applyPatch,
     })
   }),

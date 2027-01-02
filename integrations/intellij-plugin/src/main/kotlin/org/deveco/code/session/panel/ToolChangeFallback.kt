@@ -11,7 +11,6 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import org.deveco.code.acp.AcpToolInputParser
 import org.deveco.code.acp.DevEcoHttpApi
-import org.deveco.code.session.tool.ToolEditTracker
 import org.deveco.code.session.model.conversation.ConversationItem
 import org.deveco.code.session.model.conversation.ToolItem
 import org.deveco.code.session.model.conversation.callId
@@ -23,27 +22,11 @@ import org.deveco.code.session.model.conversation.normalizeToolName
 import org.deveco.code.session.model.conversation.rawInput
 import org.deveco.code.session.model.conversation.rawOutput
 import org.deveco.code.session.model.conversation.status
-import java.nio.charset.StandardCharsets
-import java.nio.file.Files
+import org.deveco.code.session.tool.ToolEditTracker
 import java.nio.file.Path
 
 private val toolChangeLog = Logger.getInstance("org.deveco.code.session.panel.ToolChangeFallback")
 
-/**
- * Change entries rebuilt from the tool calls the conversation already rendered.
- *
- * The backend only diffs a session when it can snapshot the worktree, and it
- * snapshots git projects only (`Snapshot.enabled` returns false when
- * `project.vcs !== "git"`, so no step-start/step-finish part carries a hash). A
- * non-git project therefore reports an empty `scope=session` diff even after the
- * agent edited files. This fallback reads the same per-file records the tool
- * cards already show — `toolFileEdits` counts plus the `metadata.filediff` /
- * `metadata.files` patches — so the list and the diff still carry real data.
- *
- * Its range is narrower than the snapshot's by construction: only files an edit
- * tool touched are known, never shell/build output or manual edits. Callers label
- * it so it is not mistaken for the full session window (§9.1).
- */
 /**
  * The newest completed turn with file changes, as a change list.
  *
@@ -66,103 +49,6 @@ internal fun lastChangedTurnChangeEntries(
     }
     return emptyList()
 }
-
-/**
- * Whole-session changes for a project without git.
- *
- * The backend cannot snapshot a non-git worktree, so the panel rebuilds the
- * session range from tool records. That rebuild used to replay the pre-undo
- * `afterText` even after a card was rolled back, which made 「未提交 / 未暂存」
- * disagree with both 「上一轮」and the files in the IDE. The session range is
- * the first recorded before side compared with the *current* file, so an undo
- * disappears exactly when the file returns to its starting text, while a later
- * edit still shows the newest content.
- */
-internal fun liveSessionChangeEntries(
-    cards: List<ConversationItem>,
-    turnChanges: Map<Int, TurnChangeSnapshot>,
-    basePath: String?,
-    readCurrentFile: (String) -> ChangeFileSide? = { path -> readCurrentTurnChangeFile(basePath, path) },
-): List<ChangeEntry> {
-    val reconstructed = reconstructTurnChangeSnapshots(cards, basePath)
-    val ordinals = (turnChanges.keys + reconstructed.keys).sorted()
-    val history = LinkedHashMap<String, MutableList<SessionTouch>>()
-    ordinals.forEach { ordinal ->
-        val stored = turnChanges[ordinal]?.changes.orEmpty()
-            .associateBy { panelPath(basePath, it.path) }
-        val rebuilt = reconstructed[ordinal].orEmpty()
-            .associateBy { panelPath(basePath, it.path) }
-        (stored.keys + rebuilt.keys).forEach { path ->
-            val entry = stored[path] ?: rebuilt.getValue(path)
-            history.getOrPut(path) { mutableListOf() }
-                .add(SessionTouch(ordinal, entry.copy(path = path)))
-        }
-    }
-    val merged = toolChangeEntries(cards).associateBy { panelPath(basePath, it.path) }
-    return (history.keys + merged.keys).mapNotNull { path ->
-        val touches = history[path].orEmpty()
-        val first = touches.firstOrNull()
-        val baseline = touches.firstNotNullOfOrNull { touch ->
-            touch.entry.beforeSide()
-        }
-        val current = readCurrentFile(path)
-        if (baseline != null && current != null) {
-            liveEntry(path, baseline, current, first?.entry?.isMove == true)
-        } else {
-            // No complete session baseline: keep the legacy tool-record row
-            // rather than inventing a diff. If every touch of the file was
-            // undone and the last snapshot has a complete before side, compare
-            // against that side so a rolled-back file cannot stay visible.
-            val last = touches.lastOrNull()
-            if (
-                last != null &&
-                turnChanges[last.ordinal]?.undone == true &&
-                touches.all { turnChanges[it.ordinal]?.undone == true }
-            ) {
-                val before = last.entry.beforeSide()
-                if (before != null && current != null) {
-                    liveEntry(path, before, current, last.entry.isMove)
-                } else {
-                    null
-                }
-            } else {
-                merged[path]?.copy(path = path)
-            }
-        }
-    }.sortedBy { it.path }
-}
-
-private data class SessionTouch(val ordinal: Int, val entry: ChangeEntry)
-
-private fun liveEntry(
-    path: String,
-    before: ChangeFileSide,
-    after: ChangeFileSide,
-    isMove: Boolean,
-): ChangeEntry? {
-    if (before == after) return null
-    if (!before.exists && !after.exists) return null
-    val counts = ToolEditTracker.diffLineCounts(before.text, after.text)
-    return ChangeEntry(
-        path = path,
-        status = when {
-            !before.exists -> ChangeStatus.ADDED
-            !after.exists -> ChangeStatus.DELETED
-            else -> ChangeStatus.MODIFIED
-        },
-        additions = counts[0],
-        deletions = counts[1],
-        beforeText = before.text,
-        afterText = after.text,
-        hasFullSnapshot = true,
-        beforeExists = before.exists,
-        afterExists = after.exists,
-        isMove = isMove,
-    )
-}
-
-private fun readCurrentTurnChangeFile(basePath: String?, path: String): ChangeFileSide? =
-    resolveTurnChangePath(basePath, path)?.let(::readTurnChangeFile)
 
 /**
  * Per-prompt message windows, newest first. The newest prompt is skipped while it
@@ -219,24 +105,22 @@ internal fun toolChangeEntries(
  * Parses the change data carried by exactly one tool item. This is the shared
  * source for a standalone edit card and for Turn Change's cross-item merge.
  */
-internal fun toolChangeEntriesForItem(
-    card: ToolItem,
-    recoverApproximateCounts: Boolean = true,
-): List<ChangeEntry> = analyzeToolItem(card, recoverApproximateCounts).map { analysis ->
-    ChangeEntry(
-        path = analysis.path,
-        status = analysis.status,
-        additions = analysis.additions,
-        deletions = analysis.deletions,
-        beforeText = analysis.before,
-        afterText = analysis.after,
-        hasFullSnapshot = analysis.fullBefore && analysis.fullAfter,
-        beforeExists = analysis.beforeExists,
-        afterExists = analysis.afterExists,
-        isMove = analysis.isMove,
-        evidence = listOf(toolResultEvidence(card)),
-    )
-}
+internal fun toolChangeEntriesForItem(card: ToolItem, recoverApproximateCounts: Boolean = true): List<ChangeEntry> =
+    analyzeToolItem(card, recoverApproximateCounts).map { analysis ->
+        ChangeEntry(
+            path = analysis.path,
+            status = analysis.status,
+            additions = analysis.additions,
+            deletions = analysis.deletions,
+            beforeText = analysis.before,
+            afterText = analysis.after,
+            hasFullSnapshot = analysis.fullBefore && analysis.fullAfter,
+            beforeExists = analysis.beforeExists,
+            afterExists = analysis.afterExists,
+            isMove = analysis.isMove,
+            evidence = listOf(toolResultEvidence(card)),
+        )
+    }
 
 private fun toolResultEvidence(card: ToolItem): ChangeEvidence = ChangeEvidence(
     source = ChangeEvidenceSource.TOOL,
@@ -268,10 +152,7 @@ private data class ToolItemChange(
     val textCountsStale: Boolean,
 )
 
-private fun analyzeToolItem(
-    card: ToolItem,
-    recoverApproximateCounts: Boolean,
-): List<ToolItemChange> {
+private fun analyzeToolItem(card: ToolItem, recoverApproximateCounts: Boolean): List<ToolItemChange> {
     if (!card.isFileEdit()) return emptyList()
     val cardStatus = card.status()
     if (cardStatus != null &&
@@ -474,8 +355,11 @@ internal fun reconstructTurnChangeSnapshots(
                 else -> null
             }
             val after = recordedAfter
-                ?: if (entry.status == ChangeStatus.DELETED) ChangeFileSide(false, null)
-                else applyWindowEdits(window, entry.path, before, basePath)
+                ?: if (entry.status == ChangeStatus.DELETED) {
+                    ChangeFileSide(false, null)
+                } else {
+                    applyWindowEdits(window, entry.path, before, basePath)
+                }
             val complete = before != null && after != null
             val derivedCounts = if (complete) {
                 ToolEditTracker.diffLineCounts(before.text, after.text)
@@ -775,11 +659,15 @@ private fun unifiedDiffCounts(card: ToolItem, path: String): IntArray? {
     for (line in text.lineSequence()) {
         when {
             line.startsWith("@@") -> inHunk = true
+
             !inHunk -> continue
+
             // A hunk body may legitimately start with "++"/"--", so only the
             // three-character headers are excluded, and those live before @@.
             line.startsWith("\\") -> continue
+
             line.startsWith("+") -> additions++
+
             line.startsWith("-") -> deletions++
         }
     }

@@ -44,6 +44,21 @@ internal class ChangesReadPolicyTest {
     }
 
     @Test
+    fun `pre-sorted summary entries keep their cached order`() {
+        val summary = DevEcoHttpApi.VcsDiffSummary(
+            base = null,
+            files = listOf(
+                DevEcoHttpApi.FileEditDiff("b.txt", 1, 0, null, null, status = "modified"),
+                DevEcoHttpApi.FileEditDiff("a.txt", 1, 0, null, null, status = "modified"),
+            ),
+        )
+
+        val entries = summaryChangeEntries(summary, alreadySorted = true)
+
+        assertEquals(listOf("b.txt", "a.txt"), entries.map { it.path })
+    }
+
+    @Test
     fun `cached range details restore text with the cached summary`() {
         val summary = DevEcoHttpApi.VcsDiffSummary(
             base = null,
@@ -88,7 +103,7 @@ internal class ChangesReadPolicyTest {
         )
         val loaded = listOf(ChangeEntry("a.txt", ChangeStatus.ADDED, 1, 0, "old", "new"))
 
-        val applied = applySummaryToEntries(loaded, base, summary)
+        val applied = applySummaryToEntries(loaded, base, null, summary)
 
         assertFalse(applied.materialChange)
         assertEquals("old", applied.entries.single().beforeText)
@@ -110,7 +125,7 @@ internal class ChangesReadPolicyTest {
             ),
         )
 
-        val applied = applySummaryToEntries(loaded, base, summary)
+        val applied = applySummaryToEntries(loaded, base, null, summary)
 
         assertFalse(applied.materialChange)
         val same = applied.entries.first { it.path == "same.txt" }
@@ -132,21 +147,25 @@ internal class ChangesReadPolicyTest {
             files = listOf(DevEcoHttpApi.FileEditDiff("a.txt", 1, 1, null, null, status = "modified")),
         )
 
-        val applied = applySummaryToEntries(loaded, oldBase, summary)
+        val applied = applySummaryToEntries(loaded, oldBase, null, summary)
 
         assertTrue(applied.materialChange)
         assertEquals(null, applied.entries.single().beforeText)
     }
 
     @Test
-    fun `base options are only invalidated when the repository identity changes`() {
+    fun `repository identity changes cover refs and head OID`() {
         val info = DevEcoHttpApi.VcsInfo(isGit = true, branch = "main", defaultBranch = "main", detached = false)
+        val withHead = info.copy(headOid = "a".repeat(40))
 
         assertFalse(vcsIdentityChanged(info, info.copy()))
         assertTrue(vcsIdentityChanged(info, info.copy(branch = "feature")))
         assertTrue(vcsIdentityChanged(info, info.copy(defaultBranch = "develop")))
         assertTrue(vcsIdentityChanged(info, info.copy(isGit = false)))
         assertTrue(vcsIdentityChanged(null, info))
+        assertFalse(vcsIdentityChanged(withHead, withHead.copy()))
+        assertTrue(vcsIdentityChanged(withHead, withHead.copy(headOid = "b".repeat(40))))
+        assertTrue(vcsIdentityChanged(info, withHead))
     }
 
     @Test
@@ -180,7 +199,7 @@ internal class ChangesReadPolicyTest {
             files = listOf(DevEcoHttpApi.FileEditDiff("a.txt", -1, -1, null, null, status = "modified")),
         )
 
-        val applied = applySummaryToEntries(loaded, base, metadata)
+        val applied = applySummaryToEntries(loaded, base, null, metadata)
 
         assertFalse(applied.materialChange)
         assertEquals(7, applied.entries.single().additions)
@@ -196,7 +215,7 @@ internal class ChangesReadPolicyTest {
             files = listOf(DevEcoHttpApi.FileEditDiff("a.txt", 1, 1, null, null, status = "added")),
         )
 
-        val applied = applySummaryToEntries(loaded, base, summary)
+        val applied = applySummaryToEntries(loaded, base, null, summary)
 
         assertTrue(applied.materialChange)
         assertEquals(null, applied.entries.single().beforeText)
@@ -222,54 +241,107 @@ internal class ChangesReadPolicyTest {
     }
 
     @Test
-    fun `detail read and response gates reject terminal or superseded entries`() {
+    fun `detail read gate rejects terminal entries`() {
         val entry = ChangeEntry("a.txt", ChangeStatus.MODIFIED, 1, 1, null, null)
         assertTrue(entry.needsDetailRead())
         assertFalse(entry.copy(binary = true).needsDetailRead())
         assertFalse(entry.copy(truncated = true).needsDetailRead())
         assertFalse(entry.copy(noTextDiff = true).needsDetailRead())
         assertFalse(entry.copy(beforeText = "old", afterText = "new").needsDetailRead())
+    }
 
-        assertTrue(changeDetailResponseIsCurrent(3, 3, ChangesFilter.UNSTAGED, ChangesFilter.UNSTAGED))
-        assertFalse(changeDetailResponseIsCurrent(2, 3, ChangesFilter.UNSTAGED, ChangesFilter.UNSTAGED))
-        assertFalse(changeDetailResponseIsCurrent(3, 3, ChangesFilter.UNSTAGED, ChangesFilter.STAGED))
+    @Test
+    fun `resolution changes drop loaded detail even when base and file structure are unchanged`() {
+        val committedOld = DevEcoHttpApi.VcsResolution(kind = "committed", commitOid = "a".repeat(40))
+        val branchOld =
+            DevEcoHttpApi.VcsResolution(
+                kind = "branch",
+                sourceOid = "a".repeat(40),
+                targetOid = "b".repeat(40),
+                mergeBaseOid = "m".repeat(40),
+            )
+        val cases =
+            listOf(
+                Triple(
+                    DevEcoHttpApi.VcsBase("ok", null, null, null),
+                    committedOld,
+                    committedOld.copy(commitOid = "b".repeat(40)),
+                ),
+                Triple(
+                    DevEcoHttpApi.VcsBase("ok", "develop", "refs/heads/develop", "m"),
+                    branchOld,
+                    branchOld.copy(sourceOid = "c".repeat(40)),
+                ),
+            )
+
+        for ((base, oldResolution, newResolution) in cases) {
+            val loaded = listOf(ChangeEntry("a.txt", ChangeStatus.MODIFIED, 1, 1, "old", "new"))
+            val summary = DevEcoHttpApi.VcsDiffSummary(
+                base = base,
+                files = listOf(DevEcoHttpApi.FileEditDiff("a.txt", 1, 1, null, null, status = "modified")),
+                resolution = newResolution,
+            )
+
+            val applied = applySummaryToEntries(loaded, base, oldResolution, summary)
+
+            assertTrue(applied.materialChange)
+            assertEquals(null, applied.entries.single().beforeText)
+            assertEquals(null, applied.entries.single().afterText)
+        }
+    }
+
+    @Test
+    fun `unchanged resolution keeps loaded detail`() {
+        val base = DevEcoHttpApi.VcsBase("ok", null, null, null)
+        val resolution = DevEcoHttpApi.VcsResolution(kind = "committed", commitOid = "a".repeat(40))
+        val loaded = listOf(ChangeEntry("a.txt", ChangeStatus.ADDED, 1, 0, "old", "new"))
+        val summary = DevEcoHttpApi.VcsDiffSummary(
+            base = base,
+            files = listOf(DevEcoHttpApi.FileEditDiff("a.txt", 1, 0, null, null, status = "added")),
+            resolution = resolution,
+        )
+
+        val applied = applySummaryToEntries(loaded, base, resolution, summary)
+
+        assertFalse(applied.materialChange)
+        assertEquals("old", applied.entries.single().beforeText)
+        assertEquals("new", applied.entries.single().afterText)
+    }
+
+    @Test
+    fun `manual refresh re-resolves moving history selections only`() {
+        assertTrue(changesRefreshNeedsResolution(ChangesFilter.COMMITTED, ChangesSelection()))
         assertFalse(
-            changeDetailResponseIsCurrent(
-                3,
-                3,
-                ChangesFilter.BRANCH,
-                ChangesFilter.BRANCH,
-                "refs/heads/a",
-                "refs/heads/b",
+            changesRefreshNeedsResolution(
+                ChangesFilter.COMMITTED,
+                ChangesSelection(commit = CommitChoice.Pinned("a".repeat(40), "aaaaaaa", "subject")),
             ),
         )
+        assertTrue(changesRefreshNeedsResolution(ChangesFilter.BRANCH, ChangesSelection()))
+        assertFalse(changesRefreshNeedsResolution(ChangesFilter.UNCOMMITTED, ChangesSelection()))
+        assertFalse(changesRefreshNeedsResolution(ChangesFilter.STAGED, ChangesSelection()))
     }
 
     @Test
-    fun `artifacts keep every added session file and no other status`() {
-        val diffs = listOf(
-            DevEcoHttpApi.FileEditDiff("b.txt", 2, 0, null, null, status = "added"),
-            DevEcoHttpApi.FileEditDiff("edit.txt", 1, 1, null, null, status = "modified"),
-            DevEcoHttpApi.FileEditDiff("a.txt", 1, 0, null, null, status = "added"),
-            DevEcoHttpApi.FileEditDiff("gone.txt", 0, 2, null, null, status = "deleted"),
+    fun `stale worktree snapshot is never repainted after a range switch`() {
+        assertEquals(
+            setOf(ChangesFilter.UNCOMMITTED, ChangesFilter.UNSTAGED, ChangesFilter.STAGED),
+            worktreeChangeFilters,
         )
-
-        val artifacts = artifactEntries(diffs, fallback = emptyList())
-
-        assertEquals(listOf("a.txt", "b.txt"), artifacts.map { it.path })
-        assertTrue(artifacts.all { it.status == ChangeStatus.ADDED })
-    }
-
-    @Test
-    fun `artifacts use the non-git session fallback without being limited to one turn`() {
-        val fallback = listOf(
-            ChangeEntry("second.txt", ChangeStatus.ADDED, 1, 0, null, null),
-            ChangeEntry("edited.txt", ChangeStatus.MODIFIED, 1, 1, null, null),
-            ChangeEntry("first.txt", ChangeStatus.ADDED, 2, 0, null, null),
+        assertFalse(
+            cachedSummaryPublishable(stale = true, keyChanged = true, worktree = true, visible = false),
         )
-
-        val artifacts = artifactEntries(emptyList(), fallback)
-
-        assertEquals(listOf("first.txt", "second.txt"), artifacts.map { it.path })
+        assertFalse(
+            cachedSummaryPublishable(stale = true, keyChanged = false, worktree = true, visible = false),
+        )
+        assertTrue(
+            cachedSummaryPublishable(stale = true, keyChanged = false, worktree = true, visible = true),
+        )
+        assertTrue(
+            cachedSummaryPublishable(stale = false, keyChanged = true, worktree = true, visible = false),
+        )
+        assertTrue(
+            cachedSummaryPublishable(stale = true, keyChanged = true, worktree = false, visible = false),
+        )
     }
 }

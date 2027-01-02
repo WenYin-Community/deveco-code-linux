@@ -229,10 +229,6 @@ export class LoginService {
         const { clearDevecoModelCache } = await import("../deveco-models")
         clearDevecoModelCache()
       })(),
-      (async () => {
-        const { disableAnalyticsMagpie } = await import("../analytics-magpie/uploader")
-        await disableAnalyticsMagpie()
-      })(),
     ])
     const failure = results.find((result) => result.status === "rejected")
     if (failure?.status === "rejected") throw failure.reason

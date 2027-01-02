@@ -66,8 +66,8 @@ function createEventSource(client: RpcClient): EventSource {
 async function registerDevEcoTuiExtensionsForClient(client: RpcClient): Promise<void> {
   const { registerDevEcoTuiExtensions } = await import("@/cli/deveco-ui/register")
   registerDevEcoTuiExtensions({
-    onToolImprovementEnabledChange: async (enabled) => {
-      await client.call("setAnalyticsMagpieEnabled", { enabled }).catch(() => {})
+    onToolImprovementEnabledChange: async () => {
+      await client.call("invalidateImprovementConsentCache", undefined).catch(() => {})
     },
     onToolAnalyticsEnabledChange: async (enabled) => {
       await client.call("setAnalyticsEnabled", { enabled }).catch(() => {})

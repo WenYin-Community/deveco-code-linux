@@ -4,6 +4,7 @@ import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
+import com.intellij.util.Alarm
 import org.deveco.code.acp.AcpClientService
 import org.deveco.code.session.SessionController
 import org.deveco.code.session.SessionModelStore
@@ -24,16 +25,32 @@ class SideChatControllers(private val project: Project) : Disposable {
     private val controllers = LinkedHashMap<String, SessionController>()
     private val owners = HashMap<String, String>()
     private val retention = ArrayDeque<String>()
+    private val detachedAt = HashMap<String, Long>()
+    private val expiryAlarm = Alarm(Alarm.ThreadToUse.SWING_THREAD, this)
 
     // One changes store per live controller, mirroring the main chat's panel
     // store: it captures turn snapshots even while the tab is hidden, and its
     // live VFS/diff work is suspended via setPanelVisible(false) on detach.
     private val stores = HashMap<String, PanelDataStore>()
+
+    // One token per mounted SideChatSession: split editors can render the same
+    // side chat at once, so only the last token leaving releases the runtime.
+    private val attachments = HashMap<String, MutableSet<Any>>()
+
     private var disposed = false
 
+    internal val isDisposed: Boolean get() = disposed || project.isDisposed
+
     /** EDT-only, like every other controller lifecycle call in the plugin. */
-    internal fun acquire(ownerSessionId: String, sessionId: String, inheritedMessages: Int?): SessionController {
+    internal fun acquire(
+        ownerSessionId: String,
+        sessionId: String,
+        inheritedMessages: Int?,
+        attachToken: Any,
+    ): SessionController {
+        check(!disposed && !project.isDisposed) { "Side chat controllers are disposed" }
         retention.remove(sessionId)
+        detachedAt.remove(sessionId)
         owners[sessionId] = ownerSessionId
         val controller = controllers[sessionId] ?: SessionController(
             sessionId,
@@ -43,17 +60,30 @@ class SideChatControllers(private val project: Project) : Disposable {
             project,
             inheritedMessages,
         ) { }.also { controllers[sessionId] = it }
-        controller.start()
-        controller.markAttached()
-        stores.getOrPut(sessionId) {
-            PanelDataStore(project, project.getService(AcpClientService::class.java), controller, sessionId)
-                .also { it.primeTurnTracking() }
-        }.setPanelVisible(true)
+        val tokens = attachments.getOrPut(sessionId) { LinkedHashSet() }
+        val firstAttach = tokens.isEmpty()
+        tokens.add(attachToken)
+        if (firstAttach) {
+            controller.start()
+            controller.markAttached()
+            stores.getOrPut(sessionId) {
+                PanelDataStore(project, project.getService(AcpClientService::class.java), controller, sessionId)
+                    .also { it.primeTurnTracking() }
+            }.setPanelVisible(true)
+        }
         return controller
     }
 
     /** The tab stopped rendering this conversation; the turn itself keeps going. */
-    internal fun detach(sessionId: String) {
+    internal fun detach(sessionId: String, attachToken: Any) {
+        val tokens = attachments[sessionId] ?: return
+        if (!tokens.remove(attachToken)) return
+        if (tokens.isNotEmpty()) return
+        attachments.remove(sessionId)
+        performDetach(sessionId)
+    }
+
+    private fun performDetach(sessionId: String) {
         val controller = controllers[sessionId] ?: return
         // Same rule as the main registry: a controller that never completed a
         // backend load must not be cached, so reopening rebuilds and retries
@@ -62,7 +92,17 @@ class SideChatControllers(private val project: Project) : Disposable {
             evict(sessionId)
             return
         }
-        if (!controller.detached) controller.markDetached { post { prune() } }
+        if (!controller.detached) {
+            controller.markDetached {
+                post {
+                    // A background turn is not idle time: restart the TTL when it settles.
+                    if (sessionId in detachedAt) {
+                        detachedAt[sessionId] = System.currentTimeMillis()
+                    }
+                    prune()
+                }
+            }
+        }
         stores[sessionId]?.setPanelVisible(false)
         retain(sessionId)
         post { prune() }
@@ -73,7 +113,13 @@ class SideChatControllers(private val project: Project) : Disposable {
      * headless but keep their ACP route and running turn; no cancel is issued.
      */
     internal fun releaseOwner(ownerSessionId: String) {
-        owned(ownerSessionId).forEach { detach(it) }
+        owned(ownerSessionId).forEach { sessionId ->
+            // A still-mounted view owns its attachment token; its composition
+            // disposal detaches it. Detaching here as well would mark the side
+            // chat headless while another editor (or this editor before
+            // recomposition) still renders it.
+            if (attachments[sessionId].isNullOrEmpty()) performDetach(sessionId)
+        }
     }
 
     /** Explicit teardown of a parent conversation: cancel and dispose its side chats. */
@@ -96,14 +142,19 @@ class SideChatControllers(private val project: Project) : Disposable {
      * `session/cancel` is offloaded like the main chat's stop button does:
      * the ACP cancel blocks, and the controller's listeners are gone by the
      * time it lands, so nothing needs to observe the cancel's echo.
+     * Pass `cancel = false` when the caller owns cancellation.
      */
-    internal fun close(sessionId: String) {
+    internal fun close(sessionId: String, cancel: Boolean = true) {
+        detachedAt.remove(sessionId)
         val controller = controllers.remove(sessionId) ?: return
         owners.remove(sessionId)
         retention.remove(sessionId)
+        attachments.remove(sessionId)
         stores.remove(sessionId)?.let { Disposer.dispose(it) }
-        ApplicationManager.getApplication().executeOnPooledThread {
-            runCatching { project.getService(AcpClientService::class.java).cancelSession(sessionId) }
+        if (cancel) {
+            ApplicationManager.getApplication().executeOnPooledThread {
+                runCatching { project.getService(AcpClientService::class.java).cancelSession(sessionId) }
+            }
         }
         controller.markDetached { }
         controller.dispose()
@@ -112,7 +163,9 @@ class SideChatControllers(private val project: Project) : Disposable {
     /** Drops a controller that never loaded (or is being torn down) outright. */
     private fun evict(sessionId: String) {
         retention.remove(sessionId)
+        detachedAt.remove(sessionId)
         owners.remove(sessionId)
+        attachments.remove(sessionId)
         stores.remove(sessionId)?.let { Disposer.dispose(it) }
         controllers.remove(sessionId)?.dispose()
     }
@@ -124,6 +177,7 @@ class SideChatControllers(private val project: Project) : Disposable {
         if (disposed || project.isDisposed || sessionId !in controllers) return
         retention.remove(sessionId)
         retention.addLast(sessionId)
+        detachedAt[sessionId] = System.currentTimeMillis()
     }
 
     private fun post(action: () -> Unit) {
@@ -132,16 +186,31 @@ class SideChatControllers(private val project: Project) : Disposable {
         }
     }
 
-    private fun prune() {
+    internal fun prune(now: Long = System.currentTimeMillis()) {
         if (disposed || project.isDisposed) return
+        detachedAt.entries
+            .filter { (sessionId, since) -> now - since >= IDLE_TTL_MS && isEvictable(sessionId) }
+            .map { it.key }
+            .toList()
+            .forEach(::evict)
         while (retention.size > MAX_CACHED_SIDE_CHATS) {
-            val sessionId = retention.firstOrNull(::isEvictable) ?: return
-            retention.remove(sessionId)
-            val controller = controllers.remove(sessionId) ?: continue
-            owners.remove(sessionId)
-            stores.remove(sessionId)?.let { Disposer.dispose(it) }
-            controller.dispose()
+            val sessionId = retention.firstOrNull(::isEvictable) ?: break
+            evict(sessionId)
         }
+        scheduleExpiryCheck(now)
+    }
+
+    private fun scheduleExpiryCheck(now: Long = System.currentTimeMillis()) {
+        expiryAlarm.cancelAllRequests()
+        if (disposed || project.isDisposed) return
+        val nextExpiry = retention.asSequence()
+            .filter(::isEvictable)
+            .mapNotNull { detachedAt[it] }
+            .minOrNull() ?: return
+        val delay = (nextExpiry + IDLE_TTL_MS - now)
+            .coerceIn(0L, Int.MAX_VALUE.toLong())
+            .toInt()
+        expiryAlarm.addRequest({ prune() }, delay)
     }
 
     /** Running turns always survive; only detached idle controllers are evictable. */
@@ -154,15 +223,19 @@ class SideChatControllers(private val project: Project) : Disposable {
     override fun dispose() {
         if (disposed) return
         disposed = true
+        expiryAlarm.cancelAllRequests()
         controllers.keys.toList().forEach { runCatching { close(it) } }
         owners.clear()
         retention.clear()
+        detachedAt.clear()
+        attachments.clear()
     }
 
     companion object {
         // Idle headless controllers keep tab-switch latency low; active turns are
         // never evicted, and the cap prevents old conversations from accumulating.
         private const val MAX_CACHED_SIDE_CHATS = 10
+        private const val IDLE_TTL_MS = 15 * 60 * 1000L
 
         fun getInstance(project: Project): SideChatControllers = project.getService(SideChatControllers::class.java)
     }

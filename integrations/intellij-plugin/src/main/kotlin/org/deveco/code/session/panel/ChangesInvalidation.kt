@@ -14,14 +14,15 @@ internal data class ChangesInvalidation(
     val keepStale: Boolean,
 )
 
-/** Ranges moved by the IDE's own change-list bookkeeping. */
-internal val changeListUpdateFilters: Set<ChangesFilter> = setOf(
+/** Worktree/index-backed ranges. Commit and branch ranges read immutable OIDs. */
+internal val worktreeChangeFilters: Set<ChangesFilter> = setOf(
     ChangesFilter.UNCOMMITTED,
     ChangesFilter.UNSTAGED,
     ChangesFilter.STAGED,
-    ChangesFilter.COMMITTED,
-    ChangesFilter.BRANCH,
 )
+
+/** The IDE's own change-list bookkeeping only moves worktree/index ranges. */
+internal val changeListUpdateFilters: Set<ChangesFilter> = worktreeChangeFilters
 
 /** Stage/unstage and file-status callbacks can move the index and worktree ranges. */
 internal val fileStatusFilters: Set<ChangesFilter> = setOf(
@@ -35,6 +36,23 @@ internal val toolWriteFilters: Set<ChangesFilter> = setOf(
     ChangesFilter.UNCOMMITTED,
     ChangesFilter.UNSTAGED,
 )
+
+internal fun filtersMayChangeArtifacts(filters: Set<ChangesFilter>): Boolean =
+    filters.isNotEmpty() && filters.all { it in toolWriteFilters }
+
+internal fun acceptsVfsInvalidation(
+    path: String,
+    projectRoot: String?,
+    inContent: Boolean,
+    excluded: Boolean,
+    deleted: Boolean,
+): Boolean {
+    val normalizedPath = path.replace('\\', '/')
+    val normalizedRoot = projectRoot?.replace('\\', '/')?.trimEnd('/') ?: return false
+    if (normalizedPath != normalizedRoot && !normalizedPath.startsWith("$normalizedRoot/")) return false
+    if (normalizedPath.contains("/.git/") || deleted) return true
+    return inContent && !excluded
+}
 
 /** Path inside a `.git` metadata dir, unwrapping worktree/module git dirs. */
 internal fun gitMetadataRelative(path: String): String? {
@@ -62,8 +80,11 @@ internal fun changesInvalidation(path: String): ChangesInvalidation? {
     if (metadata != null) {
         val refs = metadata == "HEAD" || metadata == "packed-refs" || metadata.startsWith("refs/")
         if (refs) {
+            // Refs move HEAD and therefore the worktree-relative ranges, but
+            // never a pinned commit or a branch read already keyed by OID.
+            // The store re-resolves vcsInfo and branch OIDs before refreshing.
             return ChangesInvalidation(
-                ChangesFilter.entries.filter { it.isVcs }.toSet(),
+                worktreeChangeFilters,
                 refreshVcsInfo = true,
                 keepStale = false,
             )

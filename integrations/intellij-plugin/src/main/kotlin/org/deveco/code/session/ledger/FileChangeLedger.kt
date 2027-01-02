@@ -3,6 +3,7 @@ package org.deveco.code.session.ledger
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import org.deveco.code.session.panel.ChangeEntry
+import org.deveco.code.session.panel.ChangeStatus
 import org.deveco.code.session.tool.ToolEditTracker
 import org.deveco.code.util.PluginStateFiles
 import java.nio.file.Path
@@ -400,6 +401,18 @@ internal class FileChangeLedger private constructor(
     }
 
     fun projectTurn(branchId: String, turnId: String?): List<ChangeEntry> = projectTurnView(branchId, turnId).changes
+
+    /** Live workspace changes across the active session branch (used for non-Git Uncommitted/Unstaged). */
+    fun projectSessionLiveChanges(branchId: String = activeBranchId()): List<ChangeEntry> {
+        reconciler.reconcile()
+        val mutations = synchronized(sequenceLock) { effectiveMutations(branchId) }
+        return projection.projectSessionLive(mutations)
+    }
+
+    fun projectSessionArtifacts(branchId: String = activeBranchId()): List<ChangeEntry> =
+        projectSessionLiveChanges(branchId)
+            .filter { it.status == ChangeStatus.ADDED }
+            .sortedBy { it.path }
 
     fun projectTurnView(branchId: String, turnId: String?): TurnLedgerView {
         if (turnId.isNullOrBlank()) return TurnLedgerView(emptyList(), null, false)

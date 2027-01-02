@@ -569,26 +569,35 @@ class AcpClientService(val project: Project) : Disposable {
             messageId = messageId,
         ).orEmpty()
 
-    /** Whole-conversation diff (first step-start → newest step-finish) for the extension panel. */
-    internal fun sessionScopeDiff(sessionId: String): List<DevEcoHttpApi.FileEditDiff> =
-        shared.httpApi()?.sessionDiff(sessionId, workingDirectory(), sessionScope = true).orEmpty()
-
     /** Counts-only range list: no patch, so the panel never rebuilds every file. */
     internal fun vcsDiffSummary(
         mode: String,
-        base: String? = null,
         counts: String? = null,
-    ): DevEcoHttpApi.VcsDiffSummary? = shared.httpApi()?.vcsDiffSummary(workingDirectory(), mode, base, counts)
+        commitOid: String? = null,
+        sourceOid: String? = null,
+        targetOid: String? = null,
+    ): DevEcoHttpApi.VcsDiffSummary? =
+        shared.httpApi()?.vcsDiffSummary(workingDirectory(), mode, counts, commitOid, sourceOid, targetOid)
 
     /** Full-context patch for one selected file in the current range. */
-    internal fun vcsFileDiff(mode: String, path: String, base: String? = null): List<DevEcoHttpApi.FileEditDiff>? =
-        shared.httpApi()?.vcsFileDiff(workingDirectory(), mode, path, base)
+    internal fun vcsFileDiff(
+        mode: String,
+        path: String,
+        commitOid: String? = null,
+        sourceOid: String? = null,
+        targetOid: String? = null,
+    ): List<DevEcoHttpApi.FileEditDiff>? =
+        shared.httpApi()?.vcsFileDiff(workingDirectory(), mode, path, commitOid, sourceOid, targetOid)
 
     /** Repository identity for the changes range menu; null on transport failure. */
     internal fun vcsInfo(): DevEcoHttpApi.VcsInfo? = shared.httpApi()?.vcsInfo(workingDirectory())
 
-    internal fun vcsBaseOptions(): List<DevEcoHttpApi.VcsBaseOption>? =
-        shared.httpApi()?.vcsBaseOptions(workingDirectory())
+    /** Commits reachable from HEAD, newest first; the cursor keeps pages on one head. */
+    internal fun vcsCommits(limit: Int, cursor: String? = null): DevEcoHttpApi.VcsCommitPage? =
+        shared.httpApi()?.vcsCommits(workingDirectory(), limit, cursor)
+
+    internal fun vcsBranches(): DevEcoHttpApi.VcsBranchList? =
+        shared.httpApi()?.vcsBranches(workingDirectory())
 
     internal fun sessionMessagesOrNull(
         sessionId: String,

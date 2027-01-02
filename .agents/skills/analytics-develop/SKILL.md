@@ -1,6 +1,6 @@
 ---
 name: analytics-develop
-description: 在 DevEco Code 仓库中新增或修改打点（telemetry / analytics）事件、事件字段、采集口径、上报通道或校验器时使用。凡涉及 packages/opencode/src/plugin/analytics（classic 流）与 src/plugin/analytics-magpie（magpie 流）的事件定义、字段命名、采样与聚合窗口、隐私与同意、请求头与请求体、schema 版本、上传失败重试，或需要"给某个功能加一条打点"时，必须先加载本 skill。不适用于纯下游数据分析页面与看板开发。
+description: 在 DevEco Code 仓库中新增或修改打点（telemetry / analytics）事件、事件字段、采集口径、上报通道或校验器时使用。凡涉及 packages/opencode/src/plugin/analytics 的事件定义、字段命名、采样与聚合窗口、隐私与同意、请求头与请求体、schema 版本、上传失败重试，或需要"给某个功能加一条打点"时，必须先加载本 skill。不适用于纯下游数据分析页面与看板开发。
 ---
 
 # analytics-develop
@@ -14,15 +14,15 @@ description: 在 DevEco Code 仓库中新增或修改打点（telemetry / analyt
 用：新增事件、给既有事件加字段、改采集口径（指标、桶、窗口）、改上报协议或重试、改校验器、修"数据丢了/数是 0/桶不对"。
 不用：只改下游看板 SQL、只写分析报告。
 
-两套流的规则不同，**不可互抄**：
+现有 Analytics 事件约定：
 
-| | classic | magpie |
-| --- | --- | --- |
-| 代码 | `packages/opencode/src/plugin/analytics` | `packages/opencode/src/plugin/analytics-magpie` |
-| 事件载体 | `types.ts` 的 `AiSessionEvent` 等，按 `action` 分事件 | `types.ts` 的 `AnalyticsEvent` |
-| 校验 | `storage.ts` 的 `hasExactKeys` + 条件键 | `storage.ts` 的 `hasKeys(required, optional)` |
-| 版本常量 | `ANALYTICS_SCHEMA_VERSION = 13`（`analytics/storage.ts:53`） | `analyticsSchemaVersion: 2`（`analytics-magpie/types.ts:83`）、`MAGPIE_ANALYTICS_STORAGE_SCHEMA_VERSION = 2`（`analytics-magpie/storage.ts:25`） |
-| 登录态 | 标准事件支持未登录采集（仅看隐私开关）；D2A 仍有账号门禁 | 按账号与工具改进计划授权 |
+| 项目 | classic |
+| --- | --- |
+| 代码 | `packages/opencode/src/plugin/analytics` |
+| 事件载体 | `types.ts` 的 `AiSessionEvent` 等，按 `action` 分事件 |
+| 校验 | `storage.ts` 的 `hasExactKeys` + 条件键 |
+| 版本常量 | `ANALYTICS_SCHEMA_VERSION = 13`（`analytics/storage.ts:53`） |
+| 登录态 | 标准事件支持未登录采集（仅看隐私开关）；D2A 仍有账号门禁 |
 
 ## 总流程
 
@@ -46,7 +46,7 @@ flowchart TD
 先回答三个问题，写进 plan.md 第一节：
 
 1. **能不能不新增事件？** 既有事件加可选字段通常比新事件便宜：新事件要过 action 映射、下游建表、看板。
-2. **走哪套流？** 见上表；默认 classic 的会话级事件。
+2. **使用哪个 action？** 见上表；默认 classic 的会话级事件。
 3. **数据回答什么决策？** 答不上来就说明这条打点不该做。
 
 必读（全部在仓库内，本 skill 不依赖任何个人笔记）：
@@ -66,7 +66,7 @@ flowchart TD
 | 4 | 采样与聚合窗口？ | 首点即发还是攒满；窗口按成功点还是墙钟；超时/退出尾报 |
 | 5 | 平台覆盖？ | mac / win，不支持的平台要显式"不采样"而不是采 0 |
 | 6 | 隐私与同意边界？ | 是否含路径、包名、硬件信息；受哪个开关控制 |
-| 7 | 未登录是否采集？ | classic 标准事件只看隐私开关；D2A 仍要求账号，Magpie 还需 Improvement 授权 |
+| 7 | 未登录是否采集？ | classic 标准事件只看隐私开关；D2A 仍要求账号 |
 | 8 | 兼容与可接受的数据丢失？ | 旧队列是否必须可读、能否 bump schema（默认不能） |
 
 澄清结束输出一页 `requirement.md`（进 plan.md 附录即可），**列出“用户明确否掉”的选项与理由**，避免后续轮次反复重提同一方案。
@@ -88,21 +88,21 @@ flowchart TD
 - [ ] 单位与精度（bytes / ms / 百分比；int 还是 float）
 - [ ] 哪些必选、哪些可选；**缺键语义逐字段定义**（Provider 未上报只是其中一种），缺键不等于 0
 - [ ] 键序
-- [ ] 隐私：classic body 不含本机完整路径、提示词、回答、代码内容、硬件指纹、token；Magpie 的 `query/answer` 等明细只按独立 Improvement 契约采集，并完成账号门禁、路径脱敏与失败上下文裁剪
+- [ ] 隐私：classic body 不含本机完整路径、提示词、回答、代码内容、硬件指纹、token
 
 请求侧模板见 `references/upload-protocol.md`，字段模板见 `references/field-contract-template.md`。
 
 ## 阶段 3：方案设计
 
-在 worktree 根写 `plan.md`（背景 / 问题与待决 / 方案 / 验收），然后落“五件套”。两条流都有**类型、发射点、存储/校验、测试、文档样例**五类落点，但具体规则不可互抄：
+在 worktree 根写 `plan.md`（背景 / 问题与待决 / 方案 / 验收），然后落“五件套”。同步维护**类型、发射点、存储/校验、测试、文档样例**：
 
-| # | 落点 | classic | Magpie |
-| --- | --- | --- | --- |
-| 1 | `types.ts` 接口 | 新事件继承 `AnalyticsEnvironmentFields`；可选字段带 `?` | 使用自己的 `AnalyticsEvent`，维护 schema、stream 与路径脱敏元数据 |
-| 2 | 发射点 | env 用 `createEnvironmentFields(version())` | 按现有采集器使用 `Runtime.getAnalyticsSource()`、注入的 OS 依赖和独立脱敏阶段，不套 classic 工厂 |
-| 3 | `storage.ts` 与校验 | `hasExactKeys` + `Object.hasOwn`；迁移先于校验 | `hasKeys(required, optional)`；读盘只校验 envelope，上传前再校验完整 payload |
-| 4 | 测试 | 精确键集、旧形状、`preparePendingBatch` 与实际上传外壳 | 除队列往返外，必须继续验证当前 payload、脱敏/转换、实际请求与 ack |
-| 5 | 数据格式文档与 wire sample | 入队对象与实际上传转换都要写清 | 明确 `query/answer`、路径 HMAC、裁剪规则与实际上传形状 |
+| # | 落点 | classic |
+| --- | --- | --- |
+| 1 | `types.ts` 接口 | 新事件继承 `AnalyticsEnvironmentFields`；可选字段带 `?` |
+| 2 | 发射点 | env 用 `createEnvironmentFields(version())` |
+| 3 | `storage.ts` 与校验 | `hasExactKeys` + `Object.hasOwn`；迁移先于校验 |
+| 4 | 测试 | 精确键集、旧形状、`preparePendingBatch` 与实际上传外壳 |
+| 5 | 数据格式文档与 wire sample | 入队对象与实际上传转换都要写清 |
 
 若字段需要跨次累加，另有一个条件落点：对应流的 `collector.ts` 增量语义必须“缺键跳过而非减扣”；它是额外落点，不替代上述测试或样例。
 
@@ -119,7 +119,7 @@ flowchart TD
 
 - 精确键集：多一个键必须被拒（这是防"validator 漏改"的唯一护栏）；
 - 可选字段缺键 ≠ 0（禁止补 0 把"未采集"伪装成"实测 0"）；
-- 旧形状可读且可上传（全新事件 N/A；Magpie 不能只测到取出队列）；
+- 旧形状可读且可上传（无历史版本的事件填 N/A）；
 - 业务失败 vs HTTP 失败要分开断言。
 
 用例先红后绿；测试文件命名与既有对齐（`*.test.ts`），从**包目录**跑：
@@ -134,7 +134,7 @@ cd packages/opencode && bun test --isolate --timeout 60000 test/plugin/analytics
 
 编码约束（继承仓库 AGENTS.md，另加打点专属）：
 
-- 不因加字段 bump `ANALYTICS_SCHEMA_VERSION` / `MAGPIE_ANALYTICS_STORAGE_SCHEMA_VERSION`；确需 bump 时按红线明确审批数据丢失；
+- 不因加字段 bump `ANALYTICS_SCHEMA_VERSION`；确需 bump 时按红线明确审批数据丢失；
 - 不用 `any`；不写多余 `else`；单次使用不抽helper；
 - 时间跨度用单调钟（`process.uptime()`），不用可回拨的 `Date.now()`；
 - 子进程/外部依赖失败要"整点丢弃"或"逐项剔除"，不能产出半真半假的点；
@@ -147,7 +147,7 @@ cd packages/opencode && bun test --isolate --timeout 60000 test/plugin/analytics
 ```sh
 cd packages/opencode && bun run typecheck
 cd packages/opencode && bun test --isolate --timeout 60000 test/plugin/analytics
-cd packages/opencode && bunx oxlint src/plugin/analytics src/plugin/analytics-magpie
+cd packages/opencode && bunx oxlint src/plugin/analytics
 # 改到 packages/core 时补：cd packages/core && bun run typecheck && bun test
 ```
 
@@ -175,5 +175,4 @@ cd packages/opencode && bunx oxlint src/plugin/analytics src/plugin/analytics-ma
 | classic 事件在本地有、云端没有 | 校验器键集没跟上，`preparePendingBatch` 直接丢 | 单测走真实读队列路径，而不是只测 `getPendingEvents` |
 | 可选字段把“未采集”变成 0 | 迁移或聚合时给缺键补默认值 | 分别测缺键、实测 0、全量缓存命中 |
 | 工具次数约翻倍 | 同一完成钩子在不同分支重复记录 | 每个真实动作断言精确调用次数与完整参数 |
-| 一条坏事件堵死 Magpie 整批 | 完整 payload 转换抛错，下一轮仍取同一批 | 信封级读盘 + `exclude` 跳过本轮不可读项，且不得 ack |
-| 提交后老版本用户丢数据 | 新形状没教校验器兼容旧形状，或迁移晚于校验 | 用旧 JSON 文件走真实读路径；Magpie 继续验证 payload、POST 与 ack |
+| 提交后老版本用户丢数据 | 新形状没教校验器兼容旧形状，或迁移晚于校验 | 用旧 JSON 文件走真实读路径，验证 payload、POST 与 ack |

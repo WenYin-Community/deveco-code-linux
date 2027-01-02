@@ -398,6 +398,7 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
                 },
                 onArchive = { session ->
                     val id = session.sessionId.value
+                    val sideChats = project.getService(SideChatControllers::class.java)
                     SessionStorage.markRead(project, id)
                     SessionStorage.markInteracted(project, id)
                     SessionStorage.archive(project, session)
@@ -411,6 +412,9 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
                     // Archived sessions leave the visible list; drop any cached controller
                     // so it is not re-attached with stale content later.
                     SessionControllerRegistry.getInstance(project).evict(id)
+                    // Archive is not delete: cancel and release live side chats so they do
+                    // not keep running headless, but keep their backend sessions for restore.
+                    sideChats?.closeOwner(id)
                     // Archived conversations keep their terminal tabs for restore, but must
                     // not keep shells/PTYs alive or occupy the project terminal capacity.
                     TerminalRuntimeRegistry.getInstance(project).releaseSession(id)
@@ -496,6 +500,7 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
                             MyMessageBundle.message("session.menu.archive"),
                         )
                     } else {
+                        val sideChats = project.getService(SideChatControllers::class.java)
                         // Design: cancel on the left, primary archive action on the right.
                         val confirmed = Messages.showDialog(
                             project,
@@ -528,6 +533,7 @@ private fun AuthenticatedDevEcoSessions(project: Project, hostEditor: SessionFil
                                         .forEach { mgr.closeFile(it) }
                                     val registry = SessionControllerRegistry.getInstance(project)
                                     ids.forEach { registry.evict(it) }
+                                    ids.forEach { sideChats?.closeOwner(it) }
                                     val terminals = TerminalRuntimeRegistry.getInstance(project)
                                     ids.forEach { terminals.releaseSession(it) }
                                     val remaining = state.sessions.filter { it.info.sessionId.value !in ids }

@@ -6,24 +6,42 @@ import { Watcher } from "@opencode-ai/core/filesystem/watcher"
 import { Git } from "@/git"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { EventV2 } from "@opencode-ai/core/event"
+import fs from "fs/promises"
+import path from "path"
 
 const PATCH_CONTEXT_LINES = 2_147_483_647
 const MAX_PATCH_BYTES = 10_000_000
 const MAX_TOTAL_PATCH_BYTES = 10_000_000
+const MAX_BRANCHES = 500
+const UNTRACKED_BATCH_STAT_LIMIT = 300
+const MAX_UNTRACKED_STAT_BYTES = 512 * 1024
+const UNTRACKED_STAT_CHUNK_BYTES = 64 * 1024
+const UNTRACKED_BINARY_SNIFF_BYTES = 8 * 1024
+const UNTRACKED_STAT_CONCURRENCY = 8
+const COMMIT_CURSOR = /^(?<oid>[0-9a-f]{40}|[0-9a-f]{64}):(?<offset>\d+)$/
 export const remainingPatchBudget = (total: number) =>
   Math.max(0, Math.min(MAX_PATCH_BYTES, MAX_TOTAL_PATCH_BYTES - total))
 // The empty tree lets the first commit use the same "two commits" diff path as
 // every later commit. Git's well-known SHA-1 object id is stable and accepted by
 // `git diff` even when it is not present in the object database.
-const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+const EMPTY_TREE_SHA1 = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+const EMPTY_TREE_SHA256 = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+export const isCommitOid = (value: string) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value)
+const emptyTree = (oid: string) => (oid.length === 64 ? EMPTY_TREE_SHA256 : EMPTY_TREE_SHA1)
 type DiffOptions = {
   readonly context?: number
-  readonly base?: string
+  readonly commitOid?: string
+  readonly sourceOid?: string
+  readonly targetOid?: string
   /** List files and counts only; no patch is generated. */
   readonly summary?: boolean
-  /** List files without reading line counts, which the caller can request separately. */
+  /** List files with tracked counts deferred; untracked files are still counted in-process. */
   readonly metadata?: boolean
+  /** Signals that at least one tracked row still needs the counts-only read. */
+  readonly onDeferredTracked?: () => void
 }
+type RangeSelection = Pick<DiffOptions, "commitOid" | "sourceOid" | "targetOid">
+type RangeTarget = { readonly ref: string | undefined; readonly query: Git.DiffQuery }
 
 const emptyPatch = (file: string) => formatPatch(structuredPatch(file, file, "", "", "", "", { context: 0 }))
 
@@ -185,41 +203,106 @@ const patchForItem = Effect.fnUntraced(function* (
   return yield* nativePatch(git, cwd, ref, item, prefix, options)
 })
 
-const filePrefix = Effect.fnUntraced(function* (
-  git: Git.Interface,
-  cwd: string,
-  ref: string | undefined,
-  list: Git.Item[],
-  metadata: boolean,
-) {
-  if (metadata) return ""
-  if (!list.some((item) => item.code === "??" || (!ref && item.status === "added"))) return ""
-  return yield* git.prefix(cwd)
+type UntrackedSniff = { readonly binary: boolean; readonly sniffed: number }
+
+const binaryStat = (file: string): Git.Stat => ({ file, additions: 0, deletions: 0, binary: true })
+
+const containsNulByte = (buf: Buffer, length: number) => {
+  for (let i = 0; i < length; i++) {
+    if (buf[i] === 0) return true
+  }
+  return false
+}
+
+const countNewlines = (buf: Buffer, length: number) => {
+  let lines = 0
+  for (let i = 0; i < length; i++) {
+    if (buf[i] === 0x0a) lines++
+  }
+  return lines
+}
+
+const sniffChunk = (buf: Buffer, bytesRead: number, sniffed: number): UntrackedSniff => {
+  if (sniffed >= UNTRACKED_BINARY_SNIFF_BYTES) return { binary: false, sniffed }
+  const checkLen = Math.min(bytesRead, UNTRACKED_BINARY_SNIFF_BYTES - sniffed)
+  if (containsNulByte(buf, checkLen)) return { binary: true, sniffed }
+  return { binary: false, sniffed: sniffed + checkLen }
+}
+
+async function statOpenFile(
+  handle: fs.FileHandle,
+  info: { isFile(): boolean; size: number },
+  relative: string,
+): Promise<Git.Stat | undefined> {
+  if (!info.isFile()) return undefined
+  if (info.size === 0) return { file: relative, additions: 0, deletions: 0 }
+  const oversized = info.size > MAX_UNTRACKED_STAT_BYTES
+  const buf = Buffer.allocUnsafe(Math.min(info.size, UNTRACKED_STAT_CHUNK_BYTES))
+  const limit = Math.min(info.size, MAX_UNTRACKED_STAT_BYTES)
+  let offset = 0
+  let lines = 0
+  let lastByte = 0x0a
+  let sniffed = 0
+  while (offset < limit) {
+    const { bytesRead } = await handle.read(buf, 0, Math.min(buf.length, limit - offset), offset)
+    if (bytesRead <= 0) break
+    const sniff = sniffChunk(buf, bytesRead, sniffed)
+    if (sniff.binary) return binaryStat(relative)
+    sniffed = sniff.sniffed
+    // Oversized text files skip the line scan; single-file detail reads compute counts on demand.
+    if (!oversized) {
+      lines += countNewlines(buf, bytesRead)
+      lastByte = buf[bytesRead - 1]!
+    } else if (sniffed >= UNTRACKED_BINARY_SNIFF_BYTES) {
+      return undefined
+    }
+    offset += bytesRead
+  }
+  if (oversized) return undefined
+  if (lastByte !== 0x0a) lines++
+  return { file: relative, additions: lines, deletions: 0 }
+}
+
+async function readUntrackedStat(cwd: string, relative: string): Promise<Git.Stat | undefined> {
+  const handle = await fs.open(path.resolve(cwd, relative), "r")
+  try {
+    return await statOpenFile(handle, await handle.stat(), relative)
+  } finally {
+    await handle.close()
+  }
+}
+
+/**
+ * Fast, bounded in-process line & binary counter for untracked files.
+ * Avoids spawning one `git diff --no-index --numstat` subprocess per file.
+ */
+const statUntrackedFile = Effect.fnUntraced(function* (cwd: string, relative: string) {
+  return yield* Effect.tryPromise({
+    try: () => readUntrackedStat(cwd, relative),
+    catch: () => undefined,
+  }).pipe(Effect.catch(() => Effect.succeed(undefined)))
 })
 
-const fileStat = Effect.fnUntraced(function* (
-  git: Git.Interface,
-  cwd: string,
-  prefix: string,
-  item: Git.Item,
-  map: Map<string, { additions: number; deletions: number; binary?: boolean }>,
-  metadata: boolean,
-) {
-  if (metadata) return undefined
-  const stat = map.get(item.file)
-  if (stat) return stat
-  if (item.status !== "added") return undefined
-  return yield* git.statUntracked(cwd, cwdRelative(prefix, item.file))
+const needsUntrackedStat = (item: Git.Item, metadata: boolean) =>
+  item.code === "??" || (!metadata && item.status === "added")
+
+const statUntrackedBatch = Effect.fnUntraced(function* (cwd: string, prefix: string, items: Git.Item[]) {
+  const entries = yield* Effect.forEach(
+    items,
+    (item) =>
+      Effect.map(statUntrackedFile(cwd, cwdRelative(prefix, item.file)), (stat) => [item.file, stat] as const),
+    { concurrency: UNTRACKED_STAT_CONCURRENCY },
+  )
+  return new Map(entries.flatMap(([file, stat]) => (stat ? [[file, stat] as const] : [])))
 })
 
 const summaryFile = (
   item: Git.Item,
   stat: { additions: number; deletions: number; binary?: boolean } | undefined,
-  metadata: boolean,
 ) => ({
   file: item.file,
-  additions: stat?.additions ?? (metadata ? -1 : 0),
-  deletions: stat?.deletions ?? (metadata ? -1 : 0),
+  additions: stat?.additions ?? -1,
+  deletions: stat?.deletions ?? -1,
   status: item.status,
   ...(stat?.binary === true ? { binary: true } : {}),
 })
@@ -239,13 +322,24 @@ const files = Effect.fnUntraced(function* (
   // With no HEAD every added file is rendered from its full contents. Those
   // paths need to be cwd-relative before `--no-index` reaches the filesystem.
   const metadata = options?.metadata === true
-  const prefix = yield* filePrefix(git, cwd, ref, list, metadata)
+  const summarized = options?.summary === true || metadata
+  const pendingUntracked = list.filter((item) => !map.has(item.file) && needsUntrackedStat(item, metadata))
+  const statUntracked =
+    pendingUntracked.length > 0 &&
+    (!summarized || pendingUntracked.length <= UNTRACKED_BATCH_STAT_LIMIT)
+  const needsPrefix =
+    list.some((item) => item.code === "??") && (statUntracked || !summarized)
+  const prefix = needsPrefix ? yield* git.prefix(cwd) : ""
+  const untrackedStats = statUntracked
+    ? yield* statUntrackedBatch(cwd, prefix, pendingUntracked)
+    : new Map<string, Git.Stat>()
+  if (metadata && list.some((item) => item.code !== "??")) options?.onDeferredTracked?.()
 
   for (const item of list.toSorted((a, b) => a.file.localeCompare(b.file))) {
-    const stat = yield* fileStat(git, cwd, prefix, item, map, metadata)
+    const stat = map.get(item.file) ?? untrackedStats.get(item.file)
     const binary = stat?.binary === true
     if (options?.summary || options?.metadata) {
-      next.push(summaryFile(item, stat, metadata))
+      next.push(summaryFile(item, stat))
       continue
     }
     if (binary) {
@@ -298,7 +392,11 @@ const rangeFile = Effect.fnUntraced(function* (
   metadata: boolean,
   total: number,
 ) {
-  const counts = metadata ? { additions: -1, deletions: -1, binary: false } : rangeStat(stat)
+  const counts =
+    (metadata && (item.code !== "??" || stat === undefined)) ||
+    (summary && stat === undefined)
+      ? { additions: -1, deletions: -1, binary: false }
+      : rangeStat(stat)
   if (summary || metadata || counts.binary) {
     return {
       diff: {
@@ -380,31 +478,15 @@ const track = Effect.fnUntraced(function* (
  * Ranges that read git trees instead of the snapshot:
  * - `unstaged`: worktree vs index (`git diff`), untracked files included;
  * - `staged`: index vs HEAD (`git diff --cached`);
- * - `committed`: the newest commit only (`git diff HEAD~1 HEAD`), so "已提交"
- *   has a fixed, checkable meaning rather than an unbounded history range.
- * - `branch`: committed changes from the resolved merge-base to HEAD, without
- *   the index or worktree.
+ * - `committed`: one explicit commit against its first parent (or empty tree);
+ * - `branch`: one explicit source commit against the merge-base with a target.
  *
  * Kept separate from [track]/[diffAgainstRef] so the worktree-inclusive ranges
  * keep their existing output. Patches are per file with full context (the
  * changes view rebuilds both sides from them) and bounded by the same byte caps
  * as the snapshot.
  */
-const rangeTarget = Effect.fnUntraced(function* (
-  git: Git.Interface,
-  cwd: string,
-  mode: "unstaged" | "staged" | "committed" | "branch",
-  branchBase?: string,
-) {
-  if (mode === "branch") {
-    if (!branchBase) return
-    return { ref: branchBase, query: { to: "HEAD" } satisfies Git.DiffQuery }
-  }
-  if (mode === "committed") {
-    if (!(yield* git.hasHead(cwd))) return
-    const parent = yield* git.run(["rev-parse", "--verify", "--quiet", "HEAD~1"], { cwd })
-    return { ref: parent.exitCode === 0 ? "HEAD~1" : EMPTY_TREE, query: { to: "HEAD" } satisfies Git.DiffQuery }
-  }
+const rangeTarget = Effect.fnUntraced(function* (git: Git.Interface, cwd: string, mode: "unstaged" | "staged") {
   if (mode === "staged") {
     return {
       ref: (yield* git.hasHead(cwd)) ? "HEAD" : undefined,
@@ -419,9 +501,9 @@ const rangeDiff = Effect.fnUntraced(function* (
   cwd: string,
   mode: "unstaged" | "staged" | "committed" | "branch",
   options?: DiffOptions,
-  branchBase?: string,
+  resolved?: RangeTarget,
 ) {
-  const target = yield* rangeTarget(git, cwd, mode, branchBase)
+  const target = resolved ?? (mode === "unstaged" || mode === "staged" ? yield* rangeTarget(git, cwd, mode) : undefined)
   if (!target) return []
   const { ref, query } = target
 
@@ -441,14 +523,22 @@ const rangeDiff = Effect.fnUntraced(function* (
     list,
     status.filter((item) => item.code === "??"),
   )
-  const prefix = !metadata && rows.some((item) => item.code === "??") ? yield* git.prefix(cwd) : ""
+  const pendingUntracked = rows.filter((item) => !map.has(item.file) && needsUntrackedStat(item, metadata))
+  const summarized = summary || metadata
+  const statUntracked =
+    pendingUntracked.length > 0 &&
+    (!summarized || pendingUntracked.length <= UNTRACKED_BATCH_STAT_LIMIT)
+  const needsPrefix =
+    rows.some((item) => item.code === "??") && (statUntracked || !summarized)
+  const prefix = needsPrefix ? yield* git.prefix(cwd) : ""
+  const untrackedStats = statUntracked
+    ? yield* statUntrackedBatch(cwd, prefix, pendingUntracked)
+    : new Map<string, Git.Stat>()
+  if (metadata && rows.some((item) => item.code !== "??")) options?.onDeferredTracked?.()
   const out: FileDiff[] = []
   let total = 0
   for (const item of rows.toSorted((a, b) => a.file.localeCompare(b.file))) {
-    const stat = metadata
-      ? undefined
-      : (map.get(item.file) ??
-        (item.status === "added" ? yield* git.statUntracked(cwd, cwdRelative(prefix, item.file)) : undefined))
+    const stat = map.get(item.file) ?? untrackedStats.get(item.file)
     const result = yield* rangeFile(git, cwd, ref, query, item, stat, prefix, context, summary, metadata, total)
     total += result.bytes
     out.push(result.diff)
@@ -456,34 +546,36 @@ const rangeDiff = Effect.fnUntraced(function* (
   return out
 })
 
-const summaryCounts = Effect.fnUntraced(function* (git: Git.Interface, cwd: string, mode: Mode, branchBase?: string) {
+const summaryCounts = Effect.fnUntraced(function* (
+  git: Git.Interface,
+  cwd: string,
+  mode: Mode,
+  resolved?: RangeTarget,
+) {
+  if (resolved) return yield* git.stats(cwd, resolved.ref, resolved.query)
   if (mode === "git") {
     if (!(yield* git.hasHead(cwd))) return []
     return yield* git.stats(cwd, "HEAD")
   }
-  if (mode === "branch") {
-    if (!branchBase) return []
-    return yield* git.stats(cwd, branchBase, { to: "HEAD" })
-  }
-  const target = yield* rangeTarget(git, cwd, mode)
+  const target = mode === "unstaged" || mode === "staged" ? yield* rangeTarget(git, cwd, mode) : undefined
   if (!target) return []
   return yield* git.stats(cwd, target.ref, target.query)
 })
 
 const countFiles = (list: Git.Stat[]): FileDiff[] =>
-  list.map(
-    (item) =>
-      ({
-        file: item.file,
-        additions: item.additions,
-        deletions: item.deletions,
-        ...(item.binary ? { binary: true } : {}),
-      }) satisfies FileDiff,
-  )
+  list
+    .toSorted((a, b) => a.file.localeCompare(b.file))
+    .map(
+      (item) =>
+        ({
+          file: item.file,
+          additions: item.additions,
+          deletions: item.deletions,
+          ...(item.binary ? { binary: true } : {}),
+        }) satisfies FileDiff,
+    )
 
-const BASE_CANDIDATES = ["develop", "main"]
-
-export const isSafeBaseRef = (ref: string) =>
+const isSafeRef = (ref: string) =>
   (ref.startsWith("refs/heads/") || ref.startsWith("refs/remotes/")) &&
   ref.length > (ref.startsWith("refs/heads/") ? 11 : 13) &&
   !ref.includes("..") &&
@@ -493,64 +585,24 @@ export const isSafeBaseRef = (ref: string) =>
 const baseName = (ref: string) =>
   ref.startsWith("refs/remotes/") ? ref.slice("refs/remotes/".length) : ref.slice("refs/heads/".length)
 
-/**
- * Branch-range base, resolved independently from [Git.defaultBranch] so
- * worktree reset keeps its existing, narrower default-branch semantics.
- *
- * A remote-tracking ref is preferred whenever it exists: it is the only base
- * that keeps local commits ahead of the default branch visible in the diff.
- */
-const resolveBase = Effect.fnUntraced(function* (git: Git.Interface, cwd: string) {
-  const remotes = (yield* git.run(["remote"], { cwd }))
-    .text()
-    .split(/\r?\n/)
-    .map((item) => item.trim())
-    .filter(Boolean)
-  const primary = remotes.includes("origin")
-    ? "origin"
-    : remotes.length === 1
-      ? remotes[0]
-      : remotes.includes("upstream")
-        ? "upstream"
-        : remotes[0]
-  // One ref listing answers both "does this ref exist" and "where does the
-  // remote HEAD point", instead of one process per candidate.
-  const listed = (yield* git.run(["for-each-ref", "--format=%(refname)%09%(symref)", "refs/remotes", "refs/heads"], {
-    cwd,
-  }))
+type ListedRef = { readonly ref: string; readonly oid: string; readonly symbolic: boolean }
+
+/** One `for-each-ref` scan used by the branch picker. */
+const listRefs = Effect.fnUntraced(function* (git: Git.Interface, cwd: string) {
+  const listed = yield* git.run(
+    ["for-each-ref", "--format=%(refname)%09%(objectname)%09%(symref)", "refs/heads", "refs/remotes"],
+    { cwd },
+  )
+  return listed
     .text()
     .split(/\r?\n/)
     .map((line) => line.split("\t"))
-    .filter((parts) => !!parts[0])
-  const present = new Set(listed.map((parts) => parts[0]))
-  const exists = (ref: string) => present.has(ref)
-
-  if (primary) {
-    const ref = listed.find((parts) => parts[0] === `refs/remotes/${primary}/HEAD`)?.[1] ?? ""
-    if (ref && exists(ref)) {
-      const prefix = `refs/remotes/${primary}/`
-      const name = ref.startsWith(prefix) ? ref.slice(prefix.length) : ref
-      if (name) return { name, ref } satisfies Git.Base
-    }
-  }
-
-  const configured = (yield* git.run(["config", "init.defaultBranch"], { cwd })).text().trim()
-  // `git var` reports the configured default or Git's own default branch, so
-  // legacy default names stay supported without hardcoding them here.
-  const implicit = configured ? configured : (yield* git.run(["var", "GIT_DEFAULT_BRANCH"], { cwd })).text().trim()
-  const candidates = [...new Set([configured, ...BASE_CANDIDATES, implicit].filter(Boolean))]
-  for (const name of candidates) {
-    if (primary) {
-      const remote = `refs/remotes/${primary}/${name}`
-      if (exists(remote)) return { name, ref: remote } satisfies Git.Base
-    }
-    const local = `refs/heads/${name}`
-    if (exists(local)) return { name, ref: local } satisfies Git.Base
-  }
+    .filter((parts) => parts.length >= 3 && isSafeRef(parts[0] ?? ""))
+    .map((parts) => ({ ref: parts[0]!, oid: parts[1] ?? "", symbolic: (parts[2] ?? "").length > 0 }))
 })
 
 /**
- * Ref updates can change both the current branch and the resolved base.
+ * Ref updates can change the current branch and every ref-derived commit OID.
  *
  * The path must live inside a `.git` metadata directory: a normal source file
  * under `src/refs/` or named `HEAD` is not repository metadata. Nested
@@ -581,87 +633,6 @@ const isIndexMetadata = (file: string) => {
   const path = file.replace(/\\/g, "/")
   return /(?:^|\/)\.git\/(?:worktrees\/[^/]+\/|modules\/[^/]+\/)?index$/.test(path)
 }
-
-const baseInfo = Effect.fnUntraced(function* (git: Git.Interface, cwd: string, state: State) {
-  yield* ensureBase(git, cwd, state)
-  if (!(yield* git.hasHead(cwd))) return { state: "noHead" } satisfies BaseInfo
-  if (state.base && state.baseState === "ok") {
-    // The ref watcher is best-effort (it can be disabled, or the git dir can be
-    // outside the project). Verifying the cached ref keeps a deleted base from
-    // being reported as "no common ancestor".
-    const alive = yield* git.run(["rev-parse", "--verify", "--quiet", state.base.ref], { cwd })
-    if (alive.exitCode !== 0) {
-      state.baseResolved = false
-      yield* ensureBase(git, cwd, state)
-    }
-  }
-  if (!state.base) {
-    return { state: state.baseState === "baseMissing" ? "baseMissing" : "unknownBase" } satisfies BaseInfo
-  }
-  if (state.baseState === "baseMissing") {
-    return { state: "baseMissing", name: state.base.name, ref: state.base.ref } satisfies BaseInfo
-  }
-  const mergeBase = yield* git.mergeBase(cwd, state.base.ref)
-  if (!mergeBase) {
-    return { state: "noMergeBase", name: state.base.name, ref: state.base.ref } satisfies BaseInfo
-  }
-  return {
-    state: "ok",
-    name: state.base.name,
-    ref: state.base.ref,
-    mergeBase,
-  } satisfies BaseInfo
-})
-
-const requestBaseInfo = Effect.fnUntraced(function* (git: Git.Interface, cwd: string, state: State, ref?: string) {
-  if (!ref) return yield* baseInfo(git, cwd, state)
-  if (!(yield* git.hasHead(cwd))) return { state: "noHead" } satisfies BaseInfo
-  const name = baseName(ref)
-  const alive = yield* git.run(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd })
-  if (alive.exitCode !== 0) return { state: "baseMissing", name, ref } satisfies BaseInfo
-  const mergeBase = yield* git.mergeBase(cwd, ref)
-  if (!mergeBase) return { state: "noMergeBase", name, ref } satisfies BaseInfo
-  return { state: "ok", name, ref, mergeBase } satisfies BaseInfo
-})
-
-const baseOptions = Effect.fnUntraced(function* (git: Git.Interface, cwd: string, state: State) {
-  const current = yield* git.branch(cwd)
-  const listed = yield* git.run(["for-each-ref", "--format=%(refname)", "refs/remotes", "refs/heads"], { cwd })
-  const refs = listed
-    .text()
-    .split(/\r?\n/)
-    .map((item) => item.trim())
-    .filter((item) => isSafeBaseRef(item) && !item.endsWith("/HEAD") && (!current || item !== `refs/heads/${current}`))
-  const resolved = yield* baseInfo(git, cwd, state)
-  return refs
-    .toSorted((left, right) => left.localeCompare(right))
-    .map((ref) => ({
-      name: baseName(ref),
-      ref,
-      kind: ref.startsWith("refs/remotes/") ? ("remote" as const) : ("local" as const),
-      isDefault: resolved.state === "ok" && resolved.ref === ref,
-    }))
-})
-
-/**
- * Branch-base discovery costs a couple of Git processes. Most sessions never
- * open the branch range, so resolve it on first use and again after a ref event.
- */
-const ensureBase = Effect.fnUntraced(function* (git: Git.Interface, cwd: string, state: State) {
-  if (state.baseResolved) return
-  const resolved = yield* resolveBase(git, cwd)
-  if (resolved) {
-    state.base = resolved
-    state.baseState = "ok"
-    state.baseResolved = true
-  } else if (state.base) {
-    state.baseState = "baseMissing"
-    state.baseResolved = false
-  } else {
-    state.baseState = "unknownBase"
-    state.baseResolved = false
-  }
-})
 
 /**
  * `git diff` paths are repository-root relative. Reject anything that could
@@ -736,7 +707,7 @@ const detailPatch = Effect.fnUntraced(function* (
         ...query,
         literal: true,
       })
-  const stat = nums(stats).get(file) ?? (item.status === "added" ? yield* git.statUntracked(cwd, relative) : undefined)
+  const stat = nums(stats).get(file) ?? (item.status === "added" ? yield* statUntrackedFile(cwd, relative) : undefined)
   return [canonicalPatch(item, stat, patch)]
 })
 
@@ -765,6 +736,7 @@ export const Info = Schema.Struct({
   detached: Schema.optional(Schema.Boolean),
   branch: Schema.optional(Schema.String),
   default_branch: Schema.optional(Schema.String),
+  headOid: Schema.optional(Schema.String),
 }).annotate({ identifier: "VcsInfo" })
 export type Info = Schema.Schema.Type<typeof Info>
 
@@ -786,7 +758,7 @@ export const FileDiff = Schema.Struct({
 }).annotate({ identifier: "VcsFileDiff" })
 export type FileDiff = Schema.Schema.Type<typeof FileDiff>
 
-export const BaseState = Schema.Literals(["ok", "unknownBase", "baseMissing", "noMergeBase", "noHead"])
+export const BaseState = Schema.Literals(["ok", "baseMissing", "noMergeBase", "invalidCommit", "missingParent"])
 export type BaseState = Schema.Schema.Type<typeof BaseState>
 
 export const BaseInfo = Schema.Struct({
@@ -797,17 +769,62 @@ export const BaseInfo = Schema.Struct({
 }).annotate({ identifier: "VcsBaseInfo" })
 export type BaseInfo = Schema.Schema.Type<typeof BaseInfo>
 
-export const BaseOption = Schema.Struct({
+export const Resolution = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("committed"),
+    commitOid: Schema.String,
+    parentOid: Schema.optional(Schema.String),
+    parentCount: Schema.Finite,
+    subject: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("branch"),
+    sourceOid: Schema.String,
+    targetOid: Schema.String,
+    mergeBaseOid: Schema.optional(Schema.String),
+  }),
+]).annotate({ identifier: "VcsDiffResolution" })
+export type Resolution = Schema.Schema.Type<typeof Resolution>
+
+export const CommitSummary = Schema.Struct({
+  oid: Schema.String,
+  shortOid: Schema.String,
+  subject: Schema.String,
+  author: Schema.String,
+  authoredAt: Schema.Finite,
+  parentCount: Schema.Finite,
+  isHead: Schema.Boolean,
+}).annotate({ identifier: "VcsCommitSummary" })
+export type CommitSummary = Schema.Schema.Type<typeof CommitSummary>
+
+export const CommitPage = Schema.Struct({
+  headOid: Schema.optional(Schema.String),
+  commits: Schema.Array(CommitSummary),
+  nextCursor: Schema.optional(Schema.String),
+}).annotate({ identifier: "VcsCommitPage" })
+export type CommitPage = Schema.Schema.Type<typeof CommitPage>
+
+export const BranchInfo = Schema.Struct({
   name: Schema.String,
   ref: Schema.String,
+  oid: Schema.String,
   kind: Schema.Literals(["remote", "local"]),
-  isDefault: Schema.Boolean,
-}).annotate({ identifier: "VcsBaseOption" })
-export type BaseOption = Schema.Schema.Type<typeof BaseOption>
+  isCurrent: Schema.Boolean,
+}).annotate({ identifier: "VcsBranchInfo" })
+export type BranchInfo = Schema.Schema.Type<typeof BranchInfo>
+
+export const BranchList = Schema.Struct({
+  currentRef: Schema.optional(Schema.String),
+  headOid: Schema.optional(Schema.String),
+  branches: Schema.Array(BranchInfo),
+  truncated: Schema.Boolean,
+}).annotate({ identifier: "VcsBranchList" })
+export type BranchList = Schema.Schema.Type<typeof BranchList>
 
 export const DiffSummary = Schema.Struct({
   base: BaseInfo,
   files: Schema.Array(FileDiff),
+  resolution: Schema.optional(Resolution),
   /** Present only for the explicitly split summary reads. */
   counts: Schema.optional(Schema.Literals(["deferred", "complete"])),
 }).annotate({ identifier: "VcsDiffSummary" })
@@ -839,15 +856,198 @@ export class PatchApplyError extends Schema.TaggedErrorClass<PatchApplyError>()(
   reason: Schema.Literals(["non-git", "not-clean"]),
 }) {}
 
+type InspectedCommit =
+  | {
+      readonly state: "ok"
+      readonly oid: string
+      readonly firstParent?: string
+      readonly parentCount: number
+      readonly subject: string
+    }
+  | { readonly state: "invalidCommit" | "missingParent"; readonly oid: string }
+
+type ResolvedRange = {
+  readonly target?: RangeTarget
+  readonly base: BaseInfo
+  readonly resolution?: Resolution
+}
+
+const headCommit = Effect.fnUntraced(function* (git: Git.Interface, cwd: string) {
+  const result = yield* git.run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { cwd })
+  if (result.exitCode !== 0) return
+  const oid = result.text().trim()
+  return isCommitOid(oid) ? oid : undefined
+})
+
+const inspected = (value: InspectedCommit): InspectedCommit => value
+const resolvedRange = (value: ResolvedRange): ResolvedRange => value
+
+const inspectCommit = Effect.fnUntraced(function* (git: Git.Interface, cwd: string, oid: string) {
+  if (!isCommitOid(oid)) return inspected({ state: "invalidCommit", oid })
+  const raw = yield* git.run(["cat-file", "-p", oid], { cwd })
+  if (raw.exitCode !== 0) return inspected({ state: "invalidCommit", oid })
+  const lines = raw.text().split(/\r?\n/)
+  if (!lines[0]?.startsWith("tree ")) return inspected({ state: "invalidCommit", oid })
+  const boundary = lines.indexOf("")
+  const header = boundary < 0 ? lines : lines.slice(0, boundary)
+  const parents = header
+    .filter((line) => line.startsWith("parent "))
+    .map((line) => line.slice("parent ".length).trim())
+    .filter(isCommitOid)
+  const firstParent = parents[0]
+  if (firstParent) {
+    const exists = yield* git.run(["cat-file", "-e", `${firstParent}^{commit}`], { cwd })
+    if (exists.exitCode !== 0) return inspected({ state: "missingParent", oid })
+  }
+  const message = boundary < 0 ? [] : lines.slice(boundary + 1)
+  const subject = message.find((line) => line.trim().length > 0)?.trim() ?? oid.slice(0, 7)
+  return inspected({
+    state: "ok",
+    oid,
+    ...(firstParent ? { firstParent } : {}),
+    parentCount: parents.length,
+    subject,
+  })
+})
+
+const resolveExplicitRange = Effect.fnUntraced(function* (
+  git: Git.Interface,
+  cwd: string,
+  mode: Mode,
+  selection?: RangeSelection,
+) {
+  if (mode === "committed") {
+    if (
+      !selection?.commitOid ||
+      selection.sourceOid !== undefined ||
+      selection.targetOid !== undefined ||
+      !isCommitOid(selection.commitOid)
+    ) {
+      return resolvedRange({ base: { state: "invalidCommit" } })
+    }
+    const commit = yield* inspectCommit(git, cwd, selection.commitOid)
+    if (commit.state !== "ok") return resolvedRange({ base: { state: commit.state } })
+    return resolvedRange({
+      target: {
+        ref: commit.firstParent ?? emptyTree(commit.oid),
+        query: { to: commit.oid },
+      },
+      base: { state: "ok" },
+      resolution: {
+        kind: "committed",
+        commitOid: commit.oid,
+        ...(commit.firstParent ? { parentOid: commit.firstParent } : {}),
+        parentCount: commit.parentCount,
+        subject: commit.subject,
+      },
+    })
+  }
+  if (mode !== "branch") return
+  if (
+    selection?.commitOid !== undefined ||
+    !selection?.sourceOid ||
+    !selection.targetOid ||
+    !isCommitOid(selection.sourceOid) ||
+    !isCommitOid(selection.targetOid)
+  ) {
+    return resolvedRange({ base: { state: "invalidCommit" } })
+  }
+  const { sourceOid, targetOid } = selection
+  const resolutionBase = { kind: "branch" as const, sourceOid, targetOid }
+  const source = yield* git.run(["cat-file", "-e", `${sourceOid}^{commit}`], { cwd })
+  if (source.exitCode !== 0) return resolvedRange({ base: { state: "invalidCommit" } })
+  const targetExists = yield* git.run(["cat-file", "-e", `${targetOid}^{commit}`], { cwd })
+  if (targetExists.exitCode !== 0) {
+    return resolvedRange({ base: { state: "baseMissing", ref: targetOid }, resolution: resolutionBase })
+  }
+  const mergeBase = yield* git.mergeBase(cwd, targetOid, sourceOid)
+  if (!mergeBase) {
+    return resolvedRange({ base: { state: "noMergeBase", ref: targetOid }, resolution: resolutionBase })
+  }
+  return resolvedRange({
+    target: { ref: mergeBase, query: { to: sourceOid } },
+    base: { state: "ok", ref: targetOid, mergeBase },
+    resolution: { ...resolutionBase, mergeBaseOid: mergeBase },
+  })
+})
+
+const listCommitPage = Effect.fnUntraced(function* (git: Git.Interface, cwd: string, limit: number, cursor?: string) {
+  const head = yield* headCommit(git, cwd)
+  if (!head) return { commits: [] }
+  const parsed = cursor ? COMMIT_CURSOR.exec(cursor)?.groups : undefined
+  const anchor = parsed?.oid ?? head
+  const offset = Math.max(0, Number(parsed?.offset ?? "0"))
+  const result = yield* git.run(
+    [
+      "log",
+      anchor,
+      "--topo-order",
+      `--skip=${offset}`,
+      `--max-count=${limit + 1}`,
+      "--format=%H%x1f%h%x1f%P%x1f%an%x1f%at%x1f%s%x1e",
+    ],
+    { cwd },
+  )
+  if (result.exitCode !== 0) return { headOid: head, commits: [] }
+  const rows = result
+    .text()
+    .split("\x1e")
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .map((item) => item.split("\x1f"))
+    .filter((parts) => parts.length >= 6 && isCommitOid(parts[0] ?? ""))
+  const page = rows.slice(0, limit)
+  return {
+    headOid: head,
+    commits: page.map((parts) => ({
+      oid: parts[0]!,
+      shortOid: parts[1] ?? parts[0]!.slice(0, 7),
+      subject: parts[5] ?? "",
+      author: parts[3] ?? "",
+      authoredAt: Number(parts[4] ?? 0),
+      parentCount: (parts[2] ?? "").split(/\s+/).filter(Boolean).length,
+      isHead: parts[0] === head,
+    })),
+    ...(rows.length > limit ? { nextCursor: `${anchor}:${offset + limit}` } : {}),
+  }
+})
+
+const listBranches = Effect.fnUntraced(function* (git: Git.Interface, cwd: string) {
+  const [current, head] = yield* Effect.all([git.branch(cwd), headCommit(git, cwd)], { concurrency: 2 })
+  const refs = (yield* listRefs(git, cwd)).filter((item) => !item.symbolic && isCommitOid(item.oid))
+  const currentRef = current ? `refs/heads/${current}` : undefined
+  const branches = refs
+    .map((item) => ({
+      name: baseName(item.ref),
+      ref: item.ref,
+      oid: item.oid,
+      kind: item.ref.startsWith("refs/remotes/") ? ("remote" as const) : ("local" as const),
+      isCurrent: item.ref === currentRef,
+    }))
+    .toSorted((left, right) => {
+      if (left.isCurrent !== right.isCurrent) return left.isCurrent ? -1 : 1
+      if (left.kind !== right.kind) return left.kind === "local" ? -1 : 1
+      return left.name.localeCompare(right.name)
+    })
+  return {
+    ...(currentRef ? { currentRef } : {}),
+    ...(head ? { headOid: head } : {}),
+    branches: branches.slice(0, MAX_BRANCHES),
+    truncated: branches.length > MAX_BRANCHES,
+  }
+})
+
 export interface Interface {
   readonly init: () => Effect.Effect<void>
   readonly branch: () => Effect.Effect<string | undefined>
+  readonly headOid: () => Effect.Effect<string | undefined>
   readonly defaultBranch: () => Effect.Effect<string | undefined>
   readonly status: () => Effect.Effect<FileStatus[]>
   readonly diff: (mode: Mode, options?: DiffOptions) => Effect.Effect<FileDiff[]>
-  readonly diffSummary: (mode: Mode, base?: string, counts?: SummaryCounts) => Effect.Effect<DiffSummary>
-  readonly diffFile: (mode: Mode, file: string, base?: string) => Effect.Effect<FileDiff[]>
-  readonly baseOptions: () => Effect.Effect<BaseOption[]>
+  readonly diffSummary: (mode: Mode, counts?: SummaryCounts, selection?: RangeSelection) => Effect.Effect<DiffSummary>
+  readonly diffFile: (mode: Mode, file: string, selection?: RangeSelection) => Effect.Effect<FileDiff[]>
+  readonly commits: (limit: number, cursor?: string) => Effect.Effect<CommitPage>
+  readonly branches: () => Effect.Effect<BranchList>
   readonly diffRaw: () => Effect.Effect<string>
   readonly apply: (input: ApplyInput) => Effect.Effect<ApplyResult, PatchApplyError>
 }
@@ -855,10 +1055,6 @@ export interface Interface {
 interface State {
   current: string | undefined
   root: Git.Base | undefined
-  /** Merge-base target for the branch range; distinct from `root` (worktree reset). */
-  base: Git.Base | undefined
-  baseState: BaseState
-  baseResolved: boolean
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Vcs") {}
@@ -876,9 +1072,6 @@ export const layer: Layer.Layer<Service, never, Git.Service | EventV2Bridge.Serv
           return {
             current: undefined,
             root: undefined,
-            base: undefined,
-            baseState: "unknownBase",
-            baseResolved: true,
           } satisfies State
         }
 
@@ -888,9 +1081,6 @@ export const layer: Layer.Layer<Service, never, Git.Service | EventV2Bridge.Serv
         const value: State = {
           current,
           root,
-          base: undefined,
-          baseState: "unknownBase",
-          baseResolved: false,
         }
 
         const unsubscribe = yield* events.listen((event) => {
@@ -901,9 +1091,6 @@ export const layer: Layer.Layer<Service, never, Git.Service | EventV2Bridge.Serv
           if (!isVcsMetadata(data.file)) return Effect.void
           return Effect.gen(function* () {
             const next = yield* git.branch(ctx.directory)
-            // Re-resolve lazily on the next branch read; a ref event alone should
-            // not pay for discovery when no one is looking at that range.
-            value.baseResolved = false
             if (next !== value.current) {
               value.current = next
               yield* events.publish(Event.BranchUpdated, { branch: next })
@@ -922,7 +1109,15 @@ export const layer: Layer.Layer<Service, never, Git.Service | EventV2Bridge.Serv
         yield* InstanceState.get(state).pipe(Effect.forkIn(scope))
       }),
       branch: Effect.fn("Vcs.branch")(function* () {
-        return yield* InstanceState.use(state, (x) => x.current)
+        const ctx = yield* InstanceState.context
+        if (ctx.project.vcs !== "git") return
+        yield* InstanceState.get(state)
+        return yield* git.branch(ctx.directory)
+      }),
+      headOid: Effect.fn("Vcs.headOid")(function* () {
+        const ctx = yield* InstanceState.context
+        if (ctx.project.vcs !== "git") return
+        return yield* headCommit(git, ctx.directory)
       }),
       defaultBranch: Effect.fn("Vcs.defaultBranch")(function* () {
         return yield* InstanceState.use(state, (x) => x.root?.name)
@@ -936,60 +1131,80 @@ export const layer: Layer.Layer<Service, never, Git.Service | EventV2Bridge.Serv
           { concurrency: 2 },
         )
         const map = nums(stats)
-        return yield* Effect.forEach(
-          list.toSorted((a, b) => a.file.localeCompare(b.file)),
-          (item) =>
-            Effect.gen(function* () {
-              const stat =
-                map.get(item.file) ??
-                (item.status === "added" ? yield* git.statUntracked(ctx.worktree, item.file) : undefined)
-              return {
-                file: item.file,
-                additions: stat?.additions ?? 0,
-                deletions: stat?.deletions ?? 0,
-                status: item.status,
-              } satisfies FileStatus
-            }),
-        )
+        const pending = list.filter((item) => !map.has(item.file) && needsUntrackedStat(item, false))
+        const untracked = yield* statUntrackedBatch(ctx.worktree, "", pending)
+        return list.toSorted((a, b) => a.file.localeCompare(b.file)).map((item) => {
+          const stat = map.get(item.file) ?? untracked.get(item.file)
+          return {
+            file: item.file,
+            additions: stat?.additions ?? 0,
+            deletions: stat?.deletions ?? 0,
+            status: item.status,
+          } satisfies FileStatus
+        })
       }),
       diff: Effect.fn("Vcs.diff")(function* (mode: Mode, options?: DiffOptions) {
-        const value = yield* InstanceState.get(state)
         const ctx = yield* InstanceState.context
         if (ctx.project.vcs !== "git") return []
         if (mode === "git") {
           return yield* track(git, ctx.directory, (yield* git.hasHead(ctx.directory)) ? "HEAD" : undefined, options)
         }
-        if (mode !== "branch") {
+        const explicit = yield* resolveExplicitRange(git, ctx.directory, mode, options)
+        if (explicit) {
+          if (!explicit.target) return []
+          return yield* rangeDiff(git, ctx.directory, mode, options, explicit.target)
+        }
+        if (mode === "unstaged" || mode === "staged") {
           return yield* rangeDiff(git, ctx.directory, mode, options)
         }
-        const base = yield* requestBaseInfo(git, ctx.directory, value, options?.base)
-        if (base.state !== "ok" || !base.mergeBase) return []
-        return yield* rangeDiff(git, ctx.directory, "branch", options, base.mergeBase)
+        return []
       }),
       diffSummary: Effect.fn("Vcs.diffSummary")(function* (
         mode: Mode,
-        selectedBase?: string,
         countMode?: SummaryCounts,
+        selection?: RangeSelection,
       ) {
-        const value = yield* InstanceState.get(state)
         const ctx = yield* InstanceState.context
         if (ctx.project.vcs !== "git") {
           return { base: { state: "ok" }, files: [] } satisfies DiffSummary
         }
-        const branch: BaseInfo =
-          mode === "branch" ? yield* requestBaseInfo(git, ctx.directory, value, selectedBase) : { state: "ok" }
-        if (mode === "branch" && (branch.state !== "ok" || !branch.mergeBase)) {
+        const explicit = yield* resolveExplicitRange(git, ctx.directory, mode, selection)
+        if (explicit) {
+          if (mode === "git" || !explicit.target) {
+            return {
+              base: explicit.base,
+              files: [],
+              ...(explicit.resolution ? { resolution: explicit.resolution } : {}),
+              ...(countMode ? { counts: "complete" as const } : {}),
+            } satisfies DiffSummary
+          }
+          if (countMode === "only") {
+            const files = countFiles(yield* git.stats(ctx.directory, explicit.target.ref, explicit.target.query))
+            return {
+              base: explicit.base,
+              files,
+              ...(explicit.resolution ? { resolution: explicit.resolution } : {}),
+              counts: "complete",
+            } satisfies DiffSummary
+          }
+          let trackedDeferred = false
+          const options =
+            countMode === "deferred"
+              ? ({
+                  metadata: true,
+                  onDeferredTracked: () => {
+                    trackedDeferred = true
+                  },
+                } satisfies DiffOptions)
+              : ({ summary: true } satisfies DiffOptions)
+          const files = yield* rangeDiff(git, ctx.directory, mode, options, explicit.target)
           return {
-            base: branch,
-            files: [],
-            ...(countMode ? { counts: countMode === "only" ? ("complete" as const) : ("deferred" as const) } : {}),
-          } satisfies DiffSummary
-        }
-        if (mode === "committed" && !(yield* git.hasHead(ctx.directory))) {
-          return {
-            base: { state: "noHead" },
-            files: [],
-            ...(countMode ? { counts: countMode === "only" ? ("complete" as const) : ("deferred" as const) } : {}),
+            base: explicit.base,
+            files,
+            ...(explicit.resolution ? { resolution: explicit.resolution } : {}),
+            ...(countMode === "deferred"
+              ? { counts: trackedDeferred ? ("deferred" as const) : ("complete" as const) }
+              : {}),
           } satisfies DiffSummary
         }
         const noHeadGit = mode === "git" ? !(yield* git.hasHead(ctx.directory)) : false
@@ -997,35 +1212,40 @@ export const layer: Layer.Layer<Service, never, Git.Service | EventV2Bridge.Serv
           const files = countFiles(
             noHeadGit
               ? yield* track(git, ctx.directory, undefined, { summary: true })
-              : yield* summaryCounts(git, ctx.directory, mode, branch.mergeBase),
+              : yield* summaryCounts(git, ctx.directory, mode),
           )
-          return { base: branch, files, counts: "complete" } satisfies DiffSummary
+          return { base: { state: "ok" }, files, counts: "complete" } satisfies DiffSummary
         }
+        let trackedDeferred = false
         const options =
           countMode === "deferred" && !noHeadGit
-            ? ({ metadata: true } satisfies DiffOptions)
-            : ({ summary: true } satisfies DiffOptions)
+            ? {
+                metadata: true,
+                onDeferredTracked: () => {
+                  trackedDeferred = true
+                },
+              }
+            : { summary: true }
         const files =
-          mode === "branch"
-            ? yield* rangeDiff(git, ctx.directory, "branch", options, branch.mergeBase)
-            : mode === "git"
-              ? yield* track(git, ctx.directory, noHeadGit ? undefined : "HEAD", options)
-              : yield* rangeDiff(git, ctx.directory, mode, options)
+          mode === "git"
+            ? yield* track(git, ctx.directory, noHeadGit ? undefined : "HEAD", options)
+            : mode === "unstaged" || mode === "staged"
+              ? yield* rangeDiff(git, ctx.directory, mode, options)
+              : []
         yield* Effect.logDebug("vcs.diff.summary", {
           mode,
           files: files.length,
           patchBytes: 0,
         })
         return {
-          base: branch,
+          base: { state: "ok" },
           files,
           ...(countMode === "deferred"
-            ? { counts: noHeadGit ? ("complete" as const) : ("deferred" as const) }
+            ? { counts: trackedDeferred ? ("deferred" as const) : ("complete" as const) }
             : {}),
         } satisfies DiffSummary
       }),
-      diffFile: Effect.fn("Vcs.diffFile")(function* (mode: Mode, file: string, selectedBase?: string) {
-        const value = yield* InstanceState.get(state)
+      diffFile: Effect.fn("Vcs.diffFile")(function* (mode: Mode, file: string, selection?: RangeSelection) {
         const ctx = yield* InstanceState.context
         if (ctx.project.vcs !== "git" || !isSafeDiffPath(file)) return []
         const read = Effect.fnUntraced(function* (
@@ -1043,27 +1263,30 @@ export const layer: Layer.Layer<Service, never, Git.Service | EventV2Bridge.Serv
           })
           return result
         })
+        const explicit = yield* resolveExplicitRange(git, ctx.directory, mode, selection)
+        if (explicit) {
+          if (!explicit.target) return []
+          return yield* read(explicit.target.ref, explicit.target.query, false)
+        }
         if (mode === "git") {
           const hasHead = yield* git.hasHead(ctx.directory)
           const ref = hasHead ? "HEAD" : undefined
           return yield* read(ref, {}, true, !hasHead)
         }
-        if (mode === "branch") {
-          const base = yield* requestBaseInfo(git, ctx.directory, value, selectedBase)
-          if (base.state !== "ok" || !base.mergeBase) return []
-          const target = yield* rangeTarget(git, ctx.directory, "branch", base.mergeBase)
-          if (!target) return []
-          return yield* read(target.ref, target.query, false)
-        }
+        if (mode !== "unstaged" && mode !== "staged") return []
         const target = yield* rangeTarget(git, ctx.directory, mode)
         if (!target) return []
         return yield* read(target.ref, target.query, mode === "unstaged")
       }),
-      baseOptions: Effect.fn("Vcs.baseOptions")(function* () {
-        const value = yield* InstanceState.get(state)
+      commits: Effect.fn("Vcs.commits")(function* (limit: number, cursor?: string) {
         const ctx = yield* InstanceState.context
-        if (ctx.project.vcs !== "git") return []
-        return yield* baseOptions(git, ctx.directory, value)
+        if (ctx.project.vcs !== "git") return { commits: [] }
+        return yield* listCommitPage(git, ctx.directory, limit, cursor)
+      }),
+      branches: Effect.fn("Vcs.branches")(function* () {
+        const ctx = yield* InstanceState.context
+        if (ctx.project.vcs !== "git") return { branches: [], truncated: false }
+        return yield* listBranches(git, ctx.directory)
       }),
       diffRaw: Effect.fn("Vcs.diffRaw")(function* () {
         const ctx = yield* InstanceState.context

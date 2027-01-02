@@ -80,15 +80,14 @@ init()
 const autoSave = setInterval(save, 30_000)
 autoSave.unref()
 
-// Save on SIGTERM then exit so the process stays killable (registering a
-// listener suppresses the default termination). SIGINT is deliberately NOT
-// handled here: the run command owns Ctrl+C (two-press confirm, editor
-// passthrough) and its exit path triggers beforeExit, which saves below.
-process.on("SIGTERM", () => {
-  leaveSession()
+// Persist immediately when the TUI is shutting down. The TUI calls this from
+// its own exit path (including signal-triggered exits) instead of registering
+// a process SIGTERM listener: a listener here would run before the renderer's
+// SIGTERM handler and calling process.exit(0) from it would skip the
+// renderer's terminal restore, leaving the shell on a raw alternate screen.
+export function flushSessionTimer() {
   save()
-  process.exit(0)
-})
+}
 
 // beforeExit only fires on normal event-loop drain; save but never exit here
 // (calling process.exit inside beforeExit would loop forever).

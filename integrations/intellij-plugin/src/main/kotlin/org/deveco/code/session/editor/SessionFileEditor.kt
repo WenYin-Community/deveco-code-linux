@@ -477,15 +477,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
                             },
                             turnChangesByPromptOrdinal = store.turnChangesByPromptOrdinal,
                             onOpenPanelView = { type, path ->
-                                updatePanel { state ->
-                                    val next = routePanelView(state, type, path, ::newPanelId)
-                                    val tabId = next.activeTabId
-                                    if (type == PanelTabType.CHANGES && path != null && tabId != null) {
-                                        PanelStateMachine.updateTabState(next, tabId) { it.copy(selectedPath = path) }
-                                    } else {
-                                        next
-                                    }
-                                }
+                                updatePanel { state -> routePanelView(state, type, path, ::newPanelId) }
                             },
                             rightPanelVisible = panelVisible(),
                             onOpenUrl = ::openSessionLink,
@@ -741,6 +733,11 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
     init {
         scheduleWindowModeUpdate()
         attachController()
+        terminalRuntime.addTabCloseListener(this) { sessionId, tabId ->
+            if (!disposed && sessionId == boundSessionId) {
+                updatePanel { PanelStateMachine.closeTab(it, tabId) }
+            }
+        }
         // Splitting the editor area (or docking the chat) makes the platform open a second
         // editor for the same file. The chat is one tab: the editor that opens last takes
         // the conversation over and closes the older one, together with the group the older
@@ -782,7 +779,8 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         val state = panelRenderState.value
         val tab = state.activeTab ?: return null
         if (tab.type != PanelTabType.SIDE_CHAT) return null
-        return sideChats.controller(state.tabState(tab.id).sideChatSessionId)
+        val sessionId = state.tabState(tab.id).sideChatSessionId
+        return sideChats.controller(sessionId)
     }
 
     /** Session id of the side chat this editor's active panel tab renders, if any. */
@@ -796,7 +794,12 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
 
     /** Notification navigation: activate this editor's side-chat tab by id. */
     internal fun activateSideChatTab(tabId: String) {
-        updatePanel { PanelStateMachine.activate(it, tabId) }
+        updatePanel { PanelStateMachine.activateAndReveal(it, tabId) }
+    }
+
+    /** Another editor finished deleting a side chat: drop its tab from this snapshot too. */
+    internal fun closePanelTab(tabId: String) {
+        if (!disposed) updatePanel { PanelStateMachine.closeTab(it, tabId) }
     }
 
     // Runs when a side chat session composes: components that arrived while
@@ -1162,6 +1165,7 @@ class SessionFileEditor(private val project: Project, private val file: SessionV
         sideChatDropHandle?.let { detachComposerFileDrop(panelHost, it) }
         sideChatDropHandle = null
         colorsConnection.disconnect()
+        terminalRuntime.removeTabCloseListener(this)
         disposed = true
         disposeDevEcoComposePanel(composePanel)
         disposeDevEcoComposePanel(panelHost)

@@ -23,7 +23,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Core non-git change aggregation, turn window, and undo snapshot behavior. */
+/** Core tool-change aggregation, turn window, and undo snapshot behavior. */
 internal class ToolChangeFallbackTest {
     @Test
     fun `several touches of one file diff the original side against the latest side`() {
@@ -293,138 +293,6 @@ internal class ToolChangeFallbackTest {
 
         assertEquals(2, entry.additions)
         assertEquals(1, entry.deletions)
-    }
-
-    @Test
-    fun `a non-git session hides files that were fully undone`() {
-        val cards = listOf(
-            userCard("u1", "first"),
-            editCard(
-                "note1.md",
-                buildJsonObject { put("filePath", "note1.md") },
-                null,
-                10L,
-                id = "t1",
-                fileEdits = listOf(tracked("note1.md", "aX7\n", "aX7\n111\n")),
-            ),
-            userCard("u2", "second"),
-            editCard(
-                "note5.md",
-                buildJsonObject { put("filePath", "note5.md") },
-                null,
-                20L,
-                id = "t2",
-                fileEdits = listOf(tracked("note5.md", "t5rz6\n", "t5rz6\n555\n")),
-            ),
-        )
-        val snapshots = mapOf(
-            0 to TurnChangeSnapshot(
-                listOf(change("note1.md", "aX7\n", "aX7\n111\n")),
-                fromTools = true,
-                undone = true,
-            ),
-            1 to TurnChangeSnapshot(
-                listOf(change("note5.md", "t5rz6\n", "t5rz6\n555\n")),
-                fromTools = true,
-                undone = true,
-            ),
-        )
-
-        val entries = liveSessionChangeEntries(
-            cards,
-            snapshots,
-            basePath = null,
-            readCurrentFile = { path ->
-                when (path) {
-                    "note1.md" -> ChangeFileSide(true, "aX7\n")
-                    "note5.md" -> ChangeFileSide(true, "t5rz6\n")
-                    else -> null
-                }
-            },
-        )
-
-        assertTrue(entries.isEmpty())
-    }
-
-    @Test
-    fun `a non-git session keeps an earlier change after the latest turn is undone`() {
-        val cards = listOf(
-            userCard("u1", "first"),
-            editCard(
-                "note1.md",
-                buildJsonObject { put("filePath", "note1.md") },
-                null,
-                10L,
-                id = "t1",
-                fileEdits = listOf(tracked("note1.md", "aX7\n", "aX7\n111\n")),
-            ),
-            userCard("u2", "second"),
-            editCard(
-                "note5.md",
-                buildJsonObject { put("filePath", "note5.md") },
-                null,
-                20L,
-                id = "t2",
-                fileEdits = listOf(tracked("note5.md", "t5rz6\n", "t5rz6\n555\n")),
-            ),
-        )
-        val snapshots = mapOf(
-            0 to TurnChangeSnapshot(listOf(change("note1.md", "aX7\n", "aX7\n111\n")), fromTools = true),
-            1 to TurnChangeSnapshot(
-                listOf(change("note5.md", "t5rz6\n", "t5rz6\n555\n")),
-                fromTools = true,
-                undone = true,
-            ),
-        )
-
-        val entries = liveSessionChangeEntries(
-            cards,
-            snapshots,
-            basePath = null,
-            readCurrentFile = { path ->
-                when (path) {
-                    "note1.md" -> ChangeFileSide(true, "aX7\n111\n")
-                    "note5.md" -> ChangeFileSide(true, "t5rz6\n")
-                    else -> null
-                }
-            },
-        )
-
-        assertEquals(listOf("note1.md"), entries.map { it.path })
-        assertEquals("aX7\n111\n", entries.single().afterText)
-        assertEquals(1, entries.single().additions)
-    }
-
-    @Test
-    fun `a non-git session shows an edit made after undo`() {
-        val cards = listOf(
-            userCard("u1", "append"),
-            editCard(
-                "note5.md",
-                buildJsonObject { put("filePath", "note5.md") },
-                null,
-                10L,
-                fileEdits = listOf(tracked("note5.md", "t5rz6\n", "t5rz6\n555\n")),
-            ),
-        )
-        val snapshots = mapOf(
-            0 to TurnChangeSnapshot(
-                listOf(change("note5.md", "t5rz6\n", "t5rz6\n555\n")),
-                fromTools = true,
-                undone = true,
-            ),
-        )
-
-        val entries = liveSessionChangeEntries(
-            cards,
-            snapshots,
-            basePath = null,
-            readCurrentFile = { ChangeFileSide(true, "t5rz6\n777\n") },
-        )
-
-        assertEquals("t5rz6\n777\n", entries.single().afterText)
-        assertEquals(1, entries.single().additions)
-        assertEquals(0, entries.single().deletions)
     }
 
     @Test
@@ -877,14 +745,6 @@ internal class ToolChangeFallbackTest {
         beforeText = before,
         afterText = after,
         hasFullSnapshot = true,
-    )
-
-    private fun tracked(path: String, before: String, after: String) = ToolEditTracker.FileEdit(
-        path = path,
-        additions = 1,
-        deletions = 0,
-        beforeText = before,
-        afterText = after,
     )
 
     private fun JsonArrayBuilder.addFile(path: String, type: String, additions: Int, deletions: Int) {

@@ -2625,6 +2625,7 @@ export type VcsInfo = {
   detached?: boolean
   branch?: string
   default_branch?: string
+  headOid?: string
 }
 
 export type VcsFileStatus = {
@@ -2634,11 +2635,35 @@ export type VcsFileStatus = {
   status: "added" | "deleted" | "modified"
 }
 
-export type VcsBaseOption = {
+export type VcsCommitSummary = {
+  oid: string
+  shortOid: string
+  subject: string
+  author: string
+  authoredAt: number
+  parentCount: number
+  isHead: boolean
+}
+
+export type VcsCommitPage = {
+  headOid?: string
+  commits: Array<VcsCommitSummary>
+  nextCursor?: string
+}
+
+export type VcsBranchInfo = {
   name: string
   ref: string
+  oid: string
   kind: "remote" | "local"
-  isDefault: boolean
+  isCurrent: boolean
+}
+
+export type VcsBranchList = {
+  currentRef?: string
+  headOid?: string
+  branches: Array<VcsBranchInfo>
+  truncated: boolean
 }
 
 export type VcsFileDiff = {
@@ -2660,15 +2685,31 @@ export type VcsDiffQueryError = {
 }
 
 export type VcsBaseInfo = {
-  state: "ok" | "unknownBase" | "baseMissing" | "noMergeBase" | "noHead"
+  state: "ok" | "baseMissing" | "noMergeBase" | "invalidCommit" | "missingParent"
   name?: string
   ref?: string
   mergeBase?: string
 }
 
+export type VcsDiffResolution =
+  | {
+      kind: "committed"
+      commitOid: string
+      parentOid?: string
+      parentCount: number
+      subject: string
+    }
+  | {
+      kind: "branch"
+      sourceOid: string
+      targetOid: string
+      mergeBaseOid?: string
+    }
+
 export type VcsDiffSummary = {
   base: VcsBaseInfo
   files: Array<VcsFileDiff>
+  resolution?: VcsDiffResolution
   counts?: "deferred" | "complete"
 }
 
@@ -7531,17 +7572,19 @@ export type VcsStatusResponses = {
 
 export type VcsStatusResponse = VcsStatusResponses[keyof VcsStatusResponses]
 
-export type VcsBasesData = {
+export type VcsCommitsData = {
   body?: never
   path?: never
   query?: {
     directory?: string
     workspace?: string
+    limit?: number
+    cursor?: string
   }
-  url: "/vcs/bases"
+  url: "/vcs/commits"
 }
 
-export type VcsBasesErrors = {
+export type VcsCommitsErrors = {
   /**
    * Bad request
    */
@@ -7556,16 +7599,52 @@ export type VcsBasesErrors = {
   500: DirectoryUnreadableError
 }
 
-export type VcsBasesError = VcsBasesErrors[keyof VcsBasesErrors]
+export type VcsCommitsError = VcsCommitsErrors[keyof VcsCommitsErrors]
 
-export type VcsBasesResponses = {
+export type VcsCommitsResponses = {
   /**
-   * VCS branch comparison bases
+   * Recent commits reachable from HEAD
    */
-  200: Array<VcsBaseOption>
+  200: VcsCommitPage
 }
 
-export type VcsBasesResponse = VcsBasesResponses[keyof VcsBasesResponses]
+export type VcsCommitsResponse = VcsCommitsResponses[keyof VcsCommitsResponses]
+
+export type VcsBranchesData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/vcs/branches"
+}
+
+export type VcsBranchesErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * DirectoryMissingError
+   */
+  409: DirectoryMissingError
+  /**
+   * DirectoryUnreadableError
+   */
+  500: DirectoryUnreadableError
+}
+
+export type VcsBranchesError = VcsBranchesErrors[keyof VcsBranchesErrors]
+
+export type VcsBranchesResponses = {
+  /**
+   * Local and remote-tracking branches
+   */
+  200: VcsBranchList
+}
+
+export type VcsBranchesResponse = VcsBranchesResponses[keyof VcsBranchesResponses]
 
 export type VcsDiffData = {
   body?: never
@@ -7576,7 +7655,9 @@ export type VcsDiffData = {
     mode: "git" | "branch" | "unstaged" | "staged" | "committed"
     context?: number
     file?: string
-    base?: string
+    commitOid?: string
+    sourceOid?: string
+    targetOid?: string
   }
   url: "/vcs/diff"
 }
@@ -7614,7 +7695,9 @@ export type VcsDiffSummaryData = {
     directory?: string
     workspace?: string
     mode: "git" | "branch" | "unstaged" | "staged" | "committed"
-    base?: string
+    commitOid?: string
+    sourceOid?: string
+    targetOid?: string
     counts?: "deferred" | "only"
   }
   url: "/vcs/diff/summary"

@@ -1,6 +1,6 @@
 # 上报协议（请求头 / 请求体 / 业务码）
 
-本页描述 classic 标准 Analytics 流。Magpie 有独立上传器；日志回执与安装器也访问同一 trace 端点，但事件契约不同。修改共享协议时还要检查 `packages/opencode/src/cli/cmd/debug/log-export.ts`、`install` 与 `install.ps1`，不能只审 analytics 目录。
+本页描述 classic 标准 Analytics 流。日志回执与安装器也访问同一 trace 端点，但事件契约不同。修改共享协议时还要检查 `packages/opencode/src/cli/cmd/debug/log-export.ts`、`install` 与 `install.ps1`，不能只审 analytics 目录。
 
 ## 请求
 
@@ -37,7 +37,7 @@ body 是**数组**，每个元素恒为四键：
 | 真正未登录 | `deveco-code` | 省略整个请求头，匿名上传；不降级为 `deveco-cli` |
 | 已登录但暂时取不到 token | 不发起请求 | 记录 `Authentication unavailable`，保留队列并进入退避；**不得匿名降级** |
 
-门禁：classic 标准事件只受隐私开关控制；D2A 仍有账号门禁。Magpie 按账号与工具改进计划授权。
+门禁：classic 标准事件只受隐私开关控制；D2A 仍有账号门禁。
 
 `deviceid` 请求头与 body 的可选 `deviceId` 不是同一来源：body 只使用安装级 install id，不得把硬件派生的请求头值复制进事件。
 

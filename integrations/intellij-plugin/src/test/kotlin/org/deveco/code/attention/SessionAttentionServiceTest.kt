@@ -22,7 +22,10 @@ class SessionAttentionServiceTest : LightPlatformTestCase() {
 
     private class FakeDesktop : DesktopNotifier {
         val delivered = mutableListOf<AttentionEvent>()
+        val titles = mutableListOf<String>()
         val bodies = mutableListOf<String>()
+        val actions = mutableListOf<List<AttentionChoice>>()
+        val targets = mutableListOf<AttentionTarget?>()
         val closed = mutableListOf<String>()
 
         override fun notify(
@@ -33,7 +36,10 @@ class SessionAttentionServiceTest : LightPlatformTestCase() {
             choices: List<AttentionChoice>,
         ): Boolean {
             delivered += event
+            titles += title
             bodies += text
+            actions += choices
+            targets += target
             return true
         }
 
@@ -75,11 +81,82 @@ class SessionAttentionServiceTest : LightPlatformTestCase() {
         PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
     }
 
+    fun testCredentialPromptsRequireReviewInTheOriginalSession() {
+        val commands = listOf(
+            "curl 'https://example.org/?page=1&Signature=demo123'",
+            "curl 'https://example.org/?X-Amz-Signature=demo123'",
+            "curl 'https://example.org/?auth_code=demo123'",
+            "curl 'https://example.org/?sid=demo123'",
+            "curl 'https://example.org/?session_id=demo123'",
+            "curl 'https://example.org/?code=demo123'",
+            "curl 'https://example.org/?token=demo123'",
+            "curl 'https://example.org/?api_key=demo123'",
+            "curl 'https://example.org/?auth=demo123'",
+            "curl 'https://example.org/?sig=demo123'",
+            "curl 'https://example.org/?session=demo123'",
+            "curl 'https://example.org/?key=demo123'",
+            "curl -su alice:demo123 example.org",
+            "curl -sb sid=demo123 example.org",
+            "curl -sSH X:demo123 example.org",
+            "curl -x proxy -U alice:demo123",
+            "echo ok && CURL.exe -su alice:demo123",
+            "mysql -pdemo123",
+            "docker login -p demo123",
+            "sshpass -p demo123 ssh host",
+            "sqlcmd -P demo123",
+            "deploy --user alice:demo123",
+            "redis-cli -a demo123 ping",
+            "REDISCLI_AUTH=demo123 redis-cli ping",
+            "curl -b sid=demo123 example.org",
+            "openssl rsa -passin pass:demo123",
+            "deploy --password demo123",
+            "git clone https://alice:demo123@example.org/repo",
+            "Authorization: Bearer demo123",
+        )
+        commands.forEachIndexed { index, command ->
+            publish(
+                AttentionRequest(
+                    AttentionEvent.PERMISSION,
+                    "ses_1",
+                    detail = permissionToastDetail("Shell", command),
+                    requestId = "perm-$index",
+                    choices = listOf(AttentionChoice("once", "Allow once", false)),
+                ),
+            )
+            assertFalse(desktop.bodies.last().contains("demo123"))
+            val review = desktop.actions.last().single()
+            assertEquals("details", review.id)
+            assertEquals(AttentionAction.Open, review.action)
+            assertFalse(review.isReject)
+            assertEquals("perm-$index", desktop.targets.last()?.requestId)
+            assertEquals("ses_1", desktop.targets.last()?.sessionId)
+        }
+    }
+
+    fun testOrdinaryOptionsAndQueriesKeepThePermissionPreview() {
+        listOf(
+            "curl 'https://example.org/?status_code=200'",
+            "curl 'https://example.org/?page=1'",
+            "curl 'https://example.org/?q=hello&lang=zh'",
+            "git show " + "0123456789abcdefabcd".repeat(2),
+            "echo " + "a".repeat(47),
+            "mkdir -p build",
+            "git add -p",
+            "python -u script.py",
+            "ssh -p 2222 host",
+            "curl -fsSL example.org",
+            "curl -o build.zip example.org",
+            "mysql -P 3306",
+            "docker run -p 8080:80 web",
+        ).forEach { assertFalse(it, hasPermissionCredentials(it)) }
+    }
+
     fun testPermissionDeliversTheConcreteDetail() {
         publish(
             AttentionRequest(
                 AttentionEvent.PERMISSION,
                 "ses_1",
+                choices = listOf(AttentionChoice("once", "Allow once", false)),
                 detail = "rm -rf /tmp/x",
                 requestId = "perm-1",
             ),
@@ -87,6 +164,34 @@ class SessionAttentionServiceTest : LightPlatformTestCase() {
 
         assertEquals(listOf(AttentionEvent.PERMISSION), desktop.delivered)
         assertTrue(desktop.bodies.single().contains("rm -rf /tmp/x"))
+        assertEquals("once", desktop.actions.single().single().id)
+    }
+
+    fun testPermissionChecksFullTitleBeforeTruncation() {
+        val sessionId = "ses_title_boundary"
+        val prefix = "Review ".repeat(10)
+        SessionStorage.setCustomTitle(getProject(), sessionId, prefix + "a".repeat(48))
+        try {
+            publish(
+                AttentionRequest(
+                    AttentionEvent.PERMISSION,
+                    sessionId,
+                    detail = "git status",
+                    requestId = "perm-title",
+                    choices = listOf(AttentionChoice("once", "Allow once", false)),
+                ),
+            )
+
+            assertFalse(desktop.titles.single().contains(prefix))
+            assertEquals(desktop.titles.single(), desktop.targets.single()?.title)
+            assertFalse(desktop.bodies.single().contains("git status"))
+            val review = desktop.actions.single().single()
+            assertEquals("details", review.id)
+            assertEquals(AttentionAction.Open, review.action)
+            assertFalse(review.isReject)
+        } finally {
+            SessionStorage.removeCustomTitle(getProject(), sessionId)
+        }
     }
 
     fun testPermissionBodyKeepsTheRuleTitleAndTargetOnSeparateLines() {

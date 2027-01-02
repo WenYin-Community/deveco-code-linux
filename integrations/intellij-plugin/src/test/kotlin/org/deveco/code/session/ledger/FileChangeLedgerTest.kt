@@ -1,5 +1,6 @@
 package org.deveco.code.session.ledger
 
+import org.deveco.code.session.panel.ChangeStatus
 import org.deveco.code.session.tool.ToolEditTracker
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -985,6 +986,95 @@ internal class FileChangeLedgerTest {
 
         assertNull(ledger.isTurnUndone("main", "turn"))
         assertNull(ledger.projectTurnView("main", "turn").undone)
+    }
+
+    @Test
+    fun `projectSessionLiveChanges aggregates across turns and omits reverted files`() {
+        val root = temporary.root.toPath()
+        val modified = root.resolve("mod.txt")
+        val reverted = root.resolve("reverted.txt")
+        val added = root.resolve("added.txt")
+        val emptyAdded = root.resolve(".gitkeep")
+        val deleted = root.resolve("deleted.txt")
+        Files.writeString(modified, "line1\nline2\n")
+        Files.writeString(reverted, "same\n")
+        Files.writeString(deleted, "bye\n")
+        val ledger = ledger(root)
+
+        ledger.markMessage("main", "turn-1")
+        ledger.beginToolCall(
+            "call-1",
+            "turn-1",
+            "edit",
+            listOf(edit("mod.txt"), edit("reverted.txt"), edit("added.txt"), edit(".gitkeep")),
+        )
+        Files.writeString(modified, "line1\nline2\nline3\n")
+        Files.writeString(reverted, "temp\n")
+        Files.writeString(added, "new1\nnew2\n")
+        Files.writeString(emptyAdded, "")
+        ledger.completeToolCall("call-1")
+
+        ledger.markMessage("main", "turn-2")
+        ledger.beginToolCall(
+            "call-2",
+            "turn-2",
+            "edit",
+            listOf(edit("mod.txt"), edit("reverted.txt"), edit("deleted.txt")),
+        )
+        Files.writeString(modified, "line1\nline2\nline3\nline4\n")
+        Files.writeString(reverted, "same\n")
+        Files.delete(deleted)
+        ledger.completeToolCall("call-2")
+
+        val live = ledger.projectSessionLiveChanges().associateBy { it.path }
+        assertEquals(setOf(".gitkeep", "mod.txt", "added.txt", "deleted.txt"), live.keys)
+        assertEquals(2, live.getValue("mod.txt").additions)
+        assertEquals(0, live.getValue("mod.txt").deletions)
+        assertEquals(2, live.getValue("added.txt").additions)
+        assertEquals(ChangeStatus.ADDED, live.getValue(".gitkeep").status)
+        assertEquals(0, live.getValue(".gitkeep").additions)
+        assertEquals(0, live.getValue(".gitkeep").deletions)
+        assertTrue(live.getValue(".gitkeep").noTextDiff)
+        assertEquals(1, live.getValue("deleted.txt").deletions)
+        assertFalse(live.containsKey("reverted.txt"))
+    }
+
+    @Test
+    fun `projectSessionArtifacts returns live new text and binary files only`() {
+        val root = temporary.root.toPath()
+        val existing = root.resolve("existing.txt")
+        val note = root.resolve("note.txt")
+        val empty = root.resolve(".gitkeep")
+        val binary = root.resolve("image.bin")
+        val transient = root.resolve("transient.txt")
+        Files.writeString(existing, "before\n")
+        val ledger = ledger(root)
+
+        ledger.markMessage("main", "turn-1")
+        ledger.beginToolCall(
+            "create",
+            "turn-1",
+            "write",
+            listOf(edit("existing.txt"), edit("note.txt"), edit(".gitkeep"), edit("image.bin"), edit("transient.txt")),
+        )
+        Files.writeString(existing, "before\nmodified\n")
+        Files.writeString(note, "first\nsecond\n")
+        Files.writeString(empty, "")
+        Files.write(binary, byteArrayOf(0, 1, 2))
+        Files.writeString(transient, "temporary\n")
+        ledger.completeToolCall("create")
+
+        ledger.beginToolCall("delete", "turn-1", "delete", listOf(edit("transient.txt")))
+        Files.delete(transient)
+        ledger.completeToolCall("delete")
+
+        val artifacts = ledger.projectSessionArtifacts()
+
+        assertEquals(listOf(".gitkeep", "image.bin", "note.txt"), artifacts.map { it.path })
+        assertTrue(artifacts.single { it.path == ".gitkeep" }.noTextDiff)
+        assertTrue(artifacts.single { it.path == "image.bin" }.binary)
+        assertEquals(2, artifacts.single { it.path == "note.txt" }.additions)
+        assertFalse(artifacts.any { it.path == "existing.txt" || it.path == "transient.txt" })
     }
 
     private fun ledger(root: Path, captures: FileCaptureSource = TestFileCaptureSource()): FileChangeLedger =

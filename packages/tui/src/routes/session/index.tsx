@@ -43,6 +43,7 @@ import { SessionError } from "./session-error"
 import { useLocal } from "../../context/local"
 import { Locale } from "../../util/locale"
 import { stringWidth } from "../../util/string-width"
+import { markdownTableOptions } from "../../util/markdown"
 import { webSearchProviderLabel } from "../../util/tool-display"
 import { matchSkillExpansion } from "../../util/skill-match"
 import { useData } from "../../context/data"
@@ -51,6 +52,7 @@ import { useSDK } from "../../context/sdk"
 import { useEditorContext } from "../../context/editor"
 import { openEditor } from "../../editor"
 import { useDialog } from "../../ui/dialog"
+import { dimScrim } from "../../ui/scrim"
 import { DialogAlert } from "../../ui/dialog-alert"
 import { TodoItem } from "../../component/todo-item"
 import { DialogMessage } from "./dialog-message"
@@ -104,6 +106,23 @@ const GO_UPSELL_WINDOW = 86_400_000 // 24 hrs
 const GO_UPSELL_PROVIDERS = new Set(["opencode", "opencode-go"])
 
 export const alwaysSeparate = new WeakSet<BoxRenderable>()
+
+// Keep the transcript scrollbar out of the row flex layout. When the scrollbar
+// takes width from the wrapper, Yoga measures text children one column wider
+// than their boxes and long wrapped lines spill past box edges.
+export function sessionScrollboxOptions(showScrollbar: boolean) {
+  return {
+    viewportOptions: { paddingRight: showScrollbar ? 3 : 0 },
+    verticalScrollbarOptions: {
+      paddingLeft: 1,
+      visible: showScrollbar,
+      position: "absolute" as const,
+      right: 0,
+      top: 0,
+      bottom: 0,
+    },
+  }
+}
 
 type RetryAction = Extract<SessionStatus, { type: "retry" }>["action"]
 
@@ -301,6 +320,7 @@ export function Session() {
   const providers = createMemo(() => Model.index(sync.data.provider))
 
   const scrollAcceleration = createMemo(() => getScrollAcceleration(tuiConfig))
+  const scrollboxOptions = createMemo(() => sessionScrollboxOptions(showScrollbar()))
   const toast = useToast()
   const sdk = useSDK()
   const editor = useEditorContext()
@@ -1226,12 +1246,9 @@ export function Session() {
                   r.verticalScrollBar.on("change", updateScrollEdges)
                   updateScrollEdges()
                 }}
-                viewportOptions={{
-                  paddingRight: showScrollbar() ? 1 : 0,
-                }}
+                viewportOptions={scrollboxOptions().viewportOptions}
                 verticalScrollbarOptions={{
-                  paddingLeft: 1,
-                  visible: showScrollbar(),
+                  ...scrollboxOptions().verticalScrollbarOptions,
                   trackOptions: {
                     backgroundColor: theme.backgroundElement,
                     foregroundColor: theme.border,
@@ -1461,7 +1478,7 @@ export function Session() {
                   right={0}
                   bottom={0}
                   alignItems="flex-end"
-                  backgroundColor={RGBA.fromInts(0, 0, 0, 70)}
+                  renderAfter={dimScrim(70)}
                 >
                   <Sidebar sessionID={route.sessionID} />
                 </box>
@@ -2148,7 +2165,7 @@ function TextPart(props: { last: boolean; part: TextPart; message: AssistantMess
           streaming={true}
           internalBlockMode="top-level"
           content={props.part.text.trim()}
-          tableOptions={{ style: "grid" }}
+          tableOptions={markdownTableOptions}
           conceal={ctx.conceal()}
           fg={theme.markdownText}
           bg={theme.background}

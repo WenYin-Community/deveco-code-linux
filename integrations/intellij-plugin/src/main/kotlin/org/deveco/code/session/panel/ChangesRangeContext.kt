@@ -5,14 +5,18 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -20,16 +24,25 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntRect
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.intellij.openapi.ui.popup.JBPopup
@@ -37,84 +50,198 @@ import com.intellij.openapi.ui.popup.JBPopupListener
 import com.intellij.openapi.ui.popup.LightweightWindowEvent
 import org.deveco.code.DevEcoTheme
 import org.deveco.code.MyMessageBundle
-import org.deveco.code.session.ui.composer.DropdownPositionProvider
+import org.deveco.code.acp.DevEcoHttpApi
 import org.deveco.code.util.clickable
+import org.deveco.code.util.hoverable
 import org.jetbrains.jewel.ui.component.Icon
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.icons.AllIconsKeys
-import java.awt.Rectangle
-import kotlin.math.roundToInt
 
-private const val BRANCH_MENU_WIDTH = 210
-private const val BRANCH_MENU_ROW_HEIGHT = 26
-private const val BRANCH_MENU_VERTICAL_PADDING = 8
-private const val BRANCH_MENU_MIN_HEIGHT = 40
-private const val BRANCH_MENU_MAX_HEIGHT = 240
+private const val BRANCH_POPUP_WIDTH = 320
+private const val BRANCH_SEARCH_HEIGHT = 44
+private const val BRANCH_ROW_HEIGHT = 36
+private const val BRANCH_MESSAGE_HEIGHT = 36
+private const val MAX_VISIBLE_BRANCHES = 6
+private const val BRANCH_LIST_MAX_HEIGHT = MAX_VISIBLE_BRANCHES * BRANCH_ROW_HEIGHT
+private const val BRANCH_CHIP_MAX_WIDTH_WEIGHT = 1f
 
+private fun branchListHeight(
+    list: DevEcoHttpApi.VcsBranchList,
+    loading: Boolean,
+    failed: Boolean,
+    query: String,
+): Int {
+    val filteredCount = filterBranches(list.branches, query).size
+    val showEmpty =
+        filteredCount == 0 &&
+            (query.isNotBlank() || (list.branches.isEmpty() && !loading && !failed))
+    var height = filteredCount * BRANCH_ROW_HEIGHT
+    if (showEmpty) height += BRANCH_MESSAGE_HEIGHT
+    if (list.truncated) height += BRANCH_MESSAGE_HEIGHT
+    if (loading && list.branches.isEmpty()) height += BRANCH_MESSAGE_HEIGHT
+    return height.coerceAtMost(BRANCH_LIST_MAX_HEIGHT)
+}
+
+private fun branchPopupHeight(
+    list: DevEcoHttpApi.VcsBranchList?,
+    loading: Boolean,
+    failed: Boolean,
+    query: String,
+): Int {
+    if (list == null) return BRANCH_SEARCH_HEIGHT + BRANCH_MESSAGE_HEIGHT
+    val failedHeight = if (failed) BRANCH_MESSAGE_HEIGHT else 0
+    return BRANCH_SEARCH_HEIGHT + failedHeight + branchListHeight(list, loading, failed, query)
+}
+
+/**
+ * The compact context row under the range bar. Committed reads name the exact
+ * commit they show; branch reads show the checked-out branch and let the user
+ * choose only the comparison branch on the right of the arrow.
+ */
 @Composable
 internal fun VcsRangeContext(
     store: PanelDataStore,
+    tabId: String,
     tabState: PanelTabState,
     onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
 ) {
     if (!tabState.changesFilter.isVcs) return
     val info = store.vcsInfo ?: return
-    val base = store.changesBase
-    val branch = info.branch ?: MyMessageBundle.message("panel.changes.vcs.detached")
-    LaunchedEffect(info.branch, tabState.branchBaseRef) {
-        if (info.branch != null && tabState.branchBaseRef == "refs/heads/${info.branch}") {
-            onTabState { it.copy(branchBaseRef = null) }
-        }
-    }
-    val text = when {
-        !info.isGit -> MyMessageBundle.message("panel.changes.vcs.nonGit")
-        tabState.changesFilter != ChangesFilter.BRANCH -> MyMessageBundle.message(
-            "panel.changes.vcs.rangeContext",
-            branch,
-            MyMessageBundle.message(tabState.changesFilter.comparisonKey),
-        )
-        base?.state == "ok" && !base.name.isNullOrBlank() -> MyMessageBundle.message(
-            "panel.changes.vcs.context",
-            base.name,
-            branch,
-        )
-        else -> MyMessageBundle.message("panel.changes.vcs.resolvingBase", branch)
-    }
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text,
-            color = DevEcoTheme.muted,
-            fontSize = 10.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        if (info.isGit && tabState.changesFilter == ChangesFilter.BRANCH) {
-            BranchBaseMenu(store, tabState, onTabState)
+        when {
+            !info.isGit -> ContextText(
+                MyMessageBundle.message(
+                    if (tabState.changesFilter.sessionFallback) {
+                        "panel.changes.vcs.nonGitSession"
+                    } else {
+                        "panel.changes.vcs.nonGit"
+                    },
+                ),
+                Modifier.weight(1f),
+            )
+            tabState.changesFilter == ChangesFilter.BRANCH -> {
+                BranchRangeChips(store, tabId, tabState, onTabState, info, Modifier.weight(1f))
+            }
+            tabState.changesFilter == ChangesFilter.COMMITTED -> {
+                ContextText(
+                    commitScopeSummary(store.activeSelection, store.changesResolution, info),
+                    Modifier.weight(1f),
+                )
+            }
+            else -> {
+                val branch = info.branch ?: MyMessageBundle.message("panel.changes.vcs.detached")
+                ContextText(
+                    MyMessageBundle.message(
+                        "panel.changes.vcs.rangeContext",
+                        branch,
+                        MyMessageBundle.message(tabState.changesFilter.comparisonKey),
+                    ),
+                    Modifier.weight(1f),
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun BranchBaseMenu(
+private fun ContextText(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        color = DevEcoTheme.muted,
+        fontSize = 10.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun BranchRangeChips(
     store: PanelDataStore,
+    tabId: String,
     tabState: PanelTabState,
     onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
+    info: DevEcoHttpApi.VcsInfo,
+    modifier: Modifier = Modifier,
+) {
+    val selection = store.activeSelection
+    LaunchedEffect(tabState.changesFilter, info.isGit) {
+        if (tabState.changesFilter == ChangesFilter.BRANCH && info.isGit) {
+            store.vcsPicker.loadBranches()
+        }
+    }
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        BranchLabelChip(
+            label = currentBranchLabel(info),
+            tooltip = currentBranchLabel(info),
+            modifier = Modifier.weight(BRANCH_CHIP_MAX_WIDTH_WEIGHT, fill = false),
+        )
+        Text("→", color = DevEcoTheme.muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 5.dp))
+        val targetRef = selection.branchTargetRef
+        val targetLabel =
+            if (targetRef == null) {
+                MyMessageBundle.message("panel.changes.branch.choose")
+            } else {
+                shortRefName(targetRef)
+            }
+        BranchPickerChip(
+            label = targetLabel,
+            active = targetRef != null,
+            tooltip = targetLabel,
+            store = store,
+            modifier = Modifier.weight(BRANCH_CHIP_MAX_WIDTH_WEIGHT, fill = false),
+        ) { ref ->
+            store.selectBranchTarget(tabId, ref)
+            onTabState { it.copy(branchBaseRef = ref) }
+        }
+    }
+}
+
+@Composable
+private fun BranchLabelChip(
+    label: String,
+    tooltip: String,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(6.dp)
+    PanelSwingTooltip(text = tooltip, modifier = modifier) {
+        Row(
+            Modifier
+                .clip(shape)
+                .background(DevEcoTheme.subtleOverlay)
+                .border(1.dp, DevEcoTheme.popupBorder, shape)
+                .padding(horizontal = 6.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                label,
+                color = DevEcoTheme.foreground,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+    }
+}
+
+@Composable
+private fun BranchPickerChip(
+    label: String,
+    active: Boolean,
+    tooltip: String,
+    store: PanelDataStore,
+    modifier: Modifier = Modifier,
+    onPick: (String) -> Unit,
 ) {
     val host = LocalPanelSwingHost.current
     val density = LocalDensity.current
     var anchor by remember { mutableStateOf<Rect?>(null) }
     var popup by remember { mutableStateOf<JBPopup?>(null) }
-    val options = store.vcsBaseOptions
-    val optionsFailed = store.vcsBaseOptionsFailed
-    val optionsLoading = store.vcsBaseOptionsLoading
-    val optionsLoaded = store.vcsBaseOptionsLoaded
-    val itemCount = options.size +
-        (if (optionsFailed) 1 else 0) +
-        (if (optionsLoading && options.isEmpty()) 1 else 0)
+    var hovered by remember { mutableStateOf(false) }
 
     fun closePopup() {
         val current = popup
@@ -124,64 +251,94 @@ private fun BranchBaseMenu(
 
     fun openPopup() {
         val hostComponent = host ?: return
-        val anchorBounds = anchor ?: return
-        val bounds = branchBasePopupBounds(
-            anchor = anchorBounds,
-            density = density.density,
-            hostWidth = hostComponent.width,
-            hostHeight = hostComponent.height,
-            width = BRANCH_MENU_WIDTH,
-            height = branchBaseMenuHeight(itemCount),
-        )
+        val anchorRect = anchor ?: return
+        val screen = screenBoundsInHost(hostComponent) ?: return
+        fun boundsFor(height: Int): PickerPopupBounds =
+            pickerPopupBounds(
+                anchor = logicalAnchor(anchorRect, density.density),
+                container = screen,
+                menuWidth = BRANCH_POPUP_WIDTH,
+                menuHeight = height,
+                alignEnd = false,
+            )
+        store.vcsPicker.loadBranches()
+        val initialHeight =
+            branchPopupHeight(
+                list = store.vcsPicker.branches,
+                loading = store.vcsPicker.branchesLoading,
+                failed = store.vcsPicker.branchesFailed,
+                query = "",
+            )
+        val bounds = boundsFor(initialHeight)
         closePopup()
         lateinit var created: JBPopup
-        created = showPanelPopup(hostComponent, bounds) { dismiss ->
-            BranchBaseMenuContent(
-                store = store,
-                tabState = tabState,
-                onTabState = onTabState,
-                onDismiss = {
-                    if (popup === created) closePopup() else dismiss()
-                },
-            )
-        }
-        created.addListener(object : JBPopupListener {
-            override fun onClosed(event: LightweightWindowEvent) {
-                if (popup === created) popup = null
+        created =
+            showPanelPopup(hostComponent, bounds.toRectangle()) { dismiss ->
+                BranchPickerContent(
+                    store = store,
+                    onPick = { ref ->
+                        onPick(ref)
+                        if (popup === created) popup = null
+                        dismiss()
+                    },
+                    onDismiss = {
+                        if (popup === created) popup = null
+                        dismiss()
+                    },
+                    onHeightChange = { height ->
+                        val current = popup
+                        if (current != null && current === created) {
+                            updatePanelPopupBounds(created, hostComponent, boundsFor(height).toRectangle())
+                        }
+                    },
+                )
             }
-        })
+        created.addListener(
+            object : JBPopupListener {
+                override fun onClosed(event: LightweightWindowEvent) {
+                    if (popup === created) popup = null
+                }
+            },
+        )
         popup = created
     }
 
-    // The hosted Compose content already recomposes on option changes; follow the
-    // row count by resizing the shown popup instead of cancelling and rebuilding it.
-    LaunchedEffect(itemCount) {
-        val current = popup ?: return@LaunchedEffect
-        resizePanelPopup(current, BRANCH_MENU_WIDTH, branchBaseMenuHeight(itemCount))
-    }
-    // Options were cleared or never loaded while the menu is open: fetch them
-    // automatically instead of leaving an empty popup behind.
-    LaunchedEffect(optionsLoaded, optionsLoading, optionsFailed, popup != null) {
-        if (popup != null && !optionsLoaded && !optionsLoading && !optionsFailed) {
-            store.loadVcsBaseOptions()
-        }
-    }
     DisposableEffect(Unit) {
         onDispose { popup?.cancel() }
     }
 
-    Box(Modifier.onGloballyPositioned { anchor = it.boundsInWindow() }) {
+    val shape = RoundedCornerShape(6.dp)
+    PanelSwingTooltip(text = tooltip, modifier = modifier) {
         Row(
-            Modifier.clickable {
-                store.loadVcsBaseOptions()
-                openPopup()
-            }.padding(horizontal = 4.dp),
+            Modifier
+                .onGloballyPositioned { anchor = it.boundsInWindow() }
+                .clip(shape)
+                .background(
+                    when {
+                        hovered -> DevEcoTheme.hover
+                        active -> DevEcoTheme.subtleOverlay
+                        else -> Color.Transparent
+                    },
+                )
+                .border(1.dp, DevEcoTheme.popupBorder, shape)
+                .hoverable { hovered = it }
+                .clickable { openPopup() }
+                .padding(horizontal = 6.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(MyMessageBundle.message("panel.changes.base.choose"), color = DevEcoTheme.muted, fontSize = 10.sp)
+            Text(
+                label,
+                color = if (active) DevEcoTheme.foreground else DevEcoTheme.muted,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Spacer(Modifier.width(2.dp))
             Icon(
                 key = AllIconsKeys.General.ArrowDown,
-                contentDescription = MyMessageBundle.message("panel.changes.base.choose"),
-                modifier = Modifier.size(9.dp),
+                contentDescription = MyMessageBundle.message("panel.changes.branch.choose"),
+                modifier = Modifier.size(10.dp),
                 tint = DevEcoTheme.muted,
             )
         }
@@ -189,118 +346,263 @@ private fun BranchBaseMenu(
 }
 
 @Composable
-private fun BranchBaseMenuContent(
+private fun BranchPickerContent(
     store: PanelDataStore,
-    tabState: PanelTabState,
-    onTabState: ((PanelTabState) -> PanelTabState) -> Unit,
+    onPick: (String) -> Unit,
     onDismiss: () -> Unit,
+    onHeightChange: (Int) -> Unit,
 ) {
-    Column(
-        Modifier.fillMaxSize().background(
-            DevEcoTheme.popupBackground,
-            RoundedCornerShape(6.dp),
-        ).border(1.dp, DevEcoTheme.popupBorder, RoundedCornerShape(6.dp))
-            .verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
-    ) {
-        if (store.vcsBaseOptionsLoading && store.vcsBaseOptions.isEmpty()) {
-            ChangesBaseItem(MyMessageBundle.message("panel.changes.loading"), false) {}
+    val list = store.vcsPicker.branches
+    val selection = store.activeSelection
+    val loading = store.vcsPicker.branchesLoading
+    val failed = store.vcsPicker.branchesFailed
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(list, query) { filterBranches(list?.branches.orEmpty(), query) }
+    val focusRequester = remember { FocusRequester() }
+    val listState = rememberLazyListState()
+    var highlighted by remember { mutableStateOf(0) }
+    var hoveredIndex by remember { mutableStateOf<Int?>(null) }
+    val itemCount = filtered.size
+    val popupHeight = branchPopupHeight(list, loading, failed, query)
+    var reportedHeight by remember { mutableStateOf(-1) }
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        runCatching { focusRequester.requestFocus() }
+    }
+    LaunchedEffect(popupHeight) {
+        if (popupHeight != reportedHeight) {
+            reportedHeight = popupHeight
+            onHeightChange(popupHeight)
         }
-        store.vcsBaseOptions.forEach { option ->
-            ChangesBaseItem(
-                label = option.name + if (option.kind == "local") {
-                    " · ${MyMessageBundle.message("panel.changes.base.local")}"
-                } else {
-                    ""
-                },
-                selected = option.ref == tabState.branchBaseRef ||
-                    (tabState.branchBaseRef == null && option.isDefault),
-            ) {
-                onDismiss()
-                onTabState { it.copy(branchBaseRef = if (option.isDefault) null else option.ref) }
+    }
+    LaunchedEffect(query) {
+        highlighted = 0
+        hoveredIndex = null
+    }
+    LaunchedEffect(itemCount) {
+        highlighted = highlighted.coerceIn(0, maxOf(0, itemCount - 1))
+        hoveredIndex = hoveredIndex?.coerceIn(0, maxOf(0, itemCount - 1))
+    }
+    LaunchedEffect(highlighted, itemCount) {
+        if (itemCount > 0) listState.animateScrollToItem(highlighted.coerceIn(0, itemCount - 1))
+    }
+
+    fun pickHighlighted() {
+        val selectedIndex = hoveredIndex ?: highlighted
+        filtered.getOrNull(selectedIndex.coerceIn(0, maxOf(0, itemCount - 1)))?.let { onPick(it.ref) }
+    }
+
+    val shape = RoundedCornerShape(10.dp)
+    Column(
+        Modifier
+            .fillMaxSize()
+            .clip(shape)
+            .background(DevEcoTheme.popupBackground)
+            .border(1.dp, DevEcoTheme.popupBorder.copy(alpha = 0.65f), shape),
+    ) {
+        BranchSearchField(query, focusRequester, onQuery = { query = it.take(120) }) { key ->
+            when (key) {
+                Key.DirectionDown -> {
+                    hoveredIndex = null
+                    if (itemCount > 0) highlighted = (highlighted + 1).coerceAtMost(itemCount - 1)
+                    true
+                }
+                Key.DirectionUp -> {
+                    hoveredIndex = null
+                    highlighted = (highlighted - 1).coerceAtLeast(0)
+                    true
+                }
+                Key.Enter, Key.NumPadEnter -> {
+                    pickHighlighted()
+                    true
+                }
+                Key.Escape -> {
+                    onDismiss()
+                    true
+                }
+                else -> false
             }
         }
-        if (store.vcsBaseOptionsFailed) {
-            ChangesBaseItem(MyMessageBundle.message("panel.changes.base.retry"), false) {
-                store.loadVcsBaseOptions()
+        if (failed) {
+            BranchMessage(MyMessageBundle.message("panel.changes.branch.failed")) {
+                store.vcsPicker.loadBranches(force = true)
+            }
+            if (list == null) return@Column
+        }
+        if (list == null) {
+            BranchMessage(MyMessageBundle.message("panel.changes.loading"))
+            return@Column
+        }
+        val listHeight = branchListHeight(list, loading, failed, query)
+        Box(Modifier.fillMaxWidth().height(listHeight.dp)) {
+            LazyColumn(Modifier.fillMaxSize(), state = listState) {
+                itemsIndexed(filtered, key = { _, branch -> branch.ref }) { index, branch ->
+                    BranchRow(
+                        name = branch.name,
+                        selected = selection.branchTargetRef == branch.ref,
+                        highlighted = (hoveredIndex ?: highlighted) == index,
+                        oid = branch.oid.take(7),
+                        onHover = { hovered ->
+                            if (hovered) {
+                                hoveredIndex = index
+                            } else if (hoveredIndex == index) {
+                                hoveredIndex = null
+                            }
+                        },
+                    ) {
+                        onPick(branch.ref)
+                    }
+                }
+                val showEmpty =
+                    filtered.isEmpty() &&
+                        (query.isNotBlank() || (list.branches.isEmpty() && !loading && !failed))
+                if (showEmpty) {
+                    item(key = "empty") { BranchMessage(MyMessageBundle.message("panel.changes.branch.empty")) }
+                }
+                if (list.truncated) {
+                    item(key = "truncated") {
+                        BranchMessage(MyMessageBundle.message("panel.changes.branch.truncated", list.branches.size))
+                    }
+                }
+                if (loading && list.branches.isEmpty()) {
+                    item(key = "loading") { BranchMessage(MyMessageBundle.message("panel.changes.loading")) }
+                }
+            }
+            val layout = listState.layoutInfo
+            if (layout.visibleItemsInfo.isNotEmpty() && layout.totalItemsCount > layout.visibleItemsInfo.size) {
+                PanelVerticalScrollbar(
+                    listState = listState,
+                    modifier = Modifier.align(Alignment.CenterEnd).height(listHeight.dp).padding(end = 2.dp),
+                )
             }
         }
     }
 }
 
-internal fun branchBaseMenuHeight(itemCount: Int): Int =
-    (BRANCH_MENU_ROW_HEIGHT * itemCount + BRANCH_MENU_VERTICAL_PADDING)
-        .coerceIn(BRANCH_MENU_MIN_HEIGHT, BRANCH_MENU_MAX_HEIGHT)
-
-internal fun branchBasePopupBounds(
-    anchor: Rect,
-    density: Float,
-    hostWidth: Int,
-    hostHeight: Int,
-    width: Int,
-    height: Int,
-): Rectangle {
-    val scale = density.takeIf { it > 0f } ?: 1f
-    val logicalAnchor = IntRect(
-        left = (anchor.left / scale).roundToInt(),
-        top = (anchor.top / scale).roundToInt(),
-        right = (anchor.right / scale).roundToInt(),
-        bottom = (anchor.bottom / scale).roundToInt(),
-    )
-    val offset = DropdownPositionProvider(
-        endAligned = true,
-        flipOnOverflow = true,
-        preferBelow = true,
-    ).calculatePosition(
-        anchorBounds = logicalAnchor,
-        windowSize = IntSize(hostWidth, hostHeight),
-        layoutDirection = LayoutDirection.Ltr,
-        popupContentSize = IntSize(width, height),
-    )
-    return Rectangle(offset.x, offset.y, width, height)
-}
-
-internal fun changesRangePopupBounds(
-    anchor: Rect,
-    density: Float,
-    hostWidth: Int,
-    hostHeight: Int,
-    width: Int,
-    height: Int,
-): Rectangle {
-    val scale = density.takeIf { it > 0f } ?: 1f
-    val left = (anchor.left / scale).roundToInt()
-    val top = (anchor.top / scale).roundToInt()
-    val bottom = (anchor.bottom / scale).roundToInt()
-    val below = bottom + 4
-    val above = top - height - 4
-    val y = if (below + height <= hostHeight || above < 0) below else above
-    return Rectangle(
-        left.coerceIn(0, maxOf(0, hostWidth - width)),
-        y.coerceIn(0, maxOf(0, hostHeight - height)),
-        width,
-        height,
-    )
+@Composable
+private fun BranchSearchField(
+    value: String,
+    focusRequester: FocusRequester,
+    onQuery: (String) -> Unit,
+    onKey: (Key) -> Boolean,
+) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(BRANCH_SEARCH_HEIGHT.dp)
+            .background(DevEcoTheme.popupBackground),
+    ) {
+        Row(
+            Modifier.fillMaxSize().padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(AllIconsKeys.Actions.Search, null, Modifier.size(16.dp), tint = DevEcoTheme.muted)
+            Spacer(Modifier.width(8.dp))
+            Box(Modifier.weight(1f)) {
+                if (value.isEmpty()) {
+                    Text(
+                        MyMessageBundle.message("panel.changes.branch.search"),
+                        color = DevEcoTheme.muted,
+                        fontSize = 13.sp,
+                    )
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onQuery,
+                    singleLine = true,
+                    textStyle = TextStyle(color = DevEcoTheme.foreground, fontSize = 13.sp),
+                    cursorBrush = SolidColor(DevEcoTheme.accent),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester)
+                            .onPreviewKeyEvent { event ->
+                                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                onKey(event.key)
+                            },
+                )
+            }
+        }
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(DevEcoTheme.popupBorder.copy(alpha = 0.45f)),
+        )
+    }
 }
 
 @Composable
-private fun ChangesBaseItem(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun BranchRow(
+    name: String,
+    selected: Boolean,
+    highlighted: Boolean,
+    oid: String? = null,
+    onHover: (Boolean) -> Unit = {},
+    onClick: () -> Unit,
+) {
+    var hovered by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp),
+        Modifier
+            .fillMaxWidth()
+            .height(BRANCH_ROW_HEIGHT.dp)
+            .background(
+                when {
+                    selected -> DevEcoTheme.previewedFileBg
+                    highlighted -> DevEcoTheme.subtleOverlay.copy(alpha = 0.85f)
+                    hovered -> DevEcoTheme.subtleOverlay.copy(alpha = 0.5f)
+                    else -> Color.Transparent
+                },
+            )
+            .hoverable {
+                hovered = it
+                onHover(it)
+            }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            if (selected) "✓" else "",
-            color = DevEcoTheme.muted,
-            fontSize = 10.sp,
-            modifier = Modifier.width(14.dp),
-        )
-        Text(
-            label,
-            color = DevEcoTheme.foreground,
-            fontSize = 11.sp,
+            name,
+            color = if (selected) DevEcoTheme.previewedFileFg else DevEcoTheme.foreground,
+            fontSize = 13.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        if (!oid.isNullOrBlank()) {
+            Spacer(Modifier.width(6.dp))
+            Text(oid, color = DevEcoTheme.muted, fontSize = 10.sp, maxLines = 1)
+        }
+        if (selected) {
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                key = RangeCheckIconKey,
+                contentDescription = null,
+                modifier = Modifier.size(12.dp),
+                tint = DevEcoTheme.previewedFileFg,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BranchMessage(text: String, onRetry: (() -> Unit)? = null) {
+    Row(
+        Modifier.fillMaxWidth().height(BRANCH_MESSAGE_HEIGHT.dp).padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text,
+            color = DevEcoTheme.muted,
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (onRetry != null) {
+            PanelTextButton(MyMessageBundle.message("panel.changes.retry"), onClick = onRetry)
+        }
     }
 }

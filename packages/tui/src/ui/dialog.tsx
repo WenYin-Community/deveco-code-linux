@@ -11,7 +11,7 @@ import {
   type ParentProps,
 } from "solid-js"
 import { useTheme } from "../context/theme"
-import { MouseButton, Renderable, RGBA } from "@opentui/core"
+import { MouseButton, Renderable } from "@opentui/core"
 import { createStore } from "solid-js/store"
 import { useToast } from "./toast"
 import { Flag } from "@opencode-ai/core/flag/flag"
@@ -19,6 +19,7 @@ import { useBindings, useOpencodeModeStack } from "../keymap"
 import { useClipboard } from "../context/clipboard"
 import { useI18n } from "../i18n"
 import * as Selection from "../util/selection"
+import { dimScrim } from "./scrim"
 
 export function Dialog(
   props: ParentProps<{
@@ -63,7 +64,7 @@ export function Dialog(
       paddingTop={centered() ? 0 : dimensions().height / 4}
       left={0}
       top={0}
-      backgroundColor={RGBA.fromInts(0, 0, 0, 150)}
+      renderAfter={dimScrim(150)}
     >
       <box
         onMouseUp={(e: { stopPropagation(): void }) => {

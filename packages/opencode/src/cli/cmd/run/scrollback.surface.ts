@@ -178,7 +178,8 @@ export class RunScrollbackStream {
               width: "100%",
               streaming: true,
               internalBlockMode: "top-level",
-              tableOptions: { widthMode: "content" },
+              // opentui 的 word 换行在窄列会重复宽字符（CJK），表格改用 char 换行
+              tableOptions: { widthMode: "content", wrapMode: "char" },
               fg: entryColor(commit, this.theme),
               treeSitterClient: this.treeSitterClient,
             })

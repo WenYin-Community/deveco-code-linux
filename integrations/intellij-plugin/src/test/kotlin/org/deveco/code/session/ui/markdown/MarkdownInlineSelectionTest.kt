@@ -60,6 +60,95 @@ class MarkdownInlineSelectionTest {
     }
 
     @Test
+    fun `custom label on a local file chip stays the selection and copy text`() {
+        val selection =
+            buildMarkdownInlineSelection(markdownInlines("[打开报告](file:///C:/docs/report.html)"), chips = true)
+        assertEquals("打开报告", selection.copyText)
+        assertEquals("打开报告".length + CHIP_ICON_SLOT_TEXT.length, selection.map.renderedLength)
+        assertEquals(
+            listOf(InlineAtomRange(0, "打开报告".length, InlineAtomKind.OBJECT_CHIP)),
+            selection.map.atoms,
+        )
+        val plain = buildMarkdownInlineSelection(
+            markdownInlines("[打开报告](file:///C:/docs/report.html)"),
+            chips = false,
+        )
+        assertEquals("打开报告", plain.copyText)
+    }
+
+    @Test
+    fun `remote link labels keep inline math placeholders and failed source`() {
+        val inlines = markdownInlines("[公式 \$E=mc^2\$](https://example.com)")
+        val rendered = buildMarkdownInlineSelection(inlines, chips = true)
+        assertEquals("公式 E=mc^2", rendered.copyText)
+        assertEquals("公式 ".length + INLINE_MATH_PLACEHOLDER_TEXT.length, rendered.map.renderedLength)
+        assertEquals(
+            listOf(InlineAtomRange("公式 ".length, "公式 E=mc^2".length, InlineAtomKind.INLINE_MATH)),
+            rendered.map.atoms,
+        )
+        val failed = buildMarkdownInlineSelection(inlines, chips = true) { it == "E=mc^2" }
+        assertEquals("公式 \$E=mc^2\$", failed.copyText)
+        assertEquals(failed.copyText.length, failed.map.renderedLength)
+        assertTrue(failed.map.atoms.isEmpty())
+    }
+
+    @Test
+    fun `remote link labels keep image fallback text and omit html comments`() {
+        val image = buildMarkdownInlineSelection(markdownInlines("[![](badge.svg)](https://example.com)"), chips = true)
+        assertEquals("badge.svg", image.copyText)
+        assertEquals("badge.svg".length, image.map.renderedLength)
+
+        val comment =
+            buildMarkdownInlineSelection(markdownInlines("[a <!-- c --> b](https://example.com)"), chips = true)
+        assertEquals("a  b", comment.copyText)
+        assertEquals("a  b".length, comment.map.renderedLength)
+    }
+
+    @Test
+    fun `local file chip rich labels match rendered length copy text and fallback`() {
+        val math = markdownInlines("[\$x^2\$](file:///C:/docs/report.html)")
+        val mathChip = buildMarkdownInlineSelection(math, chips = true)
+        assertEquals("x^2", mathChip.copyText)
+        assertEquals(
+            CHIP_ICON_SLOT_TEXT.length + INLINE_MATH_PLACEHOLDER_TEXT.length,
+            mathChip.map.renderedLength,
+        )
+        assertEquals(
+            listOf(InlineAtomRange(0, "x^2".length, InlineAtomKind.OBJECT_CHIP)),
+            mathChip.map.atoms,
+        )
+
+        val mathFailed = buildMarkdownInlineSelection(math, chips = true) { it == "x^2" }
+        assertEquals("\$x^2\$", mathFailed.copyText)
+        assertEquals(CHIP_ICON_SLOT_TEXT.length + "\$x^2\$".length, mathFailed.map.renderedLength)
+
+        val mathPlain = buildMarkdownInlineSelection(math, chips = false)
+        assertEquals("x^2", mathPlain.copyText)
+        assertEquals(INLINE_MATH_PLACEHOLDER_TEXT.length, mathPlain.map.renderedLength)
+        assertEquals(
+            listOf(InlineAtomRange(0, "x^2".length, InlineAtomKind.INLINE_MATH)),
+            mathPlain.map.atoms,
+        )
+
+        val image = buildMarkdownInlineSelection(
+            markdownInlines("[![](pic.png)](file:///C:/docs/report.html)"),
+            chips = true,
+        )
+        assertEquals("pic.png", image.copyText)
+        assertEquals(CHIP_ICON_SLOT_TEXT.length + "pic.png".length, image.map.renderedLength)
+
+        val fallback = buildMarkdownInlineSelection(
+            markdownInlines("[ ](file:///C:/docs/report.html)"),
+            chips = true,
+        )
+        assertEquals("report.html", fallback.copyText)
+        assertEquals(
+            listOf(InlineAtomRange(0, "report.html".length, InlineAtomKind.OBJECT_CHIP)),
+            fallback.map.atoms,
+        )
+    }
+
+    @Test
     fun `local file label stays plain text without chips and remote link or inline code stay character selectable`() {
         val plain = buildMarkdownInlineSelection(markdownInlines("[Main.kt](/repo/src/Main.kt)"), chips = false)
         assertEquals(

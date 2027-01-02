@@ -61,6 +61,78 @@ internal class TurnChangeProjection(
     }
 
     /**
+     * Projects session-wide live workspace changes for non-Git projects by
+     * comparing each file's earliest pre-session ledger version against its
+     * current content on disk. Files reverted back to their original version
+     * are omitted automatically.
+     */
+    fun projectSessionLive(mutations: List<FileMutationRecord>): List<ChangeEntry> {
+        val edits = mutations.filter {
+            it.state == FileMutationState.COMMITTED &&
+                it.role == FileMutationRole.EDIT &&
+                it.operation != FileCaptureOperation.MOVE
+        }
+        if (edits.isEmpty()) return emptyList()
+        return edits
+            .groupBy { ledgerPathKey(it.pathRaw, workingDirectory) }
+            .values
+            .mapNotNull { values ->
+                val ordered = values.sortedBy { it.sequence }
+                val first = ordered.first()
+                val latest = ordered.last()
+                val beforeId = first.beforeVersionId
+                val before = store.readVersion(beforeId)
+                if (!before.exists && beforeId != MISSING_FILE_VERSION) return@mapNotNull null
+                val resolved = resolveLedgerPath(latest.pathRaw, workingDirectory) ?: return@mapNotNull null
+                val current = store.snapshot(resolved) ?: return@mapNotNull null
+                if (beforeId == current.versionId) return@mapNotNull null
+                if (before.exists == current.exists && isEmptyContent(before, current)) return@mapNotNull null
+                val status = when {
+                    !before.exists && current.exists -> ChangeStatus.ADDED
+                    before.exists && !current.exists -> ChangeStatus.DELETED
+                    else -> ChangeStatus.MODIFIED
+                }
+                val beforeText = if (before.exists) before.bytes?.let(::textOrNull) else null
+                val afterText = if (current.exists) current.bytes?.let(::textOrNull) else null
+                val isBinary = (before.exists && beforeText == null) || (current.exists && afterText == null)
+                if (isBinary) {
+                    ChangeEntry(
+                        path = latest.pathRaw,
+                        status = status,
+                        additions = 0,
+                        deletions = 0,
+                        beforeText = null,
+                        afterText = null,
+                        hasFullSnapshot = false,
+                        beforeExists = before.exists,
+                        afterExists = current.exists,
+                        binary = true,
+                        ledgerManaged = true,
+                        ledgerReversible = false,
+                    )
+                } else {
+                    val counts = ToolEditTracker.diffLineCounts(beforeText.orEmpty(), afterText.orEmpty())
+                    ChangeEntry(
+                        path = latest.pathRaw,
+                        status = status,
+                        additions = counts[0],
+                        deletions = counts[1],
+                        beforeText = beforeText,
+                        afterText = afterText,
+                        hasFullSnapshot = true,
+                        beforeExists = before.exists,
+                        afterExists = current.exists,
+                        binary = false,
+                        noTextDiff = beforeText.orEmpty().isEmpty() && afterText.orEmpty().isEmpty(),
+                        ledgerManaged = true,
+                        ledgerReversible = false,
+                    )
+                }
+            }
+            .sortedBy { it.path }
+    }
+
+    /**
      * A card row is a confirmed, content-bearing text change that can be restored
      * as part of the turn. Continuity is scoped to mutations within this turn:
      * an external edit before the turn is that turn's before version, not a

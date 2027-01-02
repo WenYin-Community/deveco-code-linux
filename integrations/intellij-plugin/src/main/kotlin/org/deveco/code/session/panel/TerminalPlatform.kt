@@ -5,7 +5,7 @@ import java.awt.Component
 
 /** Platform-neutral boundary loaded only when the optional Terminal plugin is available. */
 interface TerminalPlatform {
-    fun start(tabId: String): TerminalSession
+    fun start(tabId: String, onTerminated: () -> Unit = {}): TerminalSession
 }
 
 interface TerminalSession : Disposable {

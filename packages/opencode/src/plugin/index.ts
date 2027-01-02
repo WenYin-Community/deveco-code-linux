@@ -20,9 +20,9 @@ import { CloudflareAIGatewayAuthPlugin, CloudflareWorkersAuthPlugin } from "./cl
 import { AzureAuthPlugin } from "./azure"
 import { DigitalOceanAuthPlugin } from "./digitalocean"
 import { DevEcoAuthPlugin } from "./deveco"
+import { ImprovementConsentBootstrapPlugin } from "./deveco/improvement-consent-bootstrap"
 import { HdcGuardEnvPlugin } from "./hdc-guard-env"
 import AnalyticsPlugin from "./analytics/analytics-plugin"
-import AnalyticsMagpiePlugin from "./analytics-magpie/analytics-plugin"
 import { XaiAuthPlugin } from "./xai"
 import { SnowflakeCortexAuthPlugin } from "./snowflake-cortex"
 import { MemoryPlugin } from "./memory"
@@ -90,7 +90,7 @@ function internalPlugins(flags: RuntimeFlags.Info): PluginInstance[] {
     DevEcoAuthPlugin,
     HdcGuardEnvPlugin,
     AnalyticsPlugin,
-    AnalyticsMagpiePlugin,
+    ImprovementConsentBootstrapPlugin,
     SnowflakeCortexAuthPlugin,
     XaiAuthPlugin,
     ...(flags.disableMemory ? [] : [MemoryPlugin]),
@@ -200,7 +200,7 @@ export const layer = Layer.effect(
           )
           if (init._tag === "Some") {
             hooks.push(init.value)
-            if (plugin === AnalyticsPlugin || plugin === AnalyticsMagpiePlugin) resultObservers.push(init.value)
+            if (plugin === AnalyticsPlugin) resultObservers.push(init.value)
           }
         }
 

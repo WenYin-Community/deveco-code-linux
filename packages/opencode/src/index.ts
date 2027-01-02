@@ -33,6 +33,8 @@ import { PluginCommand } from "./cli/cmd/plug"
 import { Heap } from "./cli/heap"
 import { InstanceRuntime } from "./project/instance-runtime"
 import { checkOnStartup as crashCheckOnStartup, cleanupOnExit as crashCleanupOnExit } from "./cli/crash-detect"
+import { removeRetiredAnalyticsFiles } from "./cli/retired-analytics"
+import { terminateTrackedToolProcesses } from "./util/tool-processes"
 
 const args = hideBin(process.argv)
 
@@ -89,6 +91,7 @@ const cli = yargs(args)
     }
 
     crashCheckOnStartup()
+    await removeRetiredAnalyticsFiles()
     Heap.start()
 
     process.env.AGENT = "1"
@@ -178,6 +181,7 @@ try {
   // Most notably, some docker-container-based MCP servers don't handle such signals unless
   // run using `docker run --init`.
   // Explicitly exit to avoid any hanging subprocesses.
+  await terminateTrackedToolProcesses()
   crashCleanupOnExit()
   process.exit()
 }

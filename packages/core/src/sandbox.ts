@@ -563,7 +563,7 @@ export function resolveSandboxAndMapError(
 ): Effect.Effect<ResolvedProfile, SandboxError, never> {
   return SandboxResolver.resolveSandbox(layers).pipe(
     Effect.flatMap(validateResolvedProfile(layers)),
-    Effect.mapError(mapResolutionError),
+    Effect.mapError((error) => mapResolutionError(error, layers)),
   )
 }
 
@@ -578,7 +578,7 @@ export function resolveSandboxDetailedAndMapError(
     Effect.flatMap(({ profile, warnings }) =>
       validateResolvedProfile(layers)(profile).pipe(Effect.map((p) => ({ profile: p, warnings }))),
     ),
-    Effect.mapError(mapResolutionError),
+    Effect.mapError((error) => mapResolutionError(error, layers)),
   )
 }
 
@@ -591,10 +591,14 @@ function validateResolvedProfile(layers: SandboxResolver.LayeredSandboxConfig) {
   }
 }
 
-function mapResolutionError(error: unknown) {
+function mapResolutionError(error: unknown, layers: SandboxResolver.LayeredSandboxConfig) {
   if (error instanceof SandboxConfigError) {
     const { code, phase } = mapErrorTagToCodePhase("config_invalid")
-    return new SandboxError({ code, phase, message: error.message })
+    // Selection errors (V-SEL-1/2, V-WIN-PROFILE-1) point at `sandbox.profile`,
+    // which exactly one layer owns; definition errors validate the merged
+    // profile and cannot be attributed to a single layer.
+    const source_layer = error.path === "sandbox.profile" ? SandboxResolver.resolveSelection(layers).source_layer : undefined
+    return new SandboxError({ code, phase, message: error.message, source_layer })
   }
   const { code, phase } = mapErrorTagToCodePhase("invalid_request")
   // S24: avoid exposing internal details (paths, stack, env names) in

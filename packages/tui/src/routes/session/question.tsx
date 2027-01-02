@@ -15,6 +15,7 @@ import { Selection } from "../../util/selection"
 import { useTuiConfig } from "../../config"
 import { useBindings, useOpencodeModeStack } from "../../keymap"
 import { useI18n } from "../../i18n"
+import { markdownTableOptions } from "../../util/markdown"
 
 const QUESTION_MODE = "question"
 
@@ -81,7 +82,7 @@ function QuestionDetails(props: { content: string }) {
                   syntaxStyle={detailsSyntax()}
                   internalBlockMode="top-level"
                   content={section}
-                  tableOptions={{ style: "grid" }}
+                  tableOptions={markdownTableOptions}
                   fg={theme.markdownText}
                   bg={theme.backgroundPanel}
                 />

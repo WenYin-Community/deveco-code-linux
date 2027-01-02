@@ -57,6 +57,37 @@ class MarkdownInlineRenderingTest {
     }
 
     @Test
+    fun `local file links keep their markdown label while linking to the file target`() {
+        val markdown = "[打开报告](file:///C:/docs/report.html)"
+        val inlines = (MarkdownDocumentParser.parse(markdown).single() as MarkdownBlockNode.Paragraph).inlines
+        lateinit var rendered: AnnotatedString
+        val scene = ImageComposeScene(width = 320, height = 80) {
+            val inline = buildMarkdownInline(inlines, onUrlClick = {}, chips = true)
+            SideEffect { rendered = inline.text }
+        }
+        try {
+            scene.render().close()
+            assertEquals("打开报告", rendered.text.trim())
+            val links = rendered.getLinkAnnotations(0, rendered.length).map { it.item as LinkAnnotation.Clickable }
+            assertEquals(listOf("file:///C:/docs/report.html"), links.map { it.tag })
+            assertEquals("打开报告", plainText(inlines, display = true))
+        } finally {
+            scene.close()
+        }
+    }
+
+    @Test
+    fun `display plain text for link labels keeps inline math source searchable`() {
+        val inlines = (
+            MarkdownDocumentParser.parse(
+                "[\$x^2\$](file:///C:/docs/report.html)",
+            ).single() as MarkdownBlockNode.Paragraph
+            )
+            .inlines
+        assertEquals("x^2", plainText(inlines, display = true))
+    }
+
+    @Test
     fun `renders inline code without a click handler`() {
         val rendered = buildInlineCode(
             content = "gradlew buildPlugin",

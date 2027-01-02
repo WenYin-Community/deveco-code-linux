@@ -15,24 +15,24 @@ internal class ChangesSummaryCache {
         val summary: DevEcoHttpApi.VcsDiffSummary,
         val stale: Boolean,
         val countsPending: Boolean = false,
+        val filesSorted: Boolean = false,
     )
 
     private val lock = Any()
     private val summaries =
-        object : LinkedHashMap<Pair<ChangesFilter, String?>, Entry>(MAX_ENTRIES, 0.75f, true) {
-            override fun removeEldestEntry(
-                eldest: MutableMap.MutableEntry<Pair<ChangesFilter, String?>, Entry>?,
-            ): Boolean = size > MAX_ENTRIES
+        object : LinkedHashMap<ChangesReadKey, Entry>(MAX_ENTRIES, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ChangesReadKey, Entry>?): Boolean =
+                size > MAX_ENTRIES
         }
     private val epochs = HashMap<ChangesFilter, Long>()
 
-    fun get(filter: ChangesFilter, base: String? = null): Entry? = synchronized(lock) {
-        summaries[filter to base]
+    fun get(key: ChangesReadKey): Entry? = synchronized(lock) {
+        summaries[key]
     }
 
-    fun getWithEpoch(filter: ChangesFilter, base: String? = null): Pair<Entry, Long>? = synchronized(lock) {
-        val entry = summaries[filter to base] ?: return@synchronized null
-        entry to (epochs[filter] ?: 0L)
+    fun getWithEpoch(key: ChangesReadKey): Pair<Entry, Long>? = synchronized(lock) {
+        val entry = summaries[key] ?: return@synchronized null
+        entry to (epochs[key.filter] ?: 0L)
     }
 
     fun epoch(filter: ChangesFilter): Long = synchronized(lock) {
@@ -41,28 +41,40 @@ internal class ChangesSummaryCache {
 
     /** Publishes [summary] only when no invalidation happened since [epoch]. */
     fun putIfCurrent(
-        filter: ChangesFilter,
+        key: ChangesReadKey,
         epoch: Long,
         summary: DevEcoHttpApi.VcsDiffSummary,
-        base: String? = null,
+        filesSorted: Boolean = false,
     ): Boolean = synchronized(lock) {
-        if ((epochs[filter] ?: 0L) != epoch) return@synchronized false
-        summaries[filter to base] =
-            Entry(summary, stale = false, countsPending = summary.counts == "deferred")
+        if ((epochs[key.filter] ?: 0L) != epoch) return@synchronized false
+        summaries[key] =
+            Entry(
+                summary,
+                stale = false,
+                countsPending = summary.counts == "deferred",
+                filesSorted = filesSorted,
+            )
+        trimFiles(key)
         true
     }
 
     fun invalidate(vararg filters: ChangesFilter) = synchronized(lock) {
         filters.forEach { filter ->
-            summaries.keys.removeIf { it.first == filter }
+            summaries.keys.removeIf { it.filter == filter }
             epochs[filter] = (epochs[filter] ?: 0L) + 1L
         }
+    }
+
+    /** Marks one resolved key stale without disturbing other commits' caches. */
+    fun markKeyStale(key: ChangesReadKey) = synchronized(lock) {
+        val entry = summaries[key] ?: return@synchronized
+        summaries[key] = entry.copy(stale = true)
     }
 
     /** Keeps the last successful result visible while preventing old requests from publishing. */
     fun markStale(vararg filters: ChangesFilter) = synchronized(lock) {
         filters.forEach { filter ->
-            summaries.keys.filter { it.first == filter }.forEach { key ->
+            summaries.keys.filter { it.filter == filter }.forEach { key ->
                 val entry = summaries[key] ?: return@forEach
                 summaries[key] = entry.copy(stale = true)
             }
@@ -70,38 +82,45 @@ internal class ChangesSummaryCache {
         }
     }
 
-    fun applyCountsIfCurrent(
-        filter: ChangesFilter,
-        base: String?,
-        epoch: Long,
-        counts: List<DevEcoHttpApi.FileEditDiff>,
-    ): Boolean = synchronized(lock) {
-        if ((epochs[filter] ?: 0L) != epoch) return@synchronized false
-        val key = filter to base
-        val entry = summaries[key] ?: return@synchronized false
-        val byPath = counts.associateBy { it.path }
-        val files =
-            entry.summary.files.map { file ->
-                val next = byPath[file.path] ?: return@map file
-                if (!file.binary && next.binary) return@map file.copy(additions = 0, deletions = 0, binary = true)
-                file.copy(
-                    additions = if (next.additions >= 0) next.additions else file.additions,
-                    deletions = if (next.deletions >= 0) next.deletions else file.deletions,
-                )
-            }
-        summaries[key] = entry.copy(summary = entry.summary.copy(files = files))
-        true
-    }
+    fun applyCountsIfCurrent(key: ChangesReadKey, epoch: Long, counts: List<DevEcoHttpApi.FileEditDiff>): Boolean =
+        synchronized(lock) {
+            if ((epochs[key.filter] ?: 0L) != epoch) return@synchronized false
+            val entry = summaries[key] ?: return@synchronized false
+            val byPath = counts.associateBy { it.path }
+            val files =
+                entry.summary.files.map { file ->
+                    val next = byPath[file.path] ?: return@map file
+                    if (!file.binary && next.binary) return@map file.copy(additions = 0, deletions = 0, binary = true)
+                    file.copy(
+                        additions = if (next.additions >= 0) next.additions else file.additions,
+                        deletions = if (next.deletions >= 0) next.deletions else file.deletions,
+                    )
+                }
+            summaries[key] = entry.copy(summary = entry.summary.copy(files = files))
+            true
+        }
 
-    fun settleCountsIfCurrent(filter: ChangesFilter, base: String?, epoch: Long): Boolean = synchronized(lock) {
-        if ((epochs[filter] ?: 0L) != epoch) return@synchronized false
-        val key = filter to base
+    fun settleCountsIfCurrent(key: ChangesReadKey, epoch: Long): Boolean = synchronized(lock) {
+        if ((epochs[key.filter] ?: 0L) != epoch) return@synchronized false
         val entry = summaries[key] ?: return@synchronized false
         summaries[key] = entry.copy(countsPending = false)
         true
     }
 
+    private fun trimFiles(protectedKey: ChangesReadKey) {
+        var total = summaries.values.sumOf { it.summary.files.size }
+        if (total <= MAX_TOTAL_FILES) return
+        val iterator = summaries.entries.iterator()
+        while (total > MAX_TOTAL_FILES && iterator.hasNext()) {
+            val candidate = iterator.next()
+            if (candidate.key == protectedKey) continue
+            total -= candidate.value.summary.files.size
+            iterator.remove()
+        }
+    }
+
     private companion object {
         const val MAX_ENTRIES = 16
+        const val MAX_TOTAL_FILES = 10_000
     }
 }

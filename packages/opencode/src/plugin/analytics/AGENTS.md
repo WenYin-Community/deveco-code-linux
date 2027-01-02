@@ -1,9 +1,7 @@
 # analytics plugin — event field rules
 
 Scope: the classic telemetry stream under `src/plugin/analytics` (actions committed through
-`ANALYTICS_ACTION`). The Magpie stream under `src/plugin/analytics-magpie` has its own schema
-(`analyticsSchemaVersion: 2`, `MAGPIE_ANALYTICS_STORAGE_SCHEMA_VERSION`) and follows different
-rules; do not copy these wholesale into it.
+`ANALYTICS_ACTION`).
 
 Read this before adding an analytics action, adding a field to an existing event, or changing a
 validator in `storage.ts`.
@@ -28,8 +26,7 @@ The queue stores `{ action, event, uid, queueId, sealed }`; the uploader sends
 `pluginVersion` is the IDE plugin version in deveco-studio mode and `""` on the CLI, from
 `Runtime.getAnalyticsSource()`. It is a required key on every action: events queued before the
 field existed are dropped on upgrade — a deliberate, accepted data-loss decision (the pending
-queue is small), not an oversight. The Magpie session event carries the same field under its own
-schema.
+queue is small), not an oversight.
 
 Only `env6` is required on every new event; the remaining columns record event-specific details of
 existing events.

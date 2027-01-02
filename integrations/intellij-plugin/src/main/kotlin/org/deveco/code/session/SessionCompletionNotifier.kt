@@ -7,6 +7,7 @@ import com.intellij.notification.NotificationType
 import com.intellij.notification.Notifications
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.WindowManager
@@ -82,10 +83,14 @@ class SessionCompletionNotifier(private val project: Project) : Disposable {
         // file: open the owner conversation and activate that side-chat tab.
         val sideChats = project.getService(org.deveco.code.session.panel.SideChatControllers::class.java)
         val ownerId = sideChats?.ownerOf(sessionId)
-        if (ownerId != null &&
-            org.deveco.code.attention.AttentionNavigation.revealSideChat(project, sessionId, ownerId)
-        ) {
-            WindowManager.getInstance().getFrame(project)?.toFront()
+        if (ownerId != null) {
+            if (org.deveco.code.attention.AttentionNavigation.revealSideChat(project, sessionId, ownerId)) {
+                WindowManager.getInstance().getFrame(project)?.toFront()
+            } else {
+                log.warn(
+                    "completion notification ignored: side chat tab not found session=$sessionId owner=$ownerId",
+                )
+            }
             return
         }
         val manager = FileEditorManager.getInstance(project)
@@ -127,3 +132,5 @@ class SessionCompletionNotifier(private val project: Project) : Disposable {
         notifiedTurns.clear()
     }
 }
+
+private val log = logger<SessionCompletionNotifier>()

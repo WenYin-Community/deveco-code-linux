@@ -22,7 +22,7 @@ internal class TerminalRuntimeRegistryTest {
         var attempts = 0
         val host = host(platform = {
             object : TerminalPlatform {
-                override fun start(tabId: String): TerminalSession {
+                override fun start(tabId: String, onTerminated: () -> Unit): TerminalSession {
                     attempts++
                     if (attempts == 1) error("shell failed")
                     return FakeSession()
@@ -48,7 +48,7 @@ internal class TerminalRuntimeRegistryTest {
         val host = host(
             platform = {
                 object : TerminalPlatform {
-                    override fun start(tabId: String): TerminalSession {
+                    override fun start(tabId: String, onTerminated: () -> Unit): TerminalSession {
                         attempts++
                         return FakeSession()
                     }
@@ -70,7 +70,7 @@ internal class TerminalRuntimeRegistryTest {
         var attempts = 0
         val host = host(platform = {
             object : TerminalPlatform {
-                override fun start(tabId: String): TerminalSession {
+                override fun start(tabId: String, onTerminated: () -> Unit): TerminalSession {
                     attempts++
                     return FakeSession()
                 }
@@ -107,7 +107,7 @@ internal class TerminalRuntimeRegistryTest {
         val session = FakeSession()
         val host = host(platform = {
             object : TerminalPlatform {
-                override fun start(tabId: String): TerminalSession {
+                override fun start(tabId: String, onTerminated: () -> Unit): TerminalSession {
                     attempts++
                     return session
                 }
@@ -126,13 +126,56 @@ internal class TerminalRuntimeRegistryTest {
         assertEquals(2, session.viewportSyncs)
     }
 
-    private fun host(platform: () -> TerminalPlatform?, canStart: () -> Boolean = { true }): TerminalHost =
-        TerminalHost("tab", platform, canStart)
+    @Test
+    fun `process exit disposes runtime and notifies the owner`() {
+        var terminate: (() -> Unit)? = null
+        var attempts = 0
+        var exited = 0
+        val session = FakeSession("last output")
+        val host = host(
+            platform = {
+                object : TerminalPlatform {
+                    override fun start(tabId: String, onTerminated: () -> Unit): TerminalSession {
+                        attempts++
+                        terminate = onTerminated
+                        return session
+                    }
+                }
+            },
+            onProcessExited = { exited++ },
+        )
+
+        assertTrue(host.attachIfViewportReady(showing = true, width = 400, height = 500))
+        assertEquals("last output", host.snapshot())
+        terminate!!()
+
+        assertEquals(1, exited)
+        assertFalse(host.hasRuntime)
+        assertTrue(session.disposed)
+        assertFalse(host.retry())
+        assertFalse(host.attachIfViewportReady(showing = true, width = 400, height = 500))
+        assertEquals(1, attempts)
+    }
+
+    private fun host(
+        platform: () -> TerminalPlatform?,
+        canStart: () -> Boolean = { true },
+        onRuntimeChanged: () -> Unit = {},
+        onProcessExited: (TerminalHost) -> Unit = {},
+    ): TerminalHost = TerminalHost(
+        tabId = "tab",
+        platform = platform,
+        canStart = canStart,
+        onRuntimeChanged = onRuntimeChanged,
+        onProcessExited = onProcessExited,
+        dispatchTermination = { it() },
+    )
 }
 
-private class FakeSession(@Volatile var text: String = "") : TerminalSession {
+private class FakeSession(var text: String = "") : TerminalSession {
     private val content = JPanel()
     var viewportSyncs = 0
+    var disposed = false
 
     override val component: Component get() = content
 
@@ -145,5 +188,7 @@ private class FakeSession(@Volatile var text: String = "") : TerminalSession {
     override fun captureOutput(maxChars: Int, maxLines: Int): CapturedTerminalOutput =
         CapturedTerminalOutput(text.takeLast(maxChars), text.length > maxChars)
 
-    override fun dispose() = Unit
+    override fun dispose() {
+        disposed = true
+    }
 }

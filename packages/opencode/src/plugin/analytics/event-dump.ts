@@ -47,7 +47,6 @@ export interface AnalyticsDumpRecord {
  *
  * 只做安全读取：`queueId` / `action` 是字符串才带上，读不到就**不带该字段**（而不是
  * 写 undefined）——dump 的读者用 `jq 'select(.queueId)'` 筛选时不该被 undefined 干扰。
- * 两条流（classic / magpie）的守卫完全相同，集中在这里避免各写一份。
  */
 export function dropOnReadRecord(dropped: unknown, at = Date.now()): AnalyticsDumpRecord {
   const record: AnalyticsDumpRecord = { at, phase: "drop-on-read" }

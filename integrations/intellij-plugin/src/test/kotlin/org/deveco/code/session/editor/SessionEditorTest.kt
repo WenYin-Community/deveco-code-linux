@@ -212,15 +212,19 @@ class SessionEditorTest : LightPlatformTestCase() {
 
     fun testDisposeDetachesRunningSideChatInsteadOfCancellingIt() {
         val sideChats = getProject().getService(SideChatControllers::class.java)
-        val sideChat = sideChats.acquire("s1", "side-1", 0)
+        val token = Any()
+        val sideChat = sideChats.acquire("s1", "side-1", 0, token)
         val loadSucceeded = sideChat::class.java.getDeclaredField("loadSucceeded")
         loadSucceeded.isAccessible = true
         loadSucceeded.setBoolean(sideChat, true)
         val editor = SessionFileEditor(getProject(), sessionFile("s1"))
+        // The panel composition detaches its own token when its host is disposed.
+        sideChats.detach("side-1", token)
 
         editor.dispose()
         UIUtil.dispatchAllInvocationEvents()
 
+        assertTrue(sideChat.detached)
         assertSame(sideChat, sideChats.controller("side-1"))
         assertEquals("s1", sideChats.ownerOf("side-1"))
         assertNotNull(sideChats.store("side-1"))

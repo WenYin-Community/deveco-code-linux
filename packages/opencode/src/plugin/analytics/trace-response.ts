@@ -78,7 +78,7 @@ export function sanitizeServerMessage(message: string | undefined): string | und
 
 /**
  * 业务拒绝后的退避窗口：按连续失败次数指数增长，单轮最多 10 分钟。
- * 服务端按上传次数限流，30 秒周期重试会把配额打满（两个流共用同一个端点与配额）。
+ * 服务端按上传次数限流，30 秒周期重试会把配额打满。
  */
 export const MAX_RETRY_DELAY_MS = 10 * 60_000
 
